@@ -1886,7 +1886,9 @@ def _reader(pt):
 
     The reap is deferred twice: `_claude_busy` (in-pty tool work: touch, re-probed one TTL later) and
     `_session_live` (the session is live elsewhere: HOLD, re-probed every SESSION_LIVE_RECHECK,
-    never touching `last_active`, so the pane closes once the session goes quiet).
+    never touching `last_active`, so the pane closes once the session goes quiet; also held while its
+    live daemon job reports an in-flight agent). A pane with no latched session id is resolved
+    (`resolve_spawned`) before that judgement, so no open dashboard is needed.
     """
     try:
         while True:
@@ -1894,6 +1896,8 @@ def _reader(pt):
                 _note_activity(pt, time.time())
             now = time.time()
             if _idle_due(pt, now):
+                if not _pty_session_ids(pt):
+                    resolve_spawned()    # latch a tracker-launched new/cwd pane's id (no lock held here; 5 s throttled per pty)
                 if _claude_busy(pt):
                     pt.touch()       # in-pty tool work counts as activity; re-probed one TTL later
                     pt.last_hold = "busy"
@@ -1904,6 +1908,8 @@ def _reader(pt):
                     if pt.screen is not None:
                         _feed_note(pt, "[ai-tracker] closed: no activity for %g min (Config → Terminal → Idle terminal TTL)"
                                    % config.TERM_IDLE_TTL_MIN)
+                    print("[ai-tracker] terminal %s: idle-reaped after %ds (session %s, last hold %r)"
+                          % (pt.id, int(now - pt.last_active), ",".join(_pty_session_ids(pt)) or "-", pt.last_hold), flush=True)
                     pt.kill()
                     break
             try:
@@ -4821,9 +4827,10 @@ def _pty_session_ids(pt):
 
 def _session_live(pt, now):
     """D1/D3: the idle pty's foreground Claude runs a session whose transcript (or agent files) was
-    written within max(LIVE_WINDOW, TTL), or whose Claude-daemon REPL still has tool work. Order:
-    ids (free) -> stat -> roster -> ps. Never raises (a raise would kill the reader thread).
-    Known gaps: a setsid'd child counts as work (`_claude_busy`); a launcher whose comm isn't
+    written within max(LIVE_WINDOW, TTL), or whose Claude-daemon REPL still has tool work or its
+    live job reports an in-flight background agent. Order: ids -> stat -> roster -> state.json ->
+    ps. Never raises (a raise would kill the reader thread).
+    Known gaps: a local interactive REPL pane (no roster worker) is never in-flight-checked; a setsid'd child counts as work (`_claude_busy`); a launcher whose comm isn't
     `claude` fails the fg gate; a pending permission dialog counts as idle after one window; a
     later hand-typed Claude can be held by an old session's liveness. Also, a live session is held
     whoever wrote the transcript last, including this pane's own Claude."""
@@ -4841,7 +4848,9 @@ def _session_live(pt, now):
         if any(now - _claude.session_last_active(s) < window for s in sids):
             return _foreground_is_claude(pt.fd)
         hosts = [h for h in (_claude.daemon_repl_pid(s) for s in sids) if h > 0]
-        return bool(hosts) and _foreground_is_claude(pt.fd) and any(_claude_work_children(h) for h in hosts)
+        if not hosts or not _foreground_is_claude(pt.fd):
+            return False
+        return any(_claude.job_inflight(s) > 0 for s in sids) or any(_claude_work_children(h) for h in hosts)
     except Exception:
         return False
 

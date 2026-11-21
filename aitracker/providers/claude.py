@@ -701,6 +701,34 @@ def daemon_repl_pid(sid):
     return 0
 
 
+def job_inflight(sid):
+    """# of background tasks the LIVE Claude-daemon job running session `sid` still has in flight
+    (state.json inFlight.tasks - drainableMonitors; an artifact watch is drainable and never counts;
+    `queued` is never counted). Counts only when inFlight.kinds contains `local_agent`: background
+    shells and monitors are left to the `ps` child check (their stale counts never self-heal here).
+    Only a job whose roster worker is alive is read -- a dead job's state.json keeps a stale
+    inFlight. 0 on any missing/odd shape. Never raises."""
+    try:
+        for short, w in _live_workers().items():
+            if w.get("sessionId") != sid or not safe_path_component(short):
+                continue
+            with open(os.path.join(config.JOBS_DIR, short, "state.json")) as fh:
+                st = json.load(fh)
+            inf = st.get("inFlight") if isinstance(st, dict) else None
+            if not isinstance(inf, dict):
+                return 0
+            n, d = inf.get("tasks"), inf.get("drainableMonitors") or 0
+            if type(n) is not int or type(d) is not int:
+                return 0
+            k = inf.get("kinds")
+            if not isinstance(k, list) or "local_agent" not in k:
+                return 0
+            return max(0, n - d)
+        return 0
+    except Exception:
+        return 0
+
+
 def _ps_lstart(pid):
     """`ps -o lstart=` for `pid`, whitespace-normalised, "" on any failure. Run with LC_ALL=C TZ=UTC:
     the CLI writes `procStart` that way, and the machine's own zone would never match it."""

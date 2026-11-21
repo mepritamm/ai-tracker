@@ -1036,6 +1036,15 @@ def _run():
             json.dump({"supervisorPid": os.getpid(), "workers": {}}, fh)   # job absent from roster
         _nw_r = {r["id"]: r for r in all_sessions()}["nwsess"]
         assert _nw_r["waiting"] is False and _nw_r["needs"] == "", "a stale (non-roster) blocked job is ignored"
+
+        # (2b) job_inflight: a live job's in-flight tasks minus drainable monitors (idle-TTL guard)
+        from aitracker.providers import claude as _nw_cl
+        with open(os.path.join(_nw_j, "nwjob", "state.json"), "w") as fh:
+            json.dump({"sessionId": "nwsess", "inFlight": {"tasks": 2, "drainableMonitors": 1, "kinds": ["local_agent"]}}, fh)
+        with open(_nw_ro, "w") as fh:
+            json.dump({"supervisorPid": os.getpid(), "workers": {"nwjob": {"pid": os.getpid(), "sessionId": "nwsess"}}}, fh)
+        assert _nw_cl.job_inflight("nwsess") == 1, "live job: tasks - drainableMonitors"
+        assert _nw_cl.job_inflight("auggie:nwaug") == 0, "no Claude job for an Auggie id"
     finally:
         (config.PROJECTS, config.AUGMENT_DIR, config.AUGGIE_SESSIONS,
          config.JOBS_DIR, config.DAEMON_ROSTER) = _nw_save

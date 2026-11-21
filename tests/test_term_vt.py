@@ -2201,6 +2201,20 @@ class TestIdleTimeout(unittest.TestCase):
         finally:
             pt.kill()
 
+    def test_idle_reap_logs_one_line(self):
+        config.TERM_IDLE_TTL_MIN = 30
+        pt = term_vt.spawn(os.getcwd(), ["sleep", "30"], 80, 24)
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                config.TERM_IDLE_TTL_MIN = 0.001
+                self.assertTrue(_drain(pt, 5).done)
+            lines = [l for l in buf.getvalue().splitlines() if "idle-reaped" in l]
+            self.assertEqual(len(lines), 1, buf.getvalue())
+            self.assertIn(pt.id, lines[0])
+        finally:
+            pt.kill()
+
     def test_plain_shell_reap_never_forks_ps(self):
         """The idle reap must not fork `ps` (cold pgid cache) for a screen that isn't Claude's."""
         config.TERM_IDLE_TTL_MIN = 0.001
@@ -6355,8 +6369,9 @@ class TestIdleSessionLive(unittest.TestCase):
         import shutil
         import tempfile
         self._saved = (config.TERM_IDLE_TTL_MIN, config.LIVE_WINDOW, config.PROJECTS,
-                       config.DAEMON_ROSTER, getattr(term_vt, "SESSION_LIVE_RECHECK", None))
+                       config.DAEMON_ROSTER, getattr(term_vt, "SESSION_LIVE_RECHECK", None), config.JOBS_DIR)
         self.tmp = tempfile.mkdtemp(prefix="idle-live-")
+        config.JOBS_DIR = os.path.join(self.tmp, "jobs")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         config.PROJECTS = os.path.join(self.tmp, "projects")
         os.makedirs(os.path.join(config.PROJECTS, "proj"))
@@ -6369,7 +6384,7 @@ class TestIdleSessionLive(unittest.TestCase):
 
     def tearDown(self):
         (config.TERM_IDLE_TTL_MIN, config.LIVE_WINDOW, config.PROJECTS, config.DAEMON_ROSTER,
-         recheck) = self._saved
+         recheck, config.JOBS_DIR) = self._saved
         if recheck is None:
             if hasattr(term_vt, "SESSION_LIVE_RECHECK"):
                 del term_vt.SESSION_LIVE_RECHECK
@@ -6416,6 +6431,21 @@ class TestIdleSessionLive(unittest.TestCase):
         with open(config.DAEMON_ROSTER, "w") as fh:
             json.dump({"supervisorPid": me,
                        "workers": {"x": {"pid": me, "sessionId": self.SID, "replPid": me}}}, fh)
+
+    def _job(self, inflight):
+        os.makedirs(os.path.join(config.JOBS_DIR, "x"), exist_ok=True)
+        with open(os.path.join(config.JOBS_DIR, "x", "state.json"), "w") as fh:
+            json.dump({"sessionId": self.SID, "inFlight": inflight}, fh)
+
+    def _held(self, inflight, fg=True):
+        self._fg(fg)
+        self._write(age=config.LIVE_WINDOW + 600)
+        self._roster()
+        self._work([])
+        self._job(inflight)
+        pt = self._pty()
+        self._go(0.001)
+        return pt
 
     def _work(self, kids):
         me = os.getpid()
@@ -6482,16 +6512,63 @@ class TestIdleSessionLive(unittest.TestCase):
         self._go(0.001)
         self.assertTrue(_drain(pt, 5).done, "an idle daemon REPL held the pty")
 
+    def test_U5c_background_shell_inflight_without_child_is_reaped(self):
+        pt = self._held({"tasks": 1, "kinds": ["local_bash"]})
+        self.assertTrue(_drain(pt, 5).done, "a stale local_bash in-flight count held the pty with no ps child")
+
+    def test_U5d_monitor_inflight_without_child_is_reaped(self):
+        pt = self._held({"tasks": 1, "kinds": ["monitor"]})
+        self.assertTrue(_drain(pt, 5).done, "a stale monitor in-flight count held the pty with no ps child")
+
+    def test_U5e_background_agent_live_holds_off_reap(self):
+        pt = self._held({"tasks": 1, "kinds": ["local_agent"]})
+        time.sleep(2.5)
+        self.assertFalse(pt.done, "a job with a live background agent was idle-reaped")
+
+    def test_U5f_drained_job_is_reaped(self):
+        pt = self._held({"tasks": 1, "kinds": ["local_agent"]})
+        time.sleep(2.5)
+        self.assertFalse(pt.done)
+        self._job({"tasks": 0, "queued": 1, "kinds": ["local_agent"]})
+        self.assertTrue(_drain(pt, 5).done, "a drained job kept the pty held")
+        pt2 = self._pty()
+        self._job({"tasks": 1, "kinds": ["local_agent", "artifact_watch"], "drainableMonitors": 1})
+        self._go(0.001)
+        self.assertTrue(_drain(pt2, 5).done, "an artifact watch (drainable) held the pty")
+
+    def test_U5g_bare_shell_with_inflight_job_is_reaped(self):
+        pt = self._held({"tasks": 1, "kinds": ["local_agent"]}, fg=False)
+        self.assertTrue(_drain(pt, 5).done, "a bare shell was held by a job's in-flight work")
+
+    def test_U5h_unlatched_new_pty_latches_then_holds(self):
+        """No dashboard polling: the reaper itself must latch a `new` pane's session id first."""
+        self._fg()
+        self._write(age=config.LIVE_WINDOW + 600)
+        self._roster()
+        self._work([])
+        self._job({"tasks": 1, "kinds": ["local_agent"]})
+        pt = self._pty(session="", mode="new")
+        with term_vt._LOCK:
+            term_vt.PTYS[pt.id] = pt
+        self.addCleanup(lambda: term_vt.PTYS.pop(pt.id, None))
+        self._go(0.001)
+        with mock.patch("aitracker.providers.claude.newest_session_in_cwd", return_value=self.SID):
+            time.sleep(2.5)
+        self.assertEqual(pt.spawned, self.SID)
+        self.assertFalse(pt.done, "an unlatched new pane with an in-flight agent was reaped")
+
     def test_U6_sessionless_pty_never_probes(self):
         self._fg()
         self._writer()
         pt = self._pty(session="", mode="resume")
         self._go(0.001)
         with mock.patch("aitracker.providers.claude.session_last_active", create=True) as sla, \
-             mock.patch("aitracker.providers.claude.daemon_repl_pid", create=True) as drp:
+             mock.patch("aitracker.providers.claude.daemon_repl_pid", create=True) as drp, \
+             mock.patch("aitracker.providers.claude.job_inflight", create=True) as jif:
             self.assertTrue(_drain(pt, 5).done)
         sla.assert_not_called()
         drp.assert_not_called()
+        jif.assert_not_called()
 
     def test_U7_pty_session_ids_table(self):
         S, X = "S", "X"

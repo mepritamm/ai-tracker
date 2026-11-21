@@ -93,6 +93,52 @@ class TestDaemonReplPid(_Env):
         self.assertEqual(claude.daemon_repl_pid("SID"), 0)            # missing roster
 
 
+class TestJobInflight(_Env):
+    def setUp(self):
+        super().setUp()
+        self._jobs0 = config.JOBS_DIR
+        config.JOBS_DIR = os.path.join(self.tmp, "jobs")
+        os.makedirs(os.path.join(config.JOBS_DIR, "x"))
+
+    def tearDown(self):
+        config.JOBS_DIR = self._jobs0
+        super().tearDown()
+
+    def _job(self, state, pid=None):
+        me = os.getpid()
+        with open(config.DAEMON_ROSTER, "w") as fh:
+            json.dump({"supervisorPid": me, "workers": {"x": {
+                "pid": me if pid is None else pid, "sessionId": "SID", "replPid": me}}}, fh)
+        with open(os.path.join(config.JOBS_DIR, "x", "state.json"), "w") as fh:
+            fh.write(state if isinstance(state, str) else json.dumps(state))
+
+    def test_live_job_counts_inflight_minus_drainable(self):
+        self._job({"inFlight": {"tasks": 3, "queued": 1, "kinds": ["local_agent"], "drainableMonitors": 1}})
+        self.assertEqual(claude.job_inflight("SID"), 2)      # queued never counted
+        self.assertEqual(claude.job_inflight("OTHER"), 0)
+
+    def test_dead_job_stale_inflight_is_zero(self):
+        self._job({"inFlight": {"tasks": 7}}, pid=_dead_pid())
+        self.assertEqual(claude.job_inflight("SID"), 0)
+
+    def test_artifact_watch_only_is_zero(self):
+        self._job({"inFlight": {"tasks": 1, "kinds": ["local_agent", "artifact_watch"], "drainableMonitors": 1}})
+        self.assertEqual(claude.job_inflight("SID"), 0)
+
+    def test_process_kinds_are_left_to_ps(self):
+        for kinds in (["local_bash"], ["monitor"], ["local_bash", "monitor"], None, "local_agent"):
+            self._job({"inFlight": {"tasks": 2, "kinds": kinds}})
+            self.assertEqual(claude.job_inflight("SID"), 0, kinds)
+
+    def test_malformed_state_is_zero(self):
+        for bad in ("[1]", "not json{", {"inFlight": 3}, {"inFlight": {"tasks": "3"}},
+                    {"inFlight": {"tasks": True}}, {"inFlight": {"tasks": 2, "kinds": ["local_agent"], "drainableMonitors": "1"}}, {}):
+            self._job(bad)
+            self.assertEqual(claude.job_inflight("SID"), 0, bad)
+        os.remove(os.path.join(config.JOBS_DIR, "x", "state.json"))
+        self.assertEqual(claude.job_inflight("SID"), 0)
+
+
 class TestLiveWindowAtCallTime(_Env):
     def test_L1_mtime_bg_n_reads_config_at_call_time(self):
         main = self._transcript("sidL1", age=600)
