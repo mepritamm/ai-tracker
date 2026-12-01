@@ -591,6 +591,11 @@ mark{background:var(--amber-deep,rgba(245,180,67,.28));color:var(--text);border-
 .bell,.themetoggle{cursor:pointer;font-size:14px;opacity:.85;user-select:none;line-height:1}
 .themetoggle{margin-left:8px}.bell{margin-left:6px}
 .bell:hover,.themetoggle:hover{opacity:1}
+.refreshbtn{background:none;border:0;padding:0;margin-left:6px;color:inherit;cursor:pointer;font-size:14px;opacity:.85;line-height:1}
+.refreshbtn:hover{opacity:1}
+@keyframes refreshSpin{to{transform:rotate(360deg)}}
+.tracker-refreshing [data-refresh] svg,.tracker-refreshing [data-refresh] .ico-glyph{display:inline-block;animation:refreshSpin .8s linear infinite}
+@media (prefers-reduced-motion: reduce){.tracker-refreshing [data-refresh]{opacity:.5}.tracker-refreshing [data-refresh] svg,.tracker-refreshing [data-refresh] .ico-glyph{animation:none}}
 .toasts{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:10px;z-index:200;max-width:340px}
 .toast{display:flex;gap:10px;align-items:flex-start;background:var(--raised);border:1px solid var(--green-line);border-left:3px solid var(--green);border-radius:10px;padding:11px 13px;box-shadow:0 8px 24px rgba(0,0,0,.45);cursor:pointer;opacity:0;transform:translateY(10px);transition:opacity .25s,transform .25s}
 .toast.show{opacity:1;transform:none}

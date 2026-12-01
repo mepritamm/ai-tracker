@@ -2466,6 +2466,13 @@ window.CR = window.CR || {};
       els.topbar.appendChild(els.bell);
       paintBell();
 
+      // Refresh now: re-runs the shared loadSide()/poll() (app.js refreshNow) -- no fetch of its own.
+      els.topbar.appendChild(h('button', {
+        class: 'cr-icon-btn cr-refresh', type: 'button', 'data-refresh': '',
+        title: 'Refresh now (r)', 'aria-label': 'Refresh now', 'aria-keyshortcuts': 'r',
+        onclick: function () { if (typeof refreshNow === 'function') refreshNow(); }
+      }, [glyph('redo', ''), h('span', { class: 'cr-topbar-label' }, ['Refresh'])]));
+
       // BLOCKER 1: 'Config'/'Help' labels wrapped in `.cr-topbar-label` so the
       // phone-tier CSS can drop to icon-only — `title`/`aria-label` already
       // carry the full text so the accessible name is unaffected.

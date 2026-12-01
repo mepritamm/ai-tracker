@@ -1957,6 +1957,30 @@ async function poll(){
   loadFlags();checkCompletions(d);
 }
 const KICON={commit:ico('branch'),test:ico('check'),install:ico('download'),build:ico('hammer'),git:ico('branch'),cmd:"$"};
+// Refresh button (CR top bar + classic sidebar): re-run the SAME two polls now. No new fetch path;
+// sideBusy/pollBusy still cap each at one in-flight request, refreshBusy collapses repeat clicks.
+// If a timer tick already has a request in flight, loadSide()/poll() no-op: wait (<=15s) for it to
+// land, then re-run so a request issued AFTER the click always goes out.
+let refreshBusy=false;
+async function refreshNow(){
+  if(refreshBusy)return;
+  refreshBusy=true;
+  const btns=document.querySelectorAll("[data-refresh]");
+  document.documentElement.classList.add("tracker-refreshing");
+  btns.forEach(b=>b.setAttribute("aria-busy","true"));
+  const sb=sideBusy, pb=pollBusy;
+  pendingDirty=true;  // force the pending-work card to re-read now (loadPending's 60s cadence)
+  try{
+    await Promise.allSettled([loadSide(),poll(),new Promise(r=>setTimeout(r,400))]);  // 400ms: min visible spin
+    for(let i=0;((sb&&sideBusy)||(pb&&pollBusy))&&i<300;i++) await new Promise(r=>setTimeout(r,50));
+    if(sb||pb) await Promise.allSettled([sb?loadSide():0, pb?poll():0]);
+  }
+  finally{
+    refreshBusy=false;
+    document.documentElement.classList.remove("tracker-refreshing");
+    btns.forEach(b=>b.removeAttribute("aria-busy"));
+  }
+}
 // Fork lineage banners (registry.py: d.continued_as/d.continued_from, on every provider's
 // detail dict). index.html has no static slot for this — it's an optional, provider-
 // agnostic feature — so the two banner elements are created once here and reused on every
@@ -3084,6 +3108,15 @@ document.addEventListener("keydown",e=>{
   if(!open)return;
   if(e.key==="ArrowLeft"){navModal(-1);e.preventDefault();}
   else if(e.key==="ArrowRight"){navModal(1);e.preventDefault();}
+});
+// `r` = Refresh now. Skipped while typing (input/textarea/select/contenteditable), inside a terminal
+// (.xterm / #cr-term-root), with ctrl/meta/alt/shift held, on key repeat, or with a modal/dialog open.
+document.addEventListener("keydown",e=>{
+  if(e.key!=="r"||e.defaultPrevented||e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.shiftKey)return;
+  const t=e.target;
+  if(t&&(/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)||t.isContentEditable||(t.closest&&t.closest(".xterm,#cr-term-root"))))return;
+  if($("msgmodal").style.display==="flex"||$("diffmodal").style.display==="flex"||document.querySelector('.cr-dialog-layer[aria-hidden="false"]'))return;
+  refreshNow();
 });
 
 // ---- generic windowed list: render a growing window, reveal +30 on scroll,

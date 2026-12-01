@@ -635,6 +635,7 @@
 
   var HELP_SHORTCUTS = [
     ['?', 'Open Help'], ['Esc', 'Close the topmost dialog'], ['⌘K / Ctrl+K', 'Search sessions'],
+    ['r', 'Refresh now'],
   ];
   // Sibling modules can add their own rows (e.g. terminal's PTY key bindings, board's
   // rail shortcuts) without reaching into this file — see CR.dialogs.addHelpShortcuts.

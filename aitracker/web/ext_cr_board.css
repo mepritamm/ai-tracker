@@ -466,7 +466,11 @@
    still handing back full labels well before 1920px, where classic laptop-
    width viewports (1440/1512) — previously overflowing outright — now get
    the same verified-0-overflow icon-only tier the phone/tablet path already
-   uses.  Measured with the new boundary in place (Playwright, worst-case
+   uses.  UPDATE (Refresh button, +85px labelled): the live boundary is
+   max-width: 1759px, labelled from 1760px; measured 0px overflow at
+   1280/1300/1440/1512/1600/1660/1700/1759 (icon-only) and 1760/1800/1920
+   (labelled), ~42px headroom at 1760 (1319 + 85 + 14 vs clientWidth 1460).
+   The 1659/1660 figures below predate it.  Measured with the old boundary in place (Playwright, worst-case
    digits included): 0px over at 1280/1300/1439/1600/1620/1659/1660/1700/1920,
    both with and without a live Terminals count. See tests/test_cr_topbar_layout.py's
    TestTopbarOverflowFixTierBoundary for the assertion that pins this
@@ -495,7 +499,8 @@
  * that justifies 1659px specifically. This is the ONLY line that changed in
  * this rule -- the icon-only compaction mechanism itself (which already
  * measured at 0 overflow across its original 1280-1439 range) is untouched. */
-@media (min-width: 1280px) and (max-width: 1659px) {
+/* Refresh button added (~95px labelled): icon-only tier raised 1659 -> 1759px. */
+@media (min-width: 1280px) and (max-width: 1759px) {
   .tracker-next .cr-back .cr-topbar-label,
   .tracker-next .cr-icon-btn .cr-topbar-label,
   .tracker-next .cr-newsession .cr-topbar-label,
