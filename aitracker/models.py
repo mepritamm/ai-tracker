@@ -6,9 +6,9 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
-import os, re, shutil, stat, sys, threading, time, uuid
+import hmac, os, re, shutil, socket, stat, sys, threading, time, uuid
 
-from . import config, gateway, store
+from . import config, gateway, store, update
 
 # (role id, label, env var for a Claude-env wrapper). The request only ever names a role id.
 ROLES = (
@@ -328,7 +328,7 @@ def classify(path, text):
             "providers": {"mix": [gateway.ANTHROPIC, gateway.OPENROUTER], "or-lib": [gateway.OPENROUTER]}.get(kind, []),
             "config_dir": cdir, "aliases": _parse_aliases(os.path.join(cdir, "litellm.yaml")) if cdir else [],
             "port": int(pm.group(1)) if pm else None,
-            "proxy_in_pane": uses_litellm and "nohup" in text and "setsid" not in text}
+            "proxy_in_pane": uses_litellm and "nohup" in text and "setsid" not in text and "set -m" not in text}
 
 
 def _read_wrapper(path):
@@ -596,6 +596,18 @@ def _fence_split(lines):
     return lines[:b[0]], lines[e[0] + 1:]
 
 
+def _alias_block(ids, ind="  "):
+    """The fenced yaml lines for `ids` (OpenRouter ids), [] when there are none. Each routes to the OpenRouter US
+    endpoint with the proxy's own OPENROUTER_API_KEY env."""
+    if not ids:
+        return []
+    out = [ind + FENCE_BEGIN + "\n"]
+    for mid in ids:
+        out.append('%s- model_name: "%s"\n%s  litellm_params: { model: "anthropic/%s", api_base: "%s", '
+                   'api_key: "os.environ/OPENROUTER_API_KEY" }\n' % (ind, mid, ind, mid, OR_API_BASE))
+    return out + [ind + FENCE_END + "\n"]
+
+
 def sync_aliases(path):
     """Rewrite ONLY the fenced block of a scanned LiteLLM wrapper's litellm.yaml so every OpenRouter id in the catalog
     is a `model_name` routed to the OpenRouter US endpoint. Explicit button only (A4): adding an id never calls this.
@@ -630,13 +642,7 @@ def sync_aliases(path):
         want = [c["id"] for c in catalog(wr) if c["provider"] == gateway.OPENROUTER and c["id"] not in names]
         item = next((l for l in rest[top[0] + 1:] if l.lstrip().startswith("- ")), "  - ")
         ind = item[:len(item) - len(item.lstrip())]
-        block = []
-        if want:
-            block = [ind + FENCE_BEGIN + "\n"]
-            for mid in want:
-                block.append('%s- model_name: "%s"\n%s  litellm_params: { model: "anthropic/%s", api_base: "%s", '
-                             'api_key: "os.environ/OPENROUTER_API_KEY" }\n' % (ind, mid, ind, mid, OR_API_BASE))
-            block.append(ind + FENCE_END + "\n")
+        block = _alias_block(want, ind)
         head = rest[:top[0] + 1]
         new = "".join(head) + "".join(block) + "".join(rest[top[0] + 1:])
         res["aliases"] = want
@@ -668,6 +674,412 @@ def sync_aliases(path):
     return res
 
 
+# ---------------------------------------------------------------- S6: create / recreate a managed wrapper, LiteLLM install
+NAME_RE = re.compile(r"^claude-[a-z0-9-]{1,32}$")
+LITELLM_SPEC = "litellm[proxy]==1.110.2"
+PORT_LO, PORT_HI = 4010, 4099
+TEMPLATE_VERSION = 1
+CONFIRM_TTL = 600
+
+# The wrapper the tracker writes. Differences from a hand-made claude-mix, all deliberate: (H1) the proxy is started in
+# its own session by a subshell that exits, so it is neither in the pane's process group nor a child of Claude (which
+# `term_vt._claude_work_children` would count as tool work); (H3a) a mkdir lock makes concurrent launches start one
+# proxy; (A5) the OpenRouter key is read by sourcing the SAME key script the user's own wrappers already source (the
+# line is copied from a scanned wrapper at create time; this source names no vendor) -- the tracker's own key never
+# reaches this file, its argv, its env or its yaml.
+WRAPPER_TEMPLATE = r"""#!/usr/bin/env bash
+# @NAME@ -- managed by ai-tracker (wrapper template 1). One Claude Code session: subscription Claude models plus
+# OpenRouter models through a local LiteLLM proxy. The proxy starts detached from the terminal, so closing a pane never
+# stops it for the other sessions, and only one launcher starts it at a time. The OpenRouter key is read from the
+# same key script the user's other wrappers source; the tracker never supplies one.
+set -euo pipefail
+D="$HOME/.config/@NAME@"; PID="$D/litellm.pid"; LOG="$D/litellm.log"; PORT="${CLAUDE_WRAPPER_PORT:-@PORT@}"; LOCK="$D/start.lock"; held=0
+LITELLM="$HOME/.local/bin/litellm"; [ -x "$LITELLM" ] || LITELLM=$(command -v litellm || true)
+stop() {
+  if [ -f "$PID" ]; then kill "$(cat "$PID")" 2>/dev/null || true; rm -f "$PID"; echo "@NAME@: proxy stopped"; else echo "@NAME@: no pidfile"; fi
+}
+[ "${1:-}" = "--stop" ] && { stop; exit 0; }
+release() { if [ "$held" = 1 ]; then rm -rf "$LOCK"; held=0; fi; }
+trap release EXIT
+[ -d "$D" ] || { echo "@NAME@: $D is missing; Recreate it in the tracker (Config > Models)" >&2; exit 1; }
+{ [ -n "$LITELLM" ] && [ -x "$LITELLM" ]; } || { echo "@NAME@: LiteLLM is not installed (the tracker's Config > Models installs it)" >&2; exit 1; }
+acquire() {
+  local i lp
+  for i in $(seq 1 240); do
+    if mkdir "$LOCK" 2>/dev/null; then echo $$ >"$LOCK/pid"; held=1; return 0; fi
+    lp=$(cat "$LOCK/pid" 2>/dev/null || true)
+    if [ -n "$lp" ] && ! kill -0 "$lp" 2>/dev/null; then rm -rf "$LOCK"; fi
+    sleep 0.5
+  done
+  return 1
+}
+acquire || { echo "@NAME@: another launcher holds $LOCK" >&2; exit 1; }
+[ -f "$D/master.key" ] || { umask 077; printf 'sk-%s' "$(openssl rand -hex 24)" >"$D/master.key"; }
+listener() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1; }
+owned() { [ -f "$PID" ] && p=$(cat "$PID") && kill -0 "$p" 2>/dev/null && [ "$(listener)" = "$p" ]; }
+need_start=1
+if [ -n "$(listener)" ]; then
+  if owned; then
+    if [ "$D/litellm.yaml" -nt "$PID" ] || [ "$D/hooks.py" -nt "$PID" ]; then
+      echo "@NAME@: config changed, restarting proxy" >&2; stop >&2
+      for _ in $(seq 1 20); do [ -z "$(listener)" ] && break; sleep 0.5; done
+    else need_start=0; fi
+  else
+    echo "@NAME@: port $PORT is held by a process that is not this launcher's proxy; refusing (set CLAUDE_WRAPPER_PORT or stop it)" >&2; exit 1
+  fi
+fi
+if [ "$need_start" = 1 ]; then
+  [ -z "$(listener)" ] || { echo "@NAME@: port $PORT still busy; refusing" >&2; exit 1; }
+  @KEYSRC@
+  key=$(or_key) || { echo "@NAME@: no OpenRouter key (same sources as your other wrappers)" >&2; exit 1; }
+  # Corporate TLS inspection: python's CA store lacks the org root; export the macOS system roots (public certs) once.
+  [ -s "$D/ca-bundle.pem" ] || { command -v security >/dev/null 2>&1 && security find-certificate -a -p /Library/Keychains/System.keychain /System/Library/Keychains/SystemRootCertificates.keychain >"$D/ca-bundle.pem" 2>/dev/null; chmod 600 "$D/ca-bundle.pem" 2>/dev/null; true; }
+  CA=(); if [ -s "$D/ca-bundle.pem" ]; then CA=(SSL_CERT_FILE="$D/ca-bundle.pem" REQUESTS_CA_BUNDLE="$D/ca-bundle.pem"); fi
+  ( set -m; nohup env LITELLM_LOG=INFO ${CA[@]+"${CA[@]}"} OPENROUTER_API_KEY="$key" LITELLM_MASTER_KEY="$(cat "$D/master.key")" "$LITELLM" --config "$D/litellm.yaml" --host 127.0.0.1 --port "$PORT" </dev/null >"$LOG" 2>&1 & echo $! >"$PID" )
+  chmod 600 "$PID"
+  for _ in $(seq 1 180); do
+    curl -fs "http://127.0.0.1:$PORT/health/readiness" >/dev/null 2>&1 && break
+    kill -0 "$(cat "$PID")" 2>/dev/null || { echo "@NAME@: proxy died, see $LOG" >&2; exit 1; }
+    sleep 0.5
+  done
+  curl -fs "http://127.0.0.1:$PORT/health/readiness" >/dev/null || { echo "@NAME@: proxy not ready, see $LOG" >&2; exit 1; }
+fi
+release
+# LiteLLM requires a master key; Claude Code sends it in x-litellm-api-key (its own OAuth token stays in Authorization).
+export ANTHROPIC_CUSTOM_HEADERS="x-litellm-api-key: Bearer $(cat "$D/master.key")"
+# Role -> tier defaults (caller env wins): main model only; the tiers stay on Claude unless the tracker's picker sets them.
+exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENROUTER_API_KEY -u CLAUDE_CODE_SUBAGENT_MODEL \
+  ANTHROPIC_BASE_URL="http://127.0.0.1:$PORT" \
+  CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS="${CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS:-1}" \
+  ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5-5}" \
+  claude "$@"
+"""
+YAML_TEMPLATE = r"""# @NAME@ LiteLLM config (ai-tracker wrapper template 1). No secrets here: the OpenRouter key comes from env OPENROUTER_API_KEY at proxy start.
+model_list:
+  # Subscription Claude: NO api_key -> Claude Code's OAuth token (Authorization header) is forwarded.
+  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }
+  - model_name: claude-sonnet-5-5
+    litellm_params: { model: anthropic/claude-sonnet-5-5 }
+  - model_name: claude-haiku-5-5
+    litellm_params: { model: anthropic/claude-haiku-5-5 }
+  - model_name: claude-fable-5-2
+    litellm_params: { model: anthropic/claude-fable-5-2 }
+  - model_name: "anthropic/*"   # catch-all for other Claude ids Claude Code sends
+    litellm_params: { model: "anthropic/*" }
+@ALIASES@litellm_settings:
+  drop_params: true
+  callbacks: hooks.proxy_handler_instance
+"""
+# The reviewed hook, byte for byte: drops client credentials on OpenRouter deployments and fails closed without a key.
+HOOKS_PY = r'''# Enforce at the DEPLOYMENT (after routing, incl. fallbacks/retries), keyed on the upstream host, fail closed.
+import os
+from urllib.parse import urlsplit
+from litellm.integrations.custom_logger import CustomLogger
+OR_HOSTS = tuple(h.strip().lower() for h in os.environ.get("CLAUDE_MIX_OR_HOSTS", "openrouter.ai").split(",") if h.strip())
+_DROP_HDR = frozenset(("authorization", "x-api-key", "cookie", "x-litellm-api-key", "proxy-authorization"))
+
+def _is_or_base(api_base):
+    loc = urlsplit(str(api_base or "")).netloc.lower()
+    return any(loc == h or loc.endswith("." + h) for h in OR_HOSTS)
+
+def _strip(h):
+    if isinstance(h, dict):
+        for k in [k for k in h if str(k).lower() in _DROP_HDR]:
+            h.pop(k)
+        for k in [k for k in h if str(k).lower() == "anthropic-beta"]:   # drop only the oauth capability token
+            v = ",".join(t for t in str(h[k]).split(",") if "oauth" not in t.lower())
+            if v.strip(): h[k] = v
+            else: h.pop(k)
+
+class DropClientAuthForOR(CustomLogger):
+    async def async_pre_call_deployment_hook(self, kwargs, call_type):
+        if not _is_or_base(kwargs.get("api_base")):
+            return None
+        key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not key.startswith("sk-or-"):
+            raise RuntimeError("claude-mix: OpenRouter key missing; refusing to call OpenRouter")
+        kwargs["api_key"] = key                      # never a client-supplied body api_key
+        for k in ("extra_headers", "headers"):
+            _strip(kwargs.get(k))
+        psh = kwargs.get("provider_specific_header")
+        for e in (psh if isinstance(psh, list) else [psh]):
+            if isinstance(e, dict):
+                _strip(e.get("extra_headers"))
+        for c in ("litellm_metadata", "metadata", "proxy_server_request"):
+            _strip((kwargs.get(c) or {}).get("headers"))
+        md = kwargs.get("metadata")
+        if isinstance(md, dict):
+            md.pop("user_id", None)
+        return kwargs
+
+proxy_handler_instance = DropClientAuthForOR()
+'''
+
+
+class NeedsConfirm(ModelError):
+    """HTTP 409: the action needs the user's explicit OK first. `.payload` = {notice, needs, [token]}."""
+
+    def __init__(self, notice, needs, **extra):
+        super().__init__(notice)
+        self.payload = dict({"notice": notice, "needs": needs}, **extra)
+
+
+_SECRET = os.urandom(32)
+
+
+def _token(path, exp):
+    return "%d.%s" % (exp, hmac.new(_SECRET, ("recreate|%s|%d" % (path, exp)).encode(), "sha256").hexdigest())
+
+
+def _token_ok(path, tok):
+    try:
+        exp = int(str(tok).split(".", 1)[0])
+    except ValueError:
+        return False
+    return exp >= time.time() and hmac.compare_digest(str(tok), _token(path, exp))
+
+
+def _created():
+    d = store._load_json(config.MIX_FILE, {})
+    c = d.get("created") if isinstance(d, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
+def _excl_write(path, data, mode):
+    """Create `path` exclusively, never following a symlink (a planted dangling one fails), with exactly `mode`."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.fchmod(fd, mode)
+        f.write(data)
+
+
+def _name_free(name):
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        raise ModelError("a wrapper name looks like claude-<letters, digits, dashes> (up to 32)")
+    if (os.path.lexists(os.path.join(config.WRAPPER_BIN_DIR, name))
+            or os.path.lexists(os.path.join(config.WRAPPER_CONFIG_ROOT, name)) or shutil.which(name)):
+        raise ModelError("%s already exists (a wrapper, a config folder or a command on PATH)" % name)
+
+
+def _free_port():
+    """The lowest port in 4010-4099 no scanned or created wrapper claims and that a loopback bind finds free (the bind
+    probe opens a socket and closes it at once; it sends nothing)."""
+    claimed = {w["port"] for w in _cached() if w.get("port")}
+    claimed |= {r.get("port") for r in _created().values() if isinstance(r, dict)}
+    for p in range(PORT_LO, PORT_HI + 1):
+        if p in claimed:
+            continue
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+            except OSError:
+                continue
+        return p
+    raise ModelError("no free port in %d-%d" % (PORT_LO, PORT_HI))
+
+
+def _write_files(name, port, missing_ok):
+    """yaml, hooks, then the executable LAST (a half-made create is never classifiable). `missing_ok` (recreate) keeps a
+    yaml/hooks that already exist -- the user's own config survives -- but never overwrites the wrapper itself."""
+    keysrc = key_source_line()
+    if not keysrc:
+        raise ModelError("none of your wrappers shows where the OpenRouter key script lives (it sources one that defines "
+                         "or_key), so a created wrapper could not find the key")
+    root = config.WRAPPER_CONFIG_ROOT
+    cfg, binp = os.path.join(root, name), os.path.join(config.WRAPPER_BIN_DIR, name)
+    ids = [c["id"] for c in catalog(_cached()) if c["provider"] == gateway.OPENROUTER]
+    plan = [(os.path.join(cfg, "litellm.yaml"),
+             YAML_TEMPLATE.replace("@NAME@", name).replace("@ALIASES@", "".join(_alias_block(ids))), 0o600),
+            (os.path.join(cfg, "hooks.py"), HOOKS_PY, 0o600),
+            (binp, WRAPPER_TEMPLATE.replace("@KEYSRC@", keysrc).replace("@NAME@", name).replace("@PORT@", str(port)), 0o755)]
+    made, written = False, []
+    try:
+        os.makedirs(root, exist_ok=True)
+        os.makedirs(config.WRAPPER_BIN_DIR, exist_ok=True)
+        try:
+            os.mkdir(cfg, 0o700)
+            made = True
+        except FileExistsError:
+            if not missing_ok or os.path.islink(cfg) or not os.path.isdir(cfg):
+                raise ModelError("%s already exists" % cfg)
+        for p, data, mode in plan:
+            try:
+                _excl_write(p, data, mode)
+                written.append(p)
+            except FileExistsError:
+                if p == binp or not missing_ok:
+                    raise
+    except (OSError, ModelError) as e:
+        for p in written:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        if made:
+            try:
+                os.rmdir(cfg)
+            except OSError:
+                pass
+        if isinstance(e, ModelError):
+            raise
+        raise ModelError("cannot create the wrapper: %s" % (e.strerror or e))
+    return binp, cfg
+
+
+def _record_created(path, cfg, port, **extra):
+    def mut(d):
+        c = d.setdefault("created", {})
+        if not isinstance(c, dict):
+            c = d["created"] = {}
+        c[path] = dict({"config_dir": cfg, "port": port, "template": TEMPLATE_VERSION, "at": int(time.time())}, **extra)
+    store._update_json(config.MIX_FILE, mut)
+
+
+def create_wrapper(name, confirm_litellm=False):
+    """Write a tracker-managed wrapper `name` (bin + ~/.config/<name>/{litellm.yaml,hooks.py}) from the templates, on its
+    own free port; record it in mix.json. LiteLLM missing -> NeedsConfirm first; confirmed -> the install runs in the
+    background. Nothing is overwritten and no symlink is followed."""
+    _name_free(name)
+    st = litellm_status()
+    if not st["installed"]:
+        _litellm_gate(confirm_litellm)
+    port = _free_port()
+    binp, cfg = _write_files(name, port, missing_ok=False)
+    _record_created(binp, cfg, port)
+    if not st["installed"]:
+        _start_install()
+    discover(refresh=True)                                   # background rescan so the new wrapper is launchable
+    return {"ok": True, "path": binp, "name": name, "port": port, "config_dir": cfg, "litellm": litellm_status()}
+
+
+def recreate_wrapper(path, confirm=False, token=""):
+    """Rebuild a MISSING wrapper at `path` from the template (the resume 400's `recreate=<path>`). Only a path in the
+    bin dir that the tracker created, or that a recorded launch used (a user's own wrapper that disappeared -- that one
+    needs the user's confirm: NeedsConfirm with a one-shot token). Existing yaml/hooks/master.key are kept."""
+    base = os.path.abspath(config.WRAPPER_BIN_DIR)
+    if not isinstance(path, str) or os.path.abspath(path) != path or os.path.dirname(path) != base:
+        raise ModelError("a wrapper can only be recreated inside %s" % base)
+    name = os.path.basename(path)
+    if not NAME_RE.match(name):
+        raise ModelError("%s is not a claude-<name> wrapper" % name)
+    rec = _created().get(path)
+    recorded = any(isinstance(r, dict) and r.get("wrapper") == path for r in store._load_json(config.MIX_FILE, {}).get("sessions", {}).values())
+    if not isinstance(rec, dict) and not recorded:
+        raise ModelError("%s is neither a tracker-created wrapper nor one a recorded launch used" % name)
+    if os.path.lexists(path) or shutil.which(name):
+        raise ModelError("%s already exists" % name)
+    if not isinstance(rec, dict):
+        if not confirm and not token:
+            raise NeedsConfirm("%s is your own wrapper and it is missing. The tracker can build a tracker-managed wrapper "
+                               "at the same path from its template (your existing ~/.config/%s files are kept; it "
+                               "reads the OpenRouter key from the same key script your other wrappers source). Nothing "
+                               "else changes." % (name, name),
+                               "confirm", token=_token(path, int(time.time()) + CONFIRM_TTL))
+        if not (confirm and _token_ok(path, token)):
+            raise ModelError("the confirmation is missing or expired; ask again")
+    port = rec.get("port") if isinstance(rec, dict) and isinstance(rec.get("port"), int) else _free_port()
+    binp, cfg = _write_files(name, port, missing_ok=True)
+    _record_created(binp, cfg, port, recreated=True)
+    discover(refresh=True)
+    return {"ok": True, "path": binp, "name": name, "port": port, "config_dir": cfg, "litellm": litellm_status()}
+
+
+def managed_name(entry):
+    """A free tracker-managed name for a copy of `entry` (claude-mix -> claude-mix1), or ""."""
+    for i in range(1, 10):
+        cand = "%s%d" % (entry["name"], i)
+        try:
+            _name_free(cand)
+            return cand
+        except ModelError:
+            continue
+    return ""
+
+
+# ---- LiteLLM install (only after an explicit notice/confirm, only in a background thread)
+_JOB = {"state": "idle", "detail": ""}
+_JOB_LOCK = threading.Lock()
+_JOB_THREAD = None
+_ENV_DENY = ("OPENROUTER_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "TRACKER_AUTH")
+
+
+def _clean_env():
+    """os.environ minus credentials the install never needs (explicit list, so UV_*/proxy/cert vars survive)."""
+    return {k: v for k, v in os.environ.items()
+            if k not in _ENV_DENY and not k.startswith("ANTHROPIC_") and not k.endswith("_API_KEY")}
+
+
+def litellm_status():
+    p = os.path.expanduser("~/.local/bin/litellm")
+    path = p if os.path.isfile(p) and os.access(p, os.X_OK) else (shutil.which("litellm") or "")
+    with _JOB_LOCK:
+        job = dict(_JOB)
+    return {"installed": bool(path), "path": path, "job": job}
+
+
+def _litellm_gate(confirm):
+    uv = shutil.which("uv")
+    if not uv:
+        raise ModelError("LiteLLM is not installed and `uv` was not found on PATH; install uv, then try again")
+    if not confirm:
+        raise NeedsConfirm("LiteLLM is not installed. Continuing will run `uv tool install %s` once in the background "
+                           "(uv downloads it with your own package-index settings; nothing else is installed)." % LITELLM_SPEC,
+                           "confirm_litellm")
+    return uv
+
+
+def _install_job(uv):
+    try:
+        rc, out, err = update._run([uv, "tool", "install", LITELLM_SPEC], 900, env=_clean_env(),
+                                   cwd=os.path.expanduser("~"))
+        tail = " ".join((err or out or b"").decode("utf-8", "replace").split())[-400:]
+        res = ("done", "") if rc == 0 else ("failed", tail or "uv exited %s" % rc)
+    except Exception as e:                                   # never let the worker die silently
+        res = ("failed", str(e)[:400])
+    with _JOB_LOCK:
+        _JOB.update(state=res[0], detail=res[1])
+
+
+def _start_install():
+    global _JOB_THREAD
+    uv = shutil.which("uv")
+    with _JOB_LOCK:
+        if _JOB["state"] == "running" or not uv:
+            return
+        _JOB.update(state="running", detail="")
+        _JOB_THREAD = threading.Thread(target=_install_job, args=(uv,), name="models-litellm-install", daemon=True)
+        _JOB_THREAD.start()
+
+
+def start_litellm_install(confirm=False):
+    if litellm_status()["installed"]:
+        return 200, {"ok": True, "litellm": litellm_status(), "already": True}
+    _litellm_gate(confirm)
+    _start_install()
+    return 200, {"ok": True, "litellm": litellm_status()}
+
+
+_KEYSRC_RE = re.compile(r'^\s*\.\s+("[A-Za-z0-9_${}:/.~-]*lib\.sh")\s*(?:#.*)?$', re.M)
+
+
+def key_source_line():
+    """`. "<script>"`: the line the user's own scanned wrappers use to source their OpenRouter key script (it defines
+    `or_key`), or "". Only a double-quoted path of plain characters (no `$(`, backtick or space) is accepted. The tracker
+    never holds, reads or writes the key itself -- a created wrapper sources the same script at run time (A5)."""
+    for w in _cached():
+        text = _read_wrapper(w["path"])
+        m = _KEYSRC_RE.search(text or "")
+        if m and "or_key" in text:
+            return ". " + m.group(1)
+    return ""
+
+
+def or_key_source():
+    """True when a scanned wrapper shows where the OpenRouter key script is (Create needs it). Presence only."""
+    return bool(key_source_line())
+
+
 def api_wrapper_action(body):
     """POST /api/models/wrapper dispatcher over a FIXED action set -> (http status, body). The caller has already
     required a local, writable, same-site request; the body never carries argv, env names, yaml text or other paths."""
@@ -677,16 +1089,32 @@ def api_wrapper_action(body):
     try:
         if act == "sync":
             return 200, dict(sync_aliases(body.get("path")), ok=True)
+        if act == "create":
+            return 200, create_wrapper(body.get("name"), body.get("confirm_litellm") is True)
+        if act == "recreate":
+            return 200, recreate_wrapper(body.get("path"), body.get("confirm") is True, body.get("token") or "")
+        if act == "install_litellm":
+            return start_litellm_install(body.get("confirm_litellm") is True)
+    except NeedsConfirm as e:
+        return 409, e.payload
     except ModelError as e:
         return 400, {"error": str(e)}
     return 400, {"error": "unknown action"}
 
 
 def api_models(refresh=False):
-    """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first). No secret and no wrapper source."""
+    """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first), and what Create needs (uv, LiteLLM,
+    the key source's presence). No secret and no wrapper source."""
     wr = discover(refresh)
+    ws = []
+    for w in wr:
+        w = dict(w, live_sessions=live_count(w["path"]))
+        if w.get("proxy_in_pane"):
+            w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
+        ws.append(w)
     return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
             "catalog": catalog(wr),
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
-            "wrappers": [plain_entry()] + [dict(w, live_sessions=live_count(w["path"])) for w in wr],
-            "scanning": scanning()}
+            "wrappers": [plain_entry()] + ws,
+            "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
+            "or_key_source": or_key_source()}

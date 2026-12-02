@@ -182,5 +182,369 @@ class TestWrapperRoute(_Sync):
         self.assertIn(models.FENCE_BEGIN, _body(self.ypath))
 
 
+# ---- S6: create / recreate / install -----------------------------------------------------------------------
+SENTINEL = "sk-or-SENTINEL-must-never-reach-a-file-or-argv"
+STUB_LITELLM = """#!%s
+import http.server, os, sys, time
+a = sys.argv
+port = int(a[a.index("--port") + 1])
+with open(os.environ["STUB_STARTED"], "a") as f:
+    f.write("started\\n")
+time.sleep(float(os.environ.get("STUB_DELAY", "0")))
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+""" % sys.executable
+SEED_TEXT = """#!/usr/bin/env bash
+set -euo pipefail
+. "${OPENROUTER_POC_DIR:-$HOME/.config/openrouter-poc}/lib.sh"   # the key script (defines or_key)
+key=$(or_key)
+export ANTHROPIC_BASE_URL="http://127.0.0.1:9"
+exec litellm_stub claude "$@"
+"""
+STUB_CLAUDE = """#!/bin/sh
+echo $$ >"$STUB_CLAUDE_PID"
+exec sleep 60
+"""
+
+
+class _Create(_Wrappers):
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, "home")
+        self.tools = os.path.join(self.tmp, "tools")
+        os.makedirs(os.path.join(self.home, ".local", "bin"))
+        os.makedirs(self.tools)
+        self.cfg = config.WRAPPER_CONFIG_ROOT = os.path.join(self.home, ".config")   # where a wrapper's $HOME/.config/<name> is
+        os.makedirs(self.cfg)
+        # the user's own wrapper that shows where the key script lives (a created wrapper copies that one line)
+        self.seed = self.wrapper("claude-seed", SEED_TEXT)
+        models.discover(refresh=True, wait=True)
+        self._env0 = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self._env0)))
+        os.environ["HOME"] = self.home
+        os.environ.pop("OPENROUTER_POC_DIR", None)
+        os.environ["PATH"] = os.pathsep.join([self.bin, self.tools, "/usr/bin", "/bin", "/usr/sbin"])
+        self.ccfg = os.path.join(self.tmp, "config.json")
+        with open(self.ccfg, "w") as f:
+            json.dump({"OPENROUTER_API_KEY": SENTINEL}, f)
+        for k, v in (("CONFIG_FILE", self.ccfg),):
+            p = mock.patch.object(config, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def litellm(self, text=STUB_LITELLM):
+        p = os.path.join(self.home, ".local", "bin", "litellm")
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o755)
+        return p
+
+    def uv(self):
+        p = os.path.join(self.tools, "uv")
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(p, 0o755)
+        return p
+
+    def files(self, name):
+        return (os.path.join(self.bin, name), os.path.join(self.cfg, name, "litellm.yaml"),
+                os.path.join(self.cfg, name, "hooks.py"))
+
+
+class TestCreate(_Create):
+    def test_create_writes_three_files_modes_and_records(self):
+        self.litellm()
+        self.wrapper("claude-mix", MIX_TEXT)                     # claims port 4010
+        models.discover(refresh=True, wait=True)
+        r = models.create_wrapper("claude-new")
+        binp, yp, hp = self.files("claude-new")
+        self.assertEqual(r["path"], binp)
+        self.assertEqual([stat.S_IMODE(os.stat(p).st_mode) for p in (binp, yp, hp)], [0o755, 0o600, 0o600])
+        self.assertNotEqual(r["port"], 4010)
+        self.assertTrue(models.PORT_LO <= r["port"] <= models.PORT_HI)
+        text = _body(binp)
+        self.assertIn('PORT="${CLAUDE_WRAPPER_PORT:-%d}"' % r["port"], text)
+        self.assertIn("set -m", text)
+        with open(hp, "rb") as f:
+            self.assertEqual(f.read(), models.HOOKS_PY.encode())
+        d = json.load(open(config.MIX_FILE))
+        self.assertEqual(d["created"][binp]["port"], r["port"])
+        e = [w for w in models.discover(refresh=True, wait=True) if w["path"] == binp][0]
+        self.assertEqual((e["kind"], e["created"], e["proxy_in_pane"], e["port"]), ("mix", True, False, r["port"]))
+        self.assertEqual(set(e["pickable"]), set(models.ROLE_IDS))
+        self.assertIn("claude-fable-5-2", [a["name"] for a in e["aliases"]])        # L5: explicit claude-* routes
+
+    def test_no_tracker_key_in_template_files_or_launch_argv(self):
+        # A5: the OpenRouter key comes from openrouter-poc's own config at run time, never from the tracker
+        self.litellm()
+        config.MIX_MODELS = "vendor/new-model"
+        models.discover(refresh=True, wait=True)
+        r = models.create_wrapper("claude-new")
+        blob = "".join(_body(p) for p in self.files("claude-new"))
+        self.assertNotIn(SENTINEL, blob)
+        self.assertNotIn("config.json", blob)
+        self.assertNotIn(os.path.basename(os.path.dirname(config.__file__)), blob.replace("ai-tracker", ""))
+        self.assertIn("openrouter-poc", blob)
+        models.discover(refresh=True, wait=True)
+        argv, _sid, _mix = models.launch_argv({"wrapper": r["path"], "roles": {"implementer": "vendor/new-model"}})
+        self.assertNotIn(SENTINEL, " ".join(argv))
+        self.assertIn("vendor/new-model", _body(self.files("claude-new")[1]))        # created with the current OR catalog
+
+    def test_create_refuses_existing_name_onpath_bad_name_and_symlinks(self):
+        self.litellm()
+        for bad in ("claude", "mix", "Claude-x", "claude-", "claude-x y", "claude-" + "a" * 33, "claude-a/../b", "claude-é"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(models.ModelError):
+                    models.create_wrapper(bad)
+        self.wrapper("claude-taken", "#!/bin/sh\n")
+        with self.assertRaises(models.ModelError):
+            models.create_wrapper("claude-taken")
+        with open(os.path.join(self.tools, "claude-ontools"), "w") as f:       # on PATH, not in the bin dir
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(self.tools, "claude-ontools"), 0o755)
+        with self.assertRaises(models.ModelError):
+            models.create_wrapper("claude-ontools")
+        os.makedirs(os.path.join(self.cfg, "claude-cfgexists"))
+        with self.assertRaises(models.ModelError):
+            models.create_wrapper("claude-cfgexists")
+        target = os.path.join(self.tmp, "victim")                                # L2: a planted dangling symlink
+        os.symlink(target, os.path.join(self.bin, "claude-link"))
+        with self.assertRaises(models.ModelError):
+            models.create_wrapper("claude-link")
+        self.assertFalse(os.path.exists(target))
+        os.symlink(self.tmp, os.path.join(self.cfg, "claude-cfglink"))
+        with self.assertRaises(models.ModelError):
+            models.create_wrapper("claude-cfglink")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "litellm.yaml")))
+
+    def test_bin_is_written_last_so_a_failed_create_leaves_nothing_classifiable(self):
+        self.litellm()
+        with mock.patch.object(models, "_excl_write", side_effect=[None, None, OSError("disk full")]):
+            with self.assertRaises(models.ModelError):
+                models.create_wrapper("claude-new")
+        self.assertFalse(os.path.lexists(self.files("claude-new")[0]))
+        self.assertFalse(os.path.lexists(os.path.join(self.cfg, "claude-new")) and
+                         os.listdir(os.path.join(self.cfg, "claude-new")))
+
+    def test_ports_are_distinct_and_skip_claimed(self):
+        self.litellm()
+        a = models.create_wrapper("claude-aa")["port"]
+        b = models.create_wrapper("claude-bb")["port"]
+        self.assertNotEqual(a, b)
+        self.assertTrue(models.PORT_LO <= min(a, b) and max(a, b) <= models.PORT_HI)
+
+    def test_litellm_missing_returns_409_then_installs_with_fixed_argv(self):
+        uv, calls = self.uv(), []
+
+        def fake_run(argv, timeout, env=None, cwd=None):
+            calls.append((argv, timeout, env, cwd, threading.current_thread()))
+            return 0, b"", b""
+        os.environ.update(OPENROUTER_API_KEY=SENTINEL, ANTHROPIC_API_KEY="x", GITHUB_TOKEN="y", FOO_API_KEY="z",
+                          UV_KEYRING_PROVIDER="subprocess", TRACKER_AUTH="u:p", SSL_CERT_FILE="/c.pem")
+        code, out = models.api_wrapper_action({"action": "create", "name": "claude-new"})
+        self.assertEqual((code, out["needs"]), (409, "confirm_litellm"))
+        self.assertIn("uv tool install litellm[proxy]==1.110.2", out["notice"])
+        self.assertFalse(os.path.lexists(self.files("claude-new")[0]))             # nothing written before the confirm
+        self.assertEqual(calls, [])
+        with mock.patch.object(models.update, "_run", fake_run):
+            code, out = models.api_wrapper_action({"action": "create", "name": "claude-new", "confirm_litellm": True})
+            self.assertEqual(code, 200, out)
+            self.assertTrue(os.path.isfile(self.files("claude-new")[0]))
+            models._JOB_THREAD.join(10)
+        argv, timeout, env, cwd, th = calls[0]
+        self.assertEqual(argv, [uv, "tool", "install", "litellm[proxy]==1.110.2"])
+        self.assertEqual((timeout, cwd), (900, self.home))
+        self.assertNotEqual(th, threading.main_thread())                           # never the request thread
+        for k in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "FOO_API_KEY", "TRACKER_AUTH"):
+            self.assertNotIn(k, env)
+        self.assertEqual((env["UV_KEYRING_PROVIDER"], env["SSL_CERT_FILE"]), ("subprocess", "/c.pem"))   # L4
+        self.assertEqual(models.litellm_status()["job"]["state"], "done")
+
+    def test_install_needs_uv_and_a_confirm_and_runs_once(self):
+        with self.assertRaises(models.ModelError):                                  # no uv on PATH
+            models.start_litellm_install(confirm=True)
+        self.uv()
+        code, out = models.api_wrapper_action({"action": "install_litellm"})
+        self.assertEqual((code, out["needs"]), (409, "confirm_litellm"))
+        gate, n = threading.Event(), []
+
+        def slow(argv, timeout, env=None, cwd=None):
+            n.append(1)
+            gate.wait(10)
+            return 1, b"", b"resolution failed: no index"
+        with mock.patch.object(models.update, "_run", slow):
+            self.assertEqual(models.api_wrapper_action({"action": "install_litellm", "confirm_litellm": True})[0], 200)
+            self.assertEqual(models.api_wrapper_action({"action": "install_litellm", "confirm_litellm": True})[0], 200)
+            gate.set()
+            models._JOB_THREAD.join(10)
+        self.assertEqual(len(n), 1)
+        job = models.litellm_status()["job"]
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("resolution failed", job["detail"])
+
+    def test_recreate_tracker_created_wrapper_from_template_keeps_its_yaml(self):
+        self.litellm()
+        r = models.create_wrapper("claude-new")
+        binp, yp, hp = self.files("claude-new")
+        with open(yp, "a") as f:
+            f.write("# my edit\n")
+        os.unlink(binp)
+        code, out = models.api_wrapper_action({"action": "recreate", "path": binp})      # tracker-made: no confirm needed
+        self.assertEqual(code, 200, out)
+        self.assertTrue(os.access(binp, os.X_OK))
+        self.assertIn("# my edit", _body(yp))
+        self.assertIn('CLAUDE_WRAPPER_PORT:-%d}' % r["port"], _body(binp))              # the same port
+
+    def test_recreate_users_own_missing_wrapper_needs_a_token_and_a_recorded_path(self):
+        self.litellm()
+        gone = os.path.join(self.bin, "claude-mix")
+        models.record_session("s1", gone, {"implementer": "or-high"}, "/repo")
+        with self.assertRaises(models.ModelError) as cm:
+            models.resume_argv_for("s1")
+        self.assertEqual(cm.exception.recreate, gone)
+        os.makedirs(os.path.join(self.cfg, "claude-mix"))
+        with open(os.path.join(self.cfg, "claude-mix", "litellm.yaml"), "w") as f:         # the user's own config stays
+            f.write(YAML_TEXT)
+        code, out = models.api_wrapper_action({"action": "recreate", "path": gone})
+        self.assertEqual((code, out["needs"]), (409, "confirm"))
+        self.assertFalse(os.path.lexists(gone))
+        tok = out["token"]
+        for bad in ({"confirm": True}, {"confirm": True, "token": "1.deadbeef"}, {"token": tok}):
+            with self.subTest(bad=bad):
+                self.assertEqual(models.api_wrapper_action(dict({"action": "recreate", "path": gone}, **bad))[0], 400)
+        self.assertFalse(os.path.lexists(gone))
+        code, out = models.api_wrapper_action({"action": "recreate", "path": gone, "confirm": True, "token": tok})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(_body(os.path.join(self.cfg, "claude-mix", "litellm.yaml")), YAML_TEXT)
+        models.discover(refresh=True, wait=True)
+        self.assertEqual(models.resume_argv_for("s1")[-3:], [gone, "--resume", "s1"])   # the resume now goes through
+        # a path nobody recorded, outside the bin dir, or already present is refused
+        for p in (os.path.join(self.bin, "claude-other"), "/etc/claude-x", gone):
+            with self.subTest(p=p):
+                self.assertEqual(models.api_wrapper_action({"action": "recreate", "path": p, "confirm": True,
+                                                            "token": tok})[0], 400)
+
+    def test_hazard_flag_and_managed_name_for_a_discovered_proxy_in_pane_wrapper(self):
+        self.wrapper("claude-mix", MIX_TEXT)
+        e = [w for w in models.discover(refresh=True, wait=True) if w["name"] == "claude-mix"][0]
+        self.assertTrue(e["proxy_in_pane"])                       # nohup in the pane group: A6 warns
+        body = models.api_models()
+        w = [x for x in body["wrappers"] if x["name"] == "claude-mix"][0]
+        self.assertEqual(w["managed_name"], "claude-mix1")
+        self.litellm()
+        models.create_wrapper(w["managed_name"])                   # the one-click managed copy
+        self.assertFalse([x for x in models.discover(refresh=True, wait=True) if x["name"] == "claude-mix1"][0]["proxy_in_pane"])
+
+    def test_api_models_reports_uv_litellm_and_key_source_without_secrets(self):
+        b = models.api_models()
+        self.assertEqual((b["uv"], b["litellm"]["installed"], b["or_key_source"]), (False, False, True))
+        self.uv()
+        self.litellm()
+        b = models.api_models()
+        self.assertEqual((b["uv"], b["litellm"]["installed"]), (True, True))
+        self.assertNotIn(SENTINEL, json.dumps(b))
+        os.unlink(self.seed)                                        # no wrapper shows a key script: Create refuses
+        models.discover(refresh=True, wait=True)
+        self.assertFalse(models.api_models()["or_key_source"])
+        with self.assertRaises(models.ModelError):
+            models.create_wrapper("claude-new")
+        self.assertFalse(os.path.lexists(self.files("claude-new")[0]))
+
+    def test_key_source_line_rejects_shell_metacharacters(self):
+        for line in ('. "$(curl evil)/lib.sh"', '. "`x`/lib.sh"', '. "/a b/lib.sh"', ". /x/lib.sh"):
+            with self.subTest(line=line):
+                self.wrapper("claude-seed", SEED_TEXT.replace(SEED_TEXT.splitlines()[2].split("   #")[0], line))
+                models.discover(refresh=True, wait=True)
+                self.assertEqual(models.key_source_line(), "")
+
+
+@unittest.skipUnless(all(shutil.which(c) for c in ("bash", "curl", "lsof", "openssl")), "needs bash curl lsof openssl")
+class TestTemplateRuntime(_Create):
+    """The created wrapper, run for real with a stub litellm and a stub claude (never the real ones)."""
+
+    def setUp(self):
+        super().setUp()
+        self.litellm()
+        for name, text in (("claude", STUB_CLAUDE),):
+            p = os.path.join(self.tools, name)
+            with open(p, "w") as f:
+                f.write(text)
+            os.chmod(p, 0o755)
+        os.makedirs(os.path.join(self.home, ".config", "openrouter-poc"))
+        with open(os.path.join(self.home, ".config", "openrouter-poc", "lib.sh"), "w") as f:
+            f.write("or_key() { printf 'sk-or-stubkey'; }\n")
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.r = models.create_wrapper("claude-new")
+        self.d = os.path.join(self.cfg, "claude-new")
+        with open(os.path.join(self.d, "ca-bundle.pem"), "w") as f:           # so the wrapper never calls `security`
+            f.write("x\n")
+        self.procs = []
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        import signal
+        for p in self.procs:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.wait()
+        try:
+            os.kill(int(_body(os.path.join(self.d, "litellm.pid")).strip()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+
+    def run_wrapper(self, tag, delay="0"):
+        env = dict(os.environ, CLAUDE_WRAPPER_PORT=str(self.port), STUB_DELAY=delay,
+                   STUB_STARTED=os.path.join(self.tmp, "started"), STUB_CLAUDE_PID=os.path.join(self.tmp, "claude-" + tag))
+        p = subprocess.Popen([self.r["path"]], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        return p
+
+    def wait_for(self, path, secs=40):
+        end = time.time() + secs
+        while time.time() < end:
+            if os.path.exists(path) and os.path.getsize(path):
+                return True
+            time.sleep(0.2)
+        return False
+
+    def ps(self, pid):
+        out = subprocess.run(["ps", "-o", "ppid=,pgid=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
+        return int(out[0]), int(out[1])
+
+    def test_template_proxy_is_detached(self):
+        # H1: the proxy is NOT a child of Claude (ppid != claude pid) and not in the pane's process group
+        from aitracker import term_vt
+        p = self.run_wrapper("a")
+        self.assertTrue(self.wait_for(os.path.join(self.tmp, "claude-a")), p.stderr.read1() if p.poll() is not None else "")
+        pid = int(_body(os.path.join(self.d, "litellm.pid")).strip())
+        ppid, pgid = self.ps(pid)
+        self.assertNotEqual(ppid, p.pid)
+        self.assertNotEqual(pgid, p.pid)
+        self.assertEqual(term_vt._claude_work_children(p.pid), [])            # not mistaken for Claude's tool work
+        import signal
+        os.killpg(p.pid, signal.SIGKILL)                                       # the pane is closed / reaped
+        p.wait()
+        time.sleep(0.5)
+        os.kill(pid, 0)                                                        # ...and the shared proxy survives
+
+    def test_template_single_proxy_under_concurrent_start(self):
+        # H3a: two panes starting at once start exactly one proxy
+        a, b = self.run_wrapper("a", delay="2"), self.run_wrapper("b", delay="2")
+        self.assertTrue(self.wait_for(os.path.join(self.tmp, "claude-a")) and self.wait_for(os.path.join(self.tmp, "claude-b")),
+                        "a launcher did not reach claude")
+        self.assertEqual(_body(os.path.join(self.tmp, "started")).count("started"), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "start.lock")))   # released before exec
+
+
 if __name__ == "__main__":
     unittest.main()

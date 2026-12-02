@@ -76,3 +76,17 @@
   New: `.ai-tracker.bak` only for a yaml the tracker did not create. The provider of a wrapper alias now comes from its api_base in `catalog()` too (a local-proxy alias is never synced as OpenRouter).
 - tracker-gap check (S5): seam = `models.sync_aliases` behind one `api_wrapper_action` dispatcher (S6 adds its actions there), `validate` already reads the yaml aliases it writes, so launch inherits the synced ids;
   covers the litellm `mix` kind (the only kind with a yaml; `or-lib`/plain/Auggie N/A: no proxy yaml); red without it: `test_skips_ids_defined_outside_fence`, `test_sync_writes_only_fenced_block_idempotent`.
+
+## S6 create / recreate wrapper + LiteLLM install (A2, A5, A6, H1, H3a, L2, L4, L10)
+- Files: `aitracker/models.py` (WRAPPER_TEMPLATE/YAML_TEMPLATE/HOOKS_PY, `create_wrapper`, `recreate_wrapper` + HMAC confirm token, `managed_name`, `_excl_write`,
+  `_free_port`, `litellm_status`, `start_litellm_install` + background job, `_clean_env`, `key_source_line`/`or_key_source`, `api_wrapper_action` actions create/recreate/install_litellm,
+  GET /api/models gains `uv`, `litellm`, `or_key_source`, per-wrapper `managed_name`; `classify` treats `set -m` as detached), `.claude/rules/conventions.md` (wrappers/install exception), `tests/test_models_write.py`.
+- Tests: `TestCreate.*` (12: three files + modes + record, no tracker key/config.json in files or argv, refusals incl. dangling symlink, bin-written-last, distinct ports, 409-then-install with fixed argv + env denylist + off-request-thread,
+  install needs uv/confirm and runs once, recreate tracker-created keeps edited yaml, recreate user's own needs token + recorded path, hazard flag + managed copy, GET fields no secrets, key-source metachar rejection),
+  `TestTemplateRuntime.{test_template_proxy_is_detached, test_template_single_proxy_under_concurrent_start}` (the template RUN with real bash, stub litellm/claude).
+- Red: before the code 19 ERROR; template with `set -m` removed -> detached test FAILS; lock acquire removed -> concurrent-start test FAILS; restored -> `tests.test_models_write` 25 OK, with test_models/test_gateway/test_page_bundle 130 OK.
+- Deviations: (1) the public-source scrub (test_gateway) forbids naming the OpenRouter plugin, so the template's key line is COPIED from a scanned wrapper (`key_source_line`), not hard-coded; Create is refused when no scanned wrapper shows one.
+  `or_key_source` = that presence. (2) Created wrapper defaults only the main model (`claude-opus-5-5`); tiers stay on Claude unless the picker sets them (no invented or-high/mid/low aliases). (3) L10: the bind probe is kept and named in rule 6.
+  (4) Create with a confirmed missing LiteLLM writes the files and starts the install job; the wrapper itself refuses to run until it finishes. (5) No `GET` endpoint for the job; its state is `litellm.job` in GET /api/models.
+- tracker-gap check (S6): seam = one template + one `_write_files` used by create AND recreate (A2 merged) and one `api_wrapper_action` dispatcher; the A6 managed copy is `create` with `managed_name`; works for both gateways (created wrapper is a `mix` kind the S4 launch and S3 resume already handle);
+  Auggie N/A (no wrapper/role env); red without it: `test_template_proxy_is_detached`, `test_template_single_proxy_under_concurrent_start`, `test_no_tracker_key_in_template_files_or_launch_argv`.
