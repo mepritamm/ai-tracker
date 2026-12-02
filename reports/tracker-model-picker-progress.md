@@ -149,3 +149,15 @@ No confirm()/alert appeared. No forbidden buttons clicked.
 - D3: the "claude" entry was the PLAIN pseudo-wrapper; models.plain_entry now carries server-owned `label` "claude (Anthropic, per-role models)"; both SPA selects show `w.label || w.name`.
 - Tests (tests/test_models_ui.py): test_scanning_true_then_false_ends_rendered_with_wrappers, test_scanning_response_is_not_cached, test_control_room_new_session_mounts_the_same_picker, test_plain_wrapper_label_is_server_owned_and_distinct. Red before (4 FAIL with fixes reverted), green after (84 ok in test_models_ui+test_models).
 - tracker-gap check: seam = the single ExtModels component + server `label` on the wrapper shape; covers classic launcher, Control Room new-session, Control Room external resume, ext_vt resume (already), Config; both providers N/A (wrappers are launch-side). Red test: the four above. Restart required (baked page).
+
+## Browser re-check (4a29af8)
+
+Server: `unset TRACKER_AUTH; PORT=8861 python -m aitracker`, PID 94342, stopped by PID after the checks; port 8861 confirmed free.
+
+- D1 (Config -> Models, no Rescan): PASS in Control Room (`/?ui=next`, Config button, Models nav). `claude-mix` and `claude-or` listed on open, no "scan is still running". Caveat: the classic UI (`/`) has no Config control in this build; Config is a Control Room dialog only, so the classic-side D1 could not be run.
+- D3 (classic New-session -> Models): PASS. Wrapper options are exactly `plain claude (no wrapper)`, `claude (Anthropic, per-role models)`, `claude-mix`, `claude-or`. No bare `claude`.
+- D2 (Control Room New session -> Models): PASS. Models section present; wrapper select has the same four options; 5 role selects follow.
+- JS errors: none captured in either UI. Hooks were installed after load, so load-time errors are not covered.
+- Screenshots (run dir): classic 698-703, Control Room 704-709 (under `.artifacts/2026-11-23T11-53-21-090Z/`).
+- Only clicks: session open, cwd-modal/New-session open, Models summary/nav expanders, Config open. No Sync, Create, Recreate, Install, Save, or directory/launch buttons.
+- Teardown: browser session `s27` closed; PID 94342 stopped; port 8861 has no listeners.
