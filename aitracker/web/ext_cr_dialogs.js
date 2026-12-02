@@ -1955,7 +1955,7 @@
     var chrome = buildChrome('config', 'Config', 'gear', subtitle, true);
     chrome.panel.classList.add('cr-dialog-config');
 
-    var sections = ['Interface', 'Board', 'Terminal', 'Agents', 'Usage', 'Notifications', 'Server', 'Tunnel', 'Data files'];
+    var sections = ['Interface', 'Board', 'Terminal', 'Agents', 'Usage', 'Models','Notifications', 'Server', 'Tunnel', 'Data files'];
     var nav = h('div', { class: 'cr-cfg-nav' });
     var body = h('div', { class: 'cr-cfg-body' });
     // `payload.section` lets a caller open Config straight onto a given tab -- the boot-
@@ -1963,6 +1963,7 @@
     // instead of the default Interface tab. Every other existing caller omits `section`
     // and gets the unchanged default.
     var active = (payload && payload.section) || 'Interface';
+    var mdlData = null, mdlBusy = false, mdlTimer = null;   // Config -> Models: the last GET /api/models body
     var orNote = null;   // the OpenRouter 'launcher not configured' note, toggled in place
     // Tunnel section's own state -- local to THIS renderConfig() call, so it starts fresh
     // every time the dialog opens. `tunnel` is the masked snapshot (GET /api/tunnel, now
@@ -2055,8 +2056,69 @@
       return cfgRow(label, _ENVCHIP[key] || null, sub, [ctl, status], restart);
     }
 
+    // Config -> Models: rows on serverRow for the saved defaults (MIX_WRAPPER / MIX_ROLES / MIX_MODELS), then
+    // ExtModels.actions for sync / create / install. Everything shown is what GET /api/models sent.
+    function modelsSection() {
+      var EM = window.ExtModels;
+      function say(t) { body.appendChild(h('p', { class: 'cr-help-note' }, [t])); }
+      if (!EM) { say('The model picker is not available in this build.'); return; }
+      var d = mdlData;
+      if (!d) {
+        say('Loading…');
+        if (!mdlBusy) {
+          mdlBusy = true;
+          EM.load(function (r) { mdlBusy = false; mdlData = r || { error: 'unavailable' }; if (active === 'Models') renderSection(); }, true);
+        }
+        return;
+      }
+      if (d.error) { say(d.error); return; }
+      var opts = function (sel, cur, blank, ids) {
+        sel.appendChild(h('option', { value: '', text: blank }));
+        ids.forEach(function (x) { sel.appendChild(h('option', { value: x[0], text: x[1] })); });
+        sel.value = cur || '';
+        return sel;
+      };
+      body.appendChild(serverRow('Default wrapper', 'MIX_WRAPPER',
+        'Preselected in New Claude session → Models. Only wrappers the scan found can be chosen.',
+        function (value, onCommit) {
+          var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'none (as today)',
+            (d.wrappers || []).map(function (w) { return [w.path, w.name]; }));
+          sel.addEventListener('change', function () { onCommit(sel.value); });
+          return sel;
+        }));
+      body.appendChild(serverRow('Role defaults', 'MIX_ROLES',
+        'Preselected model per role; a role the chosen wrapper cannot serve is left on its own default.',
+        function (value, onCommit) {
+          var all = {};
+          (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { all[m] = 1; }); });
+          var ids = Object.keys(all).map(function (m) { return [m, m]; }), cur = (d.defaults && d.defaults.roles) || {}, sels = {};
+          var wrap = h('div', { class: 'mixactions' });
+          (d.roles || []).forEach(function (r) {
+            var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', ids);
+            sel.addEventListener('change', function () {
+              onCommit(Object.keys(sels).filter(function (k) { return sels[k].value; }).map(function (k) { return k + '=' + sels[k].value; }).join('\n'));
+            });
+            sels[r.id] = sel;
+            wrap.appendChild(h('label', { class: 'mixrow' }, [h('span', { class: 'mixrole', text: r.label || r.id }), sel]));
+          });
+          return wrap;
+        }));
+      body.appendChild(serverRow('Extra model ids', 'MIX_MODELS',
+        'One id per line, added to the catalog. Adding an id never edits a wrapper: use Sync models below to publish it.',
+        function (value, onCommit) { return textareaCtl(value || '', function (t) { onCommit(t); }, 'vendor/model'); }));
+      body.appendChild(window.ExtModels.actions(d, function () {
+        mdlData = null;
+        if (active === 'Models') renderSection();
+      }));
+      if (d.litellm && d.litellm.job && d.litellm.job.state === 'running') {
+        clearTimeout(mdlTimer);
+        mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);
+      }
+    }
+
     function renderSection() {
       body.innerHTML = '';
+      if (active !== 'Models') mdlData = null;     // re-fetch every time the tab is entered
       Array.prototype.forEach.call(nav.children, function (b) { b.classList.toggle('is-active', b.textContent === active); });
       if (active === 'Interface') {
         var themeVal = (_ctx && _ctx.theme && _ctx.theme.get) ? _ctx.theme.get() : 'auto';
@@ -2220,6 +2282,8 @@
           function (value, onCommit) {
             return textareaCtl(value || '', function (text) { onCommit(text); }, 'default set (leave empty)');
           }));
+      } else if (active === 'Models') {
+        modelsSection();
       } else if (active === 'Agents') {
         var agEl = agentsBlock(); if (agEl) body.appendChild(agEl);
       } else if (active === 'Usage') {

@@ -441,6 +441,24 @@ def _cached():
 
 
 # ---------------------------------------------------------------- launch
+def _serves(kind, names, mid, c):
+    """Can a wrapper of `kind` (with proxy alias `names`) serve model id `mid` (catalog entry `c`)? ONE policy for
+    validate() and the picker's per-wrapper `servable` list."""
+    if kind == "plain":
+        return bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
+    if kind == "mix":
+        return mid in names or bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
+    if kind == "or-lib":
+        return bool(c and c["provider"] == gateway.OPENROUTER)
+    return False
+
+
+def _servable(entry, cmap):
+    names = [a["name"] for a in entry["aliases"]]
+    ids = names if entry["kind"] == "mix" else []
+    return ids + [i for i, c in cmap.items() if i not in ids and _serves(entry["kind"], set(names), i, c)]
+
+
 def validate(wrapper, roles):
     """(entry, clean_roles) for a launch request, or ModelError(reason). The wrapper must be `claude` or a path the
     last scan returned, re-classified NOW (one stat+read; no directory walk on the launch path). Every role must be
@@ -471,15 +489,10 @@ def validate(wrapper, roles):
             raise ModelError("%r is not a valid model id" % str(mid)[:80])
         if role not in entry["pickable"]:
             raise ModelError("%s cannot pick the %s role" % (entry["name"], role))
-        kind, c = entry["kind"], cat.get(mid)
-        if kind == "plain":
-            ok = bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
-        elif kind == "mix":
-            ok = mid in names or bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
-            if not ok and c and c["provider"] == gateway.OPENROUTER:
-                raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
-        else:                                                       # or-lib
-            ok = bool(c and c["provider"] == gateway.OPENROUTER)
+        c = cat.get(mid)
+        ok = _serves(entry["kind"], names, mid, c)
+        if not ok and entry["kind"] == "mix" and c and c["provider"] == gateway.OPENROUTER:
+            raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
         if not ok:
             raise ModelError("%s is not available on %s" % (mid, entry["name"]))
         clean[role] = mid
@@ -1106,15 +1119,17 @@ def api_models(refresh=False):
     """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first), and what Create needs (uv, LiteLLM,
     the key source's presence). No secret and no wrapper source."""
     wr = discover(refresh)
+    cat = catalog(wr)
+    cmap = {c["id"]: c for c in cat}
     ws = []
     for w in wr:
-        w = dict(w, live_sessions=live_count(w["path"]))
+        w = dict(w, live_sessions=live_count(w["path"]), servable=_servable(w, cmap))
         if w.get("proxy_in_pane"):
             w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
         ws.append(w)
     return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
-            "catalog": catalog(wr),
+            "catalog": cat,
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
-            "wrappers": [plain_entry()] + ws,
+            "wrappers": [dict(plain_entry(), servable=_servable(plain_entry(), cmap))] + ws,
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
             "or_key_source": or_key_source()}

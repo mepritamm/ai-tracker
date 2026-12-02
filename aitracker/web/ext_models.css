@@ -1,0 +1,8 @@
+.mixsec { margin: 8px 0; border: 1px solid var(--line3); border-radius: 8px; padding: 6px 10px; }
+.mixsec > summary { cursor: pointer; font-size: 13px; }
+.mixbody { margin-top: 6px; font-size: 13px; }
+.mixrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
+.mixrole { min-width: 110px; color: var(--muted); }
+.mixrow select, .mixrow input { max-width: 100%; min-width: 0; }
+.mixnote { color: var(--muted); font-size: 12px; }
+.mixactions { margin: 8px 0; }

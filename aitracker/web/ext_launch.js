@@ -142,7 +142,7 @@
   // set. Building it as a body-level sibling (same as #diffmodal/#msgmodal in index.html, and
   // the same reasoning as ext_vt.js's own overlay, whose #ext_vt mount already lives outside
   // .side) sidesteps that trap entirely.
-  var pkOverlay = null, pkTitleEl = null, pkBodyEl = null;
+  var pkOverlay = null, pkTitleEl = null, pkBodyEl = null, pkMix = null;   // pkMix: ExtModels.mount() of the open "new" picker
 
   function buildPicker() {
     pkOverlay = document.createElement("div");
@@ -192,6 +192,8 @@
     if (input) input.focus();
   }
 
+  function pickOpts() { return pkMix ? { mix: pkMix.get } : null; }
+
   function renderPickerBody(mode, state) {
     state = state || {};
     var html = '<div class="cwdlistwrap">';
@@ -227,18 +229,20 @@
       '<div class="cwderrmsg" id=cwderrmsg style="display:none"></div>' +
       "</div>";
     pkBodyEl.innerHTML = html;
+    pkMix = null;
+    if (mode === "new" && window.ExtModels) pkMix = window.ExtModels.mount(pkBodyEl);   // collapsed "Models" section
 
     var items = pkBodyEl.querySelectorAll(".cwditem");
     for (var i = 0; i < items.length; i++) {
       items[i].onclick = (function (btn) {
-        return function () { pickDirectory(btn.getAttribute("data-path"), mode); };
+        return function () { pickDirectory(btn.getAttribute("data-path"), mode, null, pickOpts()); };
       })(items[i]);
     }
     var input = document.getElementById("cwdfreeinput");
     var goBtn = document.getElementById("cwdfreebtn");
-    if (goBtn) goBtn.onclick = function () { pickDirectory(input ? input.value : "", mode); };
+    if (goBtn) goBtn.onclick = function () { pickDirectory(input ? input.value : "", mode, null, pickOpts()); };
     if (input) input.addEventListener("keydown", function (ev) {
-      if (ev.key === "Enter") pickDirectory(input.value, mode);
+      if (ev.key === "Enter") pickDirectory(input.value, mode, null, pickOpts());
     });
   }
 
@@ -311,6 +315,8 @@
     var body = { cwd: path, cols: 100, rows: 30, mode: mode };
     if (prompt) body.prompt = prompt;   // optional first prompt for a `new` or `resume` session (ExtLaunch.openAt)
     if (opts && opts.session) body.session = opts.session;       // resume a specific session (pending work)
+    var mx = opts && opts.mix ? opts.mix() : null;     // the Models section, only once the user changed it
+    if (mx) { body.wrapper = mx.wrapper; body.roles = mx.roles; }
     if (opts && opts.recreate) body.recreate = opts.recreate;    // token from a confirmed worktree recreate
     if (opts && (opts.gateway === "anthropic" || opts.gateway === "openrouter")) body.gateway = opts.gateway;
     return fetch("/api/term/pty", {
@@ -328,6 +334,13 @@
             var p = pickDirectory(raw, mode, prompt, Object.assign({}, opts, x));
             if (opts && typeof opts.onResult === "function") p.then(opts.onResult);   // the retry's real outcome (nested 409s recurse with onResult)
           });
+          return { ok: false, error: res.j.error, recreate: true };
+        }
+        if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels &&   // a resume whose picker wrapper is missing
+            window.ExtModels.confirmRecreate(res.j, function () {
+              var p = pickDirectory(raw, mode, prompt, opts);
+              if (opts && typeof opts.onResult === "function") p.then(opts.onResult);
+            })) {
           return { ok: false, error: res.j.error, recreate: true };
         }
         if (res.j && res.j.tty && window.ExtVT && window.ExtVT.bindTty) window.ExtVT.bindTty(res.j.tty, res.j.session || (opts && opts.session) || "");   // "" = session-less shell

@@ -268,6 +268,12 @@ class TestDiscover(_Wrappers):
         self.assertNotIn("sk-", flat)
         self.assertNotIn("OPENROUTER_API_KEY=", flat)
         self.assertNotIn("text", body["wrappers"][1])                                    # never the wrapper's source
+        # the SPA renders `servable` as-is (server owns policy): the same predicate validate() applies
+        for w in body["wrappers"]:
+            for mid in w["servable"]:
+                models.validate(w["path"], {"main": mid} if "main" in w["pickable"] else {})
+        self.assertIn("claude-opus-5-5", body["wrappers"][0]["servable"])
+        self.assertTrue(all(i.startswith("claude-") for i in body["wrappers"][0]["servable"]))
 
 
 class TestModelsRoute(_Wrappers):

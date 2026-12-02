@@ -3081,6 +3081,10 @@
               confirmRecreate(res.j, function (x) { _openVTFresh(sid, mode, mount, ++openGen, x); },
                 function () { return gen === openGen; });
             }
+            if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels) {   // model picker: its wrapper is missing
+              window.ExtModels.confirmRecreate(res.j, function () { _openVTFresh(sid, mode, mount, ++openGen); },
+                function () { return gen === openGen; });
+            }
             return;
           }
           activeTty = res.j.tty;
