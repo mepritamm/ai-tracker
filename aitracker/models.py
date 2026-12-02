@@ -499,11 +499,38 @@ def validate(wrapper, roles):
     return entry, clean
 
 
+def _default_launch():
+    """(wrapper, roles) from config.MIX_WRAPPER/MIX_ROLES for a launch that named neither, else (None, None). PLAIN with
+    no roles is today's launcher. A configured role the wrapper cannot take or serve is dropped, never fatal."""
+    wrapper = default_wrapper(_cached())
+    if not wrapper:
+        return None, None
+    roles = {}
+    for role, mid in role_defaults().items():
+        if mid:
+            try:
+                validate(wrapper, {role: mid})
+                roles[role] = mid
+            except ModelError:
+                pass
+    if wrapper == PLAIN and not roles:
+        return None, None
+    try:
+        validate(wrapper, roles)
+    except ModelError:
+        return None, None
+    return wrapper, roles
+
+
 def launch_argv(body):
     """None when the request has no wrapper and no roles (the caller keeps today's launcher path); else
     (argv, sid, mix) with argv = env prefix + [wrapper, --session-id, sid]. Raises ModelError. The launch record is NOT
     written here: the caller records it once the pty/shell has actually taken the line (`record_session`)."""
     wrapper, roles = body.get("wrapper"), body.get("roles")
+    if wrapper is None and roles in (None, {}):
+        # No say from the client: the configured default (MIX_WRAPPER + MIX_ROLES) applies. `wrapper: ""` is the
+        # explicit opt-out below; an unusable default falls back to today's launcher rather than refusing every launch.
+        wrapper, roles = _default_launch()
     if wrapper in (None, "") and roles in (None, {}):
         return None
     if wrapper in (None, ""):
@@ -534,6 +561,7 @@ class Gate:
 
     def __init__(self, lock, port):
         self._lock, self._port, self._done = lock, port, False
+        self.launched = False       # set once the wrapper was actually spawned or typed; a refused launch releases at once
 
     def release(self):
         if not self._done:
@@ -541,7 +569,8 @@ class Gate:
             self._lock.release()
 
     def handoff(self):
-        """The launch is over (spawned, typed, or refused): release once the proxy is up. Never blocks."""
+        """The wrapper was started: release once the proxy is up (or at GATE_CAP). Never blocks. A launch that never
+        started anything calls release() instead."""
         if self._done:
             return
         threading.Thread(target=self._wait, name="models-gate", daemon=True).start()
@@ -695,7 +724,7 @@ TEMPLATE_VERSION = 1
 CONFIRM_TTL = 600
 
 # The wrapper the tracker writes. Differences from a hand-made claude-mix, all deliberate: (H1) the proxy is started in
-# its own session by a subshell that exits, so it is neither in the pane's process group nor a child of Claude (which
+# its own process group (bash `set -m` in a subshell that exits; parent launchd; nohup), so it is neither in the pane's process group nor a child of Claude (which
 # `term_vt._claude_work_children` would count as tool work); (H3a) a mkdir lock makes concurrent launches start one
 # proxy; (A5) the OpenRouter key is read by sourcing the SAME key script the user's own wrappers already source (the
 # line is copied from a scanned wrapper at create time; this source names no vendor) -- the tracker's own key never
@@ -727,7 +756,7 @@ acquire() {
   return 1
 }
 acquire || { echo "@NAME@: another launcher holds $LOCK" >&2; exit 1; }
-[ -f "$D/master.key" ] || { umask 077; printf 'sk-%s' "$(openssl rand -hex 24)" >"$D/master.key"; }
+[ -f "$D/master.key" ] || ( umask 077; printf 'sk-%s' "$(openssl rand -hex 24)" >"$D/master.key" )
 listener() { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1; }
 owned() { [ -f "$PID" ] && p=$(cat "$PID") && kill -0 "$p" 2>/dev/null && [ "$(listener)" = "$p" ]; }
 need_start=1
@@ -843,6 +872,24 @@ _SECRET = os.urandom(32)
 
 def _token(path, exp):
     return "%d.%s" % (exp, hmac.new(_SECRET, ("recreate|%s|%d" % (path, exp)).encode(), "sha256").hexdigest())
+
+
+_USED, _USED_LOCK = {}, threading.Lock()
+
+
+def _consume_token(tok):
+    """One-shot: True the first time a token is presented, False afterwards (entries are pruned once expired)."""
+    now = time.time()
+    with _USED_LOCK:
+        for k in [k for k, exp in _USED.items() if exp < now]:
+            del _USED[k]
+        if tok in _USED:
+            return False
+        try:
+            _USED[tok] = int(str(tok).split(".", 1)[0])
+        except ValueError:
+            return False
+        return True
 
 
 def _token_ok(path, tok):
@@ -991,6 +1038,8 @@ def recreate_wrapper(path, confirm=False, token=""):
                                "confirm", token=_token(path, int(time.time()) + CONFIRM_TTL))
         if not (confirm and _token_ok(path, token)):
             raise ModelError("the confirmation is missing or expired; ask again")
+        if not _consume_token(token):
+            raise ModelError("the confirmation was already used; ask again")
     port = rec.get("port") if isinstance(rec, dict) and isinstance(rec.get("port"), int) else _free_port()
     binp, cfg = _write_files(name, port, missing_ok=True)
     _record_created(binp, cfg, port, recreated=True)
@@ -1073,17 +1122,43 @@ def start_litellm_install(confirm=False):
     return 200, {"ok": True, "litellm": litellm_status()}
 
 
-_KEYSRC_RE = re.compile(r'^\s*\.\s+("[A-Za-z0-9_${}:/.~-]*lib\.sh")\s*(?:#.*)?$', re.M)
+_KEYSRC_RE = re.compile(r'^\s*\.\s+("[A-Za-z0-9_${}:/.-]*lib\.sh")\s*(?:#.*)?$', re.M)
+_HOME_RE = re.compile(r"\$\{HOME\}|\$HOME")
+_DEF_RE = re.compile(r"\$\{(\w+):-([^${}]*)\}")
+
+
+def _resolve_source(quoted):
+    """The file a `. "<path>"` line sources, resolved with $HOME / ${HOME} and ${VAR:-default} only (a set env var
+    wins, as in bash); None when anything else would need expanding."""
+    home = os.environ.get("HOME") or ""
+    text = _HOME_RE.sub(lambda m: home, quoted.strip('"'))
+    text = _DEF_RE.sub(lambda m: os.environ.get(m.group(1)) or m.group(2), text)
+    return None if "$" in text else text
+
+
+def _safe_file(path):
+    """A regular file we own that no group/other can write -- the only thing a created wrapper may be told to source."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022
 
 
 def key_source_line():
     """`. "<script>"`: the line the user's own scanned wrappers use to source their OpenRouter key script (it defines
-    `or_key`), or "". Only a double-quoted path of plain characters (no `$(`, backtick or space) is accepted. The tracker
-    never holds, reads or writes the key itself -- a created wrapper sources the same script at run time (A5)."""
-    for w in _cached():
+    `or_key`), or "". Only a double-quoted path of plain characters (no `$(`, backtick, space or `~`) is accepted, and
+    only when the wrapper and the sourced file are regular files owned by this user that group/other cannot write;
+    wrappers in WRAPPER_BIN_DIR are preferred. The tracker never holds, reads or writes the key itself -- a created
+    wrapper sources the same script at run time (A5)."""
+    base = os.path.abspath(config.WRAPPER_BIN_DIR)
+    for w in sorted(_cached(), key=lambda w: os.path.dirname(w["path"]) != base):
         text = _read_wrapper(w["path"])
         m = _KEYSRC_RE.search(text or "")
-        if m and "or_key" in text:
+        if not (m and "or_key" in text and _safe_file(w["path"])):
+            continue
+        target = _resolve_source(m.group(1))
+        if target and os.path.isabs(target) and _safe_file(target):
             return ". " + m.group(1)
     return ""
 

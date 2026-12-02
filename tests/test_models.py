@@ -400,6 +400,19 @@ class TestResume(_Resume):
         self.assertEqual(term_vt._daemon_commands("ab12", "other"), ["claude stop ab12", "claude --resume other"])
         self.assertIn(self.mix_path, term_vt._daemon_commands("ab12", "dmn")[1])
 
+    def test_daemon_and_agent_commands_never_plain_for_missing_wrapper(self):
+        from aitracker import agent_cli as ac
+        gone = os.path.join(self.bin, "claude-gone")
+        models.record_session("dmn2", gone, {"implementer": "or-high"}, "/tmp")
+        self.assertFalse(any("claude --resume" in c for c in term_vt._daemon_commands("abcd", "dmn2")))
+        self.assertEqual(term_vt._daemon_commands("abcd", "plain9"), ["claude stop abcd", "claude --resume plain9"])
+        run = {"id": "dmn2", "pid": 5, "version": "2.1.300", "kind": "bg", "entrypoint": "cli", "job": "ab12",
+               "host": "daemon", "state": "idle", "status_raw": "idle", "cwd": "/w", "title": "T", "model": "claude-opus-5-5"}
+        spec = next(s for s in ac.agent_specs() if s["id"] == "claude")
+        with mock.patch.object(_claude.ClaudeProvider, "running", lambda self: [run]):
+            row = ac._agent_outside(spec, "2.1.325", set(), set())[0]
+        self.assertFalse(any("claude --resume" in c for c in row["command"]), row["command"])
+
     def test_meta_mix_present_for_sidecar_absent_otherwise(self):
         self.session(SID, "claude-opus-5-5")
         self.session(SID2, "claude-opus-5-5")
@@ -434,6 +447,31 @@ class TestPaneMix(_Resume):
         rec = models.mix_record(SID2)
         self.assertEqual((rec["wrapper"], rec["roles"], rec["parent"]), (self.mix_path, {"implementer": "or-high"}, SID))
         self.assertEqual(term_gate.resume_argv(SID2)[-3:], [self.mix_path, "--resume", SID2])
+
+    def test_daemon_target_not_inherited(self):
+        mix = {"wrapper": self.mix_path, "roles": {"implementer": "or-high"}, "sid": SID}
+        term_vt._propagate_mix([{"tty": "px3", "target": SID2, "mix": mix, "cwd": "/tmp", "daemon": True}])
+        self.assertIsNone(models.mix_record(SID2))
+        term_vt._propagate_mix([{"tty": "px3", "target": SID2, "mix": mix, "cwd": "/tmp", "daemon": False}])
+        self.assertIsNotNone(models.mix_record(SID2))
+
+    def test_close_propagates_successor_before_kill(self):
+        from tests.test_folder_terminal import _FakeHandler
+        mix = {"wrapper": self.mix_path, "roles": {"implementer": "or-high"}, "sid": SID}
+        pt = term_vt.Pty(tid="px4", pid=0, fd=9, cwd="/tmp")
+        pt.mix = mix
+        pt.overflow = True
+        saved = dict(term_vt.PTYS)
+        self.addCleanup(lambda: (term_vt.PTYS.clear(), term_vt.PTYS.update(saved)))
+        term_vt.PTYS["px4"] = pt
+        row = {"tty": "px4", "target": SID2, "mix": mix, "cwd": "/tmp", "daemon": False}
+        self.assertIsNone(models.mix_record(SID2))
+        h = _FakeHandler()
+        with mock.patch.object(term_vt, "upgrade_candidates", return_value=[row]), \
+             mock.patch.object(term_vt.Pty, "kill"), mock.patch.object(term_gate, "guard", return_value=True):
+            term_vt.close_pty(h, None, {"session": "", "tty": "px4"})      # no remember tick in between
+        self.assertEqual(h.calls[-1][1], 200, h.calls)
+        self.assertEqual(models.mix_record(SID2)["wrapper"], self.mix_path)
 
     def test_pane_without_mix_records_nothing(self):
         pt = term_vt.Pty(tid="px2", pid=77002, fd=9, cwd="/tmp")
@@ -548,6 +586,35 @@ class TestLaunch(_Launch):
         (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high"}, prompt=term_vt.LOGIN_PROMPT)
         self.assertEqual(self.spawned, [["claude", "auth", "login"]])  # a login row never takes a wrapper
         self.assertEqual(self.sessions(), {})
+
+    def test_configured_default_applies_when_body_has_no_wrapper(self):
+        config.MIX_WRAPPER, config.MIX_ROLES = "claude-mix", "implementer=or-high\nmain=not-servable-here"
+        (obj, code), inj = self.new()
+        self.assertEqual(code, 200, obj)
+        argv = inj.call_args[0][1]
+        self.assertEqual(argv[-3:-2], [self.mix_path])
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", argv)          # the configured role default
+        self.assertFalse(any(a.startswith("ANTHROPIC_MODEL=not-servable") for a in argv))   # an unservable default is dropped, not fatal
+        self.assertEqual(list(self.sessions().values())[0]["wrapper"], self.mix_path)
+
+    def test_empty_wrapper_opts_out_of_the_configured_default(self):
+        config.MIX_WRAPPER, config.MIX_ROLES = "claude-mix", "implementer=or-high"
+        (obj, code), inj = self.new("", {})
+        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude"]))
+        self.assertEqual(self.sessions(), {})
+        (obj, code), inj = self.new("", {"implementer": "or-high"})              # roles without a wrapper stay refused
+        self.assertEqual(code, 400)
+
+    def test_gate_released_at_once_when_launch_refused(self):
+        lock = models._GATES.setdefault(self.mix_path, threading.Lock())
+        with mock.patch.object(models, "_port_ready", return_value=False), mock.patch.object(models, "GATE_CAP", 3.0), \
+             mock.patch.object(term_vt, "_folder_pty", return_value=None), mock.patch.object(config, "MAX_TERMS", 0):
+            (obj, code), _ = self.new(self.mix_path, {"implementer": "or-high"})
+            self.assertEqual(code, 429, obj)
+            got = lock.acquire(blocking=False)
+            if got:
+                lock.release()
+        self.assertTrue(got, "a refused launch must not hold the proxy-start gate for GATE_CAP")
 
     def test_plain_with_roles_unsets_base_url_and_rejects_openrouter_and_aliases(self):
         (obj, code), inj = self.new("claude", {"main": "claude-sonnet-5-5"})

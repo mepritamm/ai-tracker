@@ -9,7 +9,7 @@ import json, os, re, shutil, sys, threading, time
 from . import config
 from .update import _run, _APPLY, _AGENT_JOB_LOCK
 from .pending import _pending_lock
-from .registry import PROVIDERS, all_sessions, resume_cmd
+from .registry import PROVIDERS, all_sessions, resume_cmd, resume_cmd_or_plain
 from .providers.claude import session_state, user_line_has, transcript_size, _live_workers
 
 AGENT_RESUME_PROMPT = "continue, re-read CLAUDE.md"
@@ -353,7 +353,7 @@ def _agent_outside(spec, installed, owned_pids, owned_ids):
                 command = [cmd] if cmd else []
             elif host == "daemon":
                 how = AGENT_HOW_DAEMON
-                command = (["claude stop " + e["job"]] if e.get("job") else []) + [resume_cmd(e["id"], e.get("model")) or "claude --resume " + e["id"]]
+                command = (["claude stop " + e["job"]] if e.get("job") else []) + [c for c in [resume_cmd_or_plain(e["id"], e.get("model"))] if c]
             else:
                 how, command = AGENT_HOW_DESKTOP, []
             out.append({"id": e["id"], "title": e.get("title") or "", "cwd": e.get("cwd") or "",

@@ -27,15 +27,15 @@
   function opt(value, label) { var o = el("option", null, label); o.value = value; return o; }
   function byPath(d, p) { return (d.wrappers || []).filter(function (w) { return w.path === p; })[0]; }
 
-  // ---- the new-session dialog's collapsed "Models" section. get() -> null (collapsed/untouched: the launch request
-  // is exactly as before) or {wrapper, roles}.
+  // ---- the new-session dialog's collapsed "Models" section. get() -> null (collapsed: the launch request
+  // carries no wrapper, so the server applies its configured default) or {wrapper, roles} exactly as displayed.
   function mount(host) {
     var det = el("details", "mixsec");
     det.appendChild(el("summary", null, "Models"));
     var inner = el("div", "mixbody", "loading…");
     det.appendChild(inner);
     host.appendChild(det);
-    var touched = false, data = null, wsel = null, rsel = {};
+    var data = null, wsel = null, rsel = {};
 
     function fillRoles(prefill) {
       var w = byPath(data, wsel.value), rows = inner.querySelector(".mixroles");
@@ -50,7 +50,6 @@
         (can ? w.servable || [] : []).forEach(function (m) { s.appendChild(opt(m, m)); });
         if (can && prefill && defs[r.id] && (w.servable || []).indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
         s.disabled = !can;
-        s.addEventListener("change", function () { touched = true; });
         rsel[r.id] = s;
         row.appendChild(s);
         if (w && !can) row.appendChild(el("span", "mixnote", state === "hard" ? "set by the wrapper" : "fixed"));
@@ -65,10 +64,10 @@
       var row = el("label", "mixrow");
       row.appendChild(el("span", "mixrole", "Wrapper"));
       wsel = el("select");
-      wsel.appendChild(opt("", "default (as today)"));
+      wsel.appendChild(opt("", "plain claude (no wrapper)"));
       (d.wrappers || []).forEach(function (w) { wsel.appendChild(opt(w.path, w.name)); });
       wsel.value = (d.defaults && d.defaults.wrapper) || "";
-      wsel.addEventListener("change", function () { touched = true; fillRoles(true); });
+      wsel.addEventListener("change", function () { fillRoles(true); });
       row.appendChild(wsel);
       inner.appendChild(row);
       inner.appendChild(el("div", "mixroles"));
@@ -78,7 +77,8 @@
     det.addEventListener("toggle", function () { if (det.open && !data) load(build); });
     return {
       get: function () {
-        if (!det.open || !touched || !data || data.error || !wsel.value) return null;
+        if (!det.open || !data || data.error || !wsel) return null;      // what the open section shows is what launches
+        if (!wsel.value) return { wrapper: "", roles: {} };           // explicit opt-out of the server-side default
         var roles = {};
         Object.keys(rsel).forEach(function (k) { if (rsel[k].value) roles[k] = rsel[k].value; });
         return { wrapper: wsel.value, roles: roles };
@@ -142,7 +142,7 @@
       var row = line(w.name, "Sync models to " + w.name, function (b, s) {
         if (w.live_sessions > 0) {
           var ok = false;
-          try { ok = window.confirm(w.live_sessions + " live session(s) use " + w.name + ". Sync rewrites its litellm.yaml alias block; sessions already running are not restarted. Continue?"); } catch (e) {}
+          try { ok = window.confirm(w.live_sessions + " live session(s) use " + w.name + ". Sync rewrites its alias block; the shared proxy restarts on the next launch of " + w.name + ", and those sessions lose it for a few seconds then. Continue?"); } catch (e) {}
           if (!ok) return;
         }
         run(b, s, { action: "sync", path: w.path }, function (j) { return "synced" + (j.live_sessions ? " (" + j.live_sessions + " live)" : ""); });
@@ -164,9 +164,7 @@
     if (d.or_key_source === false) note("Create needs an existing wrapper that shows where the OpenRouter key comes from; none was found.");
     var ll = d.litellm || {}, job = ll.job || {};
     var lrow = line("LiteLLM", "Install LiteLLM", function (b, s) {
-      var ok = false;
-      try { ok = window.confirm("Install LiteLLM? This runs `uv tool install` once in the background and downloads it with your own package-index settings."); } catch (e) {}
-      if (ok) run(b, s, { action: "install_litellm", confirm_litellm: true });
+      run(b, s, { action: "install_litellm" });       // the server's 409 notice names the exact command; run() confirms it
     }, ll.installed || d.uv === false || job.state === "running");
     lrow.appendChild(el("span", "mixnote", ll.installed ? "installed" : d.uv === false ? "uv not found" : "not installed"));
     if (job.state && job.state !== "idle") lrow.appendChild(el("span", "mixnote", "install: " + job.state + (job.detail ? " — " + job.detail : "")));

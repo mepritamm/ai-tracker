@@ -226,6 +226,18 @@ def resume_cmd(sid, model):
     return "claude --resume " + sid
 
 
+def resume_cmd_or_plain(sid, model):
+    """resume_cmd, or plain `claude --resume <sid>` only for a session with NO picker launch record. A recorded one whose
+    wrapper is unusable gets "" (show nothing): it must never silently resume on plain claude."""
+    cmd = resume_cmd(sid, model)
+    if cmd:
+        return cmd
+    m = _models()
+    if m is not None and m.mix_record(sid) is not None:
+        return ""
+    return "claude --resume " + sid
+
+
 def term_home(sid, meta=None):
     """(raw run dir, branch) the owning provider recorded for a session, or ("", ""). The one
     seam placement goes through; `meta` (when the caller IS parse_any) is never re-parsed."""

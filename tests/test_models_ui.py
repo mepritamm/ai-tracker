@@ -43,6 +43,61 @@ class TestModelPickerPage(unittest.TestCase):
         finally:
             os.unlink(fh.name)
 
+_STUB = r"""
+function mk(tag) {
+  var e = {tag: tag, children: [], listeners: {}, value: "", open: false, textContent: "", className: "", disabled: false};
+  e.appendChild = function (c) { e.children.push(c); if (tag === "select" && c.tag === "option" && e.children.length === 1) e.value = c.value; return c; };
+  e.addEventListener = function (n, f) { (e.listeners[n] = e.listeners[n] || []).push(f); };
+  e.fire = function (n) { (e.listeners[n] || []).forEach(function (f) { f(); }); };
+  e.querySelector = function (sel) { var f = null; (function w(x) { x.children.forEach(function (c) { if (!f && c.className === sel.slice(1)) f = c; w(c); }); })(e); return f; };
+  return e;
+}
+global.window = {}; global.document = {createElement: mk};
+global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
+var DATA = %s;
+eval(require("fs").readFileSync(process.argv[2], "utf8"));
+var host = mk("div"), m = window.ExtModels.mount(host), det = host.children[0];
+var out = {};
+out.closed = m.get();
+det.open = true; det.fire("toggle");
+setTimeout(function () {
+  out.untouched = m.get();
+  det.open = false; out.collapsed = m.get();
+  console.log(JSON.stringify(out));
+}, 20);
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestPickerGet(unittest.TestCase):
+    def run_stub(self, data):
+        import json
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_STUB % json.dumps(data))
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:400])
+        return json.loads(r.stdout)
+
+    def test_open_untouched_picker_sends_displayed_default(self):
+        out = self.run_stub({"wrappers": [{"path": "/b/w1", "name": "w1", "pickable": ["implementer"], "servable": ["m-1"]}],
+                             "roles": [{"id": "implementer", "label": "Implementer"}],
+                             "defaults": {"wrapper": "/b/w1", "roles": {"implementer": "m-1"}}})
+        self.assertIsNone(out["closed"])
+        self.assertIsNone(out["collapsed"])
+        self.assertEqual(out["untouched"], {"wrapper": "/b/w1", "roles": {"implementer": "m-1"}})
+
+    def test_open_picker_on_plain_option_sends_explicit_opt_out(self):
+        out = self.run_stub({"wrappers": [{"path": "/b/w1", "name": "w1", "pickable": [], "servable": []}], "roles": [],
+                             "defaults": {"wrapper": "", "roles": {}}})
+        self.assertEqual(out["untouched"], {"wrapper": "", "roles": {}})
+
+    def test_install_and_sync_copy_come_from_the_server_notice(self):
+        src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
+        self.assertNotIn('install_litellm", confirm_litellm: true', src)
+        self.assertIn("restarts on the next launch", src)
+        self.assertNotIn("sessions already running are not restarted", src)
+
 
 if __name__ == "__main__":
     unittest.main()

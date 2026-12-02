@@ -2060,6 +2060,8 @@ def _propagate_mix(rows):
     for r in rows or ():
         try:
             mix, target = r.get("mix"), r.get("target")
+            if r.get("daemon"):
+                continue          # a daemon-hosted session's model env lives in the daemon, not in this pane
             if mix and target and models.mix_record(target) is None:
                 models.record_session(target, mix["wrapper"], mix["roles"], r.get("cwd") or "", parent=mix.get("sid") or "")
         except Exception:
@@ -2069,8 +2071,8 @@ def _propagate_mix(rows):
 def _daemon_commands(short, bg):
     """The two commands shown for a session a background daemon hosts: stop it, then resume it (through the model
     picker's recorded wrapper when it has one)."""
-    from .registry import resume_cmd
-    return ["claude stop " + short, resume_cmd(bg, None) or "claude --resume " + bg]
+    from .registry import resume_cmd_or_plain
+    return ["claude stop " + short] + [c for c in [resume_cmd_or_plain(bg, None)] if c]
 
 
 def _folder_pty(cwd):
@@ -3243,8 +3245,8 @@ def open_pty(handler, parsed, body):
     try:
         return _open_pty(handler, parsed, body, own, gates)
     finally:
-        for g in gates:          # the wrapper's proxy-start gate: released once its port answers (never blocks here)
-            g.handoff()
+        for g in gates:          # the wrapper's proxy-start gate: once its port answers if the wrapper was started
+            g.handoff() if getattr(g, "launched", False) else g.release()      # (never blocks); a refused launch frees it now
         for k, ev in own:
             with _LOCK:
                 if _RESUME_SPAWNING.get(k) is ev:
@@ -3639,6 +3641,7 @@ def _open_pty(handler, parsed, body, own, gates):
                 target=_deferred_folder_start, name="folder-start-%s" % fp.id, daemon=True,
                 args=(fp, argv, sid, mode, forked, cols, rows, mix, run_dir or cwd))
             fp.deferred.start()
+            _mark_launched(gates)
         except RuntimeError:     # thread exhaustion: undo the claim and the placeholder
             with _LOCK:
                 fp.fg, fp.fg_seen_child, fp.fg_pending = None, False, False
@@ -3661,6 +3664,7 @@ def _open_pty(handler, parsed, body, own, gates):
                 fp.starting = True
         ok, why = _inject_argv(fp, argv, sid=sid if mode == "resume" else "")
         if ok:
+            _mark_launched(gates)
             _record_launch(mix, mode, run_dir or cwd)
             if starting:
                 starting = _start_backstop(fp, sid, forked, cols, rows)
@@ -3682,6 +3686,7 @@ def _open_pty(handler, parsed, body, own, gates):
         cand = _swap_candidate(fp, sid, cwd)
         reply = cand and _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=run_dir, mix=mix)
         if reply:
+            _mark_launched(gates)
             return handler._json(reply)
     # ---- overflow: the pre-folder behaviour, verbatim, plus the `overflow` flag
     with _LOCK:
@@ -3690,10 +3695,16 @@ def _open_pty(handler, parsed, body, own, gates):
             return handler._json({"error": "too many running terminals (max %d)" % config.MAX_TERMS,
                                   "terminals": _live_list(orl)}, 429)
         _slots_add(1)     # held across the fork so a burst of overflows cannot overshoot the cap
-    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix))
+    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix, gates=gates))
 
 
-def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None):
+def _mark_launched(gates):
+    """The wrapper was really started or typed: its proxy-start gate may now be held until the port answers."""
+    for g in gates or ():
+        g.launched = True
+
+
+def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None):
     """Spawn a dedicated overflow pty running `argv` in `spawn_cwd` and register it. Returns the
     `(body, status)` for `_json`. `held`: the caller reserved one slot in `_SLOTS_RESERVED`; it is
     given back once the pty is in PTYS or the spawn failed (never under `_LOCK` while forking)."""
@@ -3706,6 +3717,7 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
         pt.mode = mode
         pt.forked = forked
         pt.mix = mix
+        _mark_launched(gates)
         _record_launch(mix, mode, spawn_cwd)
         pt.overflow = True
         starting = mode == "resume"
@@ -4479,6 +4491,8 @@ def close_pty(handler, parsed, body):
         return handler._json({"error": "no such terminal"}, 404)
     if was_done:
         return handler._json({"ok": True, "closed": False})
+    if _pane_mix(pt):               # H2: record a /clear successor before the pane's launch record is lost (forks ps; no lock)
+        _propagate_mix([r for r in upgrade_candidates(light=True) if r.get("tty") == tid])
     pt.kill()                       # the syscall itself needs no lock; the decision did
     deadline = time.time() + CLOSE_CONFIRM_WAIT if targets else 0   # no process, nothing to await
     confirmed = False
