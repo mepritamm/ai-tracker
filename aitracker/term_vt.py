@@ -187,7 +187,7 @@ import threading
 import time
 import uuid
 
-from . import config, gateway, server, store, term_gate, term_run
+from . import config, gateway, models, server, store, term_gate, term_run
 # Circular by design, exactly like term_run's own import of `server` -- see that module's
 # docstring comment. server.py's bottom-of-file loader imports this module by name, and this
 # module registers its routes back into server.EXTRA_GET/EXTRA_POST. Safe because those two dicts

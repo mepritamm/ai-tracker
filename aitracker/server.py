@@ -533,6 +533,15 @@ class Handler(BaseHTTPRequestHandler):
             body = {k: st.get(k) for k in _CLAUDE_AUTH_KEYS if k in st}
             body["last_login"] = load_last_login()      # when the last Config login ended + how (never an identity)
             return self._json(body)
+        elif p.path == "/api/models":
+            # Model picker catalog (wrapper paths and the model ids this machine can launch): same-site, never in
+            # _RO_GET_ALLOW. The wrapper scan runs on a background thread -- this returns the last result.
+            if not _same_site(self):
+                return self._json({"error": "refused: cross-site request%s" % _NOT_LOCAL}, 403)
+            models = sys.modules.get("aitracker.models")        # loaded by the terminal-tier loader; absent from the bundle
+            if models is None:
+                return self._json({"error": "the model picker is not part of this build"}, 404)
+            return self._json(models.api_models(parse_qs(p.query).get("refresh") == ["1"]))
         elif p.path in _USAGE_GET:
             # Config -> Usage / Server: this machine only AND same-site (a cross-site <img> must not be able to
             # trigger a `claude -p /usage` run or an openrouter.ai fetch); never in _RO_GET_ALLOW.

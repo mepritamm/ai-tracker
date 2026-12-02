@@ -174,3 +174,238 @@ def session_mix(sid):
         return None
     return {"wrapper": r["wrapper"], "name": os.path.basename(r["wrapper"]),
             "roles": r["roles"] if isinstance(r.get("roles"), dict) else {}}
+
+
+# ---------------------------------------------------------------- wrappers: scan and classify
+SCAN_TTL, SCAN_MAX_FILES, WRAPPER_MAX_BYTES = 60, 4000, 64 * 1024
+_SKIP_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/System", "/usr/libexec")
+_EXEC_RE = re.compile(r'(\bexec\b[^\n]*\bclaude\b|\bclaude\s+"\$@"|"?\$\{?claude_bin\b)')
+_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+$")           # `=`/whitespace in a path would break `env` (L1)
+_CFG_DIR_RE = re.compile(r'\$\{?HOME\}?/\.config/([A-Za-z0-9._-]+)')
+_PORT_RE = re.compile(r'PORT="?\$\{[A-Z_]+:-(\d{2,5})\}"?')
+_SCAN = {"at": 0.0, "list": [], "thread": None}
+_SCAN_LOCK = threading.Lock()
+
+
+def _reset_scan():
+    with _SCAN_LOCK:
+        _SCAN.update(at=0.0, list=[], thread=None)
+
+
+def plain_entry():
+    """The pseudo-wrapper for plain `claude`: Anthropic ids only, every role pickable."""
+    return {"path": PLAIN, "name": PLAIN, "kind": "plain", "created": False, "uses_litellm": False,
+            "roles": {r: "overridable" for r in ROLE_IDS}, "pickable": list(ROLE_IDS),
+            "providers": [gateway.ANTHROPIC], "config_dir": None, "aliases": [], "port": None,
+            "proxy_in_pane": False}
+
+
+def _role_state(text, var):
+    """overridable (`VAR="${VAR:-x}"`), hard (assigned something else), or absent, for one env var."""
+    state = "absent"
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for m in re.finditer(r'(?<![\w$])%s=(.*)' % re.escape(var), line):
+            rest = m.group(1).lstrip('"')
+            if rest.startswith("${%s:-" % var) or rest.startswith("${%s:=" % var):
+                state = "overridable" if state != "hard" else state
+            else:
+                state = "hard"
+    return state
+
+
+def _parse_aliases(path):
+    """[{name, provider, upstream}] from a LiteLLM yaml's model_list; [] when unreadable. A tiny line scan, not a YAML
+    parser: provider comes from the entry's api_base host (openrouter.ai = openrouter), never from the id's spelling."""
+    try:
+        if os.path.getsize(path) > 256 * 1024:
+            return []
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out, cur, in_list = [], None, False
+
+    def flush():
+        if cur and cur.get("name") and "*" not in cur["name"] and ID_RE.match(cur["name"]):
+            m = cur.get("model") or cur["name"]
+            up = m[len("anthropic/"):] if m.startswith("anthropic/") else m
+            host = re.sub(r"^https?://", "", cur.get("api_base") or "").split("/")[0].split(":")[0]
+            out.append({"name": cur["name"], "upstream": up if ID_RE.match(up) else "",
+                        "provider": gateway.OPENROUTER if host.endswith("openrouter.ai") else gateway.ANTHROPIC})
+    for raw in lines:
+        s = raw.split("#", 1)[0].rstrip()
+        if not s.strip():
+            continue
+        if re.match(r"^model_list:\s*$", s):
+            in_list = True
+            continue
+        if in_list and not s.startswith((" ", "\t", "-")):
+            break                                              # the next top-level key ends the list
+        if not in_list:
+            continue
+        m = re.match(r'^\s*-\s*model_name:\s*["\']?([^"\'\s]+)', s)
+        if m:
+            flush()
+            cur = {"name": m.group(1)}
+            continue
+        if cur is not None:
+            for key in ("model", "api_base"):
+                mm = re.search(r'(?<![\w])%s:\s*["\']?([^"\'\s,}]+)' % key, s)
+                if mm:
+                    cur[key] = mm.group(1)
+    flush()
+    return out
+
+
+def classify(path, text):
+    """The picker's view of one wrapper script, or None when it is not a Claude-launching wrapper. Pure apart from the
+    yaml read and the mix.json `created` lookup. `kind`: `mix` (LiteLLM proxy; roles are `${VAR:-default}` or absent),
+    `or-lib` (sources the OpenRouter plugin's lib.sh; picked through its own OR_* knobs), `fixed` (hard-set roles or
+    an unknown shape: launched as-is, roles read-only)."""
+    name = os.path.basename(path)
+    if name == PLAIN or not _SAFE_NAME_RE.match(name) or not _SAFE_NAME_RE.match(path.replace(os.sep, "_")):
+        return None
+    or_lib = bool(re.search(r"^\s*or_models\b", text, re.M))
+    if not ((or_lib or "ANTHROPIC_BASE_URL" in text) and _EXEC_RE.search(text)):
+        return None
+    uses_litellm = "litellm" in text.lower()
+    roles = {r: _role_state(text, CLAUDE_ENV[r][0]) for r in ROLE_IDS}
+    if or_lib:
+        kind, roles = "or-lib", {r: "overridable" for r in ROLE_IDS}
+    elif "hard" in roles.values() or not uses_litellm:
+        kind = "fixed"
+    else:
+        kind = "mix"
+        if re.search(r"(^|\s)--model\b", text):               # an explicit --model makes the main model read-only
+            roles["main"] = "hard"
+    pickable = [r for r in ROLE_IDS if roles[r] in ("overridable", "absent")] if kind in ("mix", "or-lib") else []
+    cm = _CFG_DIR_RE.search(text)
+    cdir = os.path.join(config.WRAPPER_CONFIG_ROOT, cm.group(1)) if (kind == "mix" and cm) else None
+    pm = _PORT_RE.search(text)
+    try:
+        d = store._load_json(config.MIX_FILE, {})
+        created = path in (d.get("created") or {}) if isinstance(d, dict) else False
+    except Exception:
+        created = False
+    return {"path": path, "name": name, "kind": kind, "created": created, "uses_litellm": uses_litellm,
+            "roles": roles, "pickable": pickable,
+            "providers": {"mix": [gateway.ANTHROPIC, gateway.OPENROUTER], "or-lib": [gateway.OPENROUTER]}.get(kind, []),
+            "config_dir": cdir, "aliases": _parse_aliases(os.path.join(cdir, "litellm.yaml")) if cdir else [],
+            "port": int(pm.group(1)) if pm else None,
+            "proxy_in_pane": uses_litellm and "nohup" in text and "setsid" not in text}
+
+
+def _read_wrapper(path):
+    """The text of an executable regular `#!` script under the size cap, else None. stat first: a big file is never read."""
+    try:
+        st = os.stat(path)
+        if not (os.path.isfile(path) and st.st_mode & 0o111 and os.access(path, os.X_OK)) or st.st_size > WRAPPER_MAX_BYTES:
+            return None
+        with open(path, "rb") as f:
+            raw = f.read(WRAPPER_MAX_BYTES + 1)
+        if not raw.startswith(b"#!") or len(raw) > WRAPPER_MAX_BYTES:
+            return None
+        return raw.decode("utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def wrapper_entry(path):
+    """Re-classify ONE exact path (no directory walk): PLAIN's synthetic entry, or the scanned shape of `path` now."""
+    if path == PLAIN:
+        return plain_entry()
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    text = _read_wrapper(path)
+    return classify(path, text) if text is not None else None
+
+
+def _scan_dirs():
+    out = []
+    for d in [x for x in os.environ.get("PATH", "").split(os.pathsep) if x] + [config.WRAPPER_BIN_DIR]:
+        d = os.path.abspath(os.path.expanduser(d))
+        if d not in out and not any(d == s or d.startswith(s + os.sep) for s in _SKIP_DIRS):
+            out.append(d)
+    return out
+
+
+def _scan():
+    found, seen, n = [], set(), 0
+    for d in _scan_dirs():
+        try:
+            it = os.scandir(d)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                n += 1
+                if n > SCAN_MAX_FILES:
+                    return found
+                if e.name in seen:
+                    continue
+                try:
+                    if not e.is_file():
+                        continue
+                except OSError:
+                    continue
+                p = os.path.join(d, e.name)
+                text = _read_wrapper(p)
+                w = classify(p, text) if text is not None else None
+                if w:
+                    seen.add(e.name)
+                    found.append(w)
+    return found
+
+
+def _scan_job():
+    res = []
+    try:
+        res = _scan()
+    except Exception:
+        pass
+    with _SCAN_LOCK:
+        _SCAN.update(at=time.time(), list=res)
+
+
+def discover(refresh=False, wait=False):
+    """The scanned wrappers (cached SCAN_TTL). The walk runs on a background thread, never the request thread; this
+    returns the last result (possibly stale or empty while `scanning()`); `wait` joins it (tests, the CLI). Never raises."""
+    with _SCAN_LOCK:
+        th = _SCAN["thread"]
+        if (refresh or time.time() - _SCAN["at"] > SCAN_TTL) and not (th and th.is_alive()):
+            th = _SCAN["thread"] = threading.Thread(target=_scan_job, name="models-scan", daemon=True)
+            th.start()
+    if wait and th:
+        th.join(30)
+    with _SCAN_LOCK:
+        return list(_SCAN["list"])
+
+
+def scanning():
+    with _SCAN_LOCK:
+        th = _SCAN["thread"]
+        return bool(th and th.is_alive())
+
+
+def default_wrapper(wrappers):
+    """config.MIX_WRAPPER resolved against the scan: PLAIN, or the matching scanned path, else "" (today's behaviour).
+    It only SELECTS among scanned entries -- a configured path that was never scanned is ignored."""
+    raw = os.path.expanduser((config.MIX_WRAPPER or "").strip())
+    if raw == PLAIN:
+        return PLAIN
+    for w in wrappers:
+        if raw and (raw == w["path"] or raw == w["name"]):
+            return w["path"]
+    return ""
+
+
+def api_models(refresh=False):
+    """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first). No secret and no wrapper source."""
+    wr = discover(refresh)
+    return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
+            "catalog": catalog(wr),
+            "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
+            "wrappers": [plain_entry()] + wr,
+            "scanning": scanning()}

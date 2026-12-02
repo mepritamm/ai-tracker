@@ -108,5 +108,191 @@ class TestCore(_Base):
             self.assertEqual(len(json.load(fh)["sessions"]), 62)
 
 
+# ---- stub wrappers (shapes copied from the two real ones; no secret, no real path) ----------------------------
+MIX_TEXT = """#!/usr/bin/env bash
+# claude-mix: one Claude Code session, subscription Claude models + org OpenRouter models via a local LiteLLM proxy.
+set -euo pipefail
+D="$HOME/.config/claude-mix"; PID="$D/litellm.pid"; LOG="$D/litellm.log"; PORT="${CLAUDE_MIX_PORT:-4010}"
+nohup env LITELLM_LOG=INFO "$HOME/.local/bin/litellm" --config "$D/litellm.yaml" --host 127.0.0.1 --port $PORT >"$LOG" 2>&1 &
+exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN \\
+  ANTHROPIC_BASE_URL="http://127.0.0.1:$PORT" \\
+  ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5-5}" \\
+  ANTHROPIC_DEFAULT_SONNET_MODEL="${ANTHROPIC_DEFAULT_SONNET_MODEL:-or-high}" \\
+  ANTHROPIC_DEFAULT_FABLE_MODEL="${ANTHROPIC_DEFAULT_FABLE_MODEL:-or-mid}" \\
+  ANTHROPIC_DEFAULT_HAIKU_MODEL="${ANTHROPIC_DEFAULT_HAIKU_MODEL:-or-low}" \\
+  claude "$@"
+"""
+OR_TEXT = """#!/usr/bin/env bash
+# claude-or: run Claude Code against the OpenRouter US endpoint for this process only.
+set -euo pipefail
+LIB="${OPENROUTER_POC_DIR:-$HOME/.config/openrouter-poc}/lib.sh"
+. "$LIB"
+key=$(or_key) || exit 1
+claude_bin=$(or_claude_bin) || exit 1
+or_models
+export ANTHROPIC_BASE_URL="$OR_BASE_URL"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$OR_M_HIGH"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$OR_M_MID"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$OR_M_LOW"
+export CLAUDE_CODE_SUBAGENT_MODEL="$OR_M_SUBAGENT"
+args=(--model "$OR_M_START")
+exec "$claude_bin" "${args[@]}" "$@"
+"""
+FIXED_TEXT = """#!/bin/sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:9
+export ANTHROPIC_MODEL="pinned"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="pinned-opus"
+exec claude "$@"
+"""
+YAML_TEXT = """model_list:
+  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }
+  - model_name: "anthropic/*"
+    litellm_params: { model: "anthropic/*" }
+  - model_name: or-high
+    litellm_params:
+      model: anthropic/moonshotai/kimi-k3
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: or-local
+    litellm_params:
+      model: anthropic/some/thing
+      api_base: http://127.0.0.1:9999
+litellm_settings:
+  drop_params: true
+"""
+
+
+class _Wrappers(_Base):
+    def setUp(self):
+        super().setUp()
+        self._path0 = os.environ.get("PATH", "")
+        self.addCleanup(lambda: os.environ.__setitem__("PATH", self._path0))
+        os.environ["PATH"] = self.bin + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
+        self.addCleanup(models._reset_scan)
+        models._reset_scan()
+
+    def wrapper(self, name, text, mode=0o755, where=None):
+        p = os.path.join(where or self.bin, name)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, mode)
+        return p
+
+    def yaml(self, name, text=YAML_TEXT):
+        d = os.path.join(self.cfg, name)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "litellm.yaml"), "w") as f:
+            f.write(text)
+
+
+class TestDiscover(_Wrappers):
+    def test_signature_matches_mix_and_or_not_real_claude(self):
+        self.wrapper("claude-mix", MIX_TEXT)
+        self.wrapper("claude-or", OR_TEXT)
+        self.wrapper("claude", "\xcf\xfa\xed\xfe not a script")                    # a Mach-O-like binary named claude
+        self.wrapper("deploy", "#!/bin/sh\necho hi\n")                               # an unrelated script
+        self.wrapper("noexec", MIX_TEXT, mode=0o644)                                   # not executable
+        self.wrapper("big", "#!/bin/sh\n# ANTHROPIC_BASE_URL exec claude\n" + "x" * 70000)   # over the size cap
+        names = sorted(w["name"] for w in models.discover(wait=True))
+        self.assertEqual(names, ["claude-mix", "claude-or"])
+
+    def test_classify_roles_overridable_hard_unset_absent(self):
+        mix = models.classify("/b/claude-mix", MIX_TEXT)
+        self.assertEqual((mix["kind"], mix["uses_litellm"], mix["providers"]), ("mix", True, ["anthropic", "openrouter"]))
+        self.assertEqual(mix["roles"], {"main": "overridable", "opus": "absent", "implementer": "overridable",
+                                        "reviewer": "overridable", "cheap": "overridable"})
+        self.assertEqual(mix["pickable"], list(models.ROLE_IDS))
+        self.assertTrue(mix["proxy_in_pane"])                  # nohup'd inside the pane's group: Config warns (F3)
+        orw = models.classify("/b/claude-or", OR_TEXT)         # A1: pickable through its own OR_* knobs, nothing rewritten
+        self.assertEqual((orw["kind"], orw["providers"], orw["pickable"]), ("or-lib", ["openrouter"], list(models.ROLE_IDS)))
+        fx = models.classify("/b/fixed", FIXED_TEXT)           # hard-set roles of an unknown wrapper: launch-only
+        self.assertEqual((fx["kind"], fx["pickable"], fx["roles"]["main"], fx["roles"]["opus"], fx["roles"]["cheap"]),
+                         ("fixed", [], "hard", "hard", "absent"))
+        self.assertIsNone(models.classify("/b/deploy", "#!/bin/sh\necho hi\n"))
+        self.assertIsNone(models.classify("/b/claude", MIX_TEXT))   # never the real `claude`
+
+    def test_alias_provider_from_api_base(self):
+        self.wrapper("claude-mix", MIX_TEXT)
+        self.yaml("claude-mix")
+        (w,) = models.discover(wait=True)
+        al = {a["name"]: a for a in w["aliases"]}
+        self.assertEqual(sorted(al), ["claude-opus-5-5", "or-high", "or-local"])        # the wildcard is not an alias
+        self.assertEqual((al["or-high"]["provider"], al["or-high"]["upstream"]), ("openrouter", "moonshotai/kimi-k3"))
+        self.assertEqual(al["claude-opus-5-5"]["provider"], "anthropic")
+        self.assertEqual(al["or-local"]["provider"], "anthropic")                          # route, not spelling, decides
+        self.assertEqual(w["config_dir"], os.path.join(self.cfg, "claude-mix"))
+        self.assertEqual(w["port"], 4010)
+
+    def test_path_with_equals_or_space_skipped(self):
+        self.wrapper("claude-a=b", MIX_TEXT)           # env would read it as an assignment
+        self.wrapper("claude my", MIX_TEXT)
+        self.assertEqual(models.discover(wait=True), [])
+        self.assertIsNone(models.wrapper_entry(os.path.join(self.bin, "claude-a=b")))
+
+    def test_mix_wrapper_config_does_not_add_unsigned_path(self):
+        config.MIX_WRAPPER = "/bin/sh"                 # M8: MIX_WRAPPER only SELECTS among scanned entries
+        self.wrapper("claude-mix", MIX_TEXT)
+        self.assertEqual([w["name"] for w in models.discover(wait=True)], ["claude-mix"])
+        self.assertEqual(models.api_models()["defaults"]["wrapper"], "")                 # not in the scan -> blank
+        config.MIX_WRAPPER = "claude-mix"
+        self.assertEqual(models.api_models()["defaults"]["wrapper"], os.path.join(self.bin, "claude-mix"))
+        config.MIX_WRAPPER = "claude"
+        self.assertEqual(models.api_models()["defaults"]["wrapper"], "claude")
+
+    def test_scan_cached_and_bounded(self):
+        for i in range(6):
+            self.wrapper("claude-m%d" % i, MIX_TEXT)
+        real = os.scandir
+        with mock.patch.object(models.os, "scandir", side_effect=real) as sd:
+            models.discover(wait=True)
+            first = sd.call_count
+            models.discover(wait=True)                 # inside SCAN_TTL: served from the cache, no walk
+            self.assertEqual(sd.call_count, first)
+            models.discover(refresh=True, wait=True)
+            self.assertGreater(sd.call_count, first)
+        with mock.patch.object(models, "SCAN_MAX_FILES", 3):
+            self.assertLessEqual(len(models.discover(refresh=True, wait=True)), 3)
+
+    def test_api_models_shape_no_secrets(self):
+        self.wrapper("claude-mix", MIX_TEXT)
+        self.yaml("claude-mix")
+        models.discover(refresh=True, wait=True)               # the route never waits for the walk; the test does
+        body = models.api_models()
+        self.assertEqual([r["id"] for r in body["roles"]], list(models.ROLE_IDS))
+        self.assertEqual(body["wrappers"][0]["name"], "claude")                         # PLAIN first, then the scan
+        self.assertEqual([w["name"] for w in body["wrappers"]], ["claude", "claude-mix"])
+        self.assertIn("claude-opus-5-5", [c["id"] for c in body["catalog"]])
+        self.assertFalse(body["scanning"])
+        flat = json.dumps(body)
+        self.assertNotIn("sk-", flat)
+        self.assertNotIn("OPENROUTER_API_KEY=", flat)
+        self.assertNotIn("text", body["wrappers"][1])                                    # never the wrapper's source
+
+
+class TestModelsRoute(_Wrappers):
+    def setUp(self):
+        super().setUp()
+        from tests.test_cr_routes import _ServerCase
+        self.case = type("C", (_ServerCase,), {"runTest": lambda s: None})()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+
+    def test_route_shape_ro_and_cross_site(self):
+        import http.client
+        from aitracker import server
+        self.wrapper("claude-mix", MIX_TEXT)
+        models.discover(refresh=True, wait=True)
+        st, j = self.case._get_json("/api/models")
+        self.assertEqual(st, 200)
+        self.assertEqual([w["name"] for w in j["wrappers"]], ["claude", "claude-mix"])
+        self.assertNotIn("sk-", json.dumps(j))
+        c = http.client.HTTPConnection("127.0.0.1", self.case.port, timeout=5)
+        c.request("GET", "/api/models", headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(c.getresponse().status, 403)               # a cross-site <img> cannot read the catalog
+        c.close()
+        self.assertNotIn("/api/models", server._RO_GET_ALLOW)       # a read-only viewer never sees wrapper paths
+
+
 if __name__ == "__main__":
     unittest.main()
