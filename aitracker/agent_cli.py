@@ -353,7 +353,7 @@ def _agent_outside(spec, installed, owned_pids, owned_ids):
                 command = [cmd] if cmd else []
             elif host == "daemon":
                 how = AGENT_HOW_DAEMON
-                command = (["claude stop " + e["job"]] if e.get("job") else []) + ["claude --resume " + e["id"]]
+                command = (["claude stop " + e["job"]] if e.get("job") else []) + [resume_cmd(e["id"], e.get("model")) or "claude --resume " + e["id"]]
             else:
                 how, command = AGENT_HOW_DESKTOP, []
             out.append({"id": e["id"], "title": e.get("title") or "", "cwd": e.get("cwd") or "",

@@ -1467,6 +1467,8 @@ class Pty:
                                     # "Folder terminal" section). `mode` stays "cwd" for its whole
                                     # life -- a resume/new does not respawn it, it is TYPED into it
                                     # as a foreground job, and `fg` below says which one is running.
+        self.mix = None            # model-picker launch ({wrapper, roles, sid}) of a DEDICATED pty; a folder shell keeps it
+                                    # in its claim (`fg["mix"]`) so it dies with the job. See `_pane_mix`/`_propagate_mix`.
         self.deferred = None       # the `_deferred_folder_start` thread, when one was spawned
         self.login = ""            # "claudeai"/"console" for a Config login terminal (`claude auth login`): never
                                     # listed in Manage terminals, never latched to a session, never a restart
@@ -2031,7 +2033,35 @@ def _refresh_fg(pt):
 def _fg_public(fg):
     """`fg` as the wire sees it: the claim's server-side bookkeeping (`grants`, a set; `forked`)
     stays off the JSON rows."""
-    return None if fg is None else {k: v for k, v in fg.items() if k not in ("grants", "forked")}
+    return None if fg is None else {k: v for k, v in fg.items() if k not in ("grants", "forked", "mix")}
+
+
+def _pane_mix(p):
+    """The model-picker launch this pane's running Claude came from, or None. A folder shell answers from its current
+    claim only (a hand-typed claude later in the same shell must not inherit it)."""
+    if p.folder:
+        fg = p.fg
+        return fg.get("mix") if fg else None
+    return p.mix
+
+
+def _propagate_mix(rows):
+    """H2: a pane launched through the picker keeps its wrapper + roles across `/clear` and forks. Any session id the
+    pane is now seen running that has no launch record inherits the pane's. Never raises."""
+    for r in rows or ():
+        try:
+            mix, target = r.get("mix"), r.get("target")
+            if mix and target and models.mix_record(target) is None:
+                models.record_session(target, mix["wrapper"], mix["roles"], r.get("cwd") or "", parent=mix.get("sid") or "")
+        except Exception:
+            pass
+
+
+def _daemon_commands(short, bg):
+    """The two commands shown for a session a background daemon hosts: stop it, then resume it (through the model
+    picker's recorded wrapper when it has one)."""
+    from .registry import resume_cmd
+    return ["claude stop " + short, resume_cmd(bg, None) or "claude --resume " + bg]
 
 
 def _folder_pty(cwd):
@@ -2603,7 +2633,8 @@ def _folder_retype(pt, sid, argv, forked=False):
         abandoned = pt.closing
         other = pt.fg if pt.fg is not None and pt.fg.get("session") != sid else None
         if not abandoned and other is None:
-            pt.fg = {"session": sid, "mode": "resume", "started": time.time(), "grants": {sid}}
+            pt.fg = {"session": sid, "mode": "resume", "started": time.time(), "grants": {sid},
+                     "mix": models.pane_mix(sid)}
             if forked:
                 pt.fg["forked"] = True    # tagged IN the claim: no window where _session_ptys sees it untagged
             pt.fg_seen_child = False
@@ -3336,13 +3367,18 @@ def _open_pty(handler, parsed, body, own):
     rows = _clamp_int(body.get("rows"), MIN_ROWS, MAX_ROWS, DEFAULT_ROWS)
     forked = False
     login = ""          # set only for a Config login open (mode=new, Anthropic, prompt in LOGIN_ARGV)
+    mix = None          # the model-picker launch this pane runs (resume of a recorded session; S4: a new launch)
     if mode == "resume":
         try:   # [launcher, "--resume", sid] -- no proactive fork; see term_gate.resume_argv's docstring
             argv = term_gate.resume_argv(sid)
         except gateway.GatewayError as e:     # nothing is spawned or claimed
-            return handler._json({"error": str(e), "openrouter_configured": False}, 400)
+            err = {"error": str(e), "openrouter_configured": False}
+            if getattr(e, "recreate", ""):
+                err["recreate"] = e.recreate       # a missing picker wrapper: the SPA offers to rebuild it
+            return handler._json(err, 400)
         argv = _with_prompt(argv, body.get("prompt"))     # agent upgrade resumes a busy session with its prompt
         forked = "--fork-session" in argv
+        mix = models.pane_mix(sid)                        # H2: the pane remembers its launch for /clear and forks
     elif mode == "new":
         gw = body.get("gateway")   # optional per-open override of config.GATEWAY; other values ignored
         gw_eff = gw if gw in (gateway.ANTHROPIC, gateway.OPENROUTER) else config.GATEWAY
@@ -3510,7 +3546,7 @@ def _open_pty(handler, parsed, body, own):
             # the list poll's `_refresh_fg()` runs unlocked-to-us for those seconds and must not
             # mistake the shell's own startup job for this claim's.
             fp.fg = {"session": sid if mode == "resume" else "", "mode": mode,
-                     "started": time.time(), "grants": {sid}}   # the claimant: see _pty_owned
+                     "started": time.time(), "grants": {sid}, "mix": mix}   # the claimant: see _pty_owned
             if run_dir:      # the worktree top; kept per session, NEVER cleared with `fg`
                 fp.run_dirs[sid if mode == "resume" else ""] = run_dir
             fp.fg_seen_child = False
@@ -3579,7 +3615,7 @@ def _open_pty(handler, parsed, body, own):
     # ---- an unwatched pane showing ANOTHER background session's daemon client is taken over
     if mode == "resume" and busy_what and bg:
         cand = _swap_candidate(fp, sid, cwd)
-        reply = cand and _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=run_dir)
+        reply = cand and _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=run_dir, mix=mix)
         if reply:
             return handler._json(reply)
     # ---- overflow: the pre-folder behaviour, verbatim, plus the `overflow` flag
@@ -3589,10 +3625,10 @@ def _open_pty(handler, parsed, body, own):
             return handler._json({"error": "too many running terminals (max %d)" % config.MAX_TERMS,
                                   "terminals": _live_list(orl)}, 429)
         _slots_add(1)     # held across the fork so a burst of overflows cannot overshoot the cap
-    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True))
+    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix))
 
 
-def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login=""):
+def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None):
     """Spawn a dedicated overflow pty running `argv` in `spawn_cwd` and register it. Returns the
     `(body, status)` for `_json`. `held`: the caller reserved one slot in `_SLOTS_RESERVED`; it is
     given back once the pty is in PTYS or the spawn failed (never under `_LOCK` while forking)."""
@@ -3604,6 +3640,7 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
         pt.session = sid
         pt.mode = mode
         pt.forked = forked
+        pt.mix = mix
         pt.overflow = True
         starting = mode == "resume"
         if starting:
@@ -3935,7 +3972,7 @@ def call_route(fn, body):
     return h.reply
 
 
-def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None):
+def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None):
     """Take `fp` over for `sid`: claim, SIGTERM the displaced client, type `argv` at the prompt it
     leaves. -> the open_pty response dict, or None (nothing typed; the caller opens a dedicated pty)."""
     old, pg, kind = cand["fg"], cand["pg"], cand["kind"]
@@ -3944,7 +3981,7 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None):
             return None
         # The claim names the target at once, so a concurrent open of it peeks instead of racing us,
         # and `fg_pending` stops the list poll's _refresh_fg from latching the dying client.
-        fp.fg = {"session": sid, "mode": "resume", "started": time.time(), "grants": {sid}}
+        fp.fg = {"session": sid, "mode": "resume", "started": time.time(), "grants": {sid}, "mix": mix}
         if run_dir:
             fp.run_dirs[sid] = run_dir
         fp.fg_seen_child = False
@@ -4563,12 +4600,12 @@ def upgrade_candidates(light=False):
             if light:
                 command = []
             elif daemon:
-                command = ["claude stop " + short, "claude --resume " + bg]
+                command = _daemon_commands(short, bg)
             else:
                 command = [shlex.join(argv)] if argv else []
             rows.append({"tty": p.id, "session": sid, "relabelled": relabelled, "target": target, "pid": pg,
                          "version": version, "status": (entry or {}).get("status_raw"), "cwd": p.cwd,
-                         "title": _term_title(p, orl),
+                         "title": _term_title(p, orl), "mix": _pane_mix(p),
                          "cols": p.screen.cols if p.screen else DEFAULT_COLS,
                          "rows": p.screen.rows if p.screen else DEFAULT_ROWS,
                          "folder": p.folder, "thin": thin, "daemon": daemon, "job_short": short,
@@ -4649,7 +4686,9 @@ def remember_terminals(final=False):
                 return                                   # no pane open: nothing to record
             if not final and fp == _LAST_FP and now - _LAST_FULL < REMEMBER_FULL_EVERY:
                 return
-            live = _entries(upgrade_candidates(light=True), now)   # forks ps: never under _LOCK (it isn't)
+            rows = upgrade_candidates(light=True)                   # forks ps: never under _LOCK (it isn't)
+            _propagate_mix(rows)
+            live = _entries(rows, now)
             _LAST_FP, _LAST_FULL = fp, now
             store._update_json(config.LAST_TERMS_FILE, lambda d: _merge_terms(d, live))
     except Exception:

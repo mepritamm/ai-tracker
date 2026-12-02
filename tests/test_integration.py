@@ -1974,6 +1974,13 @@ class TestBundle(unittest.TestCase):
         sessions = ns["all_sessions"]()         # the shared seam -- must not raise
         self.assertIsInstance(sessions, list)
 
+    def test_bundle_resume_cmd_and_meta_without_models(self):
+        """The model picker (models.py) is terminal tier and not bundled: registry's resume_cmd must degrade to
+        today's text, not NameError."""
+        ns = runpy.run_path(self.dist, run_name="tracker_bundle_smoke2")
+        self.assertEqual(ns["resume_cmd"]("sid-x", "claude-opus-5-5"), "claude --resume sid-x")
+        self.assertIsNone(ns["_models"]())
+
     def test_bundle_readonly_gate_does_not_break_local_callers(self):
         """The read-only gate's caller-identity helpers must live at module level in server.py:
         bundle.py strips only top-level imports and does not bundle term_launch, so a late

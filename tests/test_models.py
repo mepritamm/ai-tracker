@@ -294,5 +294,157 @@ class TestModelsRoute(_Wrappers):
         self.assertNotIn("/api/models", server._RO_GET_ALLOW)       # a read-only viewer never sees wrapper paths
 
 
+# ---- S3: the resume seam ------------------------------------------------------------------------------------
+from aitracker import registry, term_gate, term_launch, term_vt     # noqa: E402
+from aitracker.providers import claude as _claude                    # noqa: E402
+
+SID, SID2 = "aaaaaaaa-1111-2222-3333-444444444444", "bbbbbbbb-1111-2222-3333-444444444444"
+
+
+class _Resume(_Wrappers):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(config.PROJECTS, "proj"))
+        _claude._META_CACHE.clear()
+        self.addCleanup(_claude._META_CACHE.clear)
+        self.mix_path = self.wrapper("claude-mix", MIX_TEXT)
+        self.yaml("claude-mix")
+
+    def session(self, sid, *mods):
+        with open(os.path.join(config.PROJECTS, "proj", sid + ".jsonl"), "w") as f:
+            for m in mods:
+                f.write(json.dumps({"type": "assistant", "cwd": "/tmp", "message": {
+                    "model": m, "role": "assistant", "content": [{"type": "text", "text": "hi"}]}}) + "\n")
+
+
+class TestResume(_Resume):
+    def test_sidecar_session_resumes_through_wrapper_with_roles(self):
+        self.session(SID, "claude-opus-5-5")                       # today's rule: anthropic model -> plain claude
+        models.record_session(SID, self.mix_path, {"implementer": "or-high", "reviewer": "or-mid"}, "/tmp")
+        argv = term_gate.resume_argv(SID)
+        self.assertEqual(argv, [models.ENV_BIN, "-u", "ANTHROPIC_MODEL", "-u", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                                "-u", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL=or-high",
+                                "ANTHROPIC_DEFAULT_FABLE_MODEL=or-mid", self.mix_path, "--resume", SID])
+
+    def test_no_sidecar_unchanged(self):
+        self.session(SID, "claude-opus-5-5")
+        self.assertEqual(term_gate.resume_argv(SID), ["claude", "--resume", SID])
+        self.assertIsNone(models.resume_argv_for(SID))
+
+    def test_plain_record_resumes_on_claude_and_unsets_routing(self):
+        models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
+        argv = models.resume_argv_for(SID)
+        self.assertEqual(argv[-3:], ["claude", "--resume", SID])
+        self.assertIn("ANTHROPIC_MODEL=claude-sonnet-5-5", argv)
+        self.assertIn("ANTHROPIC_BASE_URL", argv)                  # PLAIN never inherits a proxy's routing
+
+    def test_missing_wrapper_raises_with_recreate_hint_never_plain_claude(self):
+        models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
+        os.unlink(self.mix_path)
+        with self.assertRaises(models.ModelError) as cm:
+            term_gate.resume_argv(SID)
+        self.assertEqual(cm.exception.recreate, self.mix_path)
+        self.assertIn("missing", str(cm.exception))
+        self.assertIsInstance(cm.exception, term_vt.gateway.GatewayError)      # existing catches map it to a 400
+
+    def test_recorded_path_must_still_be_a_wrapper(self):
+        models.record_session(SID, self.mix_path, {}, "/tmp")
+        with open(self.mix_path, "w") as f:
+            f.write("#!/bin/sh\necho swapped\n")                  # same path, no longer a claude wrapper (L13)
+        with self.assertRaises(models.ModelError) as cm:
+            models.resume_argv_for(SID)
+        self.assertIn("no longer", str(cm.exception))
+
+    def test_corrupt_record_is_refused(self):
+        models.record_session(SID, self.mix_path, {}, "/tmp")
+        with open(config.MIX_FILE) as fh:
+            d = json.load(fh)
+        d["sessions"][SID]["roles"] = {"implementer": 'or-high"; rm -rf /'}
+        with open(config.MIX_FILE, "w") as fh:
+            json.dump(d, fh)
+        with self.assertRaises(models.ModelError):
+            models.resume_argv_for(SID)
+
+    def test_resume_reapplies_recorded_ids_even_if_catalog_dropped_them(self):
+        models.record_session(SID, self.mix_path, {"implementer": "gone/model"}, "/tmp")    # in no catalog, no alias
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=gone/model", models.resume_argv_for(SID))     # decision 7
+
+    def test_resume_cmd_text_and_tier3_script_use_the_seam(self):
+        self.session(SID, "claude-opus-5-5")
+        models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
+        cmd = registry.resume_cmd(SID, "claude-opus-5-5")
+        self.assertTrue(cmd.startswith(models.ENV_BIN + " -u ANTHROPIC_MODEL"))
+        self.assertTrue(cmd.endswith("%s --resume %s" % (self.mix_path, SID)))
+        script = term_launch.build_script("/tmp", SID, "resume", "Terminal", term_gate.resume_argv(SID))
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", script)
+        self.assertEqual(registry.resume_cmd("nosidecar", "claude-opus-5-5"), "claude --resume nosidecar")
+        os.unlink(self.mix_path)
+        self.assertIsNone(registry.resume_cmd(SID, "claude-opus-5-5"))       # unusable wrapper = "not available", as today
+
+    def test_daemon_row_command_uses_sidecar(self):
+        from aitracker import agent_cli as ac
+        models.record_session("dmn", self.mix_path, {"implementer": "or-high"}, "/tmp")
+        run = {"id": "dmn", "pid": 5, "version": "2.1.300", "kind": "bg", "entrypoint": "cli", "job": "ab12",
+               "host": "daemon", "state": "idle", "status_raw": "idle", "cwd": "/w", "title": "T", "model": "claude-opus-5-5"}
+        spec = next(s for s in ac.agent_specs() if s["id"] == "claude")
+        with mock.patch.object(_claude.ClaudeProvider, "running", lambda self: [run]):
+            row = ac._agent_outside(spec, "2.1.325", set(), set())[0]
+        self.assertEqual(row["command"][0], "claude stop ab12")
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", row["command"][1])
+        self.assertEqual(term_vt._daemon_commands("ab12", "other"), ["claude stop ab12", "claude --resume other"])
+        self.assertIn(self.mix_path, term_vt._daemon_commands("ab12", "dmn")[1])
+
+    def test_meta_mix_present_for_sidecar_absent_otherwise(self):
+        self.session(SID, "claude-opus-5-5")
+        self.session(SID2, "claude-opus-5-5")
+        models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
+        meta = registry.parse_any(SID)["meta"]
+        self.assertEqual(meta["mix"], {"wrapper": self.mix_path, "name": "claude-mix", "roles": {"implementer": "or-high"}})
+        self.assertIsNone(registry.parse_any(SID2)["meta"]["mix"])
+
+
+class TestPaneMix(_Resume):
+    """H2: the mix follows the PANE, so a /clear (a new session id in the same process) still resumes on the wrapper."""
+
+    def test_clear_successor_inherits_mix(self):
+        pt = term_vt.Pty(tid="px1", pid=77001, fd=9, cwd="/tmp")
+        pt.mix = {"wrapper": self.mix_path, "roles": {"implementer": "or-high"}, "sid": SID}
+        models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
+        provider = mock.Mock()
+        provider.running_sessions.return_value = [{"pid": 77001, "id": SID2, "host": "tui"}]     # the pid file now names SID2
+        saved = dict(term_vt.PTYS)
+        self.addCleanup(lambda: (term_vt.PTYS.clear(), term_vt.PTYS.update(saved)))
+        term_vt.PTYS.clear()
+        term_vt.PTYS["px1"] = pt
+        config_terms = os.path.join(self.tmp, "last_terms.json")
+        with mock.patch.object(term_vt, "_foreground_is_claude", return_value=True), \
+             mock.patch.object(term_vt, "_provider", return_value=provider), \
+             mock.patch.object(term_vt, "_background_target", return_value=""), \
+             mock.patch.object(term_vt, "_REMEMBER_ON", True), \
+             mock.patch.object(term_vt, "_LAST_FP", None), \
+             mock.patch.object(config, "LAST_TERMS_FILE", config_terms):
+            self.assertIsNone(models.mix_record(SID2))
+            term_vt.remember_terminals(final=True)
+        rec = models.mix_record(SID2)
+        self.assertEqual((rec["wrapper"], rec["roles"], rec["parent"]), (self.mix_path, {"implementer": "or-high"}, SID))
+        self.assertEqual(term_gate.resume_argv(SID2)[-3:], [self.mix_path, "--resume", SID2])
+
+    def test_pane_without_mix_records_nothing(self):
+        pt = term_vt.Pty(tid="px2", pid=77002, fd=9, cwd="/tmp")
+        row = {"tty": "px2", "target": SID2, "mix": None, "cwd": "/tmp"}
+        term_vt._propagate_mix([row])
+        self.assertIsNone(models.mix_record(SID2))
+        self.assertIsNone(term_vt._pane_mix(pt))
+
+    def test_folder_pane_reads_mix_from_its_claim_not_the_shell(self):
+        fp = term_vt.Pty(tid="fp1", pid=77003, fd=9, cwd="/tmp")
+        fp.folder, fp.fg = True, {"session": SID, "mode": "resume", "mix": {"wrapper": "/w", "roles": {}, "sid": SID}}
+        self.assertEqual(term_vt._pane_mix(fp)["wrapper"], "/w")
+        fp.fg = None                                   # the job ended: a later hand-typed claude must not inherit it
+        self.assertIsNone(term_vt._pane_mix(fp))
+        fp.fg = {"session": "x", "mix": {"wrapper": "/w"}}
+        self.assertNotIn("mix", term_vt._fg_public(fp.fg))
+
+
 if __name__ == "__main__":
     unittest.main()

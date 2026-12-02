@@ -754,7 +754,8 @@ def resume_argv(sid):
     that ran through OpenRouter must resume via the configured OpenRouter launcher, and plain
     `claude` would break it. Raises gateway.GatewayError when that launcher isn't usable (callers
     report it; it never degrades to `claude`). A transcript lookup failure alone falls back to "claude"."""
-    return [_launcher_for(sid), "--resume", sid]
+    from . import models           # a session launched through the model picker resumes with its recorded wrapper + roles
+    return models.resume_argv_for(sid) or [_launcher_for(sid), "--resume", sid]
 
 
 def _launcher_for(sid):

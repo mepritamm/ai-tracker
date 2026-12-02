@@ -176,6 +176,40 @@ def session_mix(sid):
             "roles": r["roles"] if isinstance(r.get("roles"), dict) else {}}
 
 
+def pane_mix(sid):
+    """{wrapper, roles, sid} to hang on a pane that runs `sid` (copied to every id the pane later runs), or None."""
+    r = mix_record(sid)
+    if not r or not isinstance(r.get("wrapper"), str) or not isinstance(r.get("roles"), dict):
+        return None
+    return {"wrapper": r["wrapper"], "roles": dict(r["roles"]), "sid": sid}
+
+
+def resume_argv_for(sid):
+    """`[env ..., <wrapper>, --resume, sid]` for a session launched through the picker; None when it was not (the
+    caller keeps today's launcher choice). Re-applies the RECORDED ids (checked against ID_RE only: the catalog may
+    have moved on). Raises ModelError -- never degrades to plain claude -- for a corrupt record or an unusable wrapper;
+    `.recreate` carries the wrapper path the user can offer to rebuild."""
+    rec = mix_record(sid)
+    if rec is None:
+        return None
+    wrapper, roles = rec.get("wrapper"), rec.get("roles")
+    if not isinstance(wrapper, str) or not isinstance(roles, dict):
+        raise ModelError("the launch record for this session is corrupt")
+    clean = {}
+    for r, m in roles.items():
+        if r not in ROLE_IDS or not isinstance(m, str) or not ID_RE.match(m):
+            raise ModelError("the launch record for this session is corrupt")
+        clean[r] = m
+    if wrapper == PLAIN:
+        return env_prefix(clean, "plain", plain=True) + [PLAIN, "--resume", sid]
+    if _read_wrapper(wrapper) is None and not os.path.exists(wrapper):
+        raise ModelError("wrapper %s is missing; Recreate it in Config → Models" % wrapper, recreate=wrapper)
+    entry = wrapper_entry(wrapper)
+    if entry is None:
+        raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
+    return env_prefix(clean, entry["kind"]) + [wrapper, "--resume", sid]
+
+
 # ---------------------------------------------------------------- wrappers: scan and classify
 SCAN_TTL, SCAN_MAX_FILES, WRAPPER_MAX_BYTES = 60, 4000, 64 * 1024
 _SKIP_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/System", "/usr/libexec")

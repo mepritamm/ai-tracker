@@ -242,7 +242,7 @@ class UpgradeCandidates(_Base):
         self.assertEqual(set(r), {
             "tty", "session", "relabelled", "target", "pid", "version", "status", "cwd", "title", "cols", "rows",
             "folder", "thin", "daemon", "job_short", "needs_slot", "stoppable", "reason", "command",
-            "dup_group", "primary"})
+            "dup_group", "primary", "mix"})      # `mix`: the model-picker launch the recorder copies across /clear
 
     def test_thin_client_without_its_daemon_is_not_stoppable(self):
         self.pane("a", 100, label="X")

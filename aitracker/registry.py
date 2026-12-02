@@ -199,9 +199,27 @@ def provider_for(sid):
     return None
 
 
+def _models():
+    """The models module, or None in the standalone bundle (an expression, not an import statement, so
+    scripts/bundle.py leaves it alone and it just raises there -- the same idiom as _attached_pty)."""
+    try:
+        return __import__("%s.models" % __package__, fromlist=["models"])
+    except Exception:
+        return None
+
+
 def resume_cmd(sid, model):
     """`claude --resume <sid>` for a Claude session, through the OpenRouter launcher when its model ran there;
-    None when that launcher is not configured."""
+    None when that launcher is not configured. A session launched through the model picker resumes through its
+    recorded wrapper + roles (models.resume_argv_for); an unusable wrapper is None as well."""
+    m = _models()
+    if m is not None:
+        try:
+            argv = m.resume_argv_for(sid)
+        except Exception:
+            return None
+        if argv:
+            return shlex.join(argv)
     if gateway_of(model) == "openrouter":
         lau, _err = or_launcher()
         return (shlex.quote(lau) + " --resume " + sid) if lau else None
@@ -324,6 +342,8 @@ def parse_any(sid):
         meta.update(model_meta(meta.get("model")))   # gateway/model_ladder/model_hints/model_slot
         if p is not None and p.prefix == "":   # Claude sessions only (the unprefixed provider)
             meta["resume_cmd"] = resume_cmd(sid, meta.get("model"))
+            _m = _models()      # Claude-only: the picker has no Auggie role slots (a stated decision)
+            meta["mix"] = _m.session_mix(sid) if _m is not None else None
         cur = model_version(meta.get("model"))
         if cur and meta.get("gateway") != "openrouter":   # nudge is Anthropic-family logic
             family, cur_ver = cur

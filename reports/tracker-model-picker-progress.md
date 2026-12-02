@@ -12,6 +12,9 @@
   `record_session` has no count pruning (L8) and first write wins; `parent=` carries the /clear/fork source (H2). The MIX_ROLES
   route test is the validator unit test (the generic POST /api/config path already runs every VALIDATORS entry).
 
+- tracker-gap check: seam = `models.env_prefix`/`record_session` (one module every launch/resume path will call) and the config keys; covers
+  Claude env, or-lib env and PLAIN tables; Auggie N/A (no role-slot env: stated Claude-only decision); red without it: `test_env_prefix_unsets_unpicked_role_vars`.
+
 ## S2 discover + classify + GET /api/models
 - Files: `aitracker/models.py` (classify/discover/wrapper_entry/default_wrapper/api_models, background scan thread),
   `aitracker/server.py` (`GET /api/models`, same-site, not in `_RO_GET_ALLOW`, lazy `from . import models` so the bundle 404s),
@@ -25,3 +28,21 @@
   `or_key_source` / `uv` / `litellm` fields of the GET body move to S6 (nothing reads them before create/install). `or-lib` detection
   is "a line starting with `or_models`" (the plugin's lib function), so no plugin name is hard-coded (test_gateway's scrub test).
   A tracker-created wrapper's `created` flag reads `mix.json.created` (written by S6). `proxy_in_pane` is the F3 flag Config will show (S8).
+- tracker-gap check (S2): seam = `models.classify/discover` + one `GET /api/models` the SPA (S8) will render; claude-mix (litellm) and the or-lib
+  wrapper both classified; Auggie N/A; red without it: `test_alias_provider_from_api_base`, `test_route_shape_ro_and_cross_site`.
+
+## S3 resume seam (+ H2 pane mix, M4, M5)
+- Files: `aitracker/models.py` (`resume_argv_for`, `pane_mix`), `term_gate.resume_argv` (one line, the Tier 2 + Tier 3 + backstop seam),
+  `registry.py` (`_models()` bundle-safe import; `resume_cmd` via the sidecar; `meta["mix"]` on Claude detail only), `agent_cli.py`
+  daemon-row command, `term_vt.py` (`Pty.mix`, `fg["mix"]` claim, `_pane_mix`, `_propagate_mix` in the `remember_terminals` tick,
+  `_daemon_commands`, 400 carries `recreate`), `.claude/rules/conventions.md` (launch/resume exception), tests.
+- Tests: `TestResume.*` (10), `TestPaneMix.*` (3) in tests/test_models.py; `TestBundle.test_bundle_resume_cmd_and_meta_without_models`;
+  `test_term_vt_upgrade.test_row_keys_are_the_contract` updated for the new `mix` row key (expected consequence, internal row).
+- Red: seam line in `term_gate.resume_argv` reverted -> 4 FAIL (sidecar resume, missing-wrapper, resume_cmd/tier-3, /clear successor); restored -> 27 OK.
+- Green: test_models, test_gateway, test_term_gate, test_term_launch, test_folder_terminal, test_term_vt_upgrade, test_resume_*, test_agent_cli_*, test_cr_routes, TestBundle.
+- Deviations: A2 (missing wrapper) -> ModelError carries `.recreate=<path>` and the pty 400 returns `recreate`; the confirm-and-rebuild flow itself lands with S6/S8 (needs the template).
+  `meta.mix` is detail-only (L7 documented option); `mix_name` list chip belongs to S8.
+  `models` is imported lazily by term_gate and via `__import__` in registry (the bundle has no models.py).
+- tracker-gap check: seam = `term_gate.resume_argv` + `registry.resume_cmd` (the only two), so Tier 2 pty, Tier 3 script, fork backstop, resume-all, upgrade restart and
+  the daemon-row commands all inherit; Claude only (Auggie N/A: no roles; its `resume_argv` path is untouched); both gateways (anthropic model + OR launcher fall-through unchanged);
+  red without it: `test_sidecar_session_resumes_through_wrapper_with_roles`.
