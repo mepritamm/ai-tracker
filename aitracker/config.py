@@ -69,6 +69,17 @@ LAST_TERMS_FILE = os.path.join(_HERE, "last_terms.json")
 # terminal. Written only by term_vt via store.record_login; read live (GET /api/claude/auth).
 LAST_LOGIN_FILE = os.path.join(_HERE, "last_login.json")
 
+# Model picker (models.py). MIX_FILE = {"sessions": {sid: {wrapper, roles, ...}}, "created": {...}}: the launch
+# record that keeps a session's wrapper + role models across resume; written only by models.py through
+# store._update_json, read live. WRAPPER_BIN_DIR / WRAPPER_CONFIG_ROOT are where a tracker-created wrapper and its
+# config dir go -- late-bound (config.NAME) so tests repoint them.
+MIX_FILE = os.path.join(_HERE, "mix.json")
+WRAPPER_BIN_DIR = os.path.join(os.path.expanduser("~"), ".local", "bin")
+WRAPPER_CONFIG_ROOT = os.path.join(os.path.expanduser("~"), ".config")
+# The fixed role table's ids and the model-id grammar: ONE copy, shared by models.py and the MIX_ROLES validator.
+MIX_ROLE_IDS = ("main", "opus", "implementer", "reviewer", "cheap")
+MIX_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?(:[a-z]{1,16})?$")
+
 
 # Where the server is actually listening, written at startup. `run()` falls back to the next
 # free port when 8790 is taken, so anything outside the browser (the notes drain hook) has to
@@ -238,7 +249,7 @@ CONFIG_FILE = os.path.join(_HERE, "config.json")
 EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
             "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
-            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME")
+            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
 # GET /api/config and never in EDITABLE (see the exception beside AUTH).
@@ -317,6 +328,20 @@ def _v_interval(v):
     return True, "%d%s" % (int(m.group(1)), m.group(2).lower())
 
 
+def _v_mix_roles(v):
+    """`role=id` lines (blank lines ok; `role=` = the wrapper's own default): role in MIX_ROLE_IDS, id matches MIX_ID_RE."""
+    if not isinstance(v, str) or len(v) > 1024:
+        return False, None
+    for line in v.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        role, eq, mid = line.partition("=")
+        if not eq or role.strip() not in MIX_ROLE_IDS or (mid.strip() and not MIX_ID_RE.match(mid.strip())):
+            return False, None
+    return True, v
+
+
 def _v_str(max_len):
     def fn(v):
         return (True, v) if isinstance(v, str) and len(v) <= max_len else (False, None)
@@ -343,6 +368,9 @@ VALIDATORS = {
     "GATEWAY":       _v_enum(("anthropic", "openrouter")),  # launcher for NEW sessions only; resumes keep their own
     "OPENROUTER_LAUNCHER":   _v_str(1024),      # empty string clears (= not configured)
     "OPENROUTER_SLOTS_FILE": _v_str(1024),
+    "MIX_WRAPPER":   _v_str(1024),      # default launcher in the picker; selects among scanned wrappers only
+    "MIX_MODELS":    _v_str(4000),      # user-added model ids, one per line
+    "MIX_ROLES":     _v_mix_roles,      # role defaults, `role=id` per line
     # Percent int, not a float: it fits the existing _v_int validator and the existing
     # integer slider control in the Config dialog with zero new machinery. 75..200% covers
     # "a bit smaller" to "twice as big" without letting a typo shrink icons to nothing or
@@ -566,6 +594,27 @@ def resolve_openrouter_launcher(overrides):
     return v.strip() if isinstance(v, str) else ""
 
 
+def _resolve_mix_str(key, overrides):
+    v = overrides.get(key)
+    return v if isinstance(v, str) else ""
+
+
+def resolve_mix_wrapper(overrides):
+    """Default launcher in the model picker ("" = today's behaviour). config.json only; it only SELECTS among the
+    wrappers models.py scanned -- it never adds a path to the scan."""
+    return _resolve_mix_str("MIX_WRAPPER", overrides).strip()
+
+
+def resolve_mix_models(overrides):
+    """User-added model ids, one per line (a `/` = OpenRouter). config.json only; default empty."""
+    return _resolve_mix_str("MIX_MODELS", overrides)
+
+
+def resolve_mix_roles(overrides):
+    """Role defaults for the picker, `role=id` per line. config.json only; default empty."""
+    return _resolve_mix_str("MIX_ROLES", overrides)
+
+
 def resolve_openrouter_slots_file(overrides):
     """Path of the OpenRouter slot file (`OR_MODEL_HIGH/MID/LOW=` lines). config.json only;
     built-in default is EMPTY = no slot hints."""
@@ -633,6 +682,9 @@ _RESOLVERS = {
     "TERM_THEME": resolve_term_theme,
     "OPENROUTER_LAUNCHER": resolve_openrouter_launcher,
     "OPENROUTER_SLOTS_FILE": resolve_openrouter_slots_file,
+    "MIX_WRAPPER": resolve_mix_wrapper,
+    "MIX_MODELS": resolve_mix_models,
+    "MIX_ROLES": resolve_mix_roles,
     "PENDING_INTERVAL": resolve_pending_interval,
     "PENDING_CLEAN": resolve_pending_clean,
 }
@@ -643,7 +695,7 @@ _RESOLVERS = {
 _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
                     "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
-                    "TERM_THEME")
+                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES")
 
 # Seeded here from env/default ONLY (an explicit `{}`, never a file read) -- this module has
 # no filesystem access of its own (see the big comment above), so at its own import time
@@ -663,6 +715,9 @@ OPENROUTER_LAUNCHER = resolve_openrouter_launcher({})
 OPENROUTER_SLOTS_FILE = resolve_openrouter_slots_file({})
 PENDING_INTERVAL = resolve_pending_interval({})
 PENDING_CLEAN = resolve_pending_clean({})
+MIX_WRAPPER = resolve_mix_wrapper({})
+MIX_MODELS = resolve_mix_models({})
+MIX_ROLES = resolve_mix_roles({})
 
 
 def apply_overrides(overrides):

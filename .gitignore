@@ -13,6 +13,8 @@ last_terms.json
 last_terms.json.lock
 last_login.json
 last_login.json.lock
+mix.json
+mix.json.lock
 config.json
 port
 token
