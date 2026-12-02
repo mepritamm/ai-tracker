@@ -123,8 +123,10 @@ class TestQueuedPrompts(unittest.TestCase):
         r = [r for r in self.d["requests"] if r["text"].startswith("QUEUED-ONLY")][0]
         self.assertEqual(r["t"], self.t_only)
 
-    def test_queued_prompt_with_echo_counted_once(self):
-        self.assertEqual(self.texts.count("QUEUED-ECHO then run tests"), 1)
+    def test_same_text_queued_twice_is_two_requests(self):
+        # an attachment prompt and a later identical promptSource=queued user line are two
+        # genuine prompts (real logs never emit both shapes for one prompt): no text dedupe
+        self.assertEqual(self.texts.count("QUEUED-ECHO then run tests"), 2)
 
     def test_task_notification_queued_is_not_a_request(self):
         for t in self.texts:

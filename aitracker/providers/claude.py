@@ -2163,7 +2163,6 @@ def _transcript_pass(path):
     cmds = []             # bash commands, each {id, t, cmd, kind}
     commits = []          # {t, msg}
     requests = []         # user asks {t, text}
-    queued_pending = {}   # queued prompt text -> count not yet matched by a promptSource=queued user line
     agents = []           # {t, type, desc}
     errors_by_id = {}     # tool_use_id -> True
     bash_cmd_text = {}    # tool_use_id -> command text[:60], Bash calls seen so far -- the SAME
@@ -2234,7 +2233,6 @@ def _transcript_pass(path):
                 if _prompt_kept(q):
                     requests.append({"t": ts, "text": q[:8000]})
                     collect_prs(prs, q, ts)
-                    queued_pending[q] = queued_pending.get(q, 0) + 1
                 continue
             msg = o.get("message")
             if not isinstance(msg, dict):
@@ -2284,11 +2282,8 @@ def _transcript_pass(path):
                     if s.startswith("<") and "<command-name>" in s:   # slash command -> the "/foo args" typed
                         s = _slash_prompt(s)
                     if _prompt_kept(s):
-                        if o.get("promptSource") == "queued" and queued_pending.get(s):
-                            queued_pending[s] -= 1                     # already captured from its queued_command attachment
-                        else:
-                            requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
-                            collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
+                        requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
+                        collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
                     continue
             if not isinstance(content, list):
                 continue

@@ -2359,8 +2359,9 @@ function render(d){
     const st=narrState;
     const j=await sessJSON(`/api/narration?id=${encodeURIComponent(cur)}&offset=${narrState.items.length}&limit=60`);
     if(j===STALE||j.error||narrState!==st) return null;
-    narrState.items=narrState.items.concat(j.items||[]);
-    narrState.total=j.total!=null?j.total:narrState.total;
+    const shift=j.total!=null?j.total-st.total:0;   // entries that landed since the last poll: the page's first `shift` items are already held
+    if(shift<0) return null;                         // shrank: the next poll resyncs
+    narrState.items=narrState.items.concat((j.items||[]).slice(shift));   // total is the poll's to move
     curNarr=narrState.items;
     return {items:narrState.items,total:narrState.total};
   };

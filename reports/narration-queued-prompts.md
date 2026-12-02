@@ -8,8 +8,8 @@ Status: **plan written, awaiting sign-off. No source edits yet.**
 
 | # | Clause | Verdict |
 |---|---|---|
-| 1 | "I observed that few prompts or the narration goes missing in the tracker app, can you please have a look ? check it for the entire narration, review the current implementation and identify why thats happeninng, whats the bug" | not discharged |
-| 2 | "do a plan-> review chain and get me the design explained in mermaid and then go for the implementation" | not discharged |
+| 1 | "I observed that few prompts or the narration goes missing in the tracker app, can you please have a look ? check it for the entire narration, review the current implementation and identify why thats happeninng, whats the bug" | discharged: root cause + fix, parser now emits queued attachments as requests (live parse_any 12 vs 10) and the accumulator resyncs; tests red on revert |
+| 2 | "do a plan-> review chain and get me the design explained in mermaid and then go for the implementation" | discharged: plan + one opus review done, mermaid design in this file, implemented and reconciled |
 
 ## Root cause
 
@@ -117,7 +117,7 @@ def _prompt_kept(s):
           queued_pending[q] = queued_pending.get(q, 0) + 1
       continue
   ```
-  `ts` is the line's top-level `timestamp`, which equals `attachment.timestamp` in every observed line. That is the delivery time, about 1 s from the enqueue. No fallback is needed.
+  `ts` is the line's top-level `timestamp`, which equals `attachment.timestamp` in every observed line. That is the ENQUEUE time (when the user typed it), not when Claude consumed it (review F3: ~5 transcripts show slight reordering in `requests`; accepted, `requests` stays in file order because `overview.goal = requests[-1]` relies on it). No fallback is needed.
 - The user branch (`:2251-2254`) becomes:
   ```python
   if _prompt_kept(s):
@@ -258,4 +258,15 @@ Live in-process: `parse_any('729791c3-...')['requests']` = 12 (was 10).
 
 ## Reconciliation
 
+| # | Verdict | Action |
+|---|---|---|
+| F1 dedupe swallows genuine repeat | confirmed | dedupe deleted; test expects 2 |
+| F2 loadOlder overwrites total / late-poll truncation | confirmed (mostly pre-existing, worsened by delta<0 resync) | shift-skip in both views, total not overwritten |
+| F3 timestamp wording | confirmed, doc-only | plan wording fixed |
+| F4 classic test is source pin | accepted known gap | none |
+
 ## Gate results
+
+- base personal/main 41bfce3 (branch not behind; no sync needed). Modules green on the fix: test_narration, test_cr_timeline, test_session_search, test_cr_search_parity, test_claude_detail_ended.
+- RED proven: F1 test failed `1 != 2` against the dedupe; F2 tests failed (accRace 100 vs 103, accLate 180 != 60, classic pin) against the old total-overwrite merge. Green after the fixes.
+- Full gate runs in the commit hook.

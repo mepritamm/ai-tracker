@@ -3527,6 +3527,17 @@
   // edited). This is the only network call this module makes (see the file-header
   // note) — everything else stays derived from the /api/session payload the
   // bootstrap already fetched.
+  // Pure: fold an older page into the accumulator. The page was fetched at offset
+  // items.length counted from the newest entry, so `shift` = entries that landed since
+  // our last poll => its first `shift` items are ones we already hold. acc.total is NOT
+  // moved here (only the poll owns "what is new"), so the next poll prepends them.
+  function mergeOlderPage(acc, j) {
+    var shift = j.total != null ? j.total - acc.total : 0;
+    if (shift < 0) { return; } // shrank: the next poll resyncs
+    acc.items = acc.items.concat((j.items || []).slice(shift));
+    acc.exhausted = acc.items.length >= acc.total || !(j.items && j.items.length);
+  }
+
   function loadOlderNarration(ctx, ui, node) {
     var acc = ui.narrAcc;
     if (!acc || acc.loading || acc.exhausted) return;
@@ -3541,9 +3552,7 @@
         if (ui.sid !== sid || ui.narrAcc !== acc) return; // navigated away mid-fetch
         acc.loading = false;
         if (!j) { acc.error = "Couldn't load older turns — try scrolling again."; renderOlderStatus(node, acc); return; }
-        acc.items = acc.items.concat(j.items || []);
-        if (j.total != null) acc.total = j.total;
-        acc.exhausted = acc.items.length >= acc.total || !(j.items && j.items.length);
+        mergeOlderPage(acc, j);
         renderOlderStatus(node, acc);
         // FIX (defect 1): older entries now sort to the BOTTOM of the newest-first
         // list (smaller t = further down), i.e. strictly AFTER whatever the reader
@@ -3898,6 +3907,7 @@
   // Expose pure functions for testability / reuse by a future self-check.
   window.CR.detail._internal = {
     ensureNarrAccumulator: ensureNarrAccumulator,
+    mergeOlderPage: mergeOlderPage,
     ttyBodyFor: _ttyBodyFor,
     spineSegments: spineSegments,
     spineSpanChoices: spineSpanChoices,

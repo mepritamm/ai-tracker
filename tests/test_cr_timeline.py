@@ -424,6 +424,24 @@ OUT.payloadPrompt = window.CR.detail._internal.timelineEntryModalPayload(
                  last: ui.narrAcc.items[59].text, total: ui.narrAcc.total, exhausted: ui.narrAcc.exhausted };
   I.ensureNarrAccumulator(ui, { narrative: page(0, 5), narrative_total: 5 });         // shrank
   OUT.accShrink = ui.narrAcc.items.length;
+  // older-page race: 3 entries land between a poll (total 100) and a scroll-back fetch (total 103)
+  function full(n) { return page(0, n); }
+  var u2 = { sid: "s" };
+  I.ensureNarrAccumulator(u2, { narrative: full(100).slice(0, 60), narrative_total: 100 });
+  I.mergeOlderPage(u2.narrAcc, { items: full(103).slice(60, 120), total: 103 });
+  I.ensureNarrAccumulator(u2, { narrative: full(103).slice(0, 60), narrative_total: 103 });
+  I.ensureNarrAccumulator(u2, { narrative: full(103).slice(0, 60), narrative_total: 103 });
+  var t2 = u2.narrAcc.items.map(function (e) { return e.text; });
+  OUT.accRace = { len: t2.length, uniq: new Set(t2).size, first: t2[0], last: t2[t2.length - 1],
+                  total: u2.narrAcc.total, exhausted: u2.narrAcc.exhausted };
+  // a late poll computed before the older page must not truncate scrolled-back history
+  var u3 = { sid: "s" };
+  I.ensureNarrAccumulator(u3, { narrative: full(200).slice(0, 60), narrative_total: 200 });
+  I.mergeOlderPage(u3.narrAcc, { items: full(200).slice(60, 120), total: 200 });
+  I.mergeOlderPage(u3.narrAcc, { items: full(201).slice(120, 180), total: 201 });
+  var before3 = u3.narrAcc.items.length;
+  I.ensureNarrAccumulator(u3, { narrative: full(200).slice(0, 60), narrative_total: 200 });
+  OUT.accLate = [before3, u3.narrAcc.items.length];
 })();
 
 __MQ_BLOCK__
@@ -756,11 +774,20 @@ class TestCRTimeline(unittest.TestCase):
                                               "total": 113, "exhausted": False})
         self.assertEqual(self.OUT["accShrink"], 5)
 
+    def test_older_page_race_no_loss_no_dups(self):
+        self.assertEqual(self.OUT["accRace"], {"len": 103, "uniq": 103, "first": "n103", "last": "n1",
+                                               "total": 103, "exhausted": True})
+
+    def test_late_poll_does_not_truncate_scrolled_history(self):
+        self.assertEqual(self.OUT["accLate"][0], self.OUT["accLate"][1])
+
     def test_classic_narration_resync_source_pin(self):
         js = open(os.path.join(_ROOT, "aitracker", "web", "app.js"), encoding="utf-8").read()
         self.assertIn("delta<0||delta>fresh.length", js)
         i = js.index("const moreNarr=async()=>{")
         self.assertIn("narrState!==st", js[i:i + 700])
+        self.assertIn(".slice(shift)", js[i:i + 900])
+        self.assertNotIn("narrState.total=j.total", js[i:i + 900])
 
     def test_repaint_sites_wired_source_pins(self):
         js = open(os.path.join(_ROOT, "aitracker", "web", "ext_cr_detail.js"), encoding="utf-8").read()
