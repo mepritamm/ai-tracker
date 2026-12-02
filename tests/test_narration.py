@@ -79,3 +79,65 @@ class TestNarrationUnbounded(unittest.TestCase):
         self.assertEqual(len(d["narrative"]), 200)               # uncapped
         self.assertEqual(d["narrative"][0]["text"], "reply number 199")   # newest first
         self.assertEqual(d["narrative"][-1]["text"], "reply number 0")    # oldest last
+
+
+class TestQueuedPrompts(unittest.TestCase):
+    """A prompt typed while Claude is busy is logged as a `type:attachment` /
+    `queued_command` line with NO `message` key. It must reach requests and search."""
+
+    def _att(self, ts, prompt, mode="prompt", kind="human"):
+        return {"type": "attachment", "timestamp": ts, "uuid": "u-" + ts, "isSidechain": False,
+                "attachment": {"type": "queued_command", "commandMode": mode,
+                               "origin": {"kind": kind}, "humanTurn": kind == "human",
+                               "prompt": prompt, "timestamp": ts,
+                               "source_uuid": "s-" + ts, "delivery_id": "d-" + ts}}
+
+    def setUp(self):
+        self.t_only = "2026-06-22T10:00:01.000Z"
+        self.path = _write([
+            {"type": "user", "cwd": "/x", "timestamp": "2026-06-22T10:00:00.000Z",
+             "message": {"role": "user", "content": "start the work"}},
+            self._att(self.t_only, "QUEUED-ONLY also check the docs"),
+            self._att("2026-06-22T10:00:02.000Z", "QUEUED-ECHO then run tests"),
+            {"type": "user", "timestamp": "2026-06-22T10:00:03.000Z", "promptSource": "queued",
+             "message": {"role": "user", "content": "QUEUED-ECHO then run tests"}},
+            self._att("2026-06-22T10:00:04.000Z",
+                      "<task-notification>\n<task-id>a1</task-id>\n</task-notification>",
+                      mode="task-notification", kind="task-notification"),
+            self._att("2026-06-22T10:00:05.000Z", "AGENT-DONE build finished", mode="task-notification"),
+            self._att("2026-06-22T10:00:06.000Z", "PEER-HANDBACK report", kind="peer"),
+            self._att("2026-06-22T10:00:06.500Z", "<local-command-stdout>FILTERED-WRAPPER</local-command-stdout>"),
+            self._att("2026-06-22T10:00:07.000Z",
+                      [{"type": "text", "text": "QUEUED-LIST look here"}, {"type": "image", "source": {}}]),
+            {"type": "assistant", "timestamp": "2026-06-22T10:00:08.000Z",
+             "message": {"content": [{"type": "text", "text": "ok"}]}},
+        ])
+        self.d = parse_session(self.path)
+        self.texts = [r["text"] for r in self.d["requests"]]
+
+    def tearDown(self):
+        os.unlink(self.path)
+
+    def test_queued_prompt_without_echo_is_a_request(self):
+        self.assertEqual(self.texts.count("QUEUED-ONLY also check the docs"), 1)
+        r = [r for r in self.d["requests"] if r["text"].startswith("QUEUED-ONLY")][0]
+        self.assertEqual(r["t"], self.t_only)
+
+    def test_queued_prompt_with_echo_counted_once(self):
+        self.assertEqual(self.texts.count("QUEUED-ECHO then run tests"), 1)
+
+    def test_task_notification_queued_is_not_a_request(self):
+        for t in self.texts:
+            for bad in ("task-notification", "AGENT-DONE", "PEER-HANDBACK", "FILTERED-WRAPPER"):
+                self.assertNotIn(bad, t)
+
+    def test_list_shaped_queued_prompt(self):
+        self.assertIn("QUEUED-LIST look here", self.texts)
+
+    def test_queued_prompt_is_searchable(self):
+        res = _match_content(open(self.path).read(), "queued-only")
+        self.assertEqual(res[0], 1)
+        self.assertIs(res[2], True)
+
+    def test_narrative_unchanged(self):
+        self.assertEqual(len(self.d["narrative"]), 1)

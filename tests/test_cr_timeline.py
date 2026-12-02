@@ -411,6 +411,21 @@ OUT.payloadPrompt = window.CR.detail._internal.timelineEntryModalPayload(
   filteredAll.filter(function (e) { return e.kind === "prompt"; })[0]
 );
 
+// -- narration poll accumulator: resync when more than a page behind / shrunk --
+(function () {
+  var I = window.CR.detail._internal;
+  function page(n0, n1) { var a = []; for (var k = n1; k > n0; k--) a.push({t: "x", text: "n" + k}); return a; }  // newest-first
+  var ui = { sid: "s" };
+  I.ensureNarrAccumulator(ui, { narrative: page(0, 10), narrative_total: 10 });
+  I.ensureNarrAccumulator(ui, { narrative: page(10, 13), narrative_total: 13 });      // normal delta 3
+  OUT.accSmall = ui.narrAcc.items.map(function (e) { return e.text; });
+  I.ensureNarrAccumulator(ui, { narrative: page(53, 113), narrative_total: 113 });    // delta 100 > 60
+  OUT.accGap = { len: ui.narrAcc.items.length, first: ui.narrAcc.items[0].text,
+                 last: ui.narrAcc.items[59].text, total: ui.narrAcc.total, exhausted: ui.narrAcc.exhausted };
+  I.ensureNarrAccumulator(ui, { narrative: page(0, 5), narrative_total: 5 });         // shrank
+  OUT.accShrink = ui.narrAcc.items.length;
+})();
+
 __MQ_BLOCK__
 console.log("===CR_TIMELINE_JSON_START===");
 console.log(JSON.stringify(OUT));
@@ -734,6 +749,18 @@ class TestCRTimeline(unittest.TestCase):
         i = js.index(start)
         j = js.find(end_marker, i + len(start))
         return js[i:j if j >= 0 else len(js)]
+
+    def test_narration_accumulator_resyncs_instead_of_leaving_a_hole(self):
+        self.assertEqual(self.OUT["accSmall"], ["n%d" % k for k in range(13, 0, -1)])
+        self.assertEqual(self.OUT["accGap"], {"len": 60, "first": "n113", "last": "n54",
+                                              "total": 113, "exhausted": False})
+        self.assertEqual(self.OUT["accShrink"], 5)
+
+    def test_classic_narration_resync_source_pin(self):
+        js = open(os.path.join(_ROOT, "aitracker", "web", "app.js"), encoding="utf-8").read()
+        self.assertIn("delta<0||delta>fresh.length", js)
+        i = js.index("const moreNarr=async()=>{")
+        self.assertIn("narrState!==st", js[i:i + 700])
 
     def test_repaint_sites_wired_source_pins(self):
         js = open(os.path.join(_ROOT, "aitracker", "web", "ext_cr_detail.js"), encoding="utf-8").read()

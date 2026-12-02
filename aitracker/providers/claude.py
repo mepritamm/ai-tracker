@@ -1216,6 +1216,11 @@ def _searchable_texts(o):
     user prompts, assistant replies, and tool inputs. Excludes system reminders,
     command wrappers, attachments, and tool output — the injected boilerplate
     (skill/tool lists) that otherwise made common words match nearly every session."""
+    q = _queued_prompt(o)
+    if q:
+        if not q.startswith("<") and not q.startswith("Caveat:"):
+            yield (q, True)
+        return
     m = o.get("message")
     if not isinstance(m, dict):
         return
@@ -1330,6 +1335,28 @@ def _agent_files(path):
     # background agents (Task/Workflow) write to <session-id>/**/agent-*.jsonl
     base = path[:-6] if path.endswith(".jsonl") else path
     return glob.glob(os.path.join(base, "**", "agent-*.jsonl"), recursive=True)
+
+
+def _queued_prompt(o):
+    """Text of a prompt the user typed while Claude was busy, or "". Claude Code logs it as
+    {"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt",
+    "origin":{"kind":"human"},"prompt":str|[blocks]}} with NO `message` key. Task-notification
+    and peer (subagent/cross-session) queued commands are not user prompts."""
+    a = o.get("attachment") if o.get("type") == "attachment" else None
+    if not isinstance(a, dict) or a.get("type") != "queued_command" or a.get("commandMode") != "prompt":
+        return ""
+    if (a.get("origin") or {}).get("kind", "human") != "human":   # missing origin = older CLI, treated as human
+        return ""
+    p = a.get("prompt")
+    if isinstance(p, list):
+        p = "\n".join(b.get("text", "") for b in p if isinstance(b, dict) and b.get("type") == "text")
+    return p.strip() if isinstance(p, str) else ""
+
+
+def _prompt_kept(s):
+    """The one prompt filter shared by both prompt branches of _transcript_pass."""
+    return bool(s) and not s.startswith("<") and not s.startswith("Caveat:") \
+        and not s.startswith("[Request interrupted")
 
 
 _CMD_NAME_RE = re.compile(r"<command-name>\s*(.*?)\s*</command-name>", re.S)
@@ -2136,6 +2163,7 @@ def _transcript_pass(path):
     cmds = []             # bash commands, each {id, t, cmd, kind}
     commits = []          # {t, msg}
     requests = []         # user asks {t, text}
+    queued_pending = {}   # queued prompt text -> count not yet matched by a promptSource=queued user line
     agents = []           # {t, type, desc}
     errors_by_id = {}     # tool_use_id -> True
     bash_cmd_text = {}    # tool_use_id -> command text[:60], Bash calls seen so far -- the SAME
@@ -2201,6 +2229,13 @@ def _transcript_pass(path):
                 tc_ = o.get("totalCostUSD")
                 cost_state = {"usd": tc_ if isinstance(tc_, (int, float)) and not isinstance(tc_, bool) else None,
                               "unknown": bool(o.get("hasUnknownModelCost"))}
+            q = _queued_prompt(o)
+            if q:
+                if _prompt_kept(q):
+                    requests.append({"t": ts, "text": q[:8000]})
+                    collect_prs(prs, q, ts)
+                    queued_pending[q] = queued_pending.get(q, 0) + 1
+                continue
             msg = o.get("message")
             if not isinstance(msg, dict):
                 continue
@@ -2248,10 +2283,12 @@ def _transcript_pass(path):
                         s = ""
                     if s.startswith("<") and "<command-name>" in s:   # slash command -> the "/foo args" typed
                         s = _slash_prompt(s)
-                    if s and not s.startswith("<") and not s.startswith("Caveat:") \
-                            and not s.startswith("[Request interrupted"):
-                        requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
-                        collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
+                    if _prompt_kept(s):
+                        if o.get("promptSource") == "queued" and queued_pending.get(s):
+                            queued_pending[s] -= 1                     # already captured from its queued_command attachment
+                        else:
+                            requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
+                            collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
                     continue
             if not isinstance(content, list):
                 continue

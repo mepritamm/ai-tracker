@@ -3506,10 +3506,13 @@
     var fresh = session.narrative || [];
     var total = session.narrative_total != null ? session.narrative_total : fresh.length;
     var acc = ui.narrAcc;
-    if (!acc || acc.sid !== sid) {
+    var delta = acc && acc.sid === sid ? total - acc.total : 0;
+    if (!acc || acc.sid !== sid || delta < 0 || delta > fresh.length) {
+      // new session, OR fell more than a page behind / transcript shrank: resync to the newest page;
+      // older entries re-fetch contiguously by offset. A NEW object also voids any in-flight
+      // loadOlderNarration (it checks ui.narrAcc !== acc).
       acc = ui.narrAcc = { sid: sid, items: fresh.slice(), total: total, loading: false, error: null };
     } else {
-      var delta = total - acc.total;
       if (delta > 0) acc.items = fresh.slice(0, delta).concat(acc.items);
       else if (!acc.items.length) acc.items = fresh.slice();
       acc.total = total;
@@ -3894,6 +3897,7 @@
 
   // Expose pure functions for testability / reuse by a future self-check.
   window.CR.detail._internal = {
+    ensureNarrAccumulator: ensureNarrAccumulator,
     ttyBodyFor: _ttyBodyFor,
     spineSegments: spineSegments,
     spineSpanChoices: spineSpanChoices,

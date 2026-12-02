@@ -2344,9 +2344,11 @@ function render(d){
   // (d.narrative) + the full count (d.narrative_total); we keep an accumulator so
   // scrolled-in older entries survive, and prepend whatever's genuinely new.
   const fresh=d.narrative||[], total=d.narrative_total!=null?d.narrative_total:fresh.length;
-  if(narrState.id!==cur){ narrState={id:cur,items:fresh.slice(),total}; _win.narr=30; }
-  else {
-    const delta=total-narrState.total;     // new entries since last poll (<= page size at 2s cadence)
+  const delta=narrState.id===cur?total-narrState.total:0;   // new entries since last poll
+  if(narrState.id!==cur||delta<0||delta>fresh.length){      // new session, or fell >1 page behind / shrank: resync
+    if(narrState.id!==cur) _win.narr=30;                    // window resets only on a session switch
+    narrState={id:cur,items:fresh.slice(),total};
+  } else {
     if(delta>0) narrState.items=fresh.slice(0,delta).concat(narrState.items);
     else if(!narrState.items.length) narrState.items=fresh.slice();
     narrState.total=total;
@@ -2354,8 +2356,9 @@ function render(d){
   curNarr=narrState.items;
   const moreNarr=async()=>{
     if(narrState.items.length>=narrState.total) return null;
+    const st=narrState;
     const j=await sessJSON(`/api/narration?id=${encodeURIComponent(cur)}&offset=${narrState.items.length}&limit=60`);
-    if(j===STALE||j.error) return null;
+    if(j===STALE||j.error||narrState!==st) return null;
     narrState.items=narrState.items.concat(j.items||[]);
     narrState.total=j.total!=null?j.total:narrState.total;
     curNarr=narrState.items;
