@@ -10,9 +10,9 @@
   }
 
   var cache = null, cacheAt = 0;
-  function load(cb, force) {
+  function load(cb, force, rescan) {       // rescan: GET /api/models?refresh=1 (the server restarts its wrapper scan)
     if (!force && cache && Date.now() - cacheAt < 5000) { cb(cache); return; }
-    fetch("/api/models").then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
+    fetch(rescan ? "/api/models?refresh=1" : "/api/models").then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
       .then(function (j) { if (!j.error) { cache = j; cacheAt = Date.now(); } cb(j); })
       .catch(function () { cb({ error: "couldn't reach the server" }); });
   }
@@ -110,11 +110,9 @@
     return true;
   }
 
-  // ---- Config -> Models action rows (default/role/model rows live in ext_cr_dialogs.js on its serverRow).
-  // Returns an element; repaint() re-fetches and redraws the whole section.
-  function actions(d, repaint) {
-    var wrap = el("div", "mixactions");
-    function note(t) { var n = el("div", "mixnote", t); wrap.appendChild(n); return n; }
+  // ---- Config -> Models panels (default/role/model rows live in ext_cr_dialogs.js on its serverRow).
+  // Each returns an element; repaint() re-fetches and redraws the whole section. Everything shown is server data.
+  function runner(wrap, repaint) {
     function run(btn, status, body, after) {
       btn.disabled = true; status.textContent = "working…";
       act(body, function (st, j) {
@@ -132,44 +130,87 @@
     }
     function line(label, btnText, onClick, disabled) {
       var row = el("div", "mixrow"), b = el("button", "mini", btnText), s = el("span", "mixnote");
-      row.appendChild(el("span", "mixrole", label)); row.appendChild(b); row.appendChild(s);
+      if (label != null) row.appendChild(el("span", "mixrole", label));
+      row.appendChild(b); row.appendChild(s);
       b.disabled = !!disabled;
       b.addEventListener("click", function () { onClick(b, s); });
       wrap.appendChild(row);
       return row;
     }
-    (d.wrappers || []).filter(function (w) { return w.kind === "mix"; }).forEach(function (w) {
-      var row = line(w.name, "Sync models to " + w.name, function (b, s) {
-        if (w.live_sessions > 0) {
-          var ok = false;
-          try { ok = window.confirm(w.live_sessions + " live session(s) use " + w.name + ". Sync rewrites its alias block; the shared proxy restarts on the next launch of " + w.name + ", and those sessions lose it for a few seconds then. Continue?"); } catch (e) {}
-          if (!ok) return;
-        }
-        run(b, s, { action: "sync", path: w.path }, function (j) { return "synced" + (j.live_sessions ? " (" + j.live_sessions + " live)" : ""); });
-      });
-      if (w.live_sessions > 0) row.appendChild(el("span", "mixnote", w.live_sessions + " live session(s)"));
-      if (w.proxy_in_pane && w.managed_name) {
-        line(w.name, "Create managed copy (" + w.managed_name + ")", function (b, s) {
-          run(b, s, { action: "create", name: w.managed_name });
+    return { run: run, line: line };
+  }
+
+  // 1. Wrappers: every scanned wrapper with kind, path, status and its actions; Create wrapper; Rescan.
+  function wrappers(d, repaint, rescan) {
+    var wrap = el("div", "mixactions mixwrappers"), r = runner(wrap, repaint);
+    function note(t) { var n = el("div", "mixnote", t); wrap.appendChild(n); return n; }
+    var list = (d.wrappers || []).filter(function (w) { return w.kind !== "plain"; });
+    if (!list.length) note("No wrappers found" + (d.scanning ? " yet; the scan is still running." : "."));
+    list.forEach(function (w) {
+      var status = w.missing ? "missing" : w.proxy_in_pane ? "proxy runs inside the terminal pane" : "installed";
+      var card = el("div", "mixwrapper");
+      var head = el("div", "mixrow");
+      head.appendChild(el("span", "mixrole", w.name));
+      head.appendChild(el("span", "mixnote", w.kind + " · " + status + (w.live_sessions > 0 ? " · " + w.live_sessions + " live session(s)" : "")));
+      card.appendChild(head);
+      card.appendChild(el("div", "mixnote mixpath", w.path));
+      wrap.appendChild(card);
+      var sub = runner(card, repaint);
+      if (w.kind === "mix") {
+        sub.line(null, "Sync models", function (b, s) {
+          if (w.live_sessions > 0) {
+            var ok = false;
+            try { ok = window.confirm(w.live_sessions + " live session(s) use " + w.name + ". Sync rewrites its alias block; the shared proxy restarts on the next launch of " + w.name + ", and those sessions lose it for a few seconds then. Continue?"); } catch (e) {}
+            if (!ok) return;
+          }
+          sub.run(b, s, { action: "sync", path: w.path }, function (j) { return "synced" + (j.live_sessions ? " (" + j.live_sessions + " live)" : ""); });
         });
-        note(w.name + " starts its proxy inside the terminal pane, so closing that pane stops the proxy for every session using it. A managed copy runs its proxy detached.");
       }
+      if (w.proxy_in_pane && w.managed_name) {
+        sub.line(null, "Create managed copy (" + w.managed_name + ")", function (b, s) { sub.run(b, s, { action: "create", name: w.managed_name }); });
+        card.appendChild(el("div", "mixnote", w.name + " starts its proxy inside the terminal pane, so closing that pane stops the proxy for every session using it. A managed copy runs its proxy detached."));
+      }
+      if (w.missing) sub.line(null, "Recreate", function (b, s) { sub.run(b, s, { action: "recreate", path: w.path }); });
     });
     var crow = el("div", "mixrow"), inp = el("input"), cb = el("button", "mini", "Create wrapper"), cs = el("span", "mixnote");
     inp.placeholder = "name, e.g. claude-mine"; inp.autocomplete = "off";
     crow.appendChild(el("span", "mixrole", "New wrapper")); crow.appendChild(inp); crow.appendChild(cb); crow.appendChild(cs);
     cb.disabled = d.or_key_source === false;
-    cb.addEventListener("click", function () { run(cb, cs, { action: "create", name: inp.value.trim() }); });
+    cb.addEventListener("click", function () { r.run(cb, cs, { action: "create", name: inp.value.trim() }); });
     wrap.appendChild(crow);
     if (d.or_key_source === false) note("Create needs an existing wrapper that shows where the OpenRouter key comes from; none was found.");
-    var ll = d.litellm || {}, job = ll.job || {};
-    var lrow = line("LiteLLM", "Install LiteLLM", function (b, s) {
-      run(b, s, { action: "install_litellm" });       // the server's 409 notice names the exact command; run() confirms it
-    }, ll.installed || d.uv === false || job.state === "running");
-    lrow.appendChild(el("span", "mixnote", ll.installed ? "installed" : d.uv === false ? "uv not found" : "not installed"));
-    if (job.state && job.state !== "idle") lrow.appendChild(el("span", "mixnote", "install: " + job.state + (job.detail ? " — " + job.detail : "")));
+    var rrow = el("div", "mixrow"), rb = el("button", "mini", "Rescan"), rs = el("span", "mixnote");
+    rrow.appendChild(rb); rrow.appendChild(rs);
+    rb.addEventListener("click", function () { rb.disabled = true; rs.textContent = "scanning…"; rescan(); });
+    wrap.appendChild(rrow);
     return wrap;
   }
 
-  window.ExtModels = { load: load, act: act, mount: mount, confirmRecreate: confirmRecreate, actions: actions };
+  // 3b. read-only catalog: per wrapper, the ids the server says it can serve.
+  function catalog(d) {
+    var wrap = el("div", "mixactions mixcatalog");
+    var list = d.wrappers || [];
+    if (!list.length) wrap.appendChild(el("div", "mixnote", "No catalog."));
+    list.forEach(function (w) {
+      var ids = w.servable || [], row = el("div", "mixrow");
+      row.appendChild(el("span", "mixrole", w.name));
+      row.appendChild(el("span", "mixnote", ids.length ? ids.join(", ") : "none"));
+      wrap.appendChild(row);
+    });
+    return wrap;
+  }
+
+  // 4. LiteLLM: presence, version when the server reports one, Install (the 409 notice is the confirm), job status.
+  function litellm(d, repaint) {
+    var wrap = el("div", "mixactions mixlitellm"), r = runner(wrap, repaint);
+    var ll = d.litellm || {}, job = ll.job || {};
+    var row = r.line("LiteLLM", "Install LiteLLM", function (b, s) {
+      r.run(b, s, { action: "install_litellm" });       // the server's 409 notice names the exact command; run() confirms it
+    }, ll.installed || d.uv === false || job.state === "running");
+    row.appendChild(el("span", "mixnote", ll.installed ? "installed" + (ll.version ? " " + ll.version : "") + (ll.path ? " (" + ll.path + ")" : "") : d.uv === false ? "uv not found" : "not installed"));
+    if (job.state && job.state !== "idle") row.appendChild(el("span", "mixnote", "install: " + job.state + (job.detail ? " — " + job.detail : "")));
+    return wrap;
+  }
+
+  window.ExtModels = { load: load, act: act, mount: mount, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm };
 })();

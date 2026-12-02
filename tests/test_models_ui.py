@@ -101,3 +101,45 @@ class TestPickerGet(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestConfigModelsSection(unittest.TestCase):
+    """The ONE Config -> Models section: grouped sub-headings in order, and no MIX_* row anywhere else."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dlg = open(os.path.join(_WEB, "ext_cr_dialogs.js"), encoding="utf-8").read()
+        cls.mdl = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
+        cls.page = page.build_page()
+        a = cls.dlg.index("function modelsSection()")
+        cls.sec = cls.dlg[a:cls.dlg.index("function renderSection()", a)]
+
+    def test_subsections_present_in_order(self):
+        heads = [self.sec.index("sec('%s'" % h) for h in ("Wrappers", "Defaults", "Models", "LiteLLM", "OpenRouter model listing")]
+        self.assertEqual(heads, sorted(heads))
+
+    def test_panels_and_actions_hooks_in_baked_page(self):
+        for needle in ("mixwrappers", "mixcatalog", "mixlitellm", "mixsoon", "Rescan", "/api/models?refresh=1", "Create wrapper",
+                       "Sync models", "Create managed copy", "Recreate", "Install LiteLLM", "plain claude (no wrapper)",
+                       "Comes from your saved OpenRouter key in a later update"):
+            self.assertIn(needle, self.page, needle)
+
+    def test_placeholder_is_disabled_and_fetches_nothing(self):
+        i = self.sec.index("sec('OpenRouter model listing')")
+        tail = self.sec[i:]
+        self.assertIn("disabled: 'disabled'", tail)
+        self.assertNotIn("fetch(", tail)
+        self.assertNotIn("openrouter.ai", tail)
+
+    def test_mix_keys_only_rendered_in_the_models_section(self):
+        for key in ("MIX_WRAPPER", "MIX_ROLES", "MIX_MODELS"):
+            rows = [m.start() for m in re.finditer(r"serverRow\([^,]+,\s*'%s'" % key, self.dlg)]
+            self.assertEqual(len(rows), 1, key)
+            self.assertTrue(self.dlg.index("function modelsSection()") < rows[0] < self.dlg.index("function renderSection()"), key)
+        for n in sorted(os.listdir(_WEB)):
+            if n.endswith(".js") and n != "ext_cr_dialogs.js":
+                self.assertNotRegex(open(os.path.join(_WEB, n), encoding="utf-8").read(), r"serverRow\([^)]*MIX_", n)
+
+    def test_old_actions_blob_is_gone(self):
+        self.assertNotIn("ExtModels.actions", self.page)
+        self.assertNotIn("actions: actions", self.mdl)

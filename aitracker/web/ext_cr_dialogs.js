@@ -1963,7 +1963,7 @@
     // instead of the default Interface tab. Every other existing caller omits `section`
     // and gets the unchanged default.
     var active = (payload && payload.section) || 'Interface';
-    var mdlData = null, mdlBusy = false, mdlTimer = null;   // Config -> Models: the last GET /api/models body
+    var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false;   // Config -> Models: the last GET /api/models body
     var orNote = null;   // the OpenRouter 'launcher not configured' note, toggled in place
     // Tunnel section's own state -- local to THIS renderConfig() call, so it starts fresh
     // every time the dialog opens. `tunnel` is the masked snapshot (GET /api/tunnel, now
@@ -2057,7 +2057,7 @@
     }
 
     // Config -> Models: rows on serverRow for the saved defaults (MIX_WRAPPER / MIX_ROLES / MIX_MODELS), then
-    // ExtModels.actions for sync / create / install. Everything shown is what GET /api/models sent.
+    // ExtModels panels for wrappers / catalog / LiteLLM. Everything shown is what GET /api/models sent.
     function modelsSection() {
       var EM = window.ExtModels;
       function say(t) { body.appendChild(h('p', { class: 'cr-help-note' }, [t])); }
@@ -2067,7 +2067,8 @@
         say('Loading…');
         if (!mdlBusy) {
           mdlBusy = true;
-          EM.load(function (r) { mdlBusy = false; mdlData = r || { error: 'unavailable' }; if (active === 'Models') renderSection(); }, true);
+          EM.load(function (r) { mdlBusy = false; mdlData = r || { error: 'unavailable' }; if (active === 'Models') renderSection(); }, true, mdlRescan);
+          mdlRescan = false;
         }
         return;
       }
@@ -2078,11 +2079,19 @@
         sel.value = cur || '';
         return sel;
       };
+      function sec(t, sub) {
+        body.appendChild(h('h3', { class: 'cr-serif-h3 mixhead', text: t }));
+        if (sub) body.appendChild(h('p', { class: 'cr-help-note', text: sub }));
+      }
+      var repaint = function () { mdlData = null; if (active === 'Models') renderSection(); };
+      sec('Wrappers', 'Launchers the scan found. Sync models publishes the catalog into a wrapper’s alias block.');
+      body.appendChild(EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); }));
+      sec('Defaults');
       body.appendChild(serverRow('Default wrapper', 'MIX_WRAPPER',
         'Preselected in New Claude session → Models. Only wrappers the scan found can be chosen.',
         function (value, onCommit) {
-          var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'none (as today)',
-            (d.wrappers || []).map(function (w) { return [w.path, w.name]; }));
+          var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'plain claude (no wrapper)',
+            (d.wrappers || []).filter(function (w) { return w.kind !== 'plain'; }).map(function (w) { return [w.path, w.name]; }));
           sel.addEventListener('change', function () { onCommit(sel.value); });
           return sel;
         }));
@@ -2103,13 +2112,19 @@
           });
           return wrap;
         }));
+      sec('Models');
       body.appendChild(serverRow('Extra model ids', 'MIX_MODELS',
-        'One id per line, added to the catalog. Adding an id never edits a wrapper: use Sync models below to publish it.',
+        'One id per line, added to the catalog. Adding an id never edits a wrapper: use Sync models above to publish it.',
         function (value, onCommit) { return textareaCtl(value || '', function (t) { onCommit(t); }, 'vendor/model'); }));
-      body.appendChild(window.ExtModels.actions(d, function () {
-        mdlData = null;
-        if (active === 'Models') renderSection();
-      }));
+      body.appendChild(h('p', { class: 'cr-help-note', text: 'Catalog: the ids each wrapper can serve.' }));
+      body.appendChild(EM.catalog(d));
+      sec('LiteLLM');
+      body.appendChild(EM.litellm(d, repaint));
+      sec('OpenRouter model listing');
+      body.appendChild(h('div', { class: 'mixrow mixsoon' }, [
+        h('span', { class: 'mixrole', text: 'Browse models' }),
+        h('button', { class: 'mini', text: 'Fetch listing', disabled: 'disabled' }),
+        h('span', { class: 'mixnote', text: 'Comes from your saved OpenRouter key in a later update.' })]));
       if (d.litellm && d.litellm.job && d.litellm.job.state === 'running') {
         clearTimeout(mdlTimer);
         mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);
