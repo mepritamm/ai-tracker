@@ -333,7 +333,8 @@
 .cr button.crd-statchip-arts:hover { border-color: var(--text-artifact); }
 .cr .crd-statchip-label { color: var(--text-muted); }
 .cr .crd-statchip-val { color: var(--text-primary); }
-/* doc: "tests is the only chip that changes colour — brick surface/border/text
+/* doc: "tests is the only chip that changes colour (the artifacts chip has its fixed
+   own tint) — brick surface/border/text
    when failing. Everything else stays neutral, so a coloured chip always means
    something." */
 .cr .crd-statchip-failing {

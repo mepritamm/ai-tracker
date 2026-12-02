@@ -325,8 +325,8 @@ def collect_artifacts(acc, content, ts):
         except ValueError:
             continue
         if isinstance(o, dict) and isinstance(o.get("slug"), str) and str(o.get("url") or "").startswith("https://claude.ai/"):
-            _art_put(acc, {"slug": o["slug"], "title": o.get("title") if isinstance(o.get("title"), str) else "",
-                           "url": o["url"], "at": ts or o.get("updated_at") or ""})
+            _art_put(acc, {"slug": o["slug"], "title": " ".join(o["title"].split())[:200] if isinstance(o.get("title"), str) else "",
+                           "url": o["url"], "at": ts or (o["updated_at"] if isinstance(o.get("updated_at"), str) else "")})
 
 
 def artifacts_sorted(acc):

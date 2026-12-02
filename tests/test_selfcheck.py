@@ -210,7 +210,17 @@ def _run():
         for o in (_art_use("s1", "2026-06-22T10:09:00Z", _pf),
                   _art_res("s1", "2026-06-22T10:09:01Z", "slug-b", "Sub agent page", "https://claude.ai/artifact/bbb")):
             f.write(json.dumps(o) + "\n")
+    for _n, _ts, _t in (("2", "2026-06-22T10:11:00Z", "D1"), ("3", "2026-06-22T10:12:00Z", "a\nb")):
+        with open(os.path.join(asub, "agent-art0000%s.jsonl" % _n), "w") as f:       # one slug, two subagents
+            for o in (_art_use("d" + _n, _ts, _pf), _art_res("d" + _n, _ts, "slug-d", _t, "https://claude.ai/artifact/ddd")):
+                f.write(json.dumps(o) + "\n")
+    with open(os.path.join(asub, "agent-art00004.jsonl"), "w") as f:                 # non-str updated_at, no timestamp
+        f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "e1", "content": [
+            {"type": "text", "text": json.dumps({"slug": "slug-e", "title": "E", "url": "https://claude.ai/artifact/eee", "updated_at": 123})}]}]}}) + "\n")
     arts_out = parse_session(apath)["artifacts"]
+    _bs = {a["slug"]: a for a in arts_out}
+    assert [a["slug"] for a in arts_out].count("slug-d") == 1 and _bs["slug-d"]["title"] == "a b", arts_out   # F3 dedupe, F1 whitespace
+    arts_out = [a for a in arts_out if a["slug"] in ("slug-b", "slug-a")]
     assert [a["slug"] for a in arts_out] == ["slug-b", "slug-a"], arts_out   # newest first, agent transcript scanned
     assert arts_out[1]["title"] == "New title" and arts_out[1]["url"] == "https://claude.ai/artifact/aaa", arts_out
     assert set(arts_out[0]) == {"slug", "title", "url", "at"}, arts_out
