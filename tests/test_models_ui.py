@@ -92,6 +92,46 @@ class TestPickerGet(unittest.TestCase):
                              "defaults": {"wrapper": "", "roles": {}}})
         self.assertEqual(out["untouched"], {"wrapper": "", "roles": {}})
 
+    def test_scanning_true_then_false_ends_rendered_with_wrappers(self):
+        import json
+        js = r"""
+global.window = {}; global.document = {createElement: function (t) { return {tag: t, children: [], appendChild: function () {}, addEventListener: function () {}}; }};
+var seq = [{scanning: true, wrappers: []}, {scanning: false, wrappers: [{path: "/b/w1", name: "w1"}]}], calls = 0;
+global.fetch = function () { var d = seq[Math.min(calls++, seq.length - 1)]; return Promise.resolve({ok: true, json: function () { return Promise.resolve(d); }}); };
+var realST = setTimeout; global.setTimeout = function (f) { return realST(f, 1); };
+eval(require("fs").readFileSync(process.argv[2], "utf8"));
+var EM = window.ExtModels, last = null, paints = 0;
+function repaint() { EM.load(function (j) { last = j; paints++; EM.watchScan(j, function () { return true; }, repaint); }, true); }
+repaint();
+realST(function () { console.log(JSON.stringify({scanning: last.scanning, n: last.wrappers.length, paints: paints, fetches: calls})); }, 200);
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(js)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:400])
+        out = json.loads(r.stdout)
+        self.assertEqual((out["scanning"], out["n"], out["fetches"]), (False, 1, 2))
+
+    def test_scanning_response_is_not_cached(self):
+        src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
+        self.assertIn("!j.error && !j.scanning", src)
+
+    def test_control_room_new_session_mounts_the_same_picker(self):
+        dlg = open(os.path.join(_WEB, "ext_cr_dialogs.js"), encoding="utf-8").read()
+        term = open(os.path.join(_WEB, "ext_cr_term.js"), encoding="utf-8").read()
+        self.assertIn("window.ExtModels.mount(", dlg)
+        self.assertIn("payload.onPick(path, mixGet)", dlg)
+        self.assertIn("body.wrapper = mx.wrapper", term)
+        self.assertEqual(term.count("window.ExtModels.confirmRecreate("), 2)    # new-session spawn + external resume
+
+    def test_plain_wrapper_label_is_server_owned_and_distinct(self):
+        from aitracker import models
+        lab = models.plain_entry().get("label")
+        self.assertTrue(lab and lab != "plain claude (no wrapper)" and lab != models.PLAIN)
+        src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
+        self.assertIn("w.label || w.name", src)
+
     def test_install_and_sync_copy_come_from_the_server_notice(self):
         src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
         self.assertNotIn('install_litellm", confirm_litellm: true', src)

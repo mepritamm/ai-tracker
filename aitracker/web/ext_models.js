@@ -13,8 +13,19 @@
   function load(cb, force, rescan) {       // rescan: GET /api/models?refresh=1 (the server restarts its wrapper scan)
     if (!force && cache && Date.now() - cacheAt < 5000) { cb(cache); return; }
     fetch(rescan ? "/api/models?refresh=1" : "/api/models").then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
-      .then(function (j) { if (!j.error) { cache = j; cacheAt = Date.now(); } cb(j); })
+      .then(function (j) { if (!j.error && !j.scanning) { cache = j; cacheAt = Date.now(); } cb(j); })
       .catch(function () { cb({ error: "couldn't reach the server" }); });
+  }
+
+  // While the server reports scanning:true, re-run repaint() (which must refetch) every 1.5 s, at most 20 times
+  // (~30 s), and only while isOpen() holds. Idempotent per data object; stops on its own once scanning is false.
+  var scanTries = 0, scanTimer = null;
+  function watchScan(d, isOpen, repaint) {
+    if (!d || !d.scanning) { scanTries = 0; return; }
+    if (scanTries >= 20 || !isOpen()) return;
+    clearTimeout(scanTimer);
+    scanTries++;
+    scanTimer = setTimeout(function () { if (isOpen()) repaint(); }, 1500);
   }
 
   // POST one fixed action ({action: sync|create|recreate|install_litellm, ...}); cb(httpStatus, body).
@@ -61,11 +72,12 @@
       data = d;
       inner.textContent = "";
       if (d.error) { inner.textContent = d.error; return; }
+      watchScan(d, function () { return det.open && det.isConnected !== false; }, function () { load(build, true); });
       var row = el("label", "mixrow");
       row.appendChild(el("span", "mixrole", "Wrapper"));
       wsel = el("select");
       wsel.appendChild(opt("", "plain claude (no wrapper)"));
-      (d.wrappers || []).forEach(function (w) { wsel.appendChild(opt(w.path, w.name)); });
+      (d.wrappers || []).forEach(function (w) { wsel.appendChild(opt(w.path, w.label || w.name)); });
       wsel.value = (d.defaults && d.defaults.wrapper) || "";
       wsel.addEventListener("change", function () { fillRoles(true); });
       row.appendChild(wsel);
@@ -212,5 +224,5 @@
     return wrap;
   }
 
-  window.ExtModels = { load: load, act: act, mount: mount, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm };
+  window.ExtModels = { load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm };
 })();

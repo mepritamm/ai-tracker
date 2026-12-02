@@ -2073,6 +2073,8 @@
         return;
       }
       if (d.error) { say(d.error); return; }
+      // server still scanning: re-poll (bounded) until it says otherwise, repainting from fresh data
+      EM.watchScan(d, function () { return active === 'Models' && chrome.panel.isConnected; }, function () { mdlData = null; renderSection(); });
       var opts = function (sel, cur, blank, ids) {
         sel.appendChild(h('option', { value: '', text: blank }));
         ids.forEach(function (x) { sel.appendChild(h('option', { value: x[0], text: x[1] })); });
@@ -2091,7 +2093,7 @@
         'Preselected in New Claude session → Models. Only wrappers the scan found can be chosen.',
         function (value, onCommit) {
           var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'plain claude (no wrapper)',
-            (d.wrappers || []).filter(function (w) { return w.kind !== 'plain'; }).map(function (w) { return [w.path, w.name]; }));
+            (d.wrappers || []).filter(function (w) { return w.kind !== 'plain'; }).map(function (w) { return [w.path, w.label || w.name]; }));
           sel.addEventListener('change', function () { onCommit(sel.value); });
           return sel;
         }));
@@ -3139,13 +3141,20 @@
     // with no further repaint to reconcile it — a dead dialog until it is closed and reopened.
     var pickBtns = [];
     var goBtn = null;
+    // The SAME ExtModels "Models" section the classic picker mounts (no fork). Mounted ONCE here, outside paint(), so the
+    // user's choices survive the loading -> cwds repaint; paint() only re-attaches the host.
+    var mixHost = null, mixGet = null;
+    if (payload.mode === 'new' && window.ExtModels) {
+      mixHost = h('div', {});
+      mixGet = window.ExtModels.mount(mixHost).get;
+    }
     function paint() {
       titleEl.textContent = payload.title || 'Choose a directory';
       chrome.body.innerHTML = '';
       pickBtns = [];
       function submit(path, btn) {
         if (busy || !payload.onPick) return;
-        var p = payload.onPick(path);
+        var p = payload.onPick(path, mixGet);
         if (!p || typeof p.then !== 'function') { close(); return; }
         busy = true;
         if (btn) { btn.disabled = true; btn.textContent = 'Opening…'; }
@@ -3176,6 +3185,7 @@
         // instead of silently showing only the free-text field with no explanation.
         chrome.body.appendChild(emptyState({ title: 'No recent directories', body: 'Type a path below to start.' }));
       }
+      if (mixHost) chrome.body.appendChild(mixHost);
       var input = h('input', { class: 'cr-textfield', type: 'text', placeholder: '/path/to/project' });
       var go = h('button', {
         class: 'cr-btn cr-btn-solid', type: 'button', text: 'Start',

@@ -125,3 +125,27 @@ Source: Reconciliation table in reports/tracker-model-picker-review.md. Red = te
 - Red: none of the new hooks (`mixwrappers`, `refresh=1`, sub-section order) existed at HEAD (grep count 0), so the new tests fail there; green: test_models_ui + test_cr_dialogs_config_exec + test_agents_ui + test_usage_ui 44 OK; node --check on every web/*.js OK.
 - Deviations: the server never sends a `missing` flag (the scan only lists wrappers that exist), so the "missing" status and Recreate button render only if `w.missing` arrives; LiteLLM version shows only if `litellm.version` is sent (it is not today). No server code changed. OpenRouter listing is a disabled placeholder, no fetch.
 - tracker-gap check: seam = the one Config -> Models section on `serverRow` + `ExtModels` panels; renders only GET /api/models data (every wrapper kind, both gateways); Auggie N/A (no wrapper UI); not host-gated; red without it: `TestConfigModelsSection.{test_subsections_present_in_order, test_panels_and_actions_hooks_in_baked_page, test_old_actions_blob_is_gone}`.
+
+## Browser check (61b2100)
+Result: NOT PERFORMED. The Claude-in-Chrome extension was not connected (tabs_context_mcp and list_connected_browsers both returned "Browser extension is not connected"), so checks (a)-(d) have no browser evidence and no screenshots.
+- Scratch server (python -m aitracker, PORT=8861, from the worktree) started and returned HTTP 200 on / via curl only.
+- Teardown: scratch server PID 87948 killed, port 8861 confirmed free. Live 8787/8790 untouched.
+- To finish: connect Chrome with the extension signed in, then rerun checks (a)-(d).
+
+## Browser check via Playwright (61b2100)
+Scratch server on port 8861 (stopped after). Playwright session via linkpage-browser-core. Screenshots: /Users/pritammondal/Documents/Projects/AIengg/link-page/LinkPage/tools/platform-playwright/.artifacts/2026-11-23T11-53-21-090Z/ (689-click, 690/692-screenshot Config -> Models, 698-screenshot classic New-session Models section).
+- (a) PASS: iframe re-load of the page with error/unhandledrejection/console.error hooks: zero errors; ExtLaunch, ExtModels, ExtVT globals exist. No errors during Config/Models/Rescan/New-session either.
+- (b) PASS with defect D1: headings in order Wrappers, Defaults, Models, LiteLLM, OpenRouter model listing. After Rescan: claude-mix ("mix · proxy runs inside the terminal pane") and claude-or ("or-lib · installed") listed with kind/status and paths.
+- (c) PASS: Rescan re-rendered the list with no errors.
+- (d) PASS in the classic UI (+ New Claude session): collapsed "Models" details; wrapper select options: plain claude (no wrapper), claude, claude-mix, claude-or; 5 role selects (plain: all disabled; claude: 5 options each; claude-mix: 8; claude-or: 4).
+Defects:
+- D1: On first open of Config -> Models the Wrappers block says "No wrappers found yet; the scan is still running." and stayed that way for 10+ s, although GET /api/models already returned scanning:false with 3 wrappers. Only clicking Rescan fixed it (initial load not re-polled/refreshed).
+- D2: The Control Room (?ui=next) "New session" dialog (ext_cr_term.js _openDirectoryPicker -> ext_cr_dialogs directory-picker) has NO Models section; ExtModels.mount is only called by the classic picker (ext_launch.js:233). Gap vs the spec if Control Room is meant to carry the picker.
+No confirm()/alert appeared. No forbidden buttons clicked.
+
+## Browser-check defects D1-D3 fix
+- D1: ext_models.js `watchScan` (bounded 20 x 1.5 s re-poll while `scanning:true`, stops when closed) wired into Config -> Models (ext_cr_dialogs.js modelsSection) and `mount`; `load` no longer caches a `scanning:true` response.
+- D2: Control Room directory-picker (ext_cr_dialogs.js renderDirectoryPicker) mounts the same `ExtModels.mount` for mode `new`; ext_cr_term.js `_pickDirectory` sends `wrapper`/`roles`; 400 `recreate` -> `ExtModels.confirmRecreate` in `_pickDirectory` and `_openExternal`.
+- D3: the "claude" entry was the PLAIN pseudo-wrapper; models.plain_entry now carries server-owned `label` "claude (Anthropic, per-role models)"; both SPA selects show `w.label || w.name`.
+- Tests (tests/test_models_ui.py): test_scanning_true_then_false_ends_rendered_with_wrappers, test_scanning_response_is_not_cached, test_control_room_new_session_mounts_the_same_picker, test_plain_wrapper_label_is_server_owned_and_distinct. Red before (4 FAIL with fixes reverted), green after (84 ok in test_models_ui+test_models).
+- tracker-gap check: seam = the single ExtModels component + server `label` on the wrapper shape; covers classic launcher, Control Room new-session, Control Room external resume, ext_vt resume (already), Config; both providers N/A (wrappers are launch-side). Red test: the four above. Restart required (baked page).

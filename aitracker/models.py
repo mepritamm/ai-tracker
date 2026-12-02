@@ -228,7 +228,7 @@ def _reset_scan():
 
 def plain_entry():
     """The pseudo-wrapper for plain `claude`: Anthropic ids only, every role pickable."""
-    return {"path": PLAIN, "name": PLAIN, "kind": "plain", "created": False, "uses_litellm": False,
+    return {"path": PLAIN, "name": PLAIN, "label": "claude (Anthropic, per-role models)", "kind": "plain", "created": False, "uses_litellm": False,
             "roles": {r: "overridable" for r in ROLE_IDS}, "pickable": list(ROLE_IDS),
             "providers": [gateway.ANTHROPIC], "config_dir": None, "aliases": [], "port": None,
             "proxy_in_pane": False}

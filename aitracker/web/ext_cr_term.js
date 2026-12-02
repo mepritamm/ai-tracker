@@ -568,6 +568,9 @@
           function () { return st.sessionId === sidAtClick; });
         return;
       }
+      if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels &&   // resume whose picker wrapper is missing
+          window.ExtModels.confirmRecreate(res.j, function () { _openExternal(mode, extra); },
+            function () { return st.sessionId === sidAtClick; })) return;
       if (!res.ok || (res.j && res.j.error)) {
         if (res.status === 403) { termExtDeny(); _syncControlVisibility(); }
         showToast((res.j && res.j.error) || "Failed to open terminal.");
@@ -600,7 +603,7 @@
       loading: true,
       // RETURN the promise: the picker keeps itself open and disabled until the spawn settles,
       // and can only do that if it gets something to await (see renderDirectoryPicker's submit()).
-      onPick: function (path) { return _pickDirectory(path, mode); },
+      onPick: function (path, mix) { return _pickDirectory(path, mode, mix); },
     });
     fetch("/api/term/cwds").then(j).then(function (res) {
       var note = null;
@@ -616,7 +619,7 @@
         note: note,
         // RETURN the promise: the picker keeps itself open and disabled until the spawn settles,
       // and can only do that if it gets something to await (see renderDirectoryPicker's submit()).
-      onPick: function (path) { return _pickDirectory(path, mode); },
+      onPick: function (path, mix) { return _pickDirectory(path, mode, mix); },
       });
     }).catch(function () {
       ctx.dialog("directory-picker", {
@@ -626,17 +629,22 @@
         note: "couldn't load recent directories — type a path below",
         // RETURN the promise: the picker keeps itself open and disabled until the spawn settles,
       // and can only do that if it gets something to await (see renderDirectoryPicker's submit()).
-      onPick: function (path) { return _pickDirectory(path, mode); },
+      onPick: function (path, mix) { return _pickDirectory(path, mode, mix); },
       });
     });
   }
-  function _pickDirectory(raw, mode) {
+  function _pickDirectory(raw, mode, mix) {
     var path = (raw == null ? "" : String(raw)).trim();
     // Reject rather than return undefined: an undefined return makes the picker fall back to its
     // close-immediately path, which would tear the dialog down the moment the user pressed Start
     // on an EMPTY field — exactly when they most need it to stay put.
     if (!path) { showToast("Choose or type a directory first."); return Promise.reject(new Error("no directory chosen")); }
-    return post("/api/term/pty", { cwd: path, cols: 100, rows: 30, mode: mode }).then(j).then(function (res) {
+    var body = { cwd: path, cols: 100, rows: 30, mode: mode };
+    var mx = mix ? mix() : null;      // the Models section, exactly as displayed (null while collapsed)
+    if (mx) { body.wrapper = mx.wrapper; body.roles = mx.roles; }
+    return post("/api/term/pty", body).then(j).then(function (res) {
+      if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels &&   // picker wrapper missing
+          window.ExtModels.confirmRecreate(res.j, function () { _pickDirectory(path, mode, mix).catch(function () {}); })) return;
       if (res.j && res.j.tty && window.ExtVT) window.ExtVT.bindTty(res.j.tty, "");   // session-less shell
       if (!res.ok || !res.j || !res.j.tty) {
         // FIX 2: 429 is the server's real structured cap-reached signal — term_vt.py's open_pty
@@ -645,7 +653,7 @@
         if (res.status === 429) {
           // The retry ignores the returned promise, so swallow its rejection here rather than
           // leaving an unhandled one behind — _pickDirectory now reports its own failures.
-          _openCapDialog(function () { _pickDirectory(path, mode).catch(function () {}); });
+          _openCapDialog(function () { _pickDirectory(path, mode, mix).catch(function () {}); });
           return;
         }
         // Same wording as ext_launch.js's picker, deliberately: both halves of these messages are
