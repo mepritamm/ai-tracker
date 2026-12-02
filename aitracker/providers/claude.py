@@ -1,7 +1,7 @@
 import calendar, glob, json, os, re, subprocess, threading, time
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS
 from .base import Provider
@@ -1497,12 +1497,14 @@ def _agent_file_pass(af, mt):
     model = ""    # this agent's own current model -- may differ from its parent's (own separate transcript)
     last_ts = None
     tools = 0
+    art_ids = set()   # tool_use_ids of artifact-publish MCP calls in THIS agent
     pr_ids = set()    # tool_use_ids of `gh pr create`/MCP-create in THIS agent → its result URL = created
     aid = os.path.basename(af)[6:-6]
     seen_mid, use_t = set(), {}       # heartbeat: per-file usage dedup + tool_use id -> (name, epoch)
     cost_last = {}                    # message.id -> (model, speed, usage): LAST line wins (cost)
     hbl = {"turns": [], "calls": [], "iv": {}, "labels": {}}
     files, prs, pst, spawned = {}, {}, {}, {}
+    arts = {}
     segs, seg_start, last_msg_ep = [], None, 0.0
     first_ts = stop_ts = None
     n_stop, stop_after, ctx_tok = 0, False, None
@@ -1582,6 +1584,8 @@ def _agent_file_pass(af, mt):
                                 note_pr_states(pst, ac)
                             elif nm and "create_pull_request" in nm:   # GitHub MCP create in a subagent
                                 pr_ids.add(b.get("id"))
+                            elif nm and ART_TOOL_RE.match(nm):
+                                art_ids.add(b.get("id"))
                             elif nm and "merge_pull_request" in nm:
                                 pn = (b.get("input") or {}).get("pullNumber") or (b.get("input") or {}).get("pull_number")
                                 if pn:
@@ -1589,6 +1593,8 @@ def _agent_file_pass(af, mt):
                         elif b.get("type") == "tool_result":         # a `gh pr create` result carries the new URL
                             cc = b.get("content")
                             rtext = cc if isinstance(cc, str) else (json.dumps(cc) if cc else "")
+                            if b.get("tool_use_id") in art_ids and not b.get("is_error"):
+                                collect_artifacts(arts, cc, last_ts)
                             collect_prs(prs, rtext, last_ts, b.get("tool_use_id") in pr_ids)
                             note_pr_states(pst, rtext)
                         elif b.get("type") == "text" and b.get("text", "").strip():
@@ -1611,7 +1617,7 @@ def _agent_file_pass(af, mt):
     bg.pop("_pend", None)
     return {
         "bg": bg,
-        "mt": mt, "aid": aid, "hb": hbl, "cost": _cost_acc(cost_last), "files": files, "prs": prs, "pst": pst, "spawned": spawned,
+        "mt": mt, "aid": aid, "hb": hbl, "cost": _cost_acc(cost_last), "files": files, "prs": prs, "pst": pst, "spawned": spawned, "arts": arts,
         "segs": segs, "open_start": seg_start, "last_msg_ep": last_msg_ep,
         "n_stop": n_stop, "stop_after": stop_after, "stop_ts": stop_ts, "last_ts": last_ts,
         "finished": sc.get("finished") is True, "tuid": s_str("toolUseId"),
@@ -1669,7 +1675,7 @@ def _agent_entry(af):
     return st.st_mtime, e
 
 
-def parse_agents(path, hb=None, cost=None, hs=None, open_by=None):
+def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None):
     """Parse background-agent transcripts: what each one is, doing, and whether it's live.
     Also harvests PRs the agents generated (a `gh pr create`/MCP in a subagent) + their state,
     so a PR opened by a background agent is attributed to the session — not lost with the subagent.
@@ -1718,6 +1724,9 @@ def parse_agents(path, hb=None, cost=None, hs=None, open_by=None):
             cur["created"] = cur["created"] or fe["created"]
             if "last" in fe:                  # the LATER-sorted file's value wins (not max)
                 cur["last"] = fe["last"]
+        if arts is not None:                  # out-param: artifacts agents published (see collect_artifacts)
+            for ae in e.get("arts", {}).values():
+                _art_put(arts, ae)
         for url, pe in e["prs"].items():
             cur = agent_prs.get(url)
             if cur is None:
@@ -2133,7 +2142,7 @@ def agent_detail(path, aid):
 
 # The names that cross the split (derived with an `ast` walk: free in the assembly half, bound in
 # the pass half; `todos` is bound in both, the pass value survives when neither branch rebinds it).
-_PASS_NAMES = ("agents", "asks", "cmds", "commits", "cost_state", "cost_tok", "ctx_current", "fail_cmd", "files", "hb_calls",
+_PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_tok", "ctx_current", "fail_cmd", "files", "hb_calls",
                "hb_desc", "hb_iv", "hb_turns", "meta", "n_search", "narrative", "parse_error",
                "pr_states", "prs", "reads", "requests", "t_first", "t_last", "task_defs",
                "task_order", "task_status", "task_times", "tests", "text_last", "todos", "tok_in",
@@ -2171,6 +2180,8 @@ def _transcript_pass(path):
                            # true latest real failure, not just what the cheap list-level tail saw
     fail_cmd = None        # detail dict's `fail_cmd` -- same field, same filter (_is_real_bash_error)
                            # as the list's, just over the full transcript instead of a 96KB tail
+    arts = {}             # slug -> {slug,title,url,at} : artifacts published this session
+    art_ids = set()       # tool_use_ids of artifact-publish MCP calls
     prs = {}              # url -> {url, repo, num, created, state, t} : PRs touched this session
     pr_states = {}        # num -> "merged"/"closed" : state signals seen in logs (overlaid at the end)
     pr_create_ids = set() # tool_use_ids of `gh pr create` Bash calls (their result URL = created)
@@ -2356,6 +2367,8 @@ def _transcript_pass(path):
                         if m and d and m.group(1) not in task_defs:
                             task_defs[m.group(1)] = d
                             task_order.append(m.group(1))
+                    if rid in art_ids and not b.get("is_error"):
+                        collect_artifacts(arts, b.get("content"), ts)
                     collect_prs(prs, rtext, ts, rid in pr_create_ids)
                     note_pr_states(pr_states, rtext)          # git-log "Merge pull request #N" etc.
                 elif bt == "tool_use":
@@ -2369,6 +2382,8 @@ def _transcript_pass(path):
                         use_t[bid] = (name, ep)
                     if name and "create_pull_request" in name:   # GitHub MCP: result URL is a created PR
                         pr_create_ids.add(bid)
+                    if name and ART_TOOL_RE.match(name):
+                        art_ids.add(bid)
                     if name and "merge_pull_request" in name:     # GitHub MCP merge → that PR is merged
                         pn = inp.get("pullNumber") or inp.get("pull_number")
                         if pn:
@@ -2461,7 +2476,7 @@ def _transcript_pass(path):
 
 def parse_session(path):
     _p = file_pass("claude.transcript", path, _transcript_pass)
-    (agents, asks, cmds, commits, cost_state, cost_tok, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
+    (agents, arts, asks, cmds, commits, cost_state, cost_tok, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
      meta, n_search, narrative, parse_error, pr_states, prs, reads, requests, t_first, t_last,
      task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out) = (
         _p[k] for k in _PASS_NAMES)
@@ -2513,7 +2528,7 @@ def parse_session(path):
     for t in bg_tasks:
         if t["running"] and t["agent"]:
             open_by.setdefault(t["agent"], []).append(t["id"])
-    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by)
+    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by, arts)
     for aid_, d_ in hb_desc.items():   # prefer the short Agent description over the prompt-prefix label
         if aid_ in hb_ag["labels"] and " ".join(d_.split()):
             hb_ag["labels"][aid_] = (" ".join(d_.split())[:60], hb_ag["labels"][aid_][1])
@@ -2597,6 +2612,7 @@ def parse_session(path):
         # after it), this only reports that it happened. Honestly None, never omitted --
         # same always-present rule as fail_cmd above.
         "parse_error": parse_error,
+        "artifacts": artifacts_sorted(arts),
         "prs": [p for p in prs_sorted(prs, pr_states) if pr_worked(p, meta.get("cwd"))],   # created or worked-on, not prompt-only references
         "narrative": narrative[::-1],   # full, newest-first; /api/session pages it, /api/narration serves the tail
         "message": text_last[:2000],

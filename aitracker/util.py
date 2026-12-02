@@ -1,4 +1,4 @@
-import datetime, difflib, os, pickle, re, subprocess, threading
+import datetime, difflib, json, os, pickle, re, subprocess, threading
 from urllib.parse import unquote, urlparse
 
 from . import config
@@ -290,6 +290,47 @@ def collect_prs(acc, text, ts, created=False, narr=False):
             e["narr"] = True
         if ts and (not e["t"] or ts > e["t"]):
             e["t"] = ts
+
+
+ART_TOOL_RE = re.compile(r"^mcp__[\w-]*artifacts__(publish_version|publish_files|edit_version|create_from_type)$")
+
+
+def _art_put(acc, e):
+    """Merge one artifact {slug,title,url,at} into acc (slug -> entry). The latest `at` wins
+    (ties go to the newer call); a later entry never blanks an earlier title or url."""
+    slug = e.get("slug")
+    if not slug or not isinstance(slug, str):
+        return
+    cur = acc.get(slug)
+    if cur is None:
+        acc[slug] = {"slug": slug, "title": e.get("title") or "", "url": e.get("url") or "", "at": e.get("at") or ""}
+        return
+    if (e.get("at") or "") >= (cur.get("at") or ""):
+        cur["at"] = e.get("at") or cur["at"]
+        cur["title"] = e.get("title") or cur["title"]
+        cur["url"] = e.get("url") or cur["url"]
+
+
+def collect_artifacts(acc, content, ts):
+    """Harvest published artifacts from an artifacts-MCP tool_result `content` (str or list of
+    text blocks whose text is JSON carrying slug/title/url). Entries without a claude.ai url
+    are dropped by artifacts_sorted."""
+    blocks = content if isinstance(content, list) else [content]
+    for b in blocks:
+        txt = b.get("text") if isinstance(b, dict) else b
+        if not isinstance(txt, str) or "slug" not in txt:
+            continue
+        try:
+            o = json.loads(txt)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and isinstance(o.get("slug"), str) and str(o.get("url") or "").startswith("https://claude.ai/"):
+            _art_put(acc, {"slug": o["slug"], "title": o.get("title") if isinstance(o.get("title"), str) else "",
+                           "url": o["url"], "at": ts or o.get("updated_at") or ""})
+
+
+def artifacts_sorted(acc):
+    return sorted((dict(e) for e in acc.values() if e.get("url")), key=lambda e: e.get("at") or "", reverse=True)
 
 
 def note_pr_states(states, text):

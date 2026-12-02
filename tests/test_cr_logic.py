@@ -2225,6 +2225,7 @@ var fn = window.CR.detail._internal.statChipsHtml;
 out.full_html = fn(%(full)s);
 out.missing_html = fn(%(missing)s);
 out.zero_html = fn(%(zero)s);
+out.arts_html = fn(%(arts)s);
 
 // Defensive: even an unreadable localStorage (private mode / sandboxed iframe)
 // must not stop the row from rendering, since nothing in it reads localStorage
@@ -2266,6 +2267,9 @@ def _statchips_driver_js():
         "full": json.dumps(full_detail),
         "missing": json.dumps(missing_detail),
         "zero": json.dumps(zero_detail),
+        "arts": json.dumps(make_detail(artifacts=[
+            {"slug": "s1", "title": "A", "url": "https://claude.ai/artifact/aaa", "at": "t1"},
+            {"slug": "s2", "title": "B", "url": "https://claude.ai/artifact/bbb", "at": "t2"}])),
     }
     return "\n".join([_JS_PREAMBLE, bundle_js, _JS_MID, tail])
 
@@ -2330,6 +2334,23 @@ class TestCRStatChips(unittest.TestCase):
         values = dict(_parse_stat_chips(self.OUT["missing_html"]))
         for label in ("files", "commands", "reads", "commits", "tests", "tokens", "branch"):
             self.assertEqual(values[label], "--", label)
+
+    def test_artifacts_chip_absent_when_empty_present_when_published(self):
+        """The artifacts chip exists only when the server listed published artifacts: the
+        zero/missing rows keep their exact chip list; two artifacts add one clickable button."""
+        for k in ("full_html", "missing_html", "zero_html"):
+            self.assertNotIn("artifacts", [l for l, _ in _parse_stat_chips(self.OUT[k])], k)
+            self.assertNotIn("crd-statchip-arts", self.OUT[k], k)
+        html = self.OUT["arts_html"]
+        self.assertIn(("artifacts", "2"), _parse_stat_chips(html))
+        self.assertIn('data-act="arts"', html)
+        self.assertIn("crd-statchip-arts", html)
+
+    def test_served_page_carries_the_artifacts_opener_and_chip_style(self):
+        page = _read_page()
+        self.assertIn("function openArtifacts", page)
+        self.assertIn("crd-statchip-arts", page)
+        self.assertIn("artchip", page)
 
     def test_genuine_zero_renders_zero_not_the_missing_marker(self):
         """A real zero count (no files touched yet, no commits, etc.) is a real

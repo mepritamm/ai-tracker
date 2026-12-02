@@ -180,6 +180,41 @@ def _run():
     assert apr and apr["created"] and apr.get("agent"), "agent-opened PR must surface, tagged 🤖"  # the gap
     assert apr["state"] == "merged", "the agent PR's merge state must surface too"
 
+    # published artifacts (artifacts-MCP tool_results) surface as detail["artifacts"]: main + subagent
+    # transcripts, deduped by slug (latest title wins), newest first; errors / read-only tools excluded.
+    adir2 = _tf.mkdtemp()
+    apath = os.path.join(adir2, "arts.jsonl")
+    def _art_res(tid, ts_, slug, title, url):
+        return {"type": "user", "timestamp": ts_, "message": {"content": [{
+            "type": "tool_result", "tool_use_id": tid,
+            "content": [{"type": "text", "text": json.dumps({"slug": slug, "title": title, "url": url})}]}]}}
+    def _art_use(tid, ts_, name):
+        return {"type": "assistant", "timestamp": ts_, "message": {"content": [
+            {"type": "tool_use", "id": tid, "name": name, "input": {}}]}}
+    _pf = "mcp__claude-artifacts__publish_files"
+    with open(apath, "w") as f:
+        for o in (_art_use("a1", "2026-06-22T10:00:00Z", _pf),
+                  _art_res("a1", "2026-06-22T10:00:01Z", "slug-a", "Old title", "https://claude.ai/artifact/aaa"),
+                  _art_use("a2", "2026-06-22T10:05:00Z", _pf),
+                  _art_res("a2", "2026-06-22T10:05:01Z", "slug-a", "New title", "https://claude.ai/artifact/aaa"),
+                  _art_use("a3", "2026-06-22T10:06:00Z", _pf),
+                  {"type": "user", "timestamp": "2026-06-22T10:06:01Z", "message": {"content": [{
+                      "type": "tool_result", "tool_use_id": "a3", "is_error": True,
+                      "content": [{"type": "text", "text": "Error: boom"}]}]}},
+                  _art_use("a4", "2026-06-22T10:07:00Z", "mcp__claude-artifacts__read_artifact"),
+                  _art_res("a4", "2026-06-22T10:07:01Z", "slug-r", "Read only", "https://claude.ai/artifact/rrr")):
+            f.write(json.dumps(o) + "\n")
+    asub = os.path.join(adir2, "arts", "subagents")
+    os.makedirs(asub)
+    with open(os.path.join(asub, "agent-art00001.jsonl"), "w") as f:
+        for o in (_art_use("s1", "2026-06-22T10:09:00Z", _pf),
+                  _art_res("s1", "2026-06-22T10:09:01Z", "slug-b", "Sub agent page", "https://claude.ai/artifact/bbb")):
+            f.write(json.dumps(o) + "\n")
+    arts_out = parse_session(apath)["artifacts"]
+    assert [a["slug"] for a in arts_out] == ["slug-b", "slug-a"], arts_out   # newest first, agent transcript scanned
+    assert arts_out[1]["title"] == "New title" and arts_out[1]["url"] == "https://claude.ai/artifact/aaa", arts_out
+    assert set(arts_out[0]) == {"slug", "title", "url", "at"}, arts_out
+
     # heartbeat: a main transcript + an agent transcript, each with one message split over two
     # lines sharing a message.id (a usage block on both). Main row == `tokens`; the agent counts once.
     hdir = _tf.mkdtemp()
@@ -494,6 +529,7 @@ def _run():
     assert al[0]["title"] == "List Home Dir", al                       # customTitle wins
     pa = parse_auggie("sess1")
     assert pa["cost"]["total_usd"] == 1.5 and pa["cost"]["basis"] == "Billed by Augment, USD", pa["cost"]   # billed $, not a recompute
+    assert pa["artifacts"] == [], pa["artifacts"]                       # auggie: no artifacts, key still present
     assert pa and pa["counts"]["done"] == 1 and pa["counts"]["todos"] == 2, pa   # todos via rootTaskUuid
     assert [r["text"] for r in pa["requests"]] == ["list the dir"], pa["requests"]
     assert pa["shells"] == [] and pa["agents_bg"] == [], "auggie: no on-disk background shells/agents (degrades empty)"

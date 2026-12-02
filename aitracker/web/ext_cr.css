@@ -84,6 +84,9 @@
   --text-thinking: #8A6D14;
   --text-awaiting: #9A4F19;
   --text-failed: #8A2F1B;
+  --surface-artifact: #F1ECF8;
+  --line-artifact: #D6CBEA;
+  --text-artifact: #5B3F8F;
   --text-flagged: #7D3A28;
   --text-agent: #6F6455;
   --text-on-action: #FBFAF7;
@@ -339,6 +342,9 @@
   --text-thinking: #E5CB79;
   --text-awaiting: #F5C98E;
   --text-failed: #E0A491;
+  --surface-artifact: rgba(167,139,250,.12);
+  --line-artifact: #4A3D6B;
+  --text-artifact: #C4B1F2;
   --text-flagged: #E5BFA5;
   /* --text-agent: the doc's dark block does NOT redefine this token, which
      would mean inheriting light's #6F6455. Checked and NOT restored to

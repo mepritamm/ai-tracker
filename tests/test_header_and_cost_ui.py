@@ -156,12 +156,12 @@ class HeaderAndCostUiTests(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertNotIn('data-act="cost"', _extract_after_marker(out, "===Z==="))
 
-    def test_phone_css_keeps_only_cost_chip(self):
+    def test_phone_css_keeps_only_cost_and_artifact_chips(self):
         with open(__file__.rsplit("/", 2)[0] + "/aitracker/web/ext_cr_detail.css", encoding="utf-8") as fh:
             css = fh.read()
-        self.assertIn(".cr .crd-statchips > .crd-statchip:not(.crd-statchip-cost) { display: none; }", css)
+        self.assertIn(".cr .crd-statchips > .crd-statchip:not(.crd-statchip-cost):not(.crd-statchip-arts) { display: none; }", css)
         self.assertIsNone(re.search(r"\.cr \.crd-statchips \{ display: none; \}", css))
-        self.assertRegex(css, r"\.cr \.crd-statchip-cost \{[^}]*min-height: 44px")
+        self.assertRegex(css, r"\.cr \.crd-statchip-cost, \.cr \.crd-statchip-arts \{[^}]*min-height: 44px")
 
     def test_config_dialog_has_header_line_row(self):
         self.assertIn("serverRow('Header line', 'HEADER_LINE'", self.bundle)

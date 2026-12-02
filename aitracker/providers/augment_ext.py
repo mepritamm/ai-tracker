@@ -281,6 +281,7 @@ def _parse(kind, prefix, src_label, sid):
         # not "nothing failed", but the two read the same to the client, which is correct:
         # there's no line/record for it to point at either way.
         "parse_error": None,
+        "artifacts": [],
         "prs": [],
         "narrative": narrative,
         "message": NOTE[:2000],

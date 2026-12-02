@@ -565,6 +565,7 @@ def _degraded_auggie_detail(session_id, f):
         "decisions": [], "waiting": False,
         "fail_cmd": None,
         "parse_error": {"line": None, "parsed_before": 0},
+        "artifacts": [],
         "prs": [],
         "narrative": [],
         "message": "This session's file exists but could not be read (corrupt or truncated JSON).",
@@ -849,6 +850,7 @@ def parse_auggie(session_id):
         # touches parsed cleanly.
         "parse_error": parse_error,
 
+        "artifacts": [],
         "prs": [p for p in prs_sorted(prs, pr_states) if pr_worked(p, cwd)],   # created or worked-on, not prompt-only references
         "narrative": narrative[::-1],   # full, newest-first; /api/session pages it, /api/narration serves the tail
         "message": latest[:2000],

@@ -2230,7 +2230,8 @@ function render(d){
     chip(ico('eye')+" read",c.read,"","card_files")+chip(ico('branch')+" commits",c.commits,"","card_cmds")+chip("tests",c.tests,"","card_cmds")+
     chip(ico('x')+" failed",c.tests_failed,"bad","card_cmds")+chip(ico('alert')+" errors",c.errors,"bad","card_cmds")+
     bgchip(ico('agent')+" agents",nAgents,"agents",nAgentsRun)+bgchip(ico('keyboard')+" shells",nShells,"shells",nShellsRun)+chip("searches",c.searches)+
-    (costChipText(d.cost)?`<span class="chip clk" onclick="openCostModal(lastData.cost)" title="Cost breakdown"><span class=lbl>cost</span><b>${esc(costChipText(d.cost))}</b></span>`:"");
+    (costChipText(d.cost)?`<span class="chip clk" onclick="openCostModal(lastData.cost)" title="Cost breakdown"><span class=lbl>cost</span><b>${esc(costChipText(d.cost))}</b></span>`:"")+
+    ((d.artifacts||[]).length?`<span class="chip artchip clk" onclick="openArtifacts(lastData.artifacts)" title="Open published artifacts"><span class=lbl>artifacts</span><b>${d.artifacts.length}</b></span>`:"");
 
   // background agents (click to read full narration)
   // background agents — running shown; finished tucked behind a disclosure
@@ -2606,6 +2607,13 @@ function costModalMd(c){
   return o;
 }
 function openCostModal(c){ openText("Cost",(c&&c.basis)||"",costModalMd(c)); }
+// Published artifacts (server owns the list: d.artifacts): one opens directly, several list as links.
+function openArtifacts(list){
+  list=list||[]; if(!list.length)return;
+  if(list.length===1){window.open(list[0].url,"_blank","noopener");return;}
+  openText("Artifacts",list.length+" published",list.map(a=>"- ["+String(a.title||a.slug).replace(/[\[\]]/g,"")+"]("+a.url+")").join("\n"));
+}
+window.openArtifacts=openArtifacts;
 window.openCostModal=openCostModal; window.costChipText=costChipText;
 // ---- pending work (ONE client for the classic card AND the Control Room tile) ----
 // GET /api/pending is fetched here only (<=1/60s, 5s while a scan runs, never for read-only visitors);

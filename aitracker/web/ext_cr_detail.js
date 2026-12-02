@@ -1067,6 +1067,7 @@
 
     // cost: the server owns the number; the chip only exists when there was usage to price
     var costTxt = (typeof costChipText === "function") ? costChipText(session.cost) : "";
+    var arts = session.artifacts || [];
     return [
       statChip("files", filesN != null ? String(filesN) : STAT_CHIP_MISSING),
       statChip("commands", cmdsN != null ? String(cmdsN) : STAT_CHIP_MISSING),
@@ -1075,6 +1076,7 @@
       statChip("tests", testsVal, testsFailing ? { tint: "failing" } : {}),
       statChip("tokens", tokTotal != null ? fmtNum(tokTotal) : STAT_CHIP_MISSING),
       costTxt ? statChip("cost", costTxt, { act: "cost", title: "Cost breakdown: burned, saved by caching, agents" }) : "",
+      arts.length ? statChip("artifacts", String(arts.length), { act: "arts", title: "Open published artifacts" }) : "",
       statChip("branch", branch || STAT_CHIP_MISSING)
     ].join("");
   }
@@ -1837,6 +1839,9 @@
           break;
         case "cost":
           if (typeof openCostModal === "function") openCostModal((ui.lastSession || {}).cost || {});
+          break;
+        case "arts":
+          if (typeof openArtifacts === "function") openArtifacts((ui.lastSession || {}).artifacts || []);
           break;
         case "toggle-goal":
           // don't collapse while the user is selecting text to copy

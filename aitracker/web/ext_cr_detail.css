@@ -326,8 +326,11 @@
   font-size: 11.5px;
 }
 /* the cost chip is a real <button> (keyboard + touch) that looks like its siblings */
-.cr button.crd-statchip-cost { font: inherit; font-size: 11.5px; color: inherit; cursor: pointer; }
+.cr button.crd-statchip-cost, .cr button.crd-statchip-arts { font: inherit; font-size: 11.5px; color: inherit; cursor: pointer; }
 .cr button.crd-statchip-cost:hover { border-color: var(--text-link); }
+.cr .crd-statchip-arts { background: var(--surface-artifact); border-color: var(--line-artifact); }
+.cr .crd-statchip-arts .crd-statchip-label, .cr .crd-statchip-arts .crd-statchip-val { color: var(--text-artifact); }
+.cr button.crd-statchip-arts:hover { border-color: var(--text-artifact); }
 .cr .crd-statchip-label { color: var(--text-muted); }
 .cr .crd-statchip-val { color: var(--text-primary); }
 /* doc: "tests is the only chip that changes colour — brick surface/border/text
@@ -1905,8 +1908,8 @@
      the desktop header. Row 3 is desktop/tablet only; follow the doc and hide
      it below the phone breakpoint rather than let it show through the
      (unhidden, pre-existing) desktop header on phone. */
-  .cr .crd-statchips > .crd-statchip:not(.crd-statchip-cost) { display: none; }
-  .cr .crd-statchip-cost { cursor: pointer; min-height: 44px; }
+  .cr .crd-statchips > .crd-statchip:not(.crd-statchip-cost):not(.crd-statchip-arts) { display: none; }
+  .cr .crd-statchip-cost, .cr .crd-statchip-arts { cursor: pointer; min-height: 44px; }
 
   /* The window chips stay on EVERY viewport -- they are the control that makes a
      long session readable, and a phone is exactly where you triage one. They

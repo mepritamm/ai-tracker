@@ -634,6 +634,7 @@ mark{background:var(--amber-deep,rgba(245,180,67,.28));color:var(--text);border-
 .chip.bgchip{cursor:pointer;border-color:var(--amber-line);color:var(--amber)}
 .chip.bgchip b{color:var(--amber)}
 .chip.bgchip:hover{border-color:var(--amber);background:var(--amber-bg)}
+.chip.artchip{border-color:var(--violet)}.chip.artchip b{color:var(--violet)}
 
 /* Session switch: never show A's detail under B. loading = nothing cached; refreshing = B's own cached snapshot. */
 main[data-sess=loading]>*{visibility:hidden}
