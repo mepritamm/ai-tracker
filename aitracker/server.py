@@ -809,6 +809,17 @@ class Handler(BaseHTTPRequestHandler):
             code, out = (agent_plan_resume_all() if body.get("confirm") is None
                          else agent_start_resume_all(body.get("confirm")))
             return self._json(out, code)
+        if p.path == "/api/models/wrapper":
+            # Config -> Models buttons (sync aliases, create/recreate a wrapper, install LiteLLM): this machine only,
+            # never on a launch/poll/page load; the body picks one action from a fixed set and never supplies argv.
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            models = sys.modules.get("aitracker.models")        # absent from the bundle, like GET /api/models
+            if models is None:
+                return self._json({"error": "the model picker is not part of this build"}, 404)
+            code, out = models.api_wrapper_action(body)
+            return self._json(out, code)
         if p.path == "/api/config":
             # Writes a runtime setting into config.json (see config.py's big module comment
             # for the precedence/liveness contract). ALLOWLIST-ONLY: `key` must be a member of

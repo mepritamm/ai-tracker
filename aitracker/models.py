@@ -6,7 +6,7 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
-import os, re, sys, threading, time, uuid
+import os, re, shutil, stat, sys, threading, time, uuid
 
 from . import config, gateway, store
 
@@ -90,7 +90,7 @@ def catalog(wrappers=None):
     for w in wrappers or ():
         for a in w.get("aliases") or ():
             up = a.get("upstream") or ""
-            if "/" in up:
+            if "/" in up and a.get("provider", gateway.OPENROUTER) == gateway.OPENROUTER:
                 add(up, "wrapper:" + (w.get("name") or ""))
     for m in user_models():
         add(m, "user")
@@ -564,6 +564,122 @@ def live_count(path):
         return tv._wrapper_live_count(path) if tv is not None else 0
     except Exception:
         return 0
+
+
+def live_panes(path):
+    """[{id, title}] of the tracker panes running `path` (names them in the alias-sync warning). Never raises."""
+    tv = sys.modules.get("aitracker.term_vt")
+    try:
+        return tv._wrapper_live(path) if tv is not None else []
+    except Exception:
+        return []
+
+
+# ---------------------------------------------------------------- S5: alias sync (explicit button only, fenced block)
+FENCE_BEGIN = "# >>> ai-tracker aliases (managed; edit in the tracker) >>>"
+FENCE_END = "# <<< ai-tracker aliases <<<"
+OR_API_BASE = "https://us.openrouter.ai/api"
+YAML_MAX = 256 * 1024
+_YAML_LOCK = threading.Lock()
+_MODEL_NAME_RE = re.compile(r'^\s*-\s*model_name:\s*["\']?([^"\'\s]+)')
+
+
+def _fence_split(lines):
+    """(before, after) around the managed block with the block removed; (lines, None) when there is none. ModelError
+    for an unterminated or duplicated fence."""
+    b = [i for i, l in enumerate(lines) if l.strip() == FENCE_BEGIN]
+    e = [i for i, l in enumerate(lines) if l.strip() == FENCE_END]
+    if not b and not e:
+        return lines, None
+    if len(b) != 1 or len(e) != 1 or e[0] < b[0]:
+        raise ModelError("the managed alias block in litellm.yaml is damaged; fix or remove it by hand")
+    return lines[:b[0]], lines[e[0] + 1:]
+
+
+def sync_aliases(path):
+    """Rewrite ONLY the fenced block of a scanned LiteLLM wrapper's litellm.yaml so every OpenRouter id in the catalog
+    is a `model_name` routed to the OpenRouter US endpoint. Explicit button only (A4): adding an id never calls this.
+    Atomic replace; refuses a symlinked/oversized/ambiguous file; skips ids already defined outside the fence (a
+    duplicate model_name would load-balance two deployments); keeps a one-time .ai-tracker.bak for a yaml the tracker
+    did not create. -> {written, aliases, live_sessions, live}."""
+    wr = _cached()
+    if not isinstance(path, str) or path not in {w["path"] for w in wr}:
+        raise ModelError("unknown wrapper (not found by the scan; Refresh in Config → Models)")
+    entry = wrapper_entry(path)
+    if entry is None or entry["kind"] != "mix" or not entry["config_dir"]:
+        raise ModelError("%s has no LiteLLM config the tracker can sync" % os.path.basename(path))
+    yp = os.path.join(entry["config_dir"], "litellm.yaml")
+    res = {"written": False}
+    with _YAML_LOCK:
+        try:
+            st = os.lstat(yp)
+        except OSError:
+            raise ModelError("%s not found" % yp)
+        if not stat.S_ISREG(st.st_mode):
+            raise ModelError("%s is not a regular file" % yp)
+        if st.st_size > YAML_MAX:
+            raise ModelError("%s is too large to edit" % yp)
+        with open(yp, encoding="utf-8") as f:
+            text = f.read()
+        before, after = _fence_split(text.splitlines(keepends=True))
+        rest = before + (after or [])
+        top = [i for i, l in enumerate(rest) if l.rstrip() == "model_list:"]
+        if len(top) != 1 or any(l.startswith("model_list:") and l.rstrip() != "model_list:" for l in rest):
+            raise ModelError("litellm.yaml needs exactly one block-style `model_list:` line")
+        names = {m.group(1) for l in rest for m in [_MODEL_NAME_RE.match(l.split("#", 1)[0])] if m}
+        want = [c["id"] for c in catalog(wr) if c["provider"] == gateway.OPENROUTER and c["id"] not in names]
+        item = next((l for l in rest[top[0] + 1:] if l.lstrip().startswith("- ")), "  - ")
+        ind = item[:len(item) - len(item.lstrip())]
+        block = []
+        if want:
+            block = [ind + FENCE_BEGIN + "\n"]
+            for mid in want:
+                block.append('%s- model_name: "%s"\n%s  litellm_params: { model: "anthropic/%s", api_base: "%s", '
+                             'api_key: "os.environ/OPENROUTER_API_KEY" }\n' % (ind, mid, ind, mid, OR_API_BASE))
+            block.append(ind + FENCE_END + "\n")
+        head = rest[:top[0] + 1]
+        new = "".join(head) + "".join(block) + "".join(rest[top[0] + 1:])
+        res["aliases"] = want
+        if new != text:
+            bak = yp + ".ai-tracker.bak"
+            if not entry["created"] and not os.path.lexists(bak):
+                shutil.copy2(yp, bak)
+            mode = stat.S_IMODE(st.st_mode)
+            tmp = "%s.tmp-%d" % (yp, os.getpid())
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(new)
+                os.chmod(tmp, mode)
+                now = os.lstat(yp)                                  # changed under us: never clobber it
+                if (now.st_mtime_ns, now.st_size) != (st.st_mtime_ns, st.st_size):
+                    raise ModelError("litellm.yaml changed while syncing; try again")
+                os.replace(tmp, yp)
+            except OSError as e:
+                raise ModelError("cannot write litellm.yaml: %s" % (e.strerror or e))
+            finally:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            res["written"] = True
+    live = live_panes(path)
+    res.update(live_sessions=len(live), live=live)
+    return res
+
+
+def api_wrapper_action(body):
+    """POST /api/models/wrapper dispatcher over a FIXED action set -> (http status, body). The caller has already
+    required a local, writable, same-site request; the body never carries argv, env names, yaml text or other paths."""
+    if not isinstance(body, dict):
+        return 400, {"error": "bad body: expected a JSON object"}
+    act = body.get("action")
+    try:
+        if act == "sync":
+            return 200, dict(sync_aliases(body.get("path")), ok=True)
+    except ModelError as e:
+        return 400, {"error": str(e)}
+    return 400, {"error": "unknown action"}
 
 
 def api_models(refresh=False):

@@ -2378,9 +2378,10 @@ def _argv_name(argv):
     return os.path.basename(a[0]) if a else ""
 
 
-def _wrapper_live_count(path):
-    """Live tracker panes whose command (after the env prefix) or folder-claim record is exactly this wrapper."""
-    n = 0
+def _wrapper_live(path):
+    """[{id, title}] of the live tracker panes whose command (after the env prefix) or folder-claim record is exactly
+    this wrapper."""
+    out = []
     with _LOCK:
         for p in PTYS.values():
             if p.done or p.closing:
@@ -2388,8 +2389,12 @@ def _wrapper_live_count(path):
             mix = _pane_mix(p)
             a = _cmd_argv0(p.cmd)
             if (mix and mix.get("wrapper") == path) or (a and a[0] == path and not p.folder):
-                n += 1
-    return n
+                out.append({"id": p.id, "title": os.path.basename(p.cwd or "") or p.id})
+    return out
+
+
+def _wrapper_live_count(path):
+    return len(_wrapper_live(path))
 
 
 def _cmd_gateway(cmd, or_launcher):

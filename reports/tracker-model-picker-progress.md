@@ -62,3 +62,17 @@
 - tracker-gap check: seam = `models.launch_argv` called from the single `_open_pty` new-mode branch, which feeds all three delivery paths (typed into a folder shell, deferred
   start, dedicated pty) and records once for all; resume of the same sessions already inherits via S3; Claude only (Auggie N/A: no role env), PLAIN + mix + or-lib kinds covered;
   red without it: `test_new_with_roles_argv_and_sidecar_written_after_spawn`, `test_rejects_*`.
+
+## S5 alias sync (explicit button only)
+- Files: `aitracker/models.py` (`sync_aliases`, `api_wrapper_action`, `live_panes`, FENCE_*; `catalog()` now skips a wrapper alias whose api_base is not OpenRouter),
+  `aitracker/server.py` (`POST /api/models/wrapper`, `_local_caller`, read-only denied by the global POST gate, 404 on the bundle), `aitracker/term_vt.py`
+  (`_wrapper_live` lists panes; `_wrapper_live_count` = its len), `.claude/rules/conventions.md` (alias-sync exception), `tests/test_models_write.py` (new).
+- Tests: `TestAliases.{test_sync_writes_only_fenced_block_idempotent, test_adding_an_id_never_writes_yaml, test_sync_refuses_flow_or_duplicate_or_missing_model_list,
+  test_block_entries_have_or_api_base_and_env_key, test_skips_ids_defined_outside_fence, test_refuses_unscanned_or_non_mix_path_and_symlinked_yaml,
+  test_backup_kept_once_for_discovered_yaml_only, test_result_names_live_mix_sessions, test_file_changed_underneath_is_not_overwritten}`,
+  `TestWrapperRoute.{test_wrapper_actions_refuse_non_local_and_bad_actions, test_sync_over_http_writes_block_and_names_live}`.
+- Red: before the code 1 FAIL + 18 ERROR; with the L3 "id already outside the fence" filter removed `test_skips_ids_defined_outside_fence` FAILS; restored -> 11 OK (74 with test_models).
+- Deviations: L3's "lock file" is a process lock plus an mtime/size recheck right before the rename (a lock file in the user's config dir would be one more write there).
+  New: `.ai-tracker.bak` only for a yaml the tracker did not create. The provider of a wrapper alias now comes from its api_base in `catalog()` too (a local-proxy alias is never synced as OpenRouter).
+- tracker-gap check (S5): seam = `models.sync_aliases` behind one `api_wrapper_action` dispatcher (S6 adds its actions there), `validate` already reads the yaml aliases it writes, so launch inherits the synced ids;
+  covers the litellm `mix` kind (the only kind with a yaml; `or-lib`/plain/Auggie N/A: no proxy yaml); red without it: `test_skips_ids_defined_outside_fence`, `test_sync_writes_only_fenced_block_idempotent`.
