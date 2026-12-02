@@ -234,3 +234,8 @@ are no Docs creations on disk.
 | F5 colour assertion test + stale CSS comment | overengineered fix (test) / confirmed (comment) | fix the comment only; no CSS-colour test |
 
 Known gap: an artifact deleted via delete_artifact still lists until the session view is rebuilt from a transcript without it — deletes are not tracked.
+
+## Fixes + sync
+
+Applied F1 (title normalise), F4 (str-only updated_at), F3/F1/F4 test fixture, F5 CSS comment. F1 proven red by reverting (selfcheck failed on title with newline), restored.
+Rebased onto personal/main e822dfc; fix commit head 023ba80. test_tracker, test_cr_logic, test_header_and_cost_ui and node --check all green.
