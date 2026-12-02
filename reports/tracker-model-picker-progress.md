@@ -46,3 +46,19 @@
 - tracker-gap check: seam = `term_gate.resume_argv` + `registry.resume_cmd` (the only two), so Tier 2 pty, Tier 3 script, fork backstop, resume-all, upgrade restart and
   the daemon-row commands all inherit; Claude only (Auggie N/A: no roles; its `resume_argv` path is untouched); both gateways (anthropic model + OR launcher fall-through unchanged);
   red without it: `test_sidecar_session_resumes_through_wrapper_with_roles`.
+
+## S4 launch ({wrapper, roles} on POST /api/term/pty mode=new)
+- Files: `aitracker/models.py` (`validate`, `launch_argv`, `Gate`/`spawn_gate`, `live_count`, `live_sessions` in the GET body),
+  `aitracker/term_vt.py` (`open_pty` gate release on every exit; new-mode branch; `_record_launch` after the shell/pty took the line;
+  `_strip_env`/`_cmd_argv0`/`_argv_name`/`_wrapper_live_count`; title, gateway and startup notes skip the env prefix),
+  `.claude/rules/conventions.md` (gate socket sentence), `tests/test_models.py`.
+- Tests: `TestLaunch.*` (13): argv + record after spawn, rejects (8 subtests), byte-identical legacy/login path, plain unsets routing and refuses OR/alias,
+  alias launchable before sync, claude-or via OR_* vars with the file untouched and no key in argv (A5), validate does no directory walk (M6),
+  same-wrapper serialization (H3b), gate released on every open_pty exit, title/gateway/startup-note skip env (L11), exact live_count (L12).
+- Red: PLAIN accepting any id + the new-mode branch disabled -> 11 FAIL + 2 ERROR; restored -> 63 OK. Related modules (term_vt*, folder_*, pending_pty_prompt, integration, cr_routes, gateway) green.
+- Deviations: record written after spawn (L9) so `launch_argv` returns `(argv, sid, mix)`; the response `session` for a new launch stays "" (resolve_spawned latches it as today).
+  H3a (the template's own start lock) belongs to S6; H3b gate is a loopback port poll, bounded 90 s, fixed 3 s hold when the wrapper's PORT is unknown.
+  MIX_WRAPPER default is surfaced in GET /api/models (S2) and consumed by the SPA (S8); the server never applies it implicitly to a request without a wrapper.
+- tracker-gap check: seam = `models.launch_argv` called from the single `_open_pty` new-mode branch, which feeds all three delivery paths (typed into a folder shell, deferred
+  start, dedicated pty) and records once for all; resume of the same sessions already inherits via S3; Claude only (Auggie N/A: no role env), PLAIN + mix + or-lib kinds covered;
+  red without it: `test_new_with_roles_argv_and_sidecar_written_after_spawn`, `test_rejects_*`.

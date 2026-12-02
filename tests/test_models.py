@@ -446,5 +446,195 @@ class TestPaneMix(_Resume):
         self.assertNotIn("mix", term_vt._fg_public(fp.fg))
 
 
+# ---- S4: launch ---------------------------------------------------------------------------------------------
+import re, threading, time                                           # noqa: E402
+from tests.test_pending_pty_prompt import OpenPtyRoutePrompt          # noqa: E402
+
+
+class _Launch(_Wrappers, OpenPtyRoutePrompt):
+    """The real open_pty route (mode new), typing/spawning stubbed; wrappers are stub scripts."""
+
+    def setUp(self):
+        _Wrappers.setUp(self)
+        OpenPtyRoutePrompt.setUp(self)
+        self.mix_path = self.wrapper("claude-mix", MIX_TEXT)
+        self.or_path = self.wrapper("claude-or", OR_TEXT)
+        self.fixed_path = self.wrapper("claude-fixed", FIXED_TEXT)
+        self.yaml("claude-mix")
+        models.discover(refresh=True, wait=True)
+        p = mock.patch.object(models, "_port_ready", return_value=True)     # no real proxy: the gate opens at once
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(lambda: term_vt.PTYS.pop("l1", None))
+
+    def new(self, wrapper=None, roles=None, **kw):
+        body = {"session": "", "mode": "new", "cwd": self._tmpdir}
+        if wrapper is not None:
+            body["wrapper"] = wrapper
+        if roles is not None:
+            body["roles"] = roles
+        return self._open(dict(body, **kw))
+
+    def sessions(self):
+        try:
+            with open(config.MIX_FILE) as fh:
+                return json.load(fh).get("sessions", {})
+        except OSError:
+            return {}
+
+
+class TestLaunch(_Launch):
+    def test_new_with_roles_argv_and_sidecar_written_after_spawn(self):
+        (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high", "main": "claude-opus-5-5"})
+        self.assertEqual(code, 200, obj)
+        argv = inj.call_args[0][1]
+        sid = argv[-1]
+        self.assertTrue(re.fullmatch(r"[0-9a-f-]{36}", sid))
+        self.assertEqual(argv[:1], [models.ENV_BIN])
+        self.assertEqual(argv[-3:], [self.mix_path, "--session-id", sid][-3:])
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", argv)
+        self.assertIn("ANTHROPIC_MODEL=claude-opus-5-5", argv)
+        rec = self.sessions()[sid]
+        self.assertEqual((rec["wrapper"], rec["roles"]), (self.mix_path, {"implementer": "or-high", "main": "claude-opus-5-5"}))
+        self.assertEqual(term_vt.PTYS["fo1"].fg["mix"]["sid"], sid)          # the pane remembers it (H2)
+        self.assertNotIn("mix", term_vt._fg_public(term_vt.PTYS["fo1"].fg))
+
+    def test_record_follows_the_spawn_that_succeeded(self):
+        mix = {"wrapper": self.mix_path, "roles": {"implementer": "or-high"}, "sid": "s-ded"}
+        with mock.patch.object(term_vt, "spawn", side_effect=OSError("boom")):          # a failed spawn: no orphan record
+            body, code = term_vt._spawn_dedicated(self._tmpdir, ["x"], "new", "", False, 80, 24, mix=mix)
+        self.assertEqual((code, self.sessions()), (500, {}))
+        with mock.patch.object(term_vt, "spawn", side_effect=self._fake_spawn):         # the dedicated (overflow) path
+            body, code = term_vt._spawn_dedicated(self._tmpdir, ["x"], "new", "", False, 80, 24, mix=mix)
+        self.assertEqual(code, 200)
+        self.assertEqual(self.sessions()["s-ded"]["wrapper"], self.mix_path)
+        self.assertEqual(term_vt.PTYS["dd1"].mix["sid"], "s-ded")
+        with mock.patch.object(term_vt, "spawn", side_effect=self._fake_spawn):         # a resume never writes a record
+            term_vt._spawn_dedicated(self._tmpdir, ["x"], "resume", "s-ded", False, 80, 24, mix=mix)
+        self.assertEqual(len(self.sessions()), 1)
+
+    def test_rejects_unknown_wrapper_unpickable_role_offcatalog_unaliased_and_bad_ids(self):
+        config.MIX_MODELS = "x/y\n"
+        cases = [("unknown wrapper", "/bin/sh", {}),
+                 ("unscanned file", self.mix_path + "-nope", {}),
+                 ("fixed wrapper has no pickable roles", self.fixed_path, {"implementer": "or-high"}),
+                 ("unknown role", self.mix_path, {"boss": "or-high"}),
+                 ("not in any catalog or alias", self.mix_path, {"implementer": "nobody/model"}),
+                 ("in the catalog but not aliased: Sync", self.mix_path, {"implementer": "x/y"}),
+                 ("injection", self.mix_path, {"implementer": 'or-high"; id'}),
+                 ("roles not a dict", self.mix_path, ["or-high"])]
+        for label, w, roles in cases:
+            with self.subTest(label):
+                self.spawned.clear()
+                (obj, code), inj = self.new(w, roles)
+                self.assertEqual(code, 400, obj)
+                inj.assert_not_called()
+                self.assertEqual(self.spawned, [])
+                self.assertEqual(self.sessions(), {})
+        (obj, code), _ = self.new(self.mix_path, {"implementer": "x/y"})
+        self.assertIn("Sync", obj["error"])
+
+    def test_body_without_wrapper_is_byte_identical_today(self):
+        (obj, code), inj = self.new()
+        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude"]))
+        self.assertEqual(self.sessions(), {})
+        self.spawned.clear()
+        (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high"}, prompt=term_vt.LOGIN_PROMPT)
+        self.assertEqual(self.spawned, [["claude", "auth", "login"]])  # a login row never takes a wrapper
+        self.assertEqual(self.sessions(), {})
+
+    def test_plain_with_roles_unsets_base_url_and_rejects_openrouter_and_aliases(self):
+        (obj, code), inj = self.new("claude", {"main": "claude-sonnet-5-5"})
+        self.assertEqual(code, 200, obj)
+        argv = inj.call_args[0][1]
+        self.assertEqual(argv[-3], "claude")
+        self.assertIn("ANTHROPIC_MODEL=claude-sonnet-5-5", argv)
+        self.assertEqual(argv[argv.index("ANTHROPIC_BASE_URL") - 1], "-u")
+        for bad in ("moonshotai/kimi-k3", "or-high"):                  # an OR id / a yaml alias must never go to Anthropic
+            with self.subTest(bad=bad):
+                (obj, code), _ = self.new("claude", {"implementer": bad})
+                self.assertEqual(code, 400)
+
+    def test_existing_alias_launchable_before_sync(self):
+        (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high", "reviewer": "or-local"})
+        self.assertEqual(code, 200, obj)
+
+    def test_claude_or_argv_uses_or_model_vars_no_file_written(self):
+        before = os.stat(self.or_path).st_mtime_ns
+        (obj, code), inj = self.new(self.or_path, {"implementer": "x/y", "main": "a/b"})
+        self.assertEqual(code, 400)                                    # not in the catalog yet
+        config.MIX_MODELS = "x/y\na/b"
+        (obj, code), inj = self.new(self.or_path, {"implementer": "x/y", "main": "a/b"})
+        self.assertEqual(code, 200, obj)
+        argv = inj.call_args[0][1]
+        for want in ("OR_MODEL_MID=x/y", "OR_MODEL_SUBAGENT=x/y", "OR_START_MODEL=a/b"):
+            self.assertIn(want, argv)
+        self.assertNotIn("ANTHROPIC_DEFAULT_SONNET_MODEL=x/y", argv)
+        self.assertEqual(os.stat(self.or_path).st_mtime_ns, before)    # the plugin's file is never rewritten
+        self.assertFalse(any("sk-" in a or "KEY" in a for a in argv))   # A5: no key, no tracker config in argv
+
+    def test_validate_rechecks_only_chosen_path(self):
+        with models._SCAN_LOCK:
+            models._SCAN["at"] = 0.0                                   # the cache is stale
+        with mock.patch.object(models.os, "scandir", side_effect=AssertionError("directory walk on the launch path")):
+            entry, roles = models.validate(self.mix_path, {"implementer": "or-high"})
+        self.assertEqual((entry["name"], roles), ("claude-mix", {"implementer": "or-high"}))
+
+    def test_same_wrapper_launches_serialized(self):
+        ready = {"n": 0}
+
+        def port_ready(port):
+            ready["n"] += 1
+            return ready["n"] >= 4
+        with mock.patch.object(models, "_port_ready", side_effect=port_ready), mock.patch.object(models, "GATE_POLL", 0.01):
+            g1 = models.spawn_gate(self.mix_path)
+            self.assertIsNotNone(g1)
+            g1.handoff()                                               # proxy not listening yet: the gate stays shut
+            t0 = time.time()
+            g2 = models.spawn_gate(self.mix_path)                      # blocks until g1's watcher sees the port
+            self.assertIsNotNone(g2)
+            self.assertGreaterEqual(ready["n"], 4)
+            g2.handoff()
+        self.assertIsNone(models.spawn_gate("claude"))                 # plain claude / non-litellm: never gated
+        self.assertIsNone(models.spawn_gate(self.or_path))
+
+    def test_gate_released_on_every_open_pty_exit(self):
+        gate = mock.Mock()
+        with mock.patch.object(models, "spawn_gate", return_value=gate):
+            (obj, code), _ = self.new(self.mix_path, {"implementer": "or-high"})
+            self.assertEqual(code, 200)
+            gate.handoff.assert_called_once()
+            gate.reset_mock()
+            (obj, code), _ = self.new(self.mix_path, {"implementer": "nobody/x"})   # 400 before any spawn: no gate taken
+            self.assertEqual(code, 400)
+            gate.handoff.assert_not_called()
+
+    def test_title_gateway_and_startup_note_skip_env_prefix(self):
+        argv = models.env_prefix({"implementer": "or-high"}) + [self.mix_path, "--session-id", "s"]
+        cmd = " ".join(argv)
+        self.assertEqual(term_vt._cmd_argv0(cmd)[:1], [self.mix_path])
+        self.assertEqual(term_vt._cmd_gateway(cmd, ""), "")
+        self.assertFalse(term_vt._login_ok(cmd, ""))                   # a wrapper pane is never an Anthropic login pane
+        pt = term_vt.Pty(tid="t1", pid=1, fd=9, cwd="/work/proj")
+        pt.cmd = cmd
+        self.assertEqual(term_vt._term_title(pt, ""), "proj - claude-mix - Claude Code")
+        pt.cmd = " ".join(models.env_prefix({}, "plain", plain=True) + ["claude", "--session-id", "s"])
+        self.assertEqual(term_vt._term_title(pt, ""), "proj - Anthropic models - Claude Code")
+        self.assertEqual(term_vt._argv_name(argv), "claude-mix")       # the "waiting for your shell" note names the wrapper
+
+    def test_live_count_exact(self):
+        a = term_vt.Pty(tid="l1", pid=1, fd=9, cwd="/x")
+        a.cmd = " ".join(models.env_prefix({}) + [self.mix_path, "--session-id", "s"])
+        b = term_vt.Pty(tid="l2", pid=2, fd=9, cwd="/x")
+        b.cmd = " ".join(models.env_prefix({}) + [self.mix_path + "2", "--session-id", "s"])   # claude-mix2 is another wrapper
+        term_vt.PTYS["l1"], term_vt.PTYS["l2"] = a, b
+        self.assertEqual(models.live_count(self.mix_path), 1)
+        self.assertEqual(models.live_count(self.mix_path + "2"), 1)
+        fp = term_vt.Pty(tid="l3", pid=3, fd=9, cwd="/x")
+        fp.folder, fp.fg = True, {"mix": {"wrapper": self.mix_path}}
+        term_vt.PTYS["l3"] = fp
+        self.assertEqual(models.live_count(self.mix_path), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

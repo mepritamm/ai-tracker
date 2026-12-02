@@ -6,7 +6,7 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
-import os, re, shlex, threading, time, uuid
+import os, re, sys, threading, time, uuid
 
 from . import config, gateway, store
 
@@ -435,11 +435,142 @@ def default_wrapper(wrappers):
     return ""
 
 
+def _cached():
+    with _SCAN_LOCK:
+        return list(_SCAN["list"])
+
+
+# ---------------------------------------------------------------- launch
+def validate(wrapper, roles):
+    """(entry, clean_roles) for a launch request, or ModelError(reason). The wrapper must be `claude` or a path the
+    last scan returned, re-classified NOW (one stat+read; no directory walk on the launch path). Every role must be
+    pickable on that wrapper, match ID_RE and be servable by it; blank = the wrapper's own default."""
+    if not isinstance(wrapper, str):
+        raise ModelError("a wrapper is required")
+    if roles is None:
+        roles = {}
+    if not isinstance(roles, dict):
+        raise ModelError("roles must be an object")
+    if wrapper == PLAIN:
+        entry = plain_entry()
+    else:
+        if wrapper not in {w["path"] for w in _cached()}:
+            raise ModelError("unknown wrapper %r (not found by the scan; Refresh in Config → Models)" % wrapper[:200])
+        entry = wrapper_entry(wrapper)
+        if entry is None:
+            raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
+    cat = {c["id"]: c for c in catalog(_cached())}
+    names = {a["name"] for a in entry["aliases"]}
+    clean = {}
+    for role, mid in roles.items():
+        if role not in ROLE_IDS:
+            raise ModelError("unknown role %r" % str(role)[:40])
+        if mid in ("", None):
+            continue
+        if not isinstance(mid, str) or not ID_RE.match(mid):
+            raise ModelError("%r is not a valid model id" % str(mid)[:80])
+        if role not in entry["pickable"]:
+            raise ModelError("%s cannot pick the %s role" % (entry["name"], role))
+        kind, c = entry["kind"], cat.get(mid)
+        if kind == "plain":
+            ok = bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
+        elif kind == "mix":
+            ok = mid in names or bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
+            if not ok and c and c["provider"] == gateway.OPENROUTER:
+                raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
+        else:                                                       # or-lib
+            ok = bool(c and c["provider"] == gateway.OPENROUTER)
+        if not ok:
+            raise ModelError("%s is not available on %s" % (mid, entry["name"]))
+        clean[role] = mid
+    return entry, clean
+
+
+def launch_argv(body):
+    """None when the request has no wrapper and no roles (the caller keeps today's launcher path); else
+    (argv, sid, mix) with argv = env prefix + [wrapper, --session-id, sid]. Raises ModelError. The launch record is NOT
+    written here: the caller records it once the pty/shell has actually taken the line (`record_session`)."""
+    wrapper, roles = body.get("wrapper"), body.get("roles")
+    if wrapper in (None, "") and roles in (None, {}):
+        return None
+    if wrapper in (None, ""):
+        raise ModelError("a wrapper is required to pick roles")
+    entry, clean = validate(wrapper, roles)
+    sid = str(uuid.uuid4())
+    argv = env_prefix(clean, entry["kind"], plain=entry["kind"] == "plain") + [entry["path"], "--session-id", sid]
+    return argv, sid, {"wrapper": entry["path"], "roles": clean, "sid": sid}
+
+
+# ---------------------------------------------------------------- one proxy start at a time (H3b)
+GATE_CAP, GATE_POLL = 90.0, 0.5
+_GATES, _GATES_LOCK = {}, threading.Lock()
+
+
+def _port_ready(port):
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), 0.5):
+            return True
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+class Gate:
+    """Held from the start of a launch until the wrapper's own proxy answers on its loopback port (or GATE_CAP), so two
+    launches of one LiteLLM wrapper never race its pid file (claude-mix would refuse every later start)."""
+
+    def __init__(self, lock, port):
+        self._lock, self._port, self._done = lock, port, False
+
+    def release(self):
+        if not self._done:
+            self._done = True
+            self._lock.release()
+
+    def handoff(self):
+        """The launch is over (spawned, typed, or refused): release once the proxy is up. Never blocks."""
+        if self._done:
+            return
+        threading.Thread(target=self._wait, name="models-gate", daemon=True).start()
+
+    def _wait(self):
+        end = time.time() + (GATE_CAP if self._port else 3.0)       # no known port: a short fixed hold
+        try:
+            while time.time() < end and not (self._port and _port_ready(self._port)):
+                time.sleep(GATE_POLL)
+        finally:
+            self.release()
+
+
+def spawn_gate(path):
+    """A Gate for a LiteLLM wrapper (blocks, bounded, behind an earlier launch of the same wrapper); None for plain
+    claude or a wrapper without a proxy. On timeout the launch proceeds ungated rather than hanging."""
+    if not isinstance(path, str) or path == PLAIN:
+        return None
+    entry = wrapper_entry(path)
+    if not entry or not entry["uses_litellm"]:
+        return None
+    with _GATES_LOCK:
+        lock = _GATES.setdefault(path, threading.Lock())
+    if not lock.acquire(timeout=GATE_CAP + 5):
+        return None
+    return Gate(lock, entry["port"])
+
+
+def live_count(path):
+    """Tracker panes currently running `path` (exact wrapper, so claude-mix2 is not claude-mix). Never raises."""
+    tv = sys.modules.get("aitracker.term_vt")
+    try:
+        return tv._wrapper_live_count(path) if tv is not None else 0
+    except Exception:
+        return 0
+
+
 def api_models(refresh=False):
     """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first). No secret and no wrapper source."""
     wr = discover(refresh)
     return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
             "catalog": catalog(wr),
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
-            "wrappers": [plain_entry()] + wr,
+            "wrappers": [plain_entry()] + [dict(w, live_sessions=live_count(w["path"])) for w in wr],
             "scanning": scanning()}

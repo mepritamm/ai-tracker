@@ -2036,6 +2036,15 @@ def _fg_public(fg):
     return None if fg is None else {k: v for k, v in fg.items() if k not in ("grants", "forked", "mix")}
 
 
+def _record_launch(mix, mode, cwd):
+    """Write the launch record of a NEW picker session, only once the pty/shell has taken the line. Never raises."""
+    if mix and mode == "new":
+        try:
+            models.record_session(mix["sid"], mix["wrapper"], mix["roles"], cwd)
+        except Exception:
+            pass
+
+
 def _pane_mix(p):
     """The model-picker launch this pane's running Claude came from, or None. A folder shell answers from its current
     claim only (a hand-typed claude later in the same shell must not inherit it)."""
@@ -2348,13 +2357,48 @@ def _cmd_argv(cmd):
         return (cmd or "").split()
 
 
+def _strip_env(argv):
+    """`argv` without a leading `env [-u VAR]... [VAR=val]...` prefix (the model picker's launch shape)."""
+    if not argv or os.path.basename(argv[0]) != "env":
+        return argv
+    i = 1
+    while i < len(argv) and (argv[i] == "-u" or "=" in argv[i]):
+        i += 2 if argv[i] == "-u" else 1
+    return argv[i:]
+
+
+def _cmd_argv0(cmd):
+    """`_cmd_argv(cmd)` with the model picker's `env` prefix skipped: argv[0] is the wrapper or claude."""
+    return _strip_env(_cmd_argv(cmd))
+
+
+def _argv_name(argv):
+    """Basename of the program an argv runs, ignoring an `env` prefix (the startup notes name the wrapper, not env)."""
+    a = _strip_env(list(argv or ()))
+    return os.path.basename(a[0]) if a else ""
+
+
+def _wrapper_live_count(path):
+    """Live tracker panes whose command (after the env prefix) or folder-claim record is exactly this wrapper."""
+    n = 0
+    with _LOCK:
+        for p in PTYS.values():
+            if p.done or p.closing:
+                continue
+            mix = _pane_mix(p)
+            a = _cmd_argv0(p.cmd)
+            if (mix and mix.get("wrapper") == path) or (a and a[0] == path and not p.folder):
+                n += 1
+    return n
+
+
 def _cmd_gateway(cmd, or_launcher):
     """gateway.OPENROUTER when `cmd` is/starts with the OpenRouter launcher path (it may hold spaces,
     so a prefix test, not shlex) or its argv[0] equals it; gateway.ANTHROPIC for a `claude` argv[0]; else ""."""
     cmd = cmd or ""
     if or_launcher and (cmd == or_launcher or cmd.startswith(or_launcher + " ")):
         return gateway.OPENROUTER
-    argv = _cmd_argv(cmd)
+    argv = _cmd_argv0(cmd)
     a0 = argv[0] if argv else ""
     if a0 and or_launcher and a0 == or_launcher:
         return gateway.OPENROUTER
@@ -2388,6 +2432,8 @@ def _term_title(p, or_launcher=""):
         tail = ["Anthropic models", "Claude Code"]
     elif os.path.basename((_cmd_argv(p.cmd) or [""])[0]) == "auggie":
         tail = ["Auggie"]
+    elif _cmd_argv0(p.cmd) != _cmd_argv(p.cmd) and _cmd_argv0(p.cmd):      # a model-picker wrapper: name it
+        tail = [os.path.basename(_cmd_argv0(p.cmd)[0]), "Claude Code"]
     else:
         tail = ["Terminal"]
     return " - ".join([folder] + tail if folder else tail)
@@ -3188,10 +3234,12 @@ def _with_prompt(argv, p):
 def open_pty(handler, parsed, body):
     """POST /api/term/pty -- see `_open_pty`. This wrapper only releases the per-session resume
     reservation `_open_pty` may take, on every exit (400/404/409/429/500 and exceptions included)."""
-    own = []
+    own, gates = [], []
     try:
-        return _open_pty(handler, parsed, body, own)
+        return _open_pty(handler, parsed, body, own, gates)
     finally:
+        for g in gates:          # the wrapper's proxy-start gate: released once its port answers (never blocks here)
+            g.handoff()
         for k, ev in own:
             with _LOCK:
                 if _RESUME_SPAWNING.get(k) is ev:
@@ -3199,7 +3247,7 @@ def open_pty(handler, parsed, body):
             ev.set()
 
 
-def _open_pty(handler, parsed, body, own):
+def _open_pty(handler, parsed, body, own, gates):
     """POST /api/term/pty {session, cols, rows, mode} -> {tty, renderer, forked, notice, starting}.
     Also accepts a SESSION-LESS form: {cwd, cols, rows, mode} -- see "Two ways in" below.
 
@@ -3379,6 +3427,9 @@ def _open_pty(handler, parsed, body, own):
         argv = _with_prompt(argv, body.get("prompt"))     # agent upgrade resumes a busy session with its prompt
         forked = "--fork-session" in argv
         mix = models.pane_mix(sid)                        # H2: the pane remembers its launch for /clear and forks
+        g = models.spawn_gate(mix["wrapper"]) if mix else None
+        if g:
+            gates.append(g)
     elif mode == "new":
         gw = body.get("gateway")   # optional per-open override of config.GATEWAY; other values ignored
         gw_eff = gw if gw in (gateway.ANTHROPIC, gateway.OPENROUTER) else config.GATEWAY
@@ -3393,11 +3444,19 @@ def _open_pty(handler, parsed, body, own):
             argv, login = [spec["path"], *AUGGIE_LOGIN_ARGS], "auggie"
             row = None
         else:
+            login_row = isinstance(lp, str) and lp.strip() in LOGIN_ARGV     # a login row never takes a wrapper
             try:
-                argv = [gateway.launcher(gw_eff)]
+                ml = None if login_row else models.launch_argv(body)         # {wrapper, roles}: the model picker
+                argv = ml[0] if ml else [gateway.launcher(gw_eff)]
             except gateway.GatewayError as e:
                 return handler._json({"error": str(e), "openrouter_configured": False}, 400)
-            row = LOGIN_ARGV.get(lp.strip()) if gw_eff == gateway.ANTHROPIC and isinstance(lp, str) else None
+            if ml:
+                mix = ml[2]
+                g = models.spawn_gate(mix["wrapper"])
+                if g:
+                    gates.append(g)
+            row = (None if ml else
+                   LOGIN_ARGV.get(lp.strip()) if gw_eff == gateway.ANTHROPIC and isinstance(lp, str) else None)
         if login:
             pass
         elif row:
@@ -3573,7 +3632,7 @@ def _open_pty(handler, parsed, body, own):
         try:
             fp.deferred = threading.Thread(
                 target=_deferred_folder_start, name="folder-start-%s" % fp.id, daemon=True,
-                args=(fp, argv, sid, mode, forked, cols, rows))
+                args=(fp, argv, sid, mode, forked, cols, rows, mix, run_dir or cwd))
             fp.deferred.start()
         except RuntimeError:     # thread exhaustion: undo the claim and the placeholder
             with _LOCK:
@@ -3597,6 +3656,7 @@ def _open_pty(handler, parsed, body, own):
                 fp.starting = True
         ok, why = _inject_argv(fp, argv, sid=sid if mode == "resume" else "")
         if ok:
+            _record_launch(mix, mode, run_dir or cwd)
             if starting:
                 starting = _start_backstop(fp, sid, forked, cols, rows)
             with _LOCK:
@@ -3641,6 +3701,7 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
         pt.mode = mode
         pt.forked = forked
         pt.mix = mix
+        _record_launch(mix, mode, spawn_cwd)
         pt.overflow = True
         starting = mode == "resume"
         if starting:
@@ -4177,7 +4238,7 @@ def _folder_settled(fp, deadline, on_slow=None):
             fp.startup_done = True
 
 
-def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows):
+def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, where=""):
     """Type `argv` into a just-spawned folder shell once its startup has finished. Runs on a
     daemon thread (`fp.deferred`); never spawns a pty. The claim on `fp.fg` (pending) was made
     by open_pty; on failure it is released and a note is fed to the terminal.
@@ -4193,7 +4254,7 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows):
     def slow():
         try:
             _feed_note(fp, "ai-tracker: waiting for your shell's startup files%s \u2014 %s starts at "
-                           "the prompt" % (_startup_diag(fp), os.path.basename(argv[0])))
+                           "the prompt" % (_startup_diag(fp), _argv_name(argv)))
         except Exception:
             pass
     try:
@@ -4203,6 +4264,8 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows):
             if ok or why == "write failed":   # never retype after a (partial) write
                 break
             # not ready after all: claim still pending (deferred=True), settle again -- never a second pty.
+        if ok:
+            _record_launch(mix, mode, where)
         if ok and mode == "resume":
             _start_backstop(fp, sid, forked, cols, rows)
     finally:
@@ -4214,7 +4277,7 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows):
             if not (fp.done or fp.closing):
                 try:
                     _feed_note(fp, "ai-tracker: shell never reached its prompt%s \u2014 %s was not "
-                                   "started" % (_startup_diag(fp), os.path.basename(argv[0])))
+                                   "started" % (_startup_diag(fp), _argv_name(argv)))
                 except Exception:
                     pass
 
