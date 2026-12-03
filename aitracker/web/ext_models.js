@@ -77,7 +77,7 @@
       row.appendChild(el("span", "mixrole", "Wrapper"));
       wsel = el("select");
       wsel.appendChild(opt("", "plain claude (no wrapper)"));
-      (d.wrappers || []).forEach(function (w) { wsel.appendChild(opt(w.path, w.label || w.name)); });
+      (d.wrappers || []).filter(function (w) { return !w.missing; }).forEach(function (w) { wsel.appendChild(opt(w.path, w.label || w.name)); });
       wsel.value = (d.defaults && d.defaults.wrapper) || "";
       wsel.addEventListener("change", function () { fillRoles(true); });
       row.appendChild(wsel);
@@ -159,7 +159,7 @@
     var list = (d.wrappers || []).filter(function (w) { return w.kind !== "plain"; });
     if (!list.length) note("No wrappers found" + (d.scanning ? " yet; the scan is still running." : "."));
     list.forEach(function (w) {
-      var status = w.missing ? "missing" : w.proxy_in_pane ? "proxy runs inside the terminal pane" : "installed";
+      var status = w.missing ? "missing (" + (w.recreatable === "auto" ? "tracker-made, recreates without a prompt" : "your own wrapper, needs your confirm") + ")" : w.proxy_in_pane ? "proxy runs inside the terminal pane" : "installed";
       var card = el("div", "mixwrapper");
       var head = el("div", "mixrow");
       head.appendChild(el("span", "mixrole", w.name));
@@ -182,7 +182,7 @@
         sub.line(null, "Create managed copy (" + w.managed_name + ")", function (b, s) { sub.run(b, s, { action: "create", name: w.managed_name }); });
         card.appendChild(el("div", "mixnote", w.name + " starts its proxy inside the terminal pane, so closing that pane stops the proxy for every session using it. A managed copy runs its proxy detached."));
       }
-      if (w.missing) sub.line(null, "Recreate", function (b, s) { sub.run(b, s, { action: "recreate", path: w.path }); });
+      if (w.missing) sub.line(null, "Recreate", function (b, s) { confirmRecreate({ recreate: w.path, error: w.name + " is missing." }, repaint); });
     });
     var crow = el("div", "mixrow"), inp = el("input"), cb = el("button", "mini", "Create wrapper"), cs = el("span", "mixnote");
     inp.placeholder = "name, e.g. claude-mine"; inp.autocomplete = "off";
@@ -201,7 +201,7 @@
   // 3b. read-only catalog: per wrapper, the ids the server says it can serve.
   function catalog(d) {
     var wrap = el("div", "mixactions mixcatalog");
-    var list = d.wrappers || [];
+    var list = (d.wrappers || []).filter(function (w) { return !w.missing; });
     if (!list.length) wrap.appendChild(el("div", "mixnote", "No catalog."));
     list.forEach(function (w) {
       var ids = w.servable || [], row = el("div", "mixrow");

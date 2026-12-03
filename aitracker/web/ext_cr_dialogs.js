@@ -2093,7 +2093,7 @@
         'Preselected in New Claude session → Models. Only wrappers the scan found can be chosen.',
         function (value, onCommit) {
           var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'plain claude (no wrapper)',
-            (d.wrappers || []).filter(function (w) { return w.kind !== 'plain'; }).map(function (w) { return [w.path, w.label || w.name]; }));
+            (d.wrappers || []).filter(function (w) { return w.kind !== 'plain' && !w.missing; }).map(function (w) { return [w.path, w.label || w.name]; }));
           sel.addEventListener('change', function () { onCommit(sel.value); });
           return sel;
         }));

@@ -1077,7 +1077,36 @@ def litellm_status():
     path = p if os.path.isfile(p) and os.access(p, os.X_OK) else (shutil.which("litellm") or "")
     with _JOB_LOCK:
         job = dict(_JOB)
-    return {"installed": bool(path), "path": path, "job": job}
+    return {"installed": bool(path), "path": path, "version": _litellm_version(path), "job": job}
+
+
+_DIST_RE = re.compile(r"^litellm-([0-9][A-Za-z0-9.+!_-]*)\.dist-info$")
+
+
+def _litellm_version(path):
+    """Read-only: from the resolved binary, walk up (<=4 levels) to a uv tool dir (holds uv-receipt.toml) and take the
+    version from the `litellm-<ver>.dist-info` DIRECTORY NAME under its real site-packages. Nothing is opened or run."""
+    if not path:
+        return None
+    try:
+        d = os.path.dirname(os.path.realpath(path))
+        for _ in range(4):
+            if os.path.isfile(os.path.join(d, "uv-receipt.toml")) and not os.path.islink(os.path.join(d, "uv-receipt.toml")):
+                break
+            d = os.path.dirname(d)
+        else:
+            return None
+        lib = os.path.join(d, "lib")
+        for py in sorted(os.listdir(lib)):
+            sp = os.path.join(lib, py, "site-packages")
+            if py.startswith("python") and os.path.isdir(sp) and not os.path.islink(sp) and not os.path.islink(os.path.join(lib, py)):
+                for n in os.listdir(sp):
+                    m = _DIST_RE.match(n)
+                    if m and os.path.isdir(os.path.join(sp, n)) and not os.path.islink(os.path.join(sp, n)):
+                        return m.group(1)
+    except OSError:
+        pass
+    return None
 
 
 def _litellm_gate(confirm):
@@ -1190,6 +1219,23 @@ def api_wrapper_action(body):
     return 400, {"error": "unknown action"}
 
 
+def _missing_wrappers(present):
+    """Wrapper paths mix.json remembers (tracker-created, or a recorded launch) that are gone from the bin dir, in the
+    shape Recreate needs. Only paths recreate_wrapper would accept; never one the scan listed or that is on PATH."""
+    base = os.path.abspath(config.WRAPPER_BIN_DIR)
+    created = _created()
+    paths = list(created) + [r.get("wrapper") for r in _sessions().values() if isinstance(r, dict)]
+    out, seen = [], set(present)
+    for p in paths:
+        if (not isinstance(p, str) or p in seen or os.path.abspath(p) != p or os.path.dirname(p) != base
+                or not NAME_RE.match(os.path.basename(p)) or os.path.lexists(p) or shutil.which(os.path.basename(p))):
+            continue
+        seen.add(p)
+        out.append({"path": p, "name": os.path.basename(p), "kind": "missing", "missing": True, "servable": [], "live_sessions": 0,
+                    "recreatable": "auto" if isinstance(created.get(p), dict) else "confirm"})
+    return out
+
+
 def api_models(refresh=False):
     """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first), and what Create needs (uv, LiteLLM,
     the key source's presence). No secret and no wrapper source."""
@@ -1205,6 +1251,6 @@ def api_models(refresh=False):
     return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
             "catalog": cat,
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
-            "wrappers": [dict(plain_entry(), servable=_servable(plain_entry(), cmap))] + ws,
+            "wrappers": [dict(plain_entry(), servable=_servable(plain_entry(), cmap))] + ws + _missing_wrappers([w["path"] for w in ws]),
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
             "or_key_source": or_key_source()}
