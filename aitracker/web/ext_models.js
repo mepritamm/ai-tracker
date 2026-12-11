@@ -46,7 +46,7 @@
     var inner = el("div", "mixbody", "loading…");
     det.appendChild(inner);
     host.appendChild(det);
-    var data = null, wsel = null, rsel = {};
+    var data = null, wsel = null, rsel = {}, warmed = false;
 
     function fillRoles(prefill) {
       var w = byPath(data, wsel.value), rows = inner.querySelector(".mixroles");
@@ -85,6 +85,13 @@
       inner.appendChild(row);
       inner.appendChild(el("div", "mixroles"));
       fillRoles(true);
+      if (d.key_set && !d.listing_known && !warmed) {       // the blocked set is unknown until the key's listing was read once
+        warmed = true;
+        inner.appendChild(el("div", "mixnote", "Checking which models your key allows\u2026"));
+        fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
+          if (j && j.state === "ok") load(build, true);
+        }).catch(function () {});
+      }
     }
 
     det.addEventListener("toggle", function () { if (det.open && !data) load(build); });
@@ -155,15 +162,15 @@
   }
 
   // 1. Wrappers: every scanned wrapper with kind, path, status and its actions; Create wrapper; Rescan.
-  var wrapTimer = null, wrapTries = 0;
+  var wrapTimer = null, wrapStart = 0;
   function pollBusy(wrap, d, repaint) {      // while a Test or a proxy restart is running server-side: repaint every 3 s, bounded
     var busy = (d.wrappers || []).some(function (w) {
       return (w.test && w.test.state === "running") || (w.proxy && w.proxy.restart && w.proxy.restart.state === "restarting");
     });
     clearTimeout(wrapTimer);
-    if (!busy) { wrapTries = 0; return; }
-    if (wrapTries >= 40) return;
-    wrapTries++;
+    if (!busy) { wrapStart = 0; return; }
+    if (!wrapStart) wrapStart = Date.now();
+    if (Date.now() - wrapStart > 300000) return;      // covers the server's 180 s test budget and two 90 s proxy restarts
     wrapTimer = setTimeout(function () { if (wrap.isConnected !== false) repaint(); }, 3000);
   }
   function fmtUsd(x) { return "$" + (+x || 0).toFixed(4); }
@@ -456,5 +463,17 @@
     return row;
   }
 
-  window.ExtModels = { askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
+  // Role-defaults select options [value, label, disabled?]: servable ids, blocked ids (disabled, with the server's reason), and a
+  // current default no wrapper serves yet. A blocked id is NEVER offered enabled (the server owns what is blocked).
+  function roleDefaultOptions(d) {
+    var all = {}, blk = {};
+    (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { all[m] = 1; }); });
+    var cur = (d.defaults && d.defaults.roles) || {};
+    var ids = Object.keys(all).map(function (m) { return [m, m]; });
+    (d.catalog || []).forEach(function (c) { if (c.blocked) { blk[c.id] = 1; ids.push([c.id, c.id + " \u2014 blocked: " + c.blocked_reason, true]); } });
+    Object.keys(cur).forEach(function (k) { if (cur[k] && !all[cur[k]] && !blk[cur[k]]) ids.push([cur[k], cur[k] + " (not served yet \u2014 Sync models)"]); });
+    return ids;
+  }
+
+  window.ExtModels = { roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
 })();

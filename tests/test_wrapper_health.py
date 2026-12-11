@@ -234,6 +234,15 @@ class TestSyncEveryListed(_Listed):
         self.assertIn("retry", str(cm.exception))
         self.assertNotIn(models.FENCE_BEGIN, _body(self.ypath))
 
+    def test_sync_reports_a_failed_listing_not_loading_forever(self):             # review C-m2
+        accounts._ORM.body = accounts._acct_orm_body("rejected", "User not found.")
+        accounts._ORM.good, accounts._ORM.running = False, False
+        with mock.patch.object(gateway, "_saved_or_key", return_value=SENTINEL):
+            with self.assertRaises(models.ModelError) as cm:
+                models.sync_aliases(self.mix)
+        self.assertIn("User not found", str(cm.exception))
+        self.assertNotIn("still loading", str(cm.exception))
+
 
 class TestUpgrade(_Create):
     def _v1(self, name="claude-old"):
@@ -472,6 +481,27 @@ class TestKeyChangeRoute(_Create):
         self.assertEqual(self.restarted, [self.mix])
         self.assertNotIn("NEWKEY", json.dumps(j))
         self.assertEqual(self.mixproxy()["restart"]["state"], "ok")
+
+    def test_mix_roles_save_refuses_a_newly_blocked_id_but_keeps_a_saved_one(self):   # review C-M3
+        seed_listing(["vendor/new-model"])
+        self.addCleanup(setattr, config, "MIX_ROLES", config.MIX_ROLES)
+        config.MIX_ROLES = ""
+        st, j = self.post({"key": "MIX_ROLES", "value": "cheap=moonshotai/kimi-k3"})
+        self.assertEqual(st, 400, j)
+        self.assertIn("blocked", j["error"])
+        self.assertEqual(config.MIX_ROLES, "")
+        config.MIX_ROLES = "reviewer=moonshotai/kimi-k3"                      # saved earlier, blocked since
+        st, j = self.post({"key": "MIX_ROLES", "value": "reviewer=moonshotai/kimi-k3\ncheap=vendor/new-model"})
+        self.assertEqual(st, 200, j)
+
+    def test_api_models_says_whether_the_listing_is_known(self):                  # review C-M2
+        clear_listing()
+        with mock.patch.object(gateway, "_saved_or_key", return_value=SENTINEL):
+            d = models.api_models(refresh=True)
+            self.assertEqual((d["key_set"], d["listing_known"]), (True, False))
+            seed_listing(["vendor/new-model"])
+            self.assertTrue(models.api_models(refresh=True)["listing_known"])
+        self.assertNotIn(SENTINEL, json.dumps(models.api_models(refresh=True)))
 
     def test_key_save_reports_a_restart_that_could_not_start(self):               # review B-m4
         live = threading.Thread(target=time.sleep, args=(5,), daemon=True)

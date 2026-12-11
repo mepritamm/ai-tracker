@@ -523,6 +523,17 @@ def openrouter_listed():
     return [r["id"] for r in b.get("models") or () if isinstance(r, dict) and r.get("id")], True
 
 
+def openrouter_listing_state():
+    """(state, error) of the cached key listing: ("loading", "") until a run finished, else the last run's own state
+    ("ok", "rejected", "error", ...) and message. No socket, never calls get()."""
+    with _ORM._lock:
+        b = _ORM.body if _ORM.body is not None else _ORM.placeholder
+        running = _ORM.running
+    if running or not isinstance(b, dict):
+        return "loading", ""
+    return str(b.get("state") or "loading"), str(b.get("error") or "")
+
+
 def openrouter_prices():
     """{id: (in_per_m, out_per_m)} from the CACHED key listing (no socket); {} while unknown."""
     with _ORM._lock:

@@ -877,6 +877,12 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._json({"error": "invalid value for %s" % key}, 400)
                 return
+            if key == "MIX_ROLES":                      # server owns policy: a newly chosen blocked id is refused
+                m = sys.modules.get("aitracker.models")
+                bad = m.blocked_new_roles(coerced) if m is not None else []
+                if bad:
+                    self._json({"error": "%s = %s is blocked: %s" % bad[0]}, 400)
+                    return
             # config.py holds no filesystem access of its own (see its module comment) --
             # read-modify-write config.json right here, the SAME shape as every other
             # app-owned write in this handler (load, mutate, _save_json), then apply the

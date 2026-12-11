@@ -2181,12 +2181,8 @@
       body.appendChild(serverRow('Role defaults', 'MIX_ROLES',
         'Preselected model per role; a role the chosen wrapper cannot serve is left on its own default.',
         function (value, onCommit) {
-          var all = {};
-          (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { all[m] = 1; }); });
           var cur = (d.defaults && d.defaults.roles) || {}, sels = {};
-          var ids = Object.keys(all).map(function (m) { return [m, m]; });
-          (d.catalog || []).forEach(function (c) { if (c.blocked) ids.push([c.id, c.id + ' \u2014 blocked: ' + c.blocked_reason, true]); });
-          Object.keys(cur).forEach(function (k) { if (cur[k] && !all[cur[k]]) ids.push([cur[k], cur[k] + ' (not served yet \u2014 Sync models)']); });
+          var ids = EM.roleDefaultOptions(d);
           var wrap = h('div', { class: 'mixactions' });
           (d.roles || []).forEach(function (r) {
             var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', ids);

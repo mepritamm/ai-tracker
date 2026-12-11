@@ -230,7 +230,7 @@ var h = function (tag, attrs, kids) { var e = mk(tag); attrs = attrs || {}; if (
 var src = require("fs").readFileSync(process.argv[3], "utf8");
 var a = src.indexOf("var opts = function"), b = src.indexOf("};", a) + 2;
 var c = src.indexOf("function (value, onCommit) {", src.indexOf("serverRow('Role defaults'")), e = src.indexOf("return wrap;", c);
-var ctl = new Function("h", "d", "var opts; " + src.slice(a, b) + " return (" + src.slice(c, e) + " return wrap; });")(h, d);
+var ctl = new Function("h", "d", "EM", "var opts; " + src.slice(a, b) + " return (" + src.slice(c, e) + " return wrap; });")(h, d, EM);
 var sel = all(ctl(null, function () {}), function (n) { return n.tag === "select"; })[0];
 var ctx = mkctx({roleDefaults: {implementer: "x/unserved"}, modelsText: function () { return ""; }}), w = EM.orListing({wrappers: [{servable: ["a/b"]}]}, ctx);
 resp.models[0].id = "x/unserved";
@@ -448,10 +448,57 @@ console.log(JSON.stringify(res));
         self.assertIn("v/blocked", out["fix"])
         self.assertIsNone(out["none"])
 
-    def test_g_dialogs_wires_the_replacement_flow_and_blocked_options(self):
+    def test_g_role_default_options_never_offer_a_blocked_id(self):                   # review C-M3 (replaces the grep-only test)
+        out = self.run_js(r"""
+var d = {roles: [{id: "reviewer"}, {id: "cheap"}], defaults: {roles: {reviewer: "v/blocked", cheap: "v/unserved"}},
+  wrappers: [{servable: ["v/ok"]}], catalog: [{id: "v/blocked", blocked: true, blocked_reason: "not in your key's model list"}]};
+var o = EM.roleDefaultOptions(d);
+console.log(JSON.stringify(o));
+""")
+        enabled = [x[0] for x in out if len(x) < 3 or not x[2]]
+        self.assertEqual(enabled, ["v/ok", "v/unserved"])                         # a blocked current default is NOT re-offered as enabled
+        self.assertEqual([x for x in out if x[0] == "v/blocked" and (len(x) < 3 or not x[2])], [])
+        self.assertTrue([x for x in out if x[0] == "v/blocked" and x[2]])          # it stays visible, disabled
         src = open(os.path.join(_WEB, "ext_cr_dialogs.js"), encoding="utf-8").read()
-        for needle in ("EM.askReplacements(", "EM.saveWrapperAndRoles(", "EM.fixNotice(", "blocked_reason"):
-            self.assertIn(needle, src, needle)
+        self.assertIn("EM.roleDefaultOptions(d)", src)                             # the dialog uses the tested builder
+
+    def test_h_picker_warms_the_listing_once_then_blocks_the_unlisted_id(self):       # review C-M2
+        out = self.run_js(r"""
+var urls = [], step = 0;
+var COLD = {key_set: true, listing_known: false, roles: [{id: "reviewer", label: "Reviewer"}], defaults: {wrapper: "/b/w1", roles: {}},
+  wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable: ["v/ok", "v/bad"], blocked: []}]};
+var WARM = JSON.parse(JSON.stringify(COLD)); WARM.listing_known = true;
+WARM.wrappers[0].servable = ["v/ok"]; WARM.wrappers[0].blocked = [{id: "v/bad", reason: "not in your key's model list"}];
+global.fetch = function (u) {
+  urls.push(u);
+  var body = u.indexOf("/api/models/openrouter") === 0 ? {state: "ok"} : (urls.filter(function (x) { return x === "/api/models"; }).length > 1 ? WARM : COLD);
+  return Promise.resolve({ok: true, json: function () { return Promise.resolve(body); }});
+};
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  for (var i = 0; i < 6; i++) await flush();
+  var opts = all(host, function (n) { return n.tag === "option"; });
+  var bad = opts.filter(function (o) { return o.value === "v/bad"; })[0];
+  console.log(JSON.stringify({urls: urls, bad: bad ? [bad.disabled] : null, ok: opts.some(function (o) { return o.value === "v/ok" && !o.disabled; })}));
+})();
+""")
+        self.assertEqual(out["urls"].count("/api/models/openrouter"), 1)              # one warm-up fetch, never a loop
+        self.assertEqual(out["urls"].count("/api/models"), 2)                          # and exactly one reload after it
+        self.assertEqual(out["bad"], [True])
+        self.assertTrue(out["ok"])
+
+    def test_i_poll_is_bounded_by_elapsed_time_not_forty_tries(self):                 # review C-m3
+        out = self.run_js(r"""
+var now = 0; Date.now = function () { return now; };
+var ws = [W({test: {state: "running", phase: "real"}})];
+function again() { repaints++; EM.wrappers({wrappers: ws, create_ready: true}, again, function () {}); }
+again();
+for (var i = 0; i < 200; i++) { now += 3000; runTimers(); }
+console.log(JSON.stringify({repaints: repaints}));
+""")
+        self.assertGreater(out["repaints"], 41)                                       # the old cap stopped at 40 (120 s)
+        self.assertLessEqual(out["repaints"], 105)                                    # ...and it still stops, at ~300 s
 
 
 class TestConfigModelsSection(unittest.TestCase):

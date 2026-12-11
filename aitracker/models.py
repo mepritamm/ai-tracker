@@ -71,6 +71,21 @@ def role_defaults():
     return out
 
 
+def blocked_new_roles(text):
+    """[(role, id, reason)] for ids in a MIX_ROLES save `text` that are blocked now AND differ from the saved value for that
+    role (a default that became blocked after it was saved stays editable around). Grammar is config._v_mix_roles's job."""
+    saved = role_defaults()
+    cat = {c["id"]: c for c in catalog(_cached())}
+    out = []
+    for l in _lines(text):
+        role, _eq, mid = l.partition("=")
+        role, mid = role.strip(), mid.strip()
+        c = cat.get(mid)
+        if role in ROLE_IDS and mid and c and c.get("blocked") and saved.get(role) != mid:
+            out.append((role, mid, c.get("blocked_reason") or "blocked"))
+    return out
+
+
 def catalog(wrappers=None):
     """[{id, provider, sources}]: built-in Claude ids, the plugin slot file's ids, ids already routed by a scanned
     wrapper's proxy config (their upstream OpenRouter ids), and user-added ids. The provider is the id's spelling
@@ -1304,7 +1319,11 @@ def sync_aliases(path):
             raise ModelError("litellm.yaml needs exactly one block-style `model_list:` line")
         names = {m.group(1) for l in rest for m in [_MODEL_NAME_RE.match(l.split("#", 1)[0])] if m}
         if gateway._saved_or_key() and not _listing()[1]:
-            raise ModelError("the OpenRouter model listing is still loading; retry in a few seconds")
+            from . import accounts
+            st, err = accounts.openrouter_listing_state()
+            if st in ("loading", "ok"):
+                raise ModelError("the OpenRouter model listing is still loading; retry in a few seconds")
+            raise ModelError("the OpenRouter model listing failed: %s; fix it in Config -> Server, then retry" % (err or st))
         want = _or_alias_ids(wr, names)
         item = next((l for l in rest[top[0] + 1:] if l.lstrip().startswith("- ")), "  - ")
         ind = item[:len(item) - len(item.lstrip())]
@@ -1984,4 +2003,5 @@ def api_models(refresh=False):
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
             "wrappers": allw + _missing_wrappers([w["path"] for w in ws]),
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
-            "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key())}
+            "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key()),
+            "key_set": bool(gateway._saved_or_key()), "listing_known": _listing()[1]}
