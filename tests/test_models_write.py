@@ -416,6 +416,7 @@ class TestCreate(_Create):
             f.write(YAML_TEXT)
         code, out = models.api_wrapper_action({"action": "recreate", "path": gone})
         self.assertEqual((code, out["needs"]), (409, "confirm"))
+        self.assertIn("saved in the tracker", out["notice"])                # review A6
         self.assertFalse(os.path.lexists(gone))
         tok = out["token"]
         for bad in ({"confirm": True}, {"confirm": True, "token": "1.deadbeef"}, {"token": tok}):

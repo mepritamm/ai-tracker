@@ -40,3 +40,6 @@ _config.LAST_LOGIN_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-lastlogin-
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.LAST_LOGIN_FILE), True)
 _term_vt._real_start_remember = _term_vt.start_remember
 _term_vt.start_remember = lambda: False
+# Tests never read the REAL aitracker/config.json (a saved OpenRouter key there changes behaviour).
+_config.CONFIG_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-config-"), "config.json")
+_atexit.register(_shutil.rmtree, _os.path.dirname(_config.CONFIG_FILE), True)

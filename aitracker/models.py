@@ -160,8 +160,8 @@ def env_prefix(roles, kind="mix", plain=False):
     for v in unset:
         argv += ["-u", v]
     argv += ["%s=%s" % kv for kv in sets]
-    if kind != "plain":
-        from . import gateway                      # the tracker's saved key reaches every non-plain wrapper
+    if kind in ("or-lib", "mix"):
+        from . import gateway                      # the saved key reaches only wrappers that read OR_KEY_CMD
         argv += gateway.or_key_env()
     return argv
 
@@ -1030,6 +1030,8 @@ def proxy_status(entry):
     running = _port_ready(entry["port"])
     key_at = store._load_json(config.MIX_FILE, {}).get("key_at")
     key_at = key_at if isinstance(key_at, (int, float)) and not isinstance(key_at, bool) else 0
+    up = (_created().get(entry["path"]) or {}).get("upgraded_at")     # an upgrade replaced the key source: the old proxy holds the dead key
+    key_at = max(key_at, up) if isinstance(up, (int, float)) and not isinstance(up, bool) else key_at
     with _RESTART_LOCK:
         rs = dict(_RESTART.get(entry["path"]) or {})
     return {"running": running, "started_at": started, "stale_key": bool(running and key_at and key_at > started),
@@ -1364,7 +1366,7 @@ if [ "$need_start" = 1 ]; then
   # Corporate TLS inspection: python's CA store lacks the org root; export the macOS system roots (public certs) once.
   [ -s "$D/ca-bundle.pem" ] || { command -v security >/dev/null 2>&1 && security find-certificate -a -p /Library/Keychains/System.keychain /System/Library/Keychains/SystemRootCertificates.keychain >"$D/ca-bundle.pem" 2>/dev/null; chmod 600 "$D/ca-bundle.pem" 2>/dev/null; true; }
   CA=(); if [ -s "$D/ca-bundle.pem" ]; then CA=(SSL_CERT_FILE="$D/ca-bundle.pem" REQUESTS_CA_BUNDLE="$D/ca-bundle.pem"); fi
-  ( set -m; nohup env LITELLM_LOG=INFO ${CA[@]+"${CA[@]}"} OPENROUTER_API_KEY="$key" LITELLM_MASTER_KEY="$(cat "$D/master.key")" "$LITELLM" --config "$D/litellm.yaml" --host 127.0.0.1 --port "$PORT" </dev/null >"$LOG" 2>&1 & echo $! >"$PID" )
+  ( set -m; export OPENROUTER_API_KEY="$key"; nohup env LITELLM_LOG=INFO ${CA[@]+"${CA[@]}"} LITELLM_MASTER_KEY="$(cat "$D/master.key")" "$LITELLM" --config "$D/litellm.yaml" --host 127.0.0.1 --port "$PORT" </dev/null >"$LOG" 2>&1 & echo $! >"$PID" )
   chmod 600 "$PID"
   for _ in $(seq 1 180); do
     curl -fs "http://127.0.0.1:$PORT/health/readiness" >/dev/null 2>&1 && break
@@ -1687,7 +1689,7 @@ def recreate_wrapper(path, confirm=False, token=""):
         if not confirm and not token:
             raise NeedsConfirm("%s is your own wrapper and it is missing. The tracker can build a tracker-managed wrapper "
                                "at the same path from its template (your existing ~/.config/%s files are kept; it "
-                               "reads the OpenRouter key from the same key script your other wrappers source). Nothing "
+                               "reads the OpenRouter key you saved in the tracker (Config -> Server)). Nothing "
                                "else changes." % (name, name),
                                "confirm", token=_token(path, int(time.time()) + CONFIRM_TTL))
         if not (confirm and _token_ok(path, token)):

@@ -55,10 +55,9 @@ def _saved_or_key():
     return v if ok and v else ""
 
 
-_OR_KEY_PROG = ("import json,sys\n"
-                "try:\n k=json.load(open(sys.argv[1])).get('OPENROUTER_API_KEY')\n"
-                "except Exception:\n k=None\n"
-                "if isinstance(k,str) and k.startswith('sk-or-'):\n print(k,end='')\nelse:\n sys.exit(1)\n")
+# One line: a newline in the command would make term_vt._inject_argv refuse every folder-shell launch.
+_OR_KEY_PROG = ("import json,sys;d=json.load(open(sys.argv[1]));k=d.get('OPENROUTER_API_KEY') if isinstance(d,dict) else None;"
+                "ok=isinstance(k,str) and k.startswith('sk-or-');ok and print(k,end='');sys.exit(0 if ok else 1)")
 
 
 def or_key_cmd():

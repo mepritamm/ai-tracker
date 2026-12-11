@@ -1,7 +1,7 @@
 """Model picker (aitracker/models.py): the env prefix, catalog, launch record, wrapper scan, resume seam and launch.
 Everything runs against temp dirs repointed through the late-bound config.NAME paths; wrappers are stub scripts.
 No real claude / wrapper / LiteLLM is ever started, and no key value appears anywhere."""
-import json, os, shutil, tempfile, unittest
+import json, os, shlex, shutil, tempfile, unittest
 from unittest import mock
 
 from aitracker import config, models
@@ -684,22 +684,22 @@ class TestLaunch(_Launch):
 
     def test_title_gateway_and_startup_note_skip_env_prefix(self):
         argv = models.env_prefix({"implementer": "or-high"}) + [self.mix_path, "--session-id", "s"]
-        cmd = " ".join(argv)
+        cmd = shlex.join(argv)
         self.assertEqual(term_vt._cmd_argv0(cmd)[:1], [self.mix_path])
         self.assertEqual(term_vt._cmd_gateway(cmd, ""), "")
         self.assertFalse(term_vt._login_ok(cmd, ""))                   # a wrapper pane is never an Anthropic login pane
         pt = term_vt.Pty(tid="t1", pid=1, fd=9, cwd="/work/proj")
         pt.cmd = cmd
         self.assertEqual(term_vt._term_title(pt, ""), "proj - claude-mix - Claude Code")
-        pt.cmd = " ".join(models.env_prefix({}, "plain", plain=True) + ["claude", "--session-id", "s"])
+        pt.cmd = shlex.join(models.env_prefix({}, "plain", plain=True) + ["claude", "--session-id", "s"])
         self.assertEqual(term_vt._term_title(pt, ""), "proj - Anthropic models - Claude Code")
         self.assertEqual(term_vt._argv_name(argv), "claude-mix")       # the "waiting for your shell" note names the wrapper
 
     def test_live_count_exact(self):
         a = term_vt.Pty(tid="l1", pid=1, fd=9, cwd="/x")
-        a.cmd = " ".join(models.env_prefix({}) + [self.mix_path, "--session-id", "s"])
+        a.cmd = shlex.join(models.env_prefix({}) + [self.mix_path, "--session-id", "s"])
         b = term_vt.Pty(tid="l2", pid=2, fd=9, cwd="/x")
-        b.cmd = " ".join(models.env_prefix({}) + [self.mix_path + "2", "--session-id", "s"])   # claude-mix2 is another wrapper
+        b.cmd = shlex.join(models.env_prefix({}) + [self.mix_path + "2", "--session-id", "s"])   # claude-mix2 is another wrapper
         term_vt.PTYS["l1"], term_vt.PTYS["l2"] = a, b
         self.assertEqual(models.live_count(self.mix_path), 1)
         self.assertEqual(models.live_count(self.mix_path + "2"), 1)

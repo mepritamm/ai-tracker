@@ -6,7 +6,7 @@ import hashlib, http.client, http.server, json, os, shlex, stat, subprocess, sys
 from unittest import mock
 
 from aitracker import accounts, agent_cli as ac, config, gateway, models
-from tests.test_models import OR_TEXT, MIX_TEXT
+from tests.test_models import OR_TEXT, MIX_TEXT, FIXED_TEXT
 from tests.test_agent_cli_jobs import FakeTV, JobBase, cand
 from tests.test_models_write import SENTINEL, _Create, _Sync, _body, _outside_fence
 
@@ -23,7 +23,28 @@ def clear_listing():
     accounts._ORM.invalidate()
 
 
+class TestSuiteHermetic(unittest.TestCase):
+    def test_suite_never_reads_the_real_config_json(self):       # review A3
+        self.assertNotEqual(os.path.dirname(config.CONFIG_FILE), os.path.dirname(config.__file__))
+        self.assertEqual(gateway.or_key_cmd(), "")
+
+
 class TestKeyCmd(_Create):
+    def test_key_cmd_is_one_line_and_folder_shell_inject_accepts_it(self):   # review A1
+        from aitracker import term_vt
+        cmd = gateway.or_key_cmd()
+        self.assertNotIn("\n", cmd)
+        orw = self.wrapper("claude-or", OR_TEXT)
+        models.discover(refresh=True, wait=True)
+        argv = models.env_prefix({}, "or-lib") + [orw, "--resume", "s"]
+        pt = term_vt.Pty(tid="i1", pid=4242, fd=99, cwd=self.tmp)
+        with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=4242), \
+             mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt, "_inject_write", return_value=True):
+            ok, why = term_vt._inject_argv(pt, argv, sid="s")
+        self.assertNotEqual(why, "unsafe path")
+        self.assertTrue(ok, why)
+
     def test_key_cmd_prints_saved_key_and_fails_without(self):
         cmd = gateway.or_key_cmd()
         self.assertTrue(cmd)
@@ -41,6 +62,28 @@ class TestKeyCmd(_Create):
         out = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True)
         self.assertNotEqual(out.returncode, 0)
         self.assertEqual(out.stdout, "")
+
+    def test_pane_cmd_round_trips_the_key_cmd_for_title_and_live_count(self):   # review A2
+        from aitracker import term_vt
+        mix = self.wrapper("claude-mix", MIX_TEXT)
+        models.discover(refresh=True, wait=True)
+        argv = models.env_prefix({}, "mix") + [mix, "--resume", "s"]
+        pt = term_vt.Pty(tid="a2", pid=4243, fd=99, cwd="/work/proj")
+        with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=4243), \
+             mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt, "_inject_write", return_value=True):
+            self.assertTrue(term_vt._inject_argv(pt, argv, sid="s")[0])
+        self.assertEqual(term_vt._cmd_argv0(pt.cmd)[:1], [mix])
+        self.assertEqual(term_vt._term_title(pt, ""), "proj - claude-mix - Claude Code")
+        term_vt.PTYS["a2"] = pt
+        self.addCleanup(term_vt.PTYS.pop, "a2", None)
+        self.assertEqual(models.live_count(mix), 1)
+
+    def test_fixed_wrapper_gets_no_key_pair(self):                 # review A-m2
+        fx = self.wrapper("claude-fixed", FIXED_TEXT)
+        models.discover(refresh=True, wait=True)
+        argv = models.launch_argv({"wrapper": fx, "roles": {}})[0]
+        self.assertFalse([a for a in argv if a.startswith("OR_KEY_CMD") or a == "OPENROUTER_API_KEY"])
 
     def test_launch_and_resume_argv_carry_key_cmd_not_key(self):
         orw = self.wrapper("claude-or", OR_TEXT)
@@ -234,11 +277,20 @@ class TestUpgrade(_Create):
         old = [_body(p) for p in (binp, yp, hp, mk)]
         w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == binp][0]
         self.assertTrue(w["upgradable"])
+        pid = os.path.join(os.path.dirname(yp), "litellm.pid")
+        with open(pid, "w") as f:
+            f.write("1")
+        os.utime(pid, (time.time() - 100, time.time() - 100))              # the v1 proxy started before the upgrade
         code, out = models.api_wrapper_action({"action": "upgrade", "path": binp})
         self.assertEqual(code, 200, out)
+        with mock.patch.object(models, "_port_ready", return_value=True):   # review A4: it holds the dead key
+            w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == binp][0]
+        self.assertTrue(w["proxy"]["stale_key"])
         text = _body(binp)
         self.assertIn("wrapper template 2", text)
         self.assertNotIn(SENTINEL, text)
+        self.assertIn('export OPENROUTER_API_KEY="$key"', text)               # review A8: never an argv element
+        self.assertNotIn('nohup env LITELLM_LOG=INFO ${CA[@]+"${CA[@]}"} OPENROUTER_API_KEY=', text)
         self.assertIn('CLAUDE_WRAPPER_PORT:-%d}' % r["port"], text)
         self.assertEqual(stat.S_IMODE(os.stat(binp).st_mode), 0o755)
         self.assertEqual(_body(binp + ".ai-tracker.bak"), old[0])             # the one-time backup of the v1 file

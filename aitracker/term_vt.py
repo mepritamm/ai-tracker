@@ -1803,7 +1803,7 @@ def spawn(cwd, argv, cols, rows, login=""):
     fork/exec details."""
     pid, fd = _fork_child(cwd, argv, cols, rows)
     screen = Screen(cols=cols, rows=rows)
-    pt = Pty(pid=pid, fd=fd, screen=screen, cwd=cwd, cmd=" ".join(argv))
+    pt = Pty(pid=pid, fd=fd, screen=screen, cwd=cwd, cmd=shlex.join(argv))
     pt.login = login                # before the reader can run, so finish() sees it
     t = threading.Thread(target=_reader, args=(pt,), daemon=True)
     t.start()
@@ -2178,7 +2178,7 @@ def _inject_argv(pt, argv, deferred=False, sid=None):
                 pt.fg_seen_child = False
                 if pt.fg is not None:
                     pt.fg["started"] = time.time()   # FG_PENDING_GRACE counts from Enter, not the claim
-    pt.cmd = " ".join(argv)
+    pt.cmd = shlex.join(argv)
     pt.touch()
     return True, ""
 
@@ -2807,7 +2807,7 @@ def _retry_with_fork(pt, sid, cols, rows):
             with pt.lock:
                 pt.screen = screen
             pt.pid, pt.fd = pid, fd
-            pt.cmd = " ".join(argv)
+            pt.cmd = shlex.join(argv)
             pt.done, pt.rc, pt.ended = False, None, 0.0
             pt.forked = True
     if abandoned:
@@ -2927,7 +2927,7 @@ def _retry_with_attach(pt, sid, target, cols, rows):
             with pt.lock:
                 pt.screen = screen
             pt.pid, pt.fd = pid, fd
-            pt.cmd = " ".join(argv)
+            pt.cmd = shlex.join(argv)
             pt.done, pt.rc, pt.ended = False, None, 0.0
             # NO `pt.forked = True` -- see the docstring. This pane is the real session.
     if abandoned:
