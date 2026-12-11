@@ -287,6 +287,173 @@ resp.models[0].id = "x/unserved";
         self.assertGreaterEqual(out["still"], 1)
 
 
+_WH = r"""
+var _mk0 = mk;
+mk = function (tag) {
+  var e = _mk0(tag);
+  e.querySelector = function (sel) { var f = null; (function w(x) { x.children.forEach(function (c) { if (!f && c.className === sel.slice(1)) f = c; w(c); }); })(e); return f; };
+  return e;
+};
+document.createElement = mk;
+document.body = mk("div");
+var calls = [], confirms = [], CONFIRM = true, REPLY = {}, DATA = {};
+window.confirm = function (t) { confirms.push(t); return CONFIRM; };
+global.fetch = function (u, o) {
+  var b = o && o.body ? JSON.parse(o.body) : null;
+  if (b) calls.push(b);
+  var key = b ? (b.real && !b.confirm ? "real" : b.action) : u, r = REPLY[key] || [200, {ok: true}];
+  if (Array.isArray(r[0])) r = r.shift() || [200, {}];
+  return Promise.resolve({ok: r[0] < 400, status: r[0], json: function () { return Promise.resolve(r[1]); }});
+};
+eval(require("fs").readFileSync(process.argv[2], "utf8"));
+var EM = window.ExtModels, repaints = 0;
+function repaint() { repaints++; }
+function W(over) { return Object.assign({path: "/b/w1", name: "w1", kind: "mix", servable: [], live_sessions: 0, proxy: null, test: null, upgradable: false}, over || {}); }
+function render(ws, extra) { return EM.wrappers(Object.assign({wrappers: ws, create_ready: true}, extra || {}), repaint, function () {}); }
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestWrapperHealthBehaviour(unittest.TestCase):
+    """node-driven behaviour of the wrapper-health UI (Test, Upgrade, Restart proxy, notices, blocked options, the
+    replacement dialog). Everything shown is a server field; each click's POST body is asserted."""
+
+    def run_js(self, body):
+        import json
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_DOM + _WH + body)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:800])
+        return json.loads(r.stdout)
+
+    def test_a_test_renders_checks_and_estimate_and_real_goes_through_the_409_confirm(self):
+        out = self.run_js(r"""
+(async function () {
+  var test = {phase: "checks", state: "done", checks: [{id: "key_valid", label: "Saved key is accepted", state: "ok", detail: ""},
+      {id: "proxy_running", label: "Proxy is running", state: "fail", detail: "restart it"}],
+    rows: [{id: "v/a", ok: true}], estimate: {rows: [{id: "v/a", usd: 0.0003}, {id: "v/b", usd: 0.0003}], total_usd: 0.0006, tokens: {in: 20, out: 8}}};
+  var w = render([W({test: test})]);
+  var t = text(w);
+  var tb = btn(w, "Test")[0]; tb.fire("click"); await flush();
+  var free = calls.slice();
+  var rb = all(w, function (n) { return n.tag === "button" && n.textContent.indexOf("Run real test") === 0; })[0];
+  REPLY.real = [409, {needs: "confirm", notice: "Sends 2 requests, about $0.0006."}];
+  rb.fire("click"); await flush(); await flush();
+  console.log(JSON.stringify({text: t, free: free, real: rb.textContent, calls: calls, confirms: confirms}));
+})();
+""")
+        self.assertIn("Saved key is accepted", out["text"])
+        self.assertIn("restart it", out["text"])
+        self.assertEqual(out["free"], [{"action": "test", "path": "/b/w1"}])       # the free checks never carry real
+        self.assertEqual(out["real"], "Run real test on 2 models — est. $0.0006")
+        self.assertEqual(out["calls"][1], {"action": "test", "path": "/b/w1", "real": True})   # no confirm yet: the server answers 409
+        self.assertEqual(out["confirms"], ["Sends 2 requests, about $0.0006."])
+        self.assertEqual(out["calls"][2], {"action": "test", "path": "/b/w1", "real": True, "confirm": True})
+
+    def test_b_upgrade_only_when_upgradable(self):
+        out = self.run_js(r"""
+(async function () {
+  var no = btn(render([W()]), "Upgrade").length;
+  var w = render([W({upgradable: true})]), ub = btn(w, "Upgrade");
+  ub[0].fire("click"); await flush();
+  console.log(JSON.stringify({no: no, n: ub.length, calls: calls}));
+})();
+""")
+        self.assertEqual((out["no"], out["n"]), (0, 1))
+        self.assertEqual(out["calls"], [{"action": "upgrade", "path": "/b/w1"}])
+
+    def test_c_restart_proxy_confirms_with_live_panes_and_cancel_posts_nothing(self):
+        out = self.run_js(r"""
+(async function () {
+  var px = {running: true, stale_key: false, aliases_pending: false, live: [{id: "t1", title: "repo-a"}]};
+  var w = render([W({proxy: px, live_sessions: 1})]);
+  CONFIRM = false;
+  btn(w, "Restart proxy")[0].fire("click"); await flush();
+  var cancelled = calls.length, said = confirms.slice();
+  CONFIRM = true;
+  btn(w, "Restart proxy")[0].fire("click"); await flush();
+  var idle = render([W({proxy: {running: false, live: []}})]);
+  console.log(JSON.stringify({cancelled: cancelled, said: said, calls: calls, notRunning: btn(idle, "Restart proxy").length}));
+})();
+""")
+        self.assertEqual(out["cancelled"], 0)                                       # Cancel: no POST
+        self.assertIn("repo-a", out["said"][0])                                     # names the live pane
+        self.assertEqual(out["calls"], [{"action": "restart_proxy", "path": "/b/w1", "confirm": True}])
+        self.assertEqual(out["notRunning"], 0)
+
+    def test_d_stale_key_and_aliases_pending_and_auto_sync_notices(self):
+        out = self.run_js(r"""
+var w = render([W({proxy: {running: true, stale_key: true, aliases_pending: true, live: [], restart: {state: "error", detail: "port busy"}},
+                   auto_sync: {state: "error", error: "damaged fence"}})]);
+console.log(JSON.stringify({text: text(w)}));
+""")
+        for needle in ("old key", "aliases changed", "port busy", "damaged fence"):
+            self.assertIn(needle, out["text"])
+        out = self.run_js(r"""
+var w = render([W({proxy: {running: true, stale_key: false, aliases_pending: false, live: []}})]);
+console.log(JSON.stringify({text: text(w)}));
+""")
+        self.assertNotIn("old key", out["text"])
+
+    def test_e_blocked_ids_are_disabled_options_with_the_server_reason(self):
+        out = self.run_js(r"""
+DATA = {roles: [{id: "reviewer", label: "Reviewer"}], defaults: {wrapper: "/b/w1", roles: {reviewer: "v/blocked"}},
+  wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable: ["v/ok"], blocked: [{id: "v/blocked", reason: "not in your key's model list"}]}]};
+global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  await flush(); await flush();
+  var opts = all(host, function (n) { return n.tag === "option"; });
+  var bl = opts.filter(function (o) { return o.value === "v/blocked"; })[0];
+  console.log(JSON.stringify({blocked: bl ? [bl.disabled, bl.textContent] : null, ok: opts.filter(function (o) { return o.value === "v/ok"; })[0].disabled, got: m.get()}));
+})();
+""")
+        self.assertTrue(out["blocked"][0])
+        self.assertIn("not in your key's model list", out["blocked"][1])             # the server's own disclaimer
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["got"]["roles"], {})                                    # a blocked default is never launched
+
+    def test_f_replacement_dialog_save_posts_wrapper_then_roles_cancel_posts_nothing(self):
+        out = self.run_js(r"""
+var d = {defaults: {wrapper: "/b/old", roles: {reviewer: "v/blocked", cheap: "v/keep"}}, role_conflicts: {
+  "/b/new": [{role: "reviewer", id: "v/blocked", reason: "not in your key's model list", choices: ["v/ok", "v/two"]}],
+  "/b/old": [{role: "reviewer", id: "v/blocked", reason: "blocked", choices: ["v/ok"]}]}};
+var posted = [];
+function post(k, v, cb) { posted.push([k, v]); cb(true, {}); }
+var res = {};
+var dlg = EM.askReplacements(d.role_conflicts["/b/new"], "new", function (picks) { res.picks = picks; });
+res.text = text(dlg); var sel = all(dlg, function (n) { return n.tag === "select"; })[0];
+res.opts = sel.children.map(function (o) { return o.value; });
+sel.value = "v/two"; btn(dlg, "Save")[0].fire("click");
+EM.saveWrapperAndRoles(d, "/b/new", res.picks, post, function () {});
+res.posted = posted.slice(); posted.length = 0;
+var d2 = EM.askReplacements(d.role_conflicts["/b/new"], "new", function (p) { res.cancel = p; });
+btn(d2, "Cancel")[0].fire("click");
+res.afterCancel = posted.length;
+var fx = EM.fixNotice(d, post, function () {});                      // the CURRENT default holds a blocked id
+res.fix = fx ? text(fx) : null;
+var none = EM.fixNotice({defaults: {wrapper: "/b/x"}, role_conflicts: {}}, post, function () {});
+res.none = none;
+console.log(JSON.stringify(res));
+""")
+        self.assertIn("v/blocked", out["text"])
+        self.assertIn("not in your key's model list", out["text"])
+        self.assertEqual(out["opts"], ["", "v/ok", "v/two"])                         # server choices, plus 'leave on its own default'
+        self.assertEqual(out["picks"], {"reviewer": "v/two"})
+        self.assertEqual(out["posted"], [["MIX_WRAPPER", "/b/new"], ["MIX_ROLES", "cheap=v/keep\nreviewer=v/two"]])
+        self.assertIsNone(out["cancel"])
+        self.assertEqual(out["afterCancel"], 0)                                      # Cancel: nothing posted, old wrapper stays
+        self.assertIn("v/blocked", out["fix"])
+        self.assertIsNone(out["none"])
+
+    def test_g_dialogs_wires_the_replacement_flow_and_blocked_options(self):
+        src = open(os.path.join(_WEB, "ext_cr_dialogs.js"), encoding="utf-8").read()
+        for needle in ("EM.askReplacements(", "EM.saveWrapperAndRoles(", "EM.fixNotice(", "blocked_reason"):
+            self.assertIn(needle, src, needle)
+
+
 class TestConfigModelsSection(unittest.TestCase):
     """The ONE Config -> Models section: grouped sub-headings in order, and no MIX_* row anywhere else."""
 

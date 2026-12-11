@@ -149,7 +149,8 @@ CURSOR_WS_ROOT = os.environ.get(
 # it, from a local caller; that write creates config.json's temp file at 0600, and store._save_json keeps
 # that exact mode on every later write. No route returns it: the only status is "set"/"not set" from the
 # local-only /api/usage/openrouter?peek=1, and /api/file refuses config.json for every caller. It never enters
-# os.environ, the launchd plist or a log. TRACKER_AUTH stays env-only.
+# os.environ, the launchd plist or a log. TRACKER_AUTH stays env-only. Saving it may restart the wrapper
+# proxies, as the model-picker wrappers exception in .claude/rules/conventions.md allows.
 AUTH = os.environ.get("TRACKER_AUTH", "")
 
 

@@ -137,3 +137,57 @@ class AgentsUiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+_APP = os.path.join(os.path.dirname(_JS), "app.js")
+
+
+def _slice(text, start, end):
+    a = text.index(start)
+    return text[a:text.index(end, a)]
+
+
+@unittest.skipUnless(shutil.which("node"), "node not available")
+class ProxyCycleAnnounce(unittest.TestCase):
+    """The 2 s /api/list poll's X-Agent-Job header makes the page watch a background proxy_cycle job it did not start."""
+
+    def node(self, js):
+        import json
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(js)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:600])
+        return json.loads(r.stdout)
+
+    def test_header_calls_agent_announce_once_per_proxy_cycle_job(self):
+        app = open(_APP, encoding="utf-8").read()
+        code = _slice(app, "let agentJobSeen", "// server-decided read-only view")
+        out = self.node("global.window = {agentAnnounceJob: function (id) { calls.push(id); }}; var calls = [];\n" + code + """
+noteAgentJob(null); noteAgentJob(""); noteAgentJob("7:upgrade");
+noteAgentJob("7:proxy_cycle"); noteAgentJob("7:proxy_cycle"); noteAgentJob("8:proxy_cycle");
+console.log(JSON.stringify(calls));""")
+        self.assertEqual(out, [7, 8])               # once per new id; another action or no header: nothing
+        self.assertIn("noteAgentJob(res.headers.get(\"X-Agent-Job\"))", app)
+
+    def test_announce_toasts_the_server_step_then_watches(self):
+        js = _src()
+        code = _slice(js, "function agentAnnounceJob(", "window.agentAnnounceJob")
+        base = ("var toasts = [], watched = [], JOB = null;\n"
+                "function crCall() { return Promise.resolve({ok: true, body: {job: JOB}}); }\n"
+                "function toast(o) { toasts.push(o.title); }\nfunction agentWatchJob(id) { watched.push(id); }\n" + code + "\n")
+        out = self.node(base + """
+(async function () {
+  JOB = {id: 7, state: "running", step: "claude-a: aliases changed - restarting its LiteLLM proxy; tracker terminals x close and resume in 10 s"};
+  agentAnnounceJob(7); await new Promise(r => setTimeout(r, 5));
+  var a = [toasts.slice(), watched.slice()];
+  JOB = {id: 7, state: "done", step: "x", summary: "done"}; agentAnnounceJob(7); await new Promise(r => setTimeout(r, 5));
+  var b = [toasts.slice(), watched.slice()];
+  JOB = {id: 9, state: "running", step: "other"}; agentAnnounceJob(7); await new Promise(r => setTimeout(r, 5));
+  console.log(JSON.stringify([a, b, [toasts.length, watched.length]]));
+})();""")
+        self.assertEqual(out[0], [["claude-a: aliases changed - restarting its LiteLLM proxy; tracker terminals x close and resume in 10 s"], [7]])
+        self.assertEqual(out[1][0], out[0][0])     # a finished job: no step toast, but still watched (its summary toast follows)
+        self.assertEqual(out[1][1], [7, 7])
+        self.assertEqual(out[2], [1, 2])           # a different job id: ignored

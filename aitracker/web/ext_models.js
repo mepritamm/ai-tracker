@@ -59,6 +59,7 @@
         var state = w ? (w.roles || {})[r.id] : null;
         var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
         (can ? w.servable || [] : []).forEach(function (m) { s.appendChild(opt(m, m)); });
+        (can ? w.blocked || [] : []).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });   // server's disclaimer; never selectable
         if (can && prefill && defs[r.id] && (w.servable || []).indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
         s.disabled = !can;
         rsel[r.id] = s;
@@ -136,8 +137,9 @@
           else status.textContent = "cancelled";
           return;
         }
-        status.textContent = st === 200 ? (after ? after(j) : "done") : (j.error || "failed");
-        if (st === 200) repaint();
+        var good = st === 200 || st === 202;
+        status.textContent = good ? (after ? after(j) : "done") : (j.error || "failed");
+        if (good) repaint();
       });
     }
     function line(label, btnText, onClick, disabled) {
@@ -153,6 +155,46 @@
   }
 
   // 1. Wrappers: every scanned wrapper with kind, path, status and its actions; Create wrapper; Rescan.
+  var wrapTimer = null, wrapTries = 0;
+  function pollBusy(wrap, d, repaint) {      // while a Test or a proxy restart is running server-side: repaint every 3 s, bounded
+    var busy = (d.wrappers || []).some(function (w) {
+      return (w.test && w.test.state === "running") || (w.proxy && w.proxy.restart && w.proxy.restart.state === "restarting");
+    });
+    clearTimeout(wrapTimer);
+    if (!busy) { wrapTries = 0; return; }
+    if (wrapTries >= 40) return;
+    wrapTries++;
+    wrapTimer = setTimeout(function () { if (wrap.isConnected !== false) repaint(); }, 3000);
+  }
+  function fmtUsd(x) { return "$" + (+x || 0).toFixed(4); }
+  // The Test result of one wrapper (server fields only): the free checks, then the estimate + the confirmed real test.
+  function testBlock(card, w, sub) {
+    var t = w.test;
+    if (!t) return;
+    var box = el("div", "mixtest");
+    if (t.state === "running") box.appendChild(el("div", "mixnote", (t.phase === "real" ? "real test" : "checks") + " running\u2026"));
+    if (t.state === "error") box.appendChild(el("div", "mixnote", "test failed: " + (t.error || "")));
+    (t.checks || []).forEach(function (c) {
+      box.appendChild(el("div", "mixnote mixchk is-" + c.state, (c.state === "ok" ? "\u2713 " : c.state === "fail" ? "\u2717 " : "\u2022 ") + c.label + (c.detail ? " \u2014 " + c.detail : "")));
+    });
+    (t.rows || []).forEach(function (r) {
+      var why = [];
+      if (r.alias === false) why.push("no alias in the proxy");
+      if (r.listed === false) why.push("not in your key's list");
+      if (r.blocked) why.push("blocked: " + r.blocked);
+      if (r.real) why.push("real: " + r.real.state + (r.real.detail ? " (" + r.real.detail + ")" : ""));
+      if (why.length) box.appendChild(el("div", "mixnote", r.id + " \u2014 " + why.join("; ")));
+    });
+    var est = t.estimate;
+    if (t.state === "done" && t.phase === "checks" && est && (est.rows || []).length) {
+      var n = est.rows.length, b = el("button", "mini", "Run real test on " + n + " model" + (n === 1 ? "" : "s") + " \u2014 est. " + fmtUsd(est.total_usd)), s = el("span", "mixnote");
+      b.addEventListener("click", function () { sub.run(b, s, { action: "test", path: w.path, real: true }, function () { return "running\u2026"; }); });
+      box.appendChild(b); box.appendChild(s);
+      if ((est.unpriced || []).length) box.appendChild(el("div", "mixnote", "price unknown for " + est.unpriced.join(", ")));
+      (est.skipped || []).forEach(function (k) { box.appendChild(el("div", "mixnote", k.id + " \u2014 " + k.reason)); });
+    }
+    card.appendChild(box);
+  }
   function wrappers(d, repaint, rescan) {
     var wrap = el("div", "mixactions mixwrappers"), r = runner(wrap, repaint);
     function note(t) { var n = el("div", "mixnote", t); wrap.appendChild(n); return n; }
@@ -168,6 +210,30 @@
       card.appendChild(el("div", "mixnote mixpath", w.path));
       wrap.appendChild(card);
       var sub = runner(card, repaint);
+      var px = w.proxy;
+      if (px && px.stale_key) card.appendChild(el("div", "mixnote", "This proxy started before the key changed, so it still has the old key. Restart proxy loads the new one."));
+      if (px && px.aliases_pending) card.appendChild(el("div", "mixnote", "Its aliases changed after the proxy started. Restart proxy loads them."));
+      if (px && px.restart && px.restart.state) card.appendChild(el("div", "mixnote", "proxy restart: " + px.restart.state + (px.restart.detail ? " \u2014 " + px.restart.detail : "")));
+      if (w.auto_sync && w.auto_sync.state === "error") card.appendChild(el("div", "mixnote", "automatic alias sync did not run: " + (w.auto_sync.error || "")));
+      if (w.upgradable) {
+        sub.line(null, "Upgrade", function (b, s) { sub.run(b, s, { action: "upgrade", path: w.path }, function (j) { return "upgraded" + (j.sync && j.sync.error ? " (alias sync: " + j.sync.error + ")" : ""); }); });
+        card.appendChild(el("div", "mixnote", "Rewrites this tracker-made wrapper to the current template (a .ai-tracker.bak copy is kept; its config, hooks and master key are untouched)."));
+      }
+      if (px && px.running) {
+        sub.line(null, "Restart proxy", function (b, s) {
+          var live = px.live || [];
+          if (live.length || w.live_sessions > 0) {
+            var ok = false;
+            try { ok = window.confirm("Restarting " + w.name + "'s proxy cuts " + (live.length || w.live_sessions) + " live tracker pane(s)" + (live.length ? " (" + live.map(function (x) { return x.title || x.id; }).join(", ") + ")" : "") + " off it for a few seconds. Continue?"); } catch (e) {}
+            if (!ok) return;
+          }
+          sub.run(b, s, { action: "restart_proxy", path: w.path, confirm: true }, function () { return "restarting\u2026"; });
+        });
+      }
+      if (w.kind === "mix" || w.kind === "or-lib") {
+        sub.line(null, "Test", function (b, s) { sub.run(b, s, { action: "test", path: w.path }, function () { return "running checks\u2026"; }); });
+        testBlock(card, w, sub);
+      }
       if (w.kind === "mix") {
         sub.line(null, "Sync models", function (b, s) {
           if (w.live_sessions > 0) {
@@ -187,10 +253,11 @@
     var crow = el("div", "mixrow"), inp = el("input"), cb = el("button", "mini", "Create wrapper"), cs = el("span", "mixnote");
     inp.placeholder = "name, e.g. claude-mine"; inp.autocomplete = "off";
     crow.appendChild(el("span", "mixrole", "New wrapper")); crow.appendChild(inp); crow.appendChild(cb); crow.appendChild(cs);
-    cb.disabled = d.or_key_source === false;
+    cb.disabled = d.create_ready === false;
     cb.addEventListener("click", function () { r.run(cb, cs, { action: "create", name: inp.value.trim() }); });
     wrap.appendChild(crow);
-    if (d.or_key_source === false) note("Create needs an existing wrapper that shows where the OpenRouter key comes from; none was found.");
+    if (d.create_ready === false) note("Create needs your OpenRouter key saved in Config \u2192 Server: a created wrapper reads it from there.");
+    pollBusy(wrap, d, repaint);
     var rrow = el("div", "mixrow"), rb = el("button", "mini", "Rescan"), rs = el("span", "mixnote");
     rrow.appendChild(rb); rrow.appendChild(rs);
     rb.addEventListener("click", function () { rb.disabled = true; rs.textContent = "scanning…"; rescan(); });
@@ -208,6 +275,7 @@
       row.appendChild(el("span", "mixrole", w.name));
       row.appendChild(el("span", "mixnote", ids.length ? ids.join(", ") : "none"));
       wrap.appendChild(row);
+      (w.blocked || []).forEach(function (b) { wrap.appendChild(el("div", "mixnote", b.id + " \u2014 blocked: " + b.reason)); });
     });
     return wrap;
   }
@@ -271,6 +339,8 @@
       head.appendChild(el("code", "mixorid", m.id));
       if (m.name && m.name !== m.id) head.appendChild(el("span", "mixnote", m.name));
       if (m.free) head.appendChild(el("span", "mixchip", "free"));
+      var bl = (ctx.catalog || []).filter(function (c) { return c.id === m.id && c.blocked; })[0];
+      if (bl) head.appendChild(el("span", "mixchip", "blocked: " + bl.blocked_reason));
       if (m.basis && m.basis !== "price" && m.basis !== "free") head.appendChild(el("span", "mixchip", m.basis));
       row.appendChild(head);
       row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
@@ -339,5 +409,52 @@
     return wrap;
   }
 
-  window.ExtModels = { load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
+  // ---- default-wrapper replacement flow. conf = the server's role_conflicts[path]: [{role, id, reason, choices}].
+  // Nothing is replaced silently: the user picks (or leaves a role on the wrapper's own default), Cancel posts nothing.
+  function askReplacements(conf, wname, cb) {
+    var ov = el("div", "mixdlg"), box = el("div", "mixdlgbox"), sels = {};
+    box.appendChild(el("div", "mixnote", wname + " can't run these defaults. Pick a replacement for each:"));
+    conf.forEach(function (c) {
+      var row = el("label", "mixrow"), sl = el("select");
+      row.appendChild(el("span", "mixrole", c.role + " = " + c.id + " \u2014 " + c.reason));
+      sl.appendChild(opt("", "leave on the wrapper's own default"));
+      (c.choices || []).forEach(function (m) { sl.appendChild(opt(m, m)); });
+      sels[c.role] = sl; row.appendChild(sl); box.appendChild(row);
+    });
+    var sv = el("button", "mini", "Save"), cn = el("button", "mini", "Cancel");
+    function close(v) { if (ov.parentNode) ov.parentNode.removeChild(ov); cb(v); }
+    sv.addEventListener("click", function () { var p = {}; Object.keys(sels).forEach(function (k) { p[k] = sels[k].value; }); close(p); });
+    cn.addEventListener("click", function () { close(null); });
+    box.appendChild(sv); box.appendChild(cn); ov.appendChild(box);
+    document.body.appendChild(ov);
+    return ov;
+  }
+  function mergedRoles(d, picks) {
+    var cur = Object.assign({}, (d.defaults && d.defaults.roles) || {});
+    Object.keys(picks || {}).forEach(function (k) { cur[k] = picks[k]; });
+    return Object.keys(cur).filter(function (k) { return cur[k]; }).sort().map(function (k) { return k + "=" + cur[k]; }).join("\n");
+  }
+  // MIX_WRAPPER first, then MIX_ROLES with the picks merged in; post(key, value, cb(ok, resp)) is the config write.
+  function saveWrapperAndRoles(d, path, picks, post, done) {
+    post("MIX_WRAPPER", path, function (ok, resp) {
+      if (!ok) { done(false, resp); return; }
+      post("MIX_ROLES", mergedRoles(d, picks), done);
+    });
+  }
+  // A notice with a Fix button when the CURRENT default wrapper holds a role it can't serve; null when it is fine.
+  function fixNotice(d, post, done) {
+    var cur = d.defaults && d.defaults.wrapper, conf = cur && d.role_conflicts && d.role_conflicts[cur];
+    if (!conf || !conf.length) return null;
+    var row = el("div", "mixrow"), b = el("button", "mini", "Fix");
+    row.appendChild(el("span", "mixnote", "The default wrapper can't run: " + conf.map(function (c) { return c.role + " = " + c.id + " (" + c.reason + ")"; }).join("; ")));
+    row.appendChild(b);
+    b.addEventListener("click", function () {
+      askReplacements(conf, byPath(d, cur) ? byPath(d, cur).name : "the default wrapper", function (picks) {
+        if (picks) post("MIX_ROLES", mergedRoles(d, picks), done);
+      });
+    });
+    return row;
+  }
+
+  window.ExtModels = { askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
 })();

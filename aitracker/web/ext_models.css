@@ -16,3 +16,7 @@
 .mixchip { font-size: 11px; padding: 0 6px; border: 1px solid var(--line3); border-radius: 8px; color: var(--muted); }
 @media (max-width: 600px) { .mixorrow .mixrow { align-items: flex-start; } }
 .mixorlist.is-busy button { pointer-events: none; opacity: .5; }
+.mixtest { margin: 4px 0 4px 12px; }
+.mixchk.is-fail { color: var(--bad, #c0392b); }
+.mixdlg { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 100000; }
+.mixdlgbox { background: var(--panel, var(--bg, #fff)); color: inherit; border: 1px solid var(--line3); border-radius: 8px; padding: 14px; max-width: min(560px, 92vw); max-height: 80vh; overflow: auto; }

@@ -406,3 +406,15 @@ Gate: `unset TRACKER_AUTH; make check` → `selfcheck ok`. Run the new module al
 - **U2. Auto-sync on an unfenced user yaml:** auto-inserts the block (decision 7).
 - **U3. After a background auto-sync:** the `proxy_cycle` job stops the terminals, restarts the proxy and resumes them (decision 8).
 - **U4. Live claude-or panes on a key change:** they keep the old key until relaunched, and the popup says so (decision 10).
+
+## Deviations (implementation, steps 1-8)
+
+- Template 2 puts the key command in a `KEYCMD_DEFAULT=<shlex-quoted>` assignment and runs `sh -c "${OR_KEY_CMD:-$KEYCMD_DEFAULT}"`; embedding the quoted text inside the double-quoted `${...:-...}` (plan 1.4) would have left literal quote characters in the command.
+- The shell-launch hint (plan 1.6) does not name the Keychain item: the repo's public-scrub test (`test_no_vendor_or_poc_names_in_sources`) bans that vendor/plugin name in sources, so `models.HINT_SHELL` says "the key your launcher script reads (for example a macOS Keychain item)".
+- `MIX_AUTO_SYNC` (plan 8 fallback switch) is the env var `TRACKER_MIX_AUTO_SYNC=0`, not a config.json key (a config key needs EDITABLE/validator/resolver plumbing and its test fixtures); it stops both the sync and the cycle.
+- `proxy_cycle` pushes no `pending` items (plan 4.6.1): the job step names the wrapper and terminals, and adding a new item outcome would have changed the summary/verify code shared with the upgrade job. `_agent_units`, `_agent_stop_unit` and `_agent_resume_unit` were factored out; the existing agent tests pass unchanged.
+- Manual `restart_proxy` and `test` return 202 and run on a background thread (the plan's sync handler would block for up to 150 s); the SPA polls `/api/models` every 3 s while a test or restart is running.
+- `create_wrapper` now waits for its rescan and, when the key listing is already known, runs one auto-sync for the new wrapper.
+- A blocked alias NAME that is not itself a catalog id (e.g. an alias whose upstream is blocked) is not treated as blocked: blocking is by catalog id only.
+- Ids in the SPA's Test estimate are the catalog ids that passed the free checks; `or-lib` wrappers' ids are every non-blocked listed OpenRouter id.
+- The commit hook's full gate failed three times on load-sensitive tests unrelated to this change (`test_folder_terminal`, `test_term_vt` inject timing, `test_service` route) and passed on retry; no hook was bypassed.

@@ -1566,10 +1566,20 @@ uiState.subscribe(function(key,value){
 // relative to the 6-socket budget and a plain guard recovers immediately once a call returns,
 // slow or not. sideBusy is cleared in `finally` so a rejected/erroring fetch can't wedge it stuck.
 let sideBusy=false;
+let agentJobSeen=null;
+// /api/list's X-Agent-Job header ("<id>:<action>" while a background agent job runs, and for 60 s after): an alias
+// proxy_cycle this page did not start is surfaced once per job id (the server's own job.step toast, then its summary).
+function noteAgentJob(h){
+  const m=/^(\d+):(.+)$/.exec(h||"");
+  if(!m||m[2]!=="proxy_cycle"||agentJobSeen===m[1])return;
+  agentJobSeen=m[1];
+  try {if(window.agentAnnounceJob)window.agentAnnounceJob(+m[1])}catch(e){}   // (space before the brace: the in-flight-guard test measures from the first unspaced try-brace)
+}
 // server-decided read-only view; defensive so a bare response can't break the poller. NB: the try below keeps
 // a space before its brace on purpose -- the in-flight-guard test measures from the first unspaced try-brace after sideBusy.
 function applyReadOnly(res){
   try {trackerReadOnly=res.headers.get("X-Read-Only")==="1";document.documentElement.classList.toggle("tracker-readonly",trackerReadOnly);}catch(e){}
+  noteAgentJob(res.headers.get("X-Agent-Job"));   // same response, read beside X-Read-Only (kept out of loadSide's guarded try)
 }
 async function loadSide(){
   if(sideBusy)return;

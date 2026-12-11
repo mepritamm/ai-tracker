@@ -24,7 +24,8 @@ global.setTimeout = (f, ms) => ms === 8000 ? 0 : realST(f, 0);   // toast auto-d
 global.window.location = {host: 'x', reload() {}};
 global.addEventListener = (t, f) => { (listeners[t] = listeners[t] || []).push(f); };
 global.removeEventListener = (t, f) => { removed.push(t); const a = listeners[t] || []; const i = a.indexOf(f); if (i >= 0) a.splice(i, 1); };
-global.confirm = () => true; window.confirm = () => true;
+const confirms = [];
+window.confirm = (t) => { confirms.push(t); return SCEN.confirm !== false; }; global.confirm = window.confirm;
 let ROOT = null;
 if (!El.prototype.remove) El.prototype.remove = function () { if (this.parentNode) this.parentNode.removeChild(this); };
 Object.defineProperty(El.prototype, 'isConnected', {configurable: true, get() {
@@ -110,6 +111,13 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
     (listeners.focus || []).slice().forEach(f => f()); await tick(8);
     out.removed = removed.slice(); out.left = (listeners.focus || []).length;
   }
+  if (SCEN.act === 'testkey') {
+    const tb = qa('cr-or-key-block')[0].querySelectorAll('button').filter(b => b.textContent === 'Test key')[0];
+    out.hasTest = !!tb;
+    if (tb) { tb.fire('click'); await tick(SCEN.settle2 || 14); }
+    out.after = qa('cr-or-key-block')[0].textContent;
+  }
+  out.confirms = confirms;
   out.gets = gets;
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
@@ -304,6 +312,70 @@ class ServerTabBlocks(unittest.TestCase):
         self.assertGreaterEqual(r["focusBefore"], 2)         # the Claude and the Auggie block each listen
         self.assertEqual(r["removed"].count("focus"), r["focusBefore"])
         self.assertEqual(r["left"], 0)
+
+
+MODELS_RUNNING = {"wrappers": [
+    {"path": "/b/mixa", "name": "mixa", "kind": "mix", "port": 4010, "live_sessions": 2,
+     "proxy": {"running": True, "live": [{"id": "t1", "title": "repo-a"}, {"id": "t2", "title": "repo-b"}]}},
+    {"path": "/b/mixb", "name": "mixb", "kind": "mix", "port": 4011, "live_sessions": 0, "proxy": {"running": True, "live": []}},
+    {"path": "/b/mixc", "name": "mixc", "kind": "mix", "port": 4012, "live_sessions": 0, "proxy": {"running": False, "live": []}},
+    {"path": "/b/orw", "name": "orw", "kind": "or-lib", "live_sessions": 1}]}
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class KeyTestAndRestartPopup(unittest.TestCase):
+    KEY = "sk-or-v1-NEWKEYSENTINEL0123456"
+    PEEK = ServerTabBlocks.PEEK
+    routes = ServerTabBlocks.routes
+
+    def save(self, models, **kw):
+        return _run(dict({"tab": "Server", "routes": self.routes(**{"/api/models": ok(models)}), "act": "key", "firstBtn": "Replace",
+                          "typed": self.KEY, "postReply": {"status": 200, "body": {"ok": True, "set": True, "restarting": []}}}, **kw))
+
+    def test_test_key_button_calls_fresh_and_paints_ok(self):
+        r = _run({"tab": "Server", "act": "testkey", "routes": self.routes(**{"/api/usage/openrouter?fresh=1": ok(
+            dict(ORK, remaining_text="Remaining $37.50", limit_text="Limit $50.00"))})})
+        self.assertTrue(r["hasTest"])
+        self.assertIn("/api/usage/openrouter?fresh=1", r["gets"])
+        self.assertIn("Key works", r["after"])
+        self.assertIn("Remaining $37.50", r["after"])
+
+    def test_test_key_paints_rejected_and_error_and_polls_while_refreshing(self):
+        r = _run({"tab": "Server", "act": "testkey", "routes": self.routes(**{"/api/usage/openrouter?fresh=1": ok(
+            dict(ORK, state="rejected", error="User not found."))})})
+        self.assertIn("OpenRouter rejected this key: User not found.", r["after"])
+        r = _run({"tab": "Server", "act": "testkey", "routes": self.routes(**{"/api/usage/openrouter?fresh=1": ok(
+            dict(ORK, state="error", error="couldn't reach openrouter.ai", retry_in=30))})})
+        self.assertIn("couldn't reach openrouter.ai (retry in 30 s)", r["after"])
+        r = _run({"tab": "Server", "act": "testkey", "settle2": 40, "routes": self.routes(**{
+            "/api/usage/openrouter?fresh=1": ok(dict(ORK, refreshing=True)),
+            "/api/usage/openrouter": ok(dict(ORK, remaining_text="Remaining $9.00"))})})
+        self.assertIn("/api/usage/openrouter", r["gets"])
+        self.assertIn("Key works", r["after"])
+
+    def test_test_key_absent_without_a_key_and_when_read_only(self):
+        r = _run({"tab": "Server", "act": "testkey", "routes": self.routes(**{"/api/usage/openrouter?peek=1": ok(dict(self.PEEK, key_set=False))})})
+        self.assertFalse(r["hasTest"])
+
+    def test_save_with_running_proxies_confirms_naming_each_and_ok_sends_restart(self):
+        r = self.save(MODELS_RUNNING)
+        self.assertEqual(len(r["confirms"]), 1)
+        msg = r["confirms"][0]
+        for needle in ("mixa", "4010", "repo-a", "repo-b", "mixb", "4011", "keep the old key"):
+            self.assertIn(needle, msg)
+        self.assertNotIn("mixc", msg)                                              # not running: not named
+        self.assertNotIn(self.KEY, msg)
+        self.assertEqual(r["posts"], [["/api/config", {"key": "OPENROUTER_API_KEY", "value": self.KEY, "restart_proxies": True}]])
+
+    def test_cancel_saves_nothing(self):
+        r = self.save(MODELS_RUNNING, confirm=False)
+        self.assertEqual(len(r["confirms"]), 1)
+        self.assertEqual(r["posts"], [])
+
+    def test_no_running_proxy_means_no_popup_and_no_restart_flag(self):
+        r = self.save({"wrappers": [MODELS_RUNNING["wrappers"][2]]})
+        self.assertEqual(r["confirms"], [])
+        self.assertEqual(r["posts"], [["/api/config", {"key": "OPENROUTER_API_KEY", "value": self.KEY}]])
 
 
 class StaticChecks(unittest.TestCase):

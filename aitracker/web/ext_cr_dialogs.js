@@ -1418,6 +1418,18 @@
     }, 2000);
   }
 
+  // A background agent job this page did not start (the alias proxy_cycle, announced by /api/list's X-Agent-Job header):
+  // toast the server's job.step at once (it names the wrapper and the terminals about to close), then watch it to its summary.
+  function agentAnnounceJob(id) {
+    crCall('/api/agents').then(function (r) {
+      var j = r.ok && r.body ? r.body.job : null;
+      if (!j || j.id !== id) return;
+      if (j.state === 'running' && j.step) toast({ title: j.step, duration: 30000 });
+      agentWatchJob(id);
+    });
+  }
+  window.agentAnnounceJob = agentAnnounceJob;
+
   // Resume all prior terminals: one widget, two hosts (Config -> Agents, Manage terminals). Every
   // sentence comes from the server's plan; the JS owns the button labels only.
   function resumeAllWidget(hooks) {
@@ -1866,6 +1878,7 @@
         ctl.appendChild(crBtn('Cancel', function () { editing = false; msg = ''; paint(); }));
       } else if (!denied) {
         ctl.appendChild(crBtn(peek && peek.key_set ? 'Replace' : 'Set', function () { editing = true; msg = ''; paint(); }));
+        if (peek && peek.key_set) ctl.appendChild(crBtn('Test key', testKey));
         if (peek && peek.key_set) ctl.appendChild(crBtn('Clear', function () {
           if (typeof window.confirm === 'function' && !window.confirm('Remove the saved OpenRouter key?')) return;
           save('');
@@ -1880,9 +1893,56 @@
         paint();
       });
     }
+    // Test key: GET /api/usage/openrouter?fresh=1 (the bounded /key call), polled while the server says refreshing.
+    function testKey() {
+      var tries = 0;
+      msg = 'Testing the saved key\u2026'; paint();
+      (function go(fresh) {
+        crCall('/api/usage/openrouter' + (fresh ? '?fresh=1' : '')).then(function (r) {
+          if (!r.ok) { msg = (r.body && r.body.error) || 'request failed'; paint(); return; }
+          var b = r.body || {};
+          if (b.refreshing && tries++ < 20) { setTimeout(function () { go(false); }, 1500); return; }
+          msg = b.state === 'ok'
+            ? 'Key works \u00b7 ' + [b.remaining_text, b.limit_text].filter(Boolean).join(' / ') + (b.at ? ' \u00b7 checked ' + usageWhen(b.at) : '')
+            : b.state === 'rejected' ? 'OpenRouter rejected this key: ' + (b.error || '')
+            : (b.error || 'test failed') + (b.retry_in ? ' (retry in ' + b.retry_in + ' s)' : '');
+          paint();
+        });
+      })(true);
+    }
+    // Saving a key reboots every running wrapper proxy (they hold the old one): name each, with its port and live tracker
+    // panes, from GET /api/models; OK sends restart_proxies, Cancel saves nothing. No running proxy = no popup.
+    function restartPopup(models) {
+      var ws = (models && models.wrappers) || [], names = [], orLive = 0;
+      ws.forEach(function (w) {
+        if (w.kind === 'mix' && w.proxy && w.proxy.running) {
+          var live = w.proxy.live || [];
+          names.push(w.name + ' (port ' + w.port + (live.length ? '; ' + live.length + ' live tracker pane' + (live.length === 1 ? '' : 's') + ': ' + live.map(function (x) { return x.title || x.id; }).join(', ') : '') + ')');
+        } else if (w.kind === 'or-lib' && w.live_sessions > 0) orLive += w.live_sessions;
+      });
+      if (!names.length) return '';
+      return 'Saving this key reboots the LiteLLM proxy for the running proxies: ' + names.join(', ') + '. Those sessions lose the proxy for a few seconds.'
+        + (orLive ? ' ' + orLive + ' live session' + (orLive === 1 ? '' : 's') + ' on an OpenRouter launcher keep the old key until relaunched.' : '') + ' Continue?';
+    }
     function save(value) {
-      crCall('/api/config', 'POST', { key: 'OPENROUTER_API_KEY', value: value }).then(function (r) {
-        if (r.ok) { editing = false; msg = ''; if (input) input.value = ''; input = null; load(); return; }
+      if (!value) { doSave(value, false); return; }
+      crCall('/api/models').then(function (m) {
+        var text = m && m.ok ? restartPopup(m.body) : '';
+        if (!text) { doSave(value, false); return; }
+        var ok = false;
+        try { ok = window.confirm(text); } catch (e) {}
+        if (!ok) { msg = 'Not saved.'; paint(); return; }          // Cancel saves nothing; the typed value stays for another try
+        doSave(value, true);
+      });
+    }
+    function doSave(value, restart) {
+      var body = { key: 'OPENROUTER_API_KEY', value: value };
+      if (restart) body.restart_proxies = true;
+      crCall('/api/config', 'POST', body).then(function (r) {
+        if (r.ok) {
+          editing = false; msg = restart && r.body && (r.body.restarting || []).length ? 'Saved. Restarting: ' + r.body.restarting.join(', ') + '\u2026' : '';
+          if (input) input.value = ''; input = null; load(); return;
+        }
         if (input) input.value = '';
         if (r.status === 400) { msg = (r.body && r.body.error) || 'invalid key'; paint(); return; }
         msg = (r.body && r.body.error) || 'request failed'; editing = false; paint();
@@ -2077,7 +2137,11 @@
       EM.watchScan(d, function () { return active === 'Models' && chrome.panel.isConnected; }, function () { mdlData = null; renderSection(); });
       var opts = function (sel, cur, blank, ids) {
         sel.appendChild(h('option', { value: '', text: blank }));
-        ids.forEach(function (x) { sel.appendChild(h('option', { value: x[0], text: x[1] })); });
+        ids.forEach(function (x) {
+          var o = h('option', { value: x[0], text: x[1] });
+          if (x[2]) o.disabled = true;
+          sel.appendChild(o);
+        });
         sel.value = cur || '';
         return sel;
       };
@@ -2094,9 +2158,23 @@
         function (value, onCommit) {
           var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'plain claude (no wrapper)',
             (d.wrappers || []).filter(function (w) { return w.kind !== 'plain' && !w.missing; }).map(function (w) { return [w.path, w.label || w.name]; }));
-          sel.addEventListener('change', function () { onCommit(sel.value); });
+          sel.addEventListener('change', function () {
+            var cf = (d.role_conflicts || {})[sel.value] || [];
+            if (!cf.length) { onCommit(sel.value); return; }
+            var nm = (d.wrappers || []).filter(function (w) { return w.path === sel.value; })[0];
+            // the server says this wrapper can't run some saved defaults: ask for replacements, never swap silently
+            EM.askReplacements(cf, nm ? (nm.label || nm.name) : sel.value, function (picks) {
+              if (!picks) { sel.value = (d.defaults && d.defaults.wrapper) || ''; return; }   // Cancel keeps the old wrapper
+              EM.saveWrapperAndRoles(d, sel.value, picks, postConfigValue, function (ok, resp) {
+                if (!ok) { sel.value = (d.defaults && d.defaults.wrapper) || ''; }
+                repaint();
+              });
+            });
+          });
           return sel;
         }));
+      var fxn = EM.fixNotice(d, postConfigValue, function () { repaint(); });
+      if (fxn) body.appendChild(fxn);
       body.appendChild(serverRow('Role defaults', 'MIX_ROLES',
         'Preselected model per role; a role the chosen wrapper cannot serve is left on its own default.',
         function (value, onCommit) {
@@ -2104,6 +2182,7 @@
           (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { all[m] = 1; }); });
           var cur = (d.defaults && d.defaults.roles) || {}, sels = {};
           var ids = Object.keys(all).map(function (m) { return [m, m]; });
+          (d.catalog || []).forEach(function (c) { if (c.blocked) ids.push([c.id, c.id + ' \u2014 blocked: ' + c.blocked_reason, true]); });
           Object.keys(cur).forEach(function (k) { if (cur[k] && !all[cur[k]]) ids.push([cur[k], cur[k] + ' (not served yet \u2014 Sync models)']); });
           var wrap = h('div', { class: 'mixactions' });
           (d.roles || []).forEach(function (r) {
