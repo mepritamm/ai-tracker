@@ -13,7 +13,7 @@ from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, SVC_WAIT, SVC_GRACE
 from .update import update_status, update_fetch, update_apply, start_restart, _APPLY
-from .agent_cli import agent_status, agent_plan_upgrade, agent_start, agent_job_running, agent_plan_resume_all, agent_start_resume_all
+from .agent_cli import agent_job_header, agent_status, agent_plan_upgrade, agent_start, agent_job_running, agent_plan_resume_all, agent_start_resume_all
 from .store import set_hidden, load_flags, save_flags, load_titles, load_pins, load_notes, save_notes, save_model_keep, load_title_sync, save_title_sync, _load_json, _save_json, load_last_login, secure_config_file
 # TITLES_FILE/PINS_FILE (below) are referenced live as config.TITLES_FILE/config.PINS_FILE at
 # their write sites, never imported by name -- a copied name freezes the value at import
@@ -497,6 +497,9 @@ class Handler(BaseHTTPRequestHandler):
                 tc = _term_count()
                 if tc is not None:
                     headers["X-Term-Count"] = str(tc)
+            ajh = agent_job_header()            # a background agent job (the alias proxy_cycle) the SPA may not have started
+            if ajh:
+                headers["X-Agent-Job"] = ajh
             self._json(all_sessions(include_hidden=False), headers=headers)
         elif p.path == "/api/flags":
             self._json(load_flags())

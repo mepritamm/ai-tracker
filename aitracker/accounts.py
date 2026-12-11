@@ -5,7 +5,7 @@ are written out in .claude/rules/conventions.md rule 6 (Claude plan usage, OpenR
 
 Bundle note: scripts/bundle.py flattens every module into one namespace, so top-level names here are
 unique (`_acct_*`, `usage_*`) and server.py imports them by name (never `accounts.X`)."""
-import datetime, json, os, re, ssl, threading, time, urllib.error, urllib.parse, urllib.request
+import datetime, json, os, re, ssl, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from . import config
 from .update import _run
 from .gateway import _saved_or_key, claude_auth_cached, claude_auth_status, or_launcher, openrouter_configured
@@ -485,7 +485,14 @@ def _acct_orm_producer():
             break
     _ACCT_STATE["orm_n"] = 0
     truncated = raw_n < total and len(data) >= _ACCT_ORM_PAGE
-    return _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated), True, 0.0
+    body = _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated)
+    m = sys.modules.get("aitracker.models")            # the model picker is absent from the bundle; no import cycle
+    if m is not None:
+        try:
+            m.on_listing([r["id"] for r in body["models"]])   # hashes + maybe starts one thread; never writes here
+        except Exception:
+            pass
+    return body, True, 0.0
 
 
 _ORM = _Bg(3600, 30, _acct_orm_producer, _acct_orm_body("loading"))
@@ -505,6 +512,57 @@ def openrouter_listed():
     if not isinstance(b, dict) or b.get("state") != "ok":
         return [], False
     return [r["id"] for r in b.get("models") or () if isinstance(r, dict) and r.get("id")], True
+
+
+def openrouter_prices():
+    """{id: (in_per_m, out_per_m)} from the CACHED key listing (no socket); {} while unknown."""
+    with _ORM._lock:
+        b = _ORM.body if _ORM.good else None
+    if not isinstance(b, dict) or b.get("state") != "ok":
+        return {}
+    return {r["id"]: (r.get("in_per_m"), r.get("out_per_m")) for r in b.get("models") or () if isinstance(r, dict) and r.get("id")}
+
+
+_ACCT_OR_MSG_URL = config.OPENROUTER_API + "/messages"
+_ACCT_OR_PROBE_MAX = 16384
+
+
+def openrouter_probe(mid):
+    """ONE billable 8-token request: POST https://us.openrouter.ai/api/v1/messages for model `mid` with the saved key.
+    Only models.py's confirmed wrapper-Test thread calls it. Constant URL, Bearer key, no redirects, 20 s timeout, at most
+    16 KiB read. -> (http status | None, sanitised error message). ValueError for an id that is not a model id."""
+    if not isinstance(mid, str) or not config.MIX_ID_RE.match(mid):
+        raise ValueError("not a model id")
+    key = _acct_or_key()
+    if not key:
+        return None, "no OpenRouter key saved"
+    body = json.dumps({"model": mid, "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]}).encode()
+    req = urllib.request.Request(_ACCT_OR_MSG_URL, data=body, method="POST",
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                                          "anthropic-version": "2023-06-01", "Accept": "application/json",
+                                          "User-Agent": "ai-tracker"})
+    try:
+        resp = _acct_open().open(req, timeout=20)
+        try:
+            raw, status = resp.read(_ACCT_OR_PROBE_MAX), getattr(resp, "status", 200)
+        finally:
+            resp.close()
+    except urllib.error.HTTPError as e:
+        status = e.code
+        try:
+            raw = e.read(_ACCT_OR_PROBE_MAX)
+            e.close()
+        except Exception:
+            raw = b""
+    except Exception:
+        return None, "couldn't reach openrouter.ai"
+    msg = ""
+    try:
+        m = (json.loads(raw.decode("utf-8", "replace")).get("error") or {}).get("message")
+        msg = m if isinstance(m, str) else ""
+    except Exception:
+        pass
+    return status, "".join(c for c in msg.replace(key, "…") if c.isprintable())[:200]
 
 
 def openrouter_peek():

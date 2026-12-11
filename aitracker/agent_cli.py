@@ -207,6 +207,20 @@ def _agent_tv():
     return sys.modules.get("aitracker.term_vt")
 
 
+AGENT_JOB_HEADER_S = 60         # s a finished job stays announced in /api/list's X-Agent-Job header
+
+
+def agent_job_header():
+    """"<id>:<action>" while an agent job runs and for AGENT_JOB_HEADER_S after it finished, else "". The SPA's list poll
+    reads it (a header, like X-Term-Count) to surface a background proxy_cycle job it did not start."""
+    j = _agent_snapshot()
+    if j is None:
+        return ""
+    if j["state"] == "running" or (j.get("finished") and time.time() - j["finished"] < AGENT_JOB_HEADER_S):
+        return "%s:%s" % (j["id"], j["action"])
+    return ""
+
+
 def agent_job_running():
     return _AGENT_JOB is not None and _AGENT_JOB["state"] == "running"
 
@@ -426,6 +440,84 @@ def _agent_fail(job, summary, label="agent upgrade"):
     print("ai-tracker: %s: %s" % (label, summary), flush=True)
 
 
+# --------------------------------------------------------------------------- proxy cycle (alias auto-sync)
+AGENT_CYCLE_NOTICE_S = 10       # s the notice (the job step) is up before the first stop
+AGENT_STEP_CYCLE = ("{name}: aliases changed — restarting its LiteLLM proxy; tracker terminals {titles} close and "
+                    "resume in {secs} s")
+AGENT_STEP_CYCLE_NONE = "{name}: aliases changed — restarting its LiteLLM proxy (no tracker terminals are on it)"
+
+
+def _agent_job_proxy_cycle(job, path, reason):
+    """After an automatic alias sync changed a LiteLLM wrapper's alias set (models.request_proxy_cycle, never a request
+    handler): notice -> stop the tracker terminals running on THAT wrapper (term_vt._wrapper_live) with the agent-upgrade
+    stop code -> restart its proxy with the tracker key -> resume each stopped session once (the prompt only for one that
+    was busy). A failed stop is reported and never resumed; terminals/sessions outside that wrapper are untouched."""
+    tv, models = _agent_tv(), sys.modules.get("aitracker.models")
+    spec = _agent_spec("claude")
+    if tv is None or models is None or spec is None:
+        return _agent_fail(job, "the terminal tier or the model picker is not available", "proxy cycle")
+    name = os.path.basename(path)
+    cm = _pending_lock()
+    got = cm.__enter__()
+    try:
+        if not got:
+            return _agent_fail(job, "a pending-work scan is running; the proxy was not restarted", "proxy cycle")
+        live = {p["id"] for p in tv._wrapper_live(path)}
+        cands = [c for c in tv.upgrade_candidates() if c["tty"] in live]
+        stop, cannot = _agent_split(cands)
+        rows, verdict = [(c, False) for c in stop] + [(c, True) for c in cannot], {}
+        for c in cannot:
+            verdict[id(c)] = ("not_restarted", c.get("reason") or "")
+        work = _agent_units(rows, cannot, {(c["tty"], c["session"]) for c in stop}, verdict)
+        for c, _b in rows:
+            if id(c) in verdict:
+                _agent_push(job, _agent_item(c, *verdict[id(c)]))
+        titles = ", ".join((c.get("title") or c["session"][:8]) for mem in work for c in mem[:1])
+        _agent_set(job, step=(AGENT_STEP_CYCLE.format(name=name, titles=titles, secs=AGENT_CYCLE_NOTICE_S) if work
+                              else AGENT_STEP_CYCLE_NONE.format(name=name)))
+        time.sleep(AGENT_CYCLE_NOTICE_S)
+        stopped = []
+        for n, mem in enumerate(work, 1):
+            c = next((x for x in mem if x.get("primary")), mem[0])
+            _agent_set(job, step="%s: stopping %s (%d of %d)…" % (name, c.get("title") or c["session"][:8], n, len(work)))
+            try:
+                if c.get("needs_slot") and tv._live_count() - (0 if c.get("folder") else 1) >= config.MAX_TERMS:
+                    for x in mem:
+                        _agent_push(job, _agent_item(x, "failed", AGENT_NO_SLOT))
+                    continue
+                res = _agent_stop_unit(job, spec, tv, mem, c)
+            except Exception as e:
+                for x in mem:
+                    _agent_push(job, _agent_item(x, "failed", str(e)))
+                continue
+            if res is not None:
+                stopped.append((c, res))
+        _agent_set(job, step="%s: restarting its LiteLLM proxy…" % name)
+        try:
+            out = models.restart_proxy(path)
+        except Exception as e:
+            out = {"state": "error", "detail": str(e)}
+        models._set_restart(path, out["state"], out["detail"])
+        for n, (c, res) in enumerate(stopped, 1):
+            _agent_set(job, step="%s: resuming %s (%d of %d)…" % (name, c.get("title") or c["session"][:8], n, len(stopped)))
+            try:
+                _agent_resume_unit(job, tv, c, res)
+            except Exception as e:
+                _agent_push(job, _agent_item(c, "failed", str(e)))
+    finally:
+        cm.__exit__(None, None, None)
+    with _AGENT_JLOCK:
+        resumed = [i for i in job["items"] if i["outcome"] in ("prompted", "unprompted")]
+        bad = [i for i in job["items"] if i["outcome"] in ("failed", "unconfirmed", "not_restarted")]
+    summary = ("%s: proxy %s (%s); resumed %d of %d terminal(s)%s." % (
+        name, "restarted" if out["state"] == "ok" else "restart FAILED: " + out["detail"], reason + " changed",
+        len(resumed), len(work), ": " + ", ".join(_agent_name(i) for i in resumed) if resumed else ""))
+    if bad:
+        summary += " Not resumed: %s." % ", ".join("%s — %s" % (_agent_name(i), i["detail"]) for i in bad)
+    _agent_set(job, summary=summary, state="done")
+    print("ai-tracker: proxy cycle: " + summary, flush=True)
+
+
 # --------------------------------------------------------------------------- resume all prior terminals
 def _agent_ra_body(plan, error=""):
     """The 409 picker body for a plan from term_vt.resume_all_plan (idle is server-only and stripped)."""
@@ -597,6 +689,31 @@ def _agent_restart_all(job, spec, tv, cands, old, new, pairs):
             verdict[id(c)] = ("current", AGENT_VER_NEWER.format(v=ver, i=new))
         elif not ver and old == new:
             verdict[id(c)] = ("current", AGENT_VER_UNKNOWN_SKIPPED)
+    work = _agent_units(rows, cannot, pairs, verdict)
+    for c, _b in rows:
+        if id(c) in verdict:
+            _agent_push(job, _agent_item(c, *verdict[id(c)]))
+    for n, mem in enumerate(work, 1):
+        c = next((x for x in mem if x.get("primary")), mem[0])
+        title = c.get("title") or c["session"][:8]
+        _agent_set(job, step=AGENT_STEP_RESTART.format(title=title, n=n, m=len(work)))
+        try:
+            if c.get("needs_slot") and tv._live_count() - (0 if c.get("folder") else 1) >= config.MAX_TERMS:
+                for x in mem:
+                    _agent_push(job, _agent_item(x, "failed", AGENT_NO_SLOT))
+            elif len(mem) > 1:
+                _agent_restart_group(job, spec, tv, mem, c)
+            else:
+                _agent_restart_one(job, spec, c, new)
+        except Exception as e:
+            for x in mem:
+                _agent_push(job, _agent_item(x, "failed", str(e)))
+
+
+def _agent_units(rows, cannot, pairs, verdict):
+    """Group `rows` [(cand, is_cannot)] into work units: a plain row is its own unit, copies of one session (dup_group,
+    D15) are one unit. Rows the group logic refuses get a verdict (mutated in place). -> [[cand, ...], ...]. Shared by
+    the agent-upgrade restart and the proxy_cycle job."""
     work, grouped = [], set()
     for c, bad in rows:
         key = tuple(sorted(c.get("dup_group") or ()))
@@ -622,24 +739,7 @@ def _agent_restart_all(job, spec, tv, cands, old, new, pairs):
             for x in stoppable:
                 verdict.pop(id(x), None)
             work.append(stoppable)
-    for c, _b in rows:
-        if id(c) in verdict:
-            _agent_push(job, _agent_item(c, *verdict[id(c)]))
-    for n, mem in enumerate(work, 1):
-        c = next((x for x in mem if x.get("primary")), mem[0])
-        title = c.get("title") or c["session"][:8]
-        _agent_set(job, step=AGENT_STEP_RESTART.format(title=title, n=n, m=len(work)))
-        try:
-            if c.get("needs_slot") and tv._live_count() - (0 if c.get("folder") else 1) >= config.MAX_TERMS:
-                for x in mem:
-                    _agent_push(job, _agent_item(x, "failed", AGENT_NO_SLOT))
-            elif len(mem) > 1:
-                _agent_restart_group(job, spec, tv, mem, c)
-            else:
-                _agent_restart_one(job, spec, c, new)
-        except Exception as e:
-            for x in mem:
-                _agent_push(job, _agent_item(x, "failed", str(e)))
+    return work
 
 
 def _agent_stop_one(spec, cand):
@@ -654,10 +754,11 @@ def _agent_restart_one(job, spec, cand, new):
     _agent_resume(job, _agent_tv(), cand, busy)
 
 
-def _agent_restart_group(job, spec, tv, mem, prim):
-    """D15: stop every copy (primary first, each with its own tty + session), resume ONCE, only if every stop was
-    confirmed. The first failure halts the group: later copies are left running, earlier ones are reported stopped.
-    A daemon session is stopped once (via the primary); the other copies only have their thin client cleared."""
+def _agent_stop_unit(job, spec, tv, mem, prim):
+    """D15 stop half: stop every copy (primary first, each with its own tty + session), only continuing while each stop
+    is confirmed. The first failure halts the group: later copies are left running, earlier ones are reported stopped.
+    A daemon session is stopped once (via the primary); the other copies only have their thin client cleared.
+    -> [(cand, busy, None)] when the whole unit is stopped, else None (failure items already pushed)."""
     prim = prim if prim in mem else mem[0]
     order = [prim] + [x for x in mem if x is not prim]
     res = []
@@ -669,13 +770,27 @@ def _agent_restart_group(job, spec, tv, mem, prim):
             _agent_push(job, bad)
             for y in order[n + 1:]:
                 _agent_push(job, _agent_item(y, "failed", AGENT_DUP_BLOCKED % x["tty"]))
-            return
+            return None
         res.append((x, busy, bad))
+    return res
+
+
+def _agent_resume_unit(job, tv, prim, res):
+    """D15 resume half: resume ONCE (with the prompt if any copy was busy); the other copies are reported closed."""
     item = _agent_resume(job, tv, prim, any(busy for _x, busy, _b in res))
     ok = item["outcome"] in ("prompted", "unprompted")
     for x, _busy, _b in res[1:]:
         _agent_push(job, _agent_item(x, "closed", AGENT_DUP_CLOSED % (item["tty_after"] or prim["tty"])) if ok
                     else _agent_item(x, "failed", item["detail"]))
+    return item
+
+
+def _agent_restart_group(job, spec, tv, mem, prim):
+    """D15: stop every copy, resume ONCE, only if every stop was confirmed."""
+    prim = prim if prim in mem else mem[0]
+    res = _agent_stop_unit(job, spec, tv, mem, prim)
+    if res is not None:
+        _agent_resume_unit(job, tv, prim, res)
 
 
 def _agent_stop_tui(spec, cand):

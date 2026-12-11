@@ -6,7 +6,7 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
-import hashlib, hmac, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
+import hashlib, hmac, http.client, json, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
 
 from . import config, gateway, store, update
 
@@ -580,6 +580,414 @@ def launch_argv(body):
     sid = str(uuid.uuid4())
     argv = env_prefix(clean, entry["kind"], plain=entry["kind"] == "plain") + [entry["path"], "--session-id", sid]
     return argv, sid, {"wrapper": entry["path"], "roles": clean, "sid": sid}
+
+
+# ---------------------------------------------------------------- auto-sync (listing thread) and the proxy cycle request
+CYCLE_MIN_INTERVAL, CYCLE_MAX_TRIES, CYCLE_RETRY_S = 600, 20, 30
+_AUTO_THREAD, _AUTO_LOCK, _LAST_IDS_HASH = None, threading.Lock(), [None]
+_CYCLE_LAST, _CYCLE_PENDING, _CYCLE_LOCK, _CYCLE_THREAD = {}, {}, threading.Lock(), None
+
+
+def _auto_on():
+    """TRACKER_MIX_AUTO_SYNC=0 switches off both the automatic sync and the proxy cycle it can start."""
+    return os.environ.get("TRACKER_MIX_AUTO_SYNC", "1") != "0"
+
+
+def _hash(items):
+    return hashlib.sha256("\n".join(sorted(items)).encode()).hexdigest()
+
+
+def _synced():
+    d = store._load_json(config.MIX_FILE, {}).get("synced")
+    return d if isinstance(d, dict) else {}
+
+
+def _record_auto(path, state, error=""):
+    def mut(d):
+        a = d.setdefault("auto_sync", {})
+        if not isinstance(a, dict):
+            a = d["auto_sync"] = {}
+        a[path] = {"state": state, "at": int(time.time()), "error": error}
+    store._update_json(config.MIX_FILE, mut)
+
+
+def _cycle_record(path, error):
+    _record_auto(path, "error", error)
+
+
+def auto_sync_one(path, reason):
+    """One wrapper's automatic alias sync (the listing thread, create, upgrade): sync_aliases with every one of its
+    refusals, the outcome recorded in mix.json `auto_sync` and the synced listing/alias hashes written BEFORE any proxy
+    cycle is requested. A write that changed the wrapper's alias set while its proxy is running asks for a cycle. Never raises."""
+    try:
+        res = sync_aliases(path)
+    except ModelError as e:
+        _record_auto(path, "error", str(e))
+        return {"error": str(e)}
+    except Exception:
+        _record_auto(path, "error", "internal error")
+        return {"error": "internal error"}
+    ah, lh = _hash(res.get("aliases") or []), _listing_hash(_listing()[0])
+    prev = (_synced().get(path) or {}).get("aliases")
+
+    def mut(d):
+        sy = d.setdefault("synced", {})
+        if not isinstance(sy, dict):
+            sy = d["synced"] = {}
+        sy[path] = {"listing": lh, "aliases": ah}
+    store._update_json(config.MIX_FILE, mut)
+    _record_auto(path, "ok")
+    try:
+        e = wrapper_entry(path)
+        if res.get("written") and prev != ah and e and isinstance(e.get("port"), int) and _port_ready(e["port"]):
+            request_proxy_cycle(path, "aliases")
+    except Exception:
+        pass
+    return res
+
+
+def _listing_hash(ids):
+    with _BLOCKED_LOCK:
+        seen = list(_BLOCKED_SEEN)
+    return _hash(ids) + "|" + _hash(seen)
+
+
+def on_listing(ids):
+    """Called by accounts' listing producer after a SUCCESSFUL listing: only hashes and, when a scanned LiteLLM wrapper
+    has not been synced to this listing, starts ONE daemon thread. Never writes on the caller's thread; never raises."""
+    global _AUTO_THREAD
+    try:
+        ih = _hash(ids)
+        if _LAST_IDS_HASH[0] is not None and _LAST_IDS_HASH[0] != ih:
+            with _BLOCKED_LOCK:
+                _BLOCKED_SEEN.clear()                      # a changed listing may mean the guardrail moved
+        _LAST_IDS_HASH[0] = ih
+        if not _auto_on() or not ids:
+            return
+        lh = _listing_hash(ids)
+        sy = _synced()
+        todo = [w["path"] for w in _cached() if w["kind"] == "mix" and w.get("config_dir")
+                and (sy.get(w["path"]) or {}).get("listing") != lh]
+        if not todo:
+            return
+        with _AUTO_LOCK:
+            if _AUTO_THREAD is not None and _AUTO_THREAD.is_alive():
+                return
+            _AUTO_THREAD = threading.Thread(target=lambda: [auto_sync_one(p, "listing") for p in todo],
+                                            name="auto-sync", daemon=True)
+            _AUTO_THREAD.start()
+    except Exception:
+        pass
+
+
+def _cycle_now():
+    return time.time()
+
+
+def _cycle_try(path, reason):
+    from . import agent_cli
+    code, _body = agent_cli._agent_launch("litellm", "proxy_cycle", agent_cli._agent_job_proxy_cycle, (path, reason))
+    return code
+
+
+def _cycle_ensure_thread():
+    global _CYCLE_THREAD
+    with _CYCLE_LOCK:
+        if _CYCLE_THREAD is not None and _CYCLE_THREAD.is_alive():
+            return
+
+        def loop():
+            while True:
+                _cycle_drain()
+                with _CYCLE_LOCK:
+                    if not _CYCLE_PENDING:
+                        return
+                time.sleep(CYCLE_RETRY_S)
+        _CYCLE_THREAD = threading.Thread(target=loop, name="proxy-cycle", daemon=True)
+        _CYCLE_THREAD.start()
+
+
+def request_proxy_cycle(path, reason):
+    """Ask the agent-CLI `proxy_cycle` job to stop the wrapper's tracker terminals, restart its proxy and resume them. At most
+    once per wrapper per CYCLE_MIN_INTERVAL (a second request inside the window is parked and coalesced to the window's end);
+    a busy agent job slot parks the request and retries it every CYCLE_RETRY_S, CYCLE_MAX_TRIES times. Only ever called
+    from the auto-sync thread. -> "started" | "deferred"."""
+    now = _cycle_now()
+    with _CYCLE_LOCK:
+        last = _CYCLE_LAST.get(path)
+        if last is not None and now - last < CYCLE_MIN_INTERVAL:
+            _CYCLE_PENDING.setdefault(path, {"reason": reason, "due": last + CYCLE_MIN_INTERVAL, "tries": 0})
+            park = True
+        else:
+            park = False
+    if park:
+        _cycle_ensure_thread()
+        return "deferred"
+    if _cycle_try(path, reason) == 202:
+        with _CYCLE_LOCK:
+            _CYCLE_LAST[path] = now
+        return "started"
+    with _CYCLE_LOCK:
+        _CYCLE_PENDING.setdefault(path, {"reason": reason, "due": now, "tries": 1})
+    _cycle_ensure_thread()
+    return "deferred"
+
+
+def _cycle_drain():
+    now = _cycle_now()
+    with _CYCLE_LOCK:
+        items = list(_CYCLE_PENDING.items())
+    for path, it in items:
+        if it["due"] > now:
+            continue
+        code = _cycle_try(path, it["reason"])
+        gave_up = False
+        with _CYCLE_LOCK:
+            if code == 202:
+                _CYCLE_PENDING.pop(path, None)
+                _CYCLE_LAST[path] = now
+            else:
+                it["tries"] += 1
+                if it["tries"] >= CYCLE_MAX_TRIES:
+                    _CYCLE_PENDING.pop(path, None)
+                    gave_up = True
+        if gave_up:
+            _cycle_record(path, "proxy restart deferred — agent job busy")
+
+
+# ---------------------------------------------------------------- Config -> Models Test (free checks, then a confirmed real test)
+TEST_MAX_IDS, TEST_BUDGET_S, TEST_ID_S, TEST_REPEAT_S = 40, 180, 20, 30
+TEST_TOKENS = {"in": 20, "out": 8}
+HINT_SHELL = ("Launches from your own shell still use the key your launcher script reads (for example a macOS Keychain "
+              "item), not the one saved here; update it there too.")
+_TEST, _TEST_LOCK, _TEST_THREAD, _TEST_LAST_REAL = {}, threading.Lock(), None, {}
+
+
+def _read_master(config_dir):
+    p = os.path.join(config_dir, "master.key")
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+            return ""
+        with open(p) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _proxy_call(port, method, path, master, body=None, timeout=TEST_ID_S):
+    """One loopback call to a wrapper's proxy -> (status | None, parsed json | {}). The master key only goes in the header."""
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+        try:
+            h = {"x-litellm-api-key": "Bearer " + master, "anthropic-version": "2023-06-01"}
+            data = None
+            if body is not None:
+                data = json.dumps(body).encode()
+                h["Content-Type"] = "application/json"
+            c.request(method, path, body=data, headers=h)
+            r = c.getresponse()
+            raw = r.read(16384)
+        finally:
+            c.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, {}
+    try:
+        obj = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        obj = {}
+    return r.status, obj if isinstance(obj, dict) else {}
+
+
+def _sanitise(msg, secrets):
+    msg = msg if isinstance(msg, str) else ""
+    for sec in secrets:
+        if sec:
+            msg = msg.replace(sec, "…")
+    return "".join(c for c in msg if c.isprintable())[:200].strip()
+
+
+def _test_rows(entry, served=None):
+    """Per-model free-check rows for `entry`: servable ∪ blocked ids, each {id, alias, listed, blocked, ok}. None = n/a."""
+    cat = catalog(_cached())
+    cmap = {c["id"]: c for c in cat}
+    ids = list(_servable(entry, cmap)) + [c["id"] for c in cat if c.get("blocked") and entry["kind"] != "plain"]
+    listed, known = _listing()
+    names = {a["name"] for a in entry.get("aliases") or ()}
+    rows = []
+    for i in dict.fromkeys(ids):
+        c = cmap.get(i) or {}
+        alias = None if entry["kind"] != "mix" else (i in names and (served is None or i in served))
+        lst = (i in listed) if known and "/" in i else None
+        blk = c.get("blocked_reason", "") if c.get("blocked") else ""
+        rows.append({"id": i, "alias": alias, "listed": lst, "blocked": blk, "ok": alias is not False and lst is not False and not blk})
+    return rows
+
+
+def _test_estimate(entry, rows=None):
+    """The cost estimate for a real test: every row that passed, priced from the key listing ((20*in + 8*out)/1e6 USD).
+    Subscription (claude-*) aliases are listed as skipped. Local only: no network."""
+    rows = _test_rows(entry) if rows is None else rows
+    try:
+        from . import accounts
+        prices = accounts.openrouter_prices()
+    except Exception:
+        prices = {}
+    est, skipped = [], []
+    for r in rows:
+        if not r["ok"]:
+            continue
+        if "/" in r["id"]:
+            pin, pout = prices.get(r["id"], (None, None))
+            usd = None if pin is None or pout is None else (TEST_TOKENS["in"] * pin + TEST_TOKENS["out"] * pout) / 1e6
+            est.append({"id": r["id"], "in_per_m": pin, "out_per_m": pout, "usd": usd})
+        elif r["id"].startswith("claude-"):
+            skipped.append({"id": r["id"], "reason": "uses your Claude login — not tested"})
+    return {"rows": est[:TEST_MAX_IDS], "total_usd": sum(e["usd"] or 0 for e in est[:TEST_MAX_IDS]), "tokens": dict(TEST_TOKENS),
+            "skipped": skipped, "unpriced": [e["id"] for e in est[:TEST_MAX_IDS] if e["usd"] is None], "capped": len(est) > TEST_MAX_IDS}
+
+
+def _set_test(path, **kw):
+    with _TEST_LOCK:
+        _TEST[path] = dict(_TEST.get(path) or {}, **kw, at=int(time.time()))
+
+
+def _chk(cid, label, state, detail=""):
+    return {"id": cid, "label": label, "state": state, "detail": detail}
+
+
+def _test_checks_job(entry):
+    """Phase 1: free checks only. Never a billable request: the key check is the existing GET /key, the alias check is the
+    proxy's GET /v1/models (a free listing, NOT /health)."""
+    path = entry["path"]
+    try:
+        from . import accounts
+        checks, hint = [], False
+        u = accounts.openrouter_usage(fresh=True)
+        end = time.time() + 20
+        while u.get("refreshing") and time.time() < end:
+            time.sleep(0.5)
+            u = accounts.openrouter_usage()
+        st = u.get("state")
+        checks.append(_chk("key_valid", "Saved OpenRouter key is accepted", "ok" if st == "ok" else "fail",
+                           "" if st == "ok" else (u.get("error") or "key state: %s" % st)))
+        hint = st == "rejected"
+        checks.append(_chk("listing", "Key's model list loaded", "ok" if _listing()[1] else "warn",
+                           "" if _listing()[1] else "not loaded yet; open Config → Models and retry"))
+        served = None
+        if entry["kind"] == "mix":
+            ps = proxy_status(entry) or {}
+            checks.append(_chk("proxy_running", "Proxy is running", "ok" if ps.get("running") else "fail",
+                               "" if ps.get("running") else "start a session on this wrapper, or Restart proxy"))
+            checks.append(_chk("key_fresh", "Proxy has the current key", "fail" if ps.get("stale_key") else "ok",
+                               "the proxy started before the key changed; Restart proxy" if ps.get("stale_key") else ""))
+            checks.append(_chk("aliases_synced", "Proxy has the current aliases", "fail" if ps.get("aliases_pending") else "ok",
+                               "aliases changed since the proxy started; Restart proxy" if ps.get("aliases_pending") else ""))
+            hint = hint or bool(ps.get("stale_key"))
+            master = _read_master(entry["config_dir"])
+            code, obj = (_proxy_call(entry["port"], "GET", "/v1/models", master, timeout=10) if ps.get("running") and master else (None, {}))
+            if code == 200:
+                served = {m.get("id") for m in obj.get("data") or () if isinstance(m, dict)}
+            checks.append(_chk("aliases_loaded", "Proxy lists the aliases", "ok" if served is not None else "fail",
+                               "%d models" % len(served) if served is not None else "could not read the proxy's /v1/models"))
+        if hint and (entry["kind"] == "or-lib" or not entry.get("created")):
+            checks.append(_chk("hint", "Shell launches", "info", HINT_SHELL))
+        rows = _test_rows(entry, served)
+        _set_test(entry["path"], phase="checks", state="done", checks=checks, rows=rows, estimate=_test_estimate(entry, rows))
+    except Exception as e:
+        _set_test(path, phase="checks", state="error", error=_sanitise(str(e), ()))
+
+
+def _classify(status, msg):
+    low = (msg or "").lower()
+    if status == 200:
+        return "ok"
+    if status == 401:
+        return "key_rejected"
+    if status == 400 and ("no healthy deployments" in low or "invalid model" in low):
+        return "not_aliased"
+    if status == 404 and ("guardrail" in low or "no endpoints" in low):
+        return "blocked"
+    return "error"
+
+
+def _test_real_job(entry, ids):
+    """Phase 2 (after the user confirmed the cost): one 8-token request per id, one at a time, within a budget."""
+    from . import accounts
+    path = entry["path"]
+    results, end = {}, time.time() + TEST_BUDGET_S
+    master = _read_master(entry["config_dir"]) if entry["kind"] == "mix" else ""
+    secrets = (master, gateway._saved_or_key())
+    try:
+        with _TEST_LOCK:
+            have = bool((_TEST.get(path) or {}).get("rows"))
+        if not have:
+            _set_test(path, rows=_test_rows(entry))
+        for mid in ids:
+            if time.time() >= end:
+                results[mid] = {"state": "skipped", "detail": "time budget used up"}
+            elif entry["kind"] == "mix":
+                code, obj = _proxy_call(entry["port"], "POST", "/v1/messages", master,
+                                        {"model": mid, "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]})
+                msg = _sanitise(((obj.get("error") or {}) if isinstance(obj.get("error"), dict) else {}).get("message", ""), secrets)
+                results[mid] = {"state": "error" if code is None else _classify(code, msg), "detail": msg if code != 200 else ""}
+            else:
+                code, msg = accounts.openrouter_probe(mid)
+                msg = _sanitise(msg, secrets)
+                results[mid] = {"state": "error" if code is None else _classify(code, msg), "detail": msg if code != 200 else ""}
+            if results[mid]["state"] == "blocked":
+                with _BLOCKED_LOCK:
+                    _BLOCKED_SEEN[mid] = time.time()      # unselectable from now on (cleared when the listing changes)
+            with _TEST_LOCK:
+                rows = [dict(r, real=results[r["id"]]) if r["id"] in results else r for r in (_TEST.get(path) or {}).get("rows") or ()]
+            _set_test(path, rows=rows)
+        with _TEST_LOCK:
+            checks = list((_TEST.get(path) or {}).get("checks") or ())
+        if any(r["state"] == "key_rejected" for r in results.values()) and not any(c["id"] == "hint" for c in checks) \
+                and (entry["kind"] == "or-lib" or not entry.get("created")):
+            checks.append(_chk("hint", "Shell launches", "info", HINT_SHELL))
+        _set_test(path, phase="real", state="done", checks=checks)
+    except Exception as e:
+        _set_test(path, phase="real", state="error", error=_sanitise(str(e), secrets))
+
+
+def start_wrapper_test(body):
+    """POST /api/models/wrapper {action:"test", path, [real], [confirm]} -> (202, {...}). Free checks always; `real` needs a
+    saved key, then a NeedsConfirm carrying the server-recomputed cost estimate, and only `confirm` sends anything."""
+    global _TEST_THREAD
+    path = body.get("path")
+    if not isinstance(path, str) or path not in {w["path"] for w in _cached()}:
+        raise ModelError("unknown wrapper (not found by the scan; Refresh in Config → Models)")
+    entry = wrapper_entry(path)
+    if entry is None or entry["kind"] not in ("mix", "or-lib"):
+        raise ModelError("%s has no Test" % os.path.basename(path))
+    if entry["kind"] == "mix" and (not entry.get("config_dir") or not isinstance(entry.get("port"), int)):
+        raise ModelError("%s has no LiteLLM proxy the tracker can test" % entry["name"])
+    real = body.get("real") is True
+    ids = []
+    if real:
+        if not gateway._saved_or_key():
+            raise ModelError("save your OpenRouter key in the tracker first (Config → Server)")
+        est = _test_estimate(entry)
+        if not est["rows"]:
+            raise ModelError("no model passed the free checks; run Test first")
+        ids = [r["id"] for r in est["rows"]]
+        if body.get("confirm") is not True:
+            raise NeedsConfirm("A real test sends one 8-token request to each of %d model(s) through %s; estimated cost about "
+                               "$%.4f." % (len(ids), entry["name"], est["total_usd"]), "confirm", estimate=est)
+        last = _TEST_LAST_REAL.get(path)
+        if last is not None and time.time() - last < TEST_REPEAT_S:
+            raise ModelError("%s was tested a moment ago; wait %d s" % (entry["name"], int(TEST_REPEAT_S - (time.time() - last)) + 1))
+    with _TEST_LOCK:
+        if _TEST_THREAD is not None and _TEST_THREAD.is_alive():
+            raise ModelError("a wrapper test is already running")
+        if real:
+            _TEST_LAST_REAL[path] = time.time()
+        _TEST[path] = dict(_TEST.get(path) or {}, phase="real" if real else "checks", state="running", at=int(time.time()))
+        _TEST_THREAD = threading.Thread(target=(_test_real_job if real else _test_checks_job),
+                                        args=(entry, ids) if real else (entry,), name="wrapper-test", daemon=True)
+        _TEST_THREAD.start()
+    return 202, {"ok": True, "testing": entry["name"], "real": real}
 
 
 # ---------------------------------------------------------------- one proxy start at a time (H3b)
@@ -1201,7 +1609,9 @@ def create_wrapper(name, confirm_litellm=False):
     _record_created(binp, cfg, port)
     if not st["installed"]:
         _start_install()
-    discover(refresh=True)                                   # background rescan so the new wrapper is launchable
+    discover(refresh=True, wait=True)                        # rescan so the new wrapper is launchable (and syncable)
+    if _listing()[1]:
+        auto_sync_one(binp, "create")                        # the listing is known: bring its aliases in line at once
     return {"ok": True, "path": binp, "name": name, "port": port, "config_dir": cfg, "litellm": litellm_status()}
 
 
@@ -1252,10 +1662,8 @@ def upgrade_wrapper(path):
     store._update_json(config.MIX_FILE, mut)
     discover(refresh=True, wait=True)
     out = {"ok": True, "path": path, "name": os.path.basename(path), "backup": bak}
-    try:
-        out["sync"] = {"written": bool(sync_aliases(path)["written"])}
-    except ModelError as e:
-        out["sync"] = {"error": str(e)}
+    r = auto_sync_one(path, "upgrade")
+    out["sync"] = {"error": r["error"]} if "error" in r else {"written": bool(r.get("written"))}
     return out
 
 
@@ -1454,6 +1862,8 @@ def api_wrapper_action(body):
             return 200, dict(sync_aliases(body.get("path")), ok=True)
         if act == "create":
             return 200, create_wrapper(body.get("name"), body.get("confirm_litellm") is True)
+        if act == "test":
+            return start_wrapper_test(body)
         if act == "restart_proxy":
             e = _mix_proxy_entry(body.get("path"))
             live = live_panes(e["path"])
@@ -1516,11 +1926,16 @@ def api_models(refresh=False):
     cat = catalog(wr)
     cmap = {c["id"]: c for c in cat}
     ws, created = [], _created()
+    auto = store._load_json(config.MIX_FILE, {}).get("auto_sync")
+    auto = auto if isinstance(auto, dict) else {}
     blocked = [{"id": c["id"], "reason": c["blocked_reason"]} for c in cat if c.get("blocked")]
     for w in wr:
         w = dict(w, live_sessions=live_count(w["path"]), servable=_servable(w, cmap))
         w["blocked"] = blocked if w["kind"] != "plain" else []
         w["proxy"] = proxy_status(w)
+        w["auto_sync"] = auto.get(w["path"]) if w["kind"] == "mix" else None
+        with _TEST_LOCK:
+            w["test"] = dict(_TEST[w["path"]]) if w["path"] in _TEST else None
         rec = created.get(w["path"])
         w["upgradable"] = isinstance(rec, dict) and int(rec.get("template") or 1) < TEMPLATE_VERSION
         if w.get("proxy_in_pane"):

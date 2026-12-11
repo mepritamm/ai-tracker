@@ -2,17 +2,20 @@
 restarts, aliases cover every listed model, blocked models are unselectable, proxies restart on a key change, and
 Config -> Models can Test a wrapper. Everything runs in temp dirs with fake wrappers/proxies; the real Keychain,
 ~/.local/bin, ~/.config and any running LiteLLM are never touched."""
-import http.client, json, os, shlex, stat, subprocess, sys, time, unittest
+import hashlib, http.client, http.server, json, os, shlex, stat, subprocess, sys, threading, time, unittest
 from unittest import mock
 
-from aitracker import accounts, config, gateway, models
+from aitracker import accounts, agent_cli as ac, config, gateway, models
 from tests.test_models import OR_TEXT, MIX_TEXT
+from tests.test_agent_cli_jobs import FakeTV, JobBase, cand
 from tests.test_models_write import SENTINEL, _Create, _Sync, _body, _outside_fence
 
 
-def seed_listing(ids, state="ok"):
+def seed_listing(ids, state="ok", prices=None):
     """Pretend the OpenRouter key-listing thread finished: the cached body that accounts.openrouter_listed reads."""
-    accounts._ORM.body = accounts._acct_orm_body(state, rows=[{"id": i} for i in ids])
+    prices = prices or {}
+    accounts._ORM.body = accounts._acct_orm_body(state, rows=[{"id": i, "in_per_m": prices.get(i, (None, None))[0],
+                                                               "out_per_m": prices.get(i, (None, None))[1]} for i in ids])
     accounts._ORM.good = True
 
 
@@ -118,6 +121,7 @@ class _Listed(_Sync):
         self.addCleanup(clear_listing)
         models._BLOCKED_SEEN.clear()
         self.addCleanup(models._BLOCKED_SEEN.clear)
+        models._LAST_IDS_HASH[0] = None
 
     def cat(self):
         return {c["id"]: c for c in models.catalog(models.discover(refresh=True, wait=True))}
@@ -396,6 +400,524 @@ class TestKeyChangeRoute(_Create):
         self.assertEqual(self.restarted, [self.mix])
         self.assertNotIn("NEWKEY", json.dumps(j))
         self.assertEqual(self.mixproxy()["restart"]["state"], "ok")
+
+
+def _mixjson():
+    return models.store._load_json(config.MIX_FILE, {})
+
+
+class TestAutoSync(_Listed):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(models, "request_proxy_cycle")
+        self.cycle = p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(models, "_port_ready", return_value=True)       # pretend every proxy is running
+        p.start()
+        self.addCleanup(p.stop)
+
+    def listing(self, ids):
+        seed_listing(ids)
+        models.on_listing(ids)
+        t = models._AUTO_THREAD
+        if t is not None:
+            t.join(10)
+
+    def test_auto_sync_on_listing_change(self):
+        before = _body(self.ypath)
+        seen = []
+        real = models.sync_aliases
+        with mock.patch.object(models, "sync_aliases", side_effect=lambda p: (seen.append(threading.current_thread().name), real(p))[1]):
+            self.listing(self.LISTED)
+        self.assertEqual(len(seen), 1)
+        self.assertNotEqual(seen[0], threading.main_thread().name)           # on the auto-sync thread, not the caller's
+        self.assertEqual(_outside_fence(_body(self.ypath)), before)
+        self.assertIn('model_name: "listed/extra"', _body(self.ypath))
+        self.assertEqual(_mixjson()["auto_sync"][self.mix]["state"], "ok")
+        mt = os.stat(self.ypath).st_mtime_ns
+        with mock.patch.object(models, "sync_aliases", side_effect=AssertionError("same listing must not sync again")):
+            self.listing(self.LISTED)                                         # same ids: nothing to do
+        self.assertEqual(os.stat(self.ypath).st_mtime_ns, mt)
+        self.listing(self.LISTED + ["new/model"])                             # changed ids: syncs again
+        self.assertIn('model_name: "new/model"', _body(self.ypath))
+        models._BLOCKED_SEEN["new/model"] = time.time()                       # a listing change clears guardrail sightings
+        self.listing(self.LISTED)
+        self.assertEqual(models._BLOCKED_SEEN, {})
+
+    def test_off_switch_and_unknown_listing_write_nothing(self):
+        before = _body(self.ypath)
+        with mock.patch.dict(os.environ, {"TRACKER_MIX_AUTO_SYNC": "0"}):
+            self.listing(self.LISTED)
+        self.assertEqual(_body(self.ypath), before)
+        clear_listing()
+        with mock.patch.object(gateway, "_saved_or_key", return_value=SENTINEL):
+            r = models.auto_sync_one(self.mix, "test")                         # key saved, listing cold
+        self.assertIn("error", r)
+        self.assertEqual(_body(self.ypath), before)
+        self.assertEqual(_mixjson()["auto_sync"][self.mix]["state"], "error")
+
+    def test_auto_sync_inserts_fence_into_unfenced_user_yaml(self):
+        seed_listing(self.LISTED)
+        before = _body(self.ypath)
+        bak = self.ypath + ".ai-tracker.bak"
+        self.assertFalse(os.path.exists(bak))
+        r = models.auto_sync_one(self.mix, "test")
+        self.assertTrue(r["written"])
+        self.assertEqual(_body(bak), before)                                   # one-time backup of the user's yaml
+        self.assertEqual(_outside_fence(_body(self.ypath)), before)
+        with open(bak, "a") as f:
+            f.write("# marker\n")
+        seed_listing(self.LISTED + ["more/stuff"])
+        self.assertTrue(models.auto_sync_one(self.mix, "test")["written"])
+        self.assertIn("# marker", _body(bak))                                  # never re-taken
+
+    def test_auto_sync_refusals_leave_the_yaml_alone_and_record_the_error(self):
+        seed_listing(self.LISTED)
+        good = _body(self.ypath)
+        cases = {
+            "flow": "model_list: [ { model_name: a } ]\n",
+            "dup": "model_list:\n  - model_name: a\nmodel_list:\n  - model_name: b\n",
+            "damaged fence": "model_list:\n  # >>> ai-tracker aliases (managed; edit in the tracker) >>>\n  - model_name: a\n",
+            "too big": "model_list:\n" + "# x\n" * (models.YAML_MAX // 4 + 10),
+        }
+        for what, text in cases.items():
+            with self.subTest(what):
+                with open(self.ypath, "w") as f:
+                    f.write(text)
+                r = models.auto_sync_one(self.mix, "t")
+                self.assertIn("error", r)
+                self.assertEqual(_body(self.ypath), text)
+                self.assertEqual(_mixjson()["auto_sync"][self.mix]["state"], "error")
+        with open(self.ypath, "w") as f:
+            f.write(good)
+        real = os.path.realpath(self.ypath) + ".real"
+        os.rename(self.ypath, real)
+        os.symlink(real, self.ypath)
+        self.assertIn("error", models.auto_sync_one(self.mix, "t"))
+        self.assertTrue(os.path.islink(self.ypath))
+        os.unlink(self.ypath)
+        os.rename(real, self.ypath)
+        touched = []
+
+        def race(wr):                                                          # the yaml changes between the read and the write
+            if not touched:
+                touched.append(1)
+                with open(self.ypath, "a") as f:
+                    f.write("# edited by the user meanwhile\n")
+            return real_catalog(wr)
+        real_catalog = models.catalog
+        with mock.patch.object(models, "catalog", side_effect=race):
+            r = models.auto_sync_one(self.mix, "t")
+        self.assertIn("error", r)
+        self.assertNotIn(models.FENCE_BEGIN, _body(self.ypath))
+        self.assertTrue(_body(self.ypath).endswith("# edited by the user meanwhile\n"))
+
+    def test_cycle_only_on_alias_set_change(self):
+        seed_listing(self.LISTED)
+        order = []
+        self.cycle.side_effect = lambda path, reason: order.append((_mixjson()["synced"][path]["aliases"], reason))
+        models.auto_sync_one(self.mix, "t")
+        self.assertEqual(len(order), 1)
+        h = hashlib.sha256("\n".join(sorted(self.LISTED)).encode()).hexdigest()
+        self.assertEqual(order[0], (h, "aliases"))                             # synced[...] was written BEFORE the cycle
+        models.auto_sync_one(self.mix, "t")                                    # same alias set: no write, no cycle
+        self.assertEqual(len(order), 1)
+        seed_listing(["vendor/new-model"])
+        models.auto_sync_one(self.mix, "t")                                    # smaller set: written, so another cycle
+        self.assertEqual(len(order), 2)
+        self.cycle.reset_mock()
+        with mock.patch.object(models, "_port_ready", return_value=False):     # proxy not running: next launch picks it up
+            seed_listing(self.LISTED)
+            models.auto_sync_one(self.mix, "t")
+        self.cycle.assert_not_called()
+
+
+class TestCycleRequest(unittest.TestCase):
+    """request_proxy_cycle: the agent job slot, the 600 s debounce, deferral while the slot is busy."""
+
+    def setUp(self):
+        self.now = [10000.0]
+        self.launched, self.code = [], [202]
+        for p in (mock.patch.object(models, "_cycle_now", lambda: self.now[0]),
+                  mock.patch.object(ac, "_agent_launch",
+                                    lambda *a, **k: (self.launched.append(a[3]), (self.code[0], {}))[1]),
+                  mock.patch.object(models, "_cycle_ensure_thread", lambda: None),
+                  mock.patch.object(models, "_cycle_record", lambda path, err: self.rec.append((path, err)))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.rec = []
+        models._CYCLE_LAST.clear()
+        models._CYCLE_PENDING.clear()
+        self.addCleanup(models._CYCLE_PENDING.clear)
+        self.addCleanup(models._CYCLE_LAST.clear)
+
+    def test_debounce_coalesces_into_one_deferred_cycle(self):
+        models.request_proxy_cycle("/w/a", "aliases")
+        self.assertEqual(len(self.launched), 1)
+        self.now[0] += 100
+        models.request_proxy_cycle("/w/a", "aliases")                          # inside the 600 s window: parked, not run
+        models.request_proxy_cycle("/w/a", "aliases")                          # coalesced with the first parked one
+        self.assertEqual(len(self.launched), 1)
+        self.assertEqual(list(models._CYCLE_PENDING), ["/w/a"])
+        models._cycle_drain()
+        self.assertEqual(len(self.launched), 1)                                # still inside the window
+        self.now[0] += models.CYCLE_MIN_INTERVAL
+        models._cycle_drain()
+        self.assertEqual(len(self.launched), 2)                                # exactly one deferred cycle at the window's end
+        self.assertEqual(models._CYCLE_PENDING, {})
+        models.request_proxy_cycle("/w/b", "aliases")                          # another wrapper is independent
+        self.assertEqual(len(self.launched), 3)
+
+    def test_defers_while_agent_job_busy_then_runs_once_and_gives_up(self):
+        self.code[0] = 409
+        models.request_proxy_cycle("/w/a", "aliases")
+        self.assertEqual(list(models._CYCLE_PENDING), ["/w/a"])
+        models._cycle_drain()
+        self.code[0] = 202                                                     # the slot frees
+        models._cycle_drain()
+        models._cycle_drain()
+        self.assertEqual(models._CYCLE_PENDING, {})
+        self.assertEqual(len(self.launched), 3)                                # 409, 409, then ONE run (the drain after is empty)
+        self.assertEqual(self.rec, [])
+        self.code[0] = 409
+        models.request_proxy_cycle("/w/c", "aliases")
+        for _ in range(models.CYCLE_MAX_TRIES + 1):
+            models._cycle_drain()
+        self.assertEqual(models._CYCLE_PENDING, {})
+        self.assertEqual(self.rec, [("/w/c", "proxy restart deferred — agent job busy")])
+
+
+class TestProxyCycleJob(JobBase):
+    A, B = "/bin/claude-a", "/bin/claude-b"
+
+    def setUp(self):
+        super().setUp()
+        self.panes = ["t1", "t2", "t3", "t4", "t6"]
+        self.tv._wrapper_live = lambda path: [{"id": t, "title": t} for t in self.panes] if path == self.A else [{"id": "t5", "title": "t5"}]
+        self.tv.cands = [cand("t1", "S1"), cand("t2", "S2"),
+                         cand("t3", "S3", dup_group=["t3", "t4"], primary=True), cand("t4", "S3", dup_group=["t3", "t4"], primary=False),
+                         cand("t5", "S5"), cand("t6", "S6", stoppable=False, reason="not a plain TUI")]
+        self.states = {"S1": "busy", "S2": "idle", "S3": "idle"}
+        self.restarts = []
+        for p in (mock.patch.object(ac, "AGENT_CYCLE_NOTICE_S", 0),
+                  mock.patch.object(models, "restart_proxy",
+                                    lambda path: (self.tv.calls.append(("restart", path)), {"state": "ok", "detail": ""})[1])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cycle(self):
+        code, body = ac._agent_launch("litellm", "proxy_cycle", ac._agent_job_proxy_cycle, (self.A, "aliases"))
+        self.assertEqual(code, 202, body)
+        self.wait()
+        return ac._agent_snapshot()
+
+    def test_proxy_cycle_order_and_scope(self):
+        job = self.cycle()
+        kinds = [c[0] if c[0] != "restart" else "restart" for c in self.tv.calls if c[0] in ("stop", "restart", "open")]
+        self.assertEqual(kinds, ["stop"] * 4 + ["restart"] + ["open"] * 3)   # every stop, then the proxy, then the resumes
+        self.assertEqual(sorted(self.tv.stops()), ["t1", "t2", "t3", "t4"])    # wrapper A's stoppable panes only: not t5 (B), not t6
+        self.assertEqual([c for c in self.tv.calls if c[0] == "restart"], [("restart", self.A)])
+        opens = {o["session"]: o for o in self.tv.opens()}
+        self.assertEqual(sorted(opens), ["S1", "S2", "S3"])
+        self.assertEqual(opens["S1"].get("prompt"), ac.AGENT_RESUME_PROMPT)    # busy: with the prompt
+        self.assertNotIn("prompt", opens["S2"])                                # idle: without
+        self.assertNotIn("prompt", opens["S3"])
+        its = {i["tty"]: i for i in job["items"]}
+        self.assertEqual(its["t4"]["outcome"], "closed")                       # the dup copy is closed, resumed once
+        self.assertEqual(its["t6"]["outcome"], "not_restarted")
+        self.assertNotIn("t5", its)
+        self.assertEqual(job["state"], "done")
+        self.assertIn("proxy restarted", job["summary"])
+        self.assertIn("resumed 3 of 3", job["summary"])
+
+    def test_notice_names_wrapper_and_terminals_before_any_stop(self):
+        seen = []
+        orig = ac.time.sleep
+        with mock.patch.object(ac.time, "sleep", lambda s: seen.append(((ac._agent_snapshot() or {}).get("step"), list(self.tv.stops()))) if s == 0 else orig(s)):
+            self.cycle()
+        self.assertTrue(seen)
+        step, stops_then = seen[0]
+        self.assertEqual(stops_then, [])                                       # the notice is up before the first stop
+        self.assertIn("claude-a", step)
+        for t in ("TS1", "TS2", "TS3"):                                        # the titles of the terminals about to close
+            self.assertIn(t, step)
+        self.assertNotIn("TS5", step)
+
+    def test_a_failed_stop_is_not_resumed_the_others_are(self):
+        self.tv.stop_res = {"t2": {"confirmed": False}}
+        job = self.cycle()
+        self.assertEqual(sorted(o["session"] for o in self.tv.opens()), ["S1", "S3"])
+        its = {i["session"]: i for i in job["items"]}
+        self.assertEqual(its["S2"]["outcome"], "unconfirmed")
+        self.assertEqual([c for c in self.tv.calls if c[0] == "restart"], [("restart", self.A)])
+
+
+class TestAgentJobHeader(unittest.TestCase):
+    def setUp(self):
+        from tests.test_cr_routes import _ServerCase
+        self.case = type("C", (_ServerCase,), {"runTest": lambda s: None})()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        self.addCleanup(setattr, ac, "_AGENT_JOB", ac._AGENT_JOB)
+
+    def header(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.case.port, timeout=10)
+        c.request("GET", "/api/list")
+        r = c.getresponse()
+        r.read()
+        h = r.getheader("X-Agent-Job")
+        c.close()
+        return h
+
+    def test_list_header_announces_proxy_cycle_job(self):
+        ac._AGENT_JOB = None
+        self.assertIsNone(self.header())
+        ac._AGENT_JOB = {"id": 7, "action": "proxy_cycle", "state": "running", "finished": None}
+        self.assertEqual(self.header(), "7:proxy_cycle")                       # while it runs
+        ac._AGENT_JOB = {"id": 7, "action": "proxy_cycle", "state": "done", "finished": time.time() - 5}
+        self.assertEqual(self.header(), "7:proxy_cycle")                       # and for 60 s after
+        ac._AGENT_JOB = {"id": 7, "action": "proxy_cycle", "state": "done", "finished": time.time() - 120}
+        self.assertIsNone(self.header())
+
+
+MASTER = "sk-master-SENTINEL-never-in-a-result"
+
+
+class _FakeProxy:
+    """A loopback LiteLLM: GET /v1/models and POST /v1/messages, authenticated by x-litellm-api-key. Records every request."""
+
+    def __init__(self, port, served, statuses):
+        self.hits, self.served, self.statuses = [], served, statuses
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def _auth(self):
+                return self.headers.get("x-litellm-api-key") == "Bearer " + MASTER
+
+            def do_GET(self):
+                outer.hits.append(("GET", self.path))
+                if not self._auth():
+                    return self._send(401, {"error": {"message": "bad master"}})
+                self._send(200, {"data": [{"id": m} for m in outer.served]})
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                outer.hits.append(("POST", self.path, body))
+                if not self._auth():
+                    return self._send(401, {"error": {"message": "bad master"}})
+                st, msg = outer.statuses.get(body.get("model"), (200, ""))
+                self._send(st, {"error": {"message": msg + " " + MASTER}} if st != 200 else {"content": [{"text": "pong"}]})
+
+            def _send(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def log_message(self, *a):
+                pass
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def posts(self):
+        return [h for h in self.hits if h[0] == "POST"]
+
+
+class _TestBase(_Create):
+    PRICES = {"vendor/a": (1.0, 5.0), "vendor/b": (0.5, 2.5)}
+
+    def setUp(self):
+        super().setUp()
+        self.litellm()
+        self.r = models.create_wrapper("claude-new")
+        self.path, self.port = self.r["path"], self.r["port"]
+        with open(os.path.join(self.cfg, "claude-new", "master.key"), "w") as f:
+            f.write(MASTER)
+        self.addCleanup(clear_listing)
+        for m in ("_BLOCKED_SEEN",):
+            getattr(models, m).clear()
+            self.addCleanup(getattr(models, m).clear)
+        models._TEST_LAST_REAL.clear()
+        self.addCleanup(models._TEST_LAST_REAL.clear)
+        p = mock.patch.object(accounts, "openrouter_usage", return_value={"state": "ok", "refreshing": False})
+        p.start()
+        self.addCleanup(p.stop)
+        self.listed = ["vendor/a", "vendor/b", "vendor/c", "vendor/d"]
+        seed_listing(self.listed, prices=self.PRICES)
+        models.discover(refresh=True, wait=True)
+        models.sync_aliases(self.path)                         # aliases for everything listed
+        models.discover(refresh=True, wait=True)
+        self.proxy = _FakeProxy(self.port, self.listed + ["claude-opus-5-5"], {})
+        self.addCleanup(self.proxy.close)
+        p = mock.patch.object(models, "_port_ready", side_effect=lambda port: port == self.port)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_test(self, **body):
+        code, out = models.api_wrapper_action(dict({"action": "test", "path": self.path}, **body))
+        if code == 202:
+            models._TEST_THREAD.join(30)
+        return code, out
+
+    def state(self):
+        w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == self.path][0]
+        return w["test"]
+
+
+class TestWrapperTest(_TestBase):
+    def test_free_checks_make_no_billable_call(self):
+        code, out = self.run_test()
+        self.assertEqual(code, 202, out)
+        self.assertEqual(self.proxy.posts(), [])                              # no POST /messages anywhere
+        self.assertEqual([h[1] for h in self.proxy.hits], ["/v1/models"])      # the free alias listing, nothing else
+        t = self.state()
+        self.assertEqual((t["phase"], t["state"]), ("checks", "done"))
+        chk = {c["id"]: c for c in t["checks"]}
+        for k in ("key_valid", "listing", "proxy_running", "key_fresh", "aliases_synced", "aliases_loaded"):
+            self.assertEqual(chk[k]["state"], "ok", chk[k])
+        rows = {r["id"]: r for r in t["rows"]}
+        self.assertEqual((rows["vendor/a"]["alias"], rows["vendor/a"]["listed"], rows["vendor/a"]["blocked"]), (True, True, ""))
+        self.assertTrue(rows["vendor/a"]["ok"])
+        est = t["estimate"]
+        by = {r["id"]: r for r in est["rows"]}
+        self.assertAlmostEqual(by["vendor/a"]["usd"], (20 * 1.0 + 8 * 5.0) / 1e6)
+        self.assertAlmostEqual(by["vendor/b"]["usd"], (20 * 0.5 + 8 * 2.5) / 1e6)
+        self.assertEqual(by["vendor/c"]["usd"], None)                          # unpriced: "price unknown"
+        self.assertAlmostEqual(est["total_usd"], by["vendor/a"]["usd"] + by["vendor/b"]["usd"])
+        self.assertEqual(est["tokens"], {"in": 20, "out": 8})
+        self.assertIn("claude-opus-5-5", [r["id"] for r in est.get("skipped", [])])   # subscription alias: not tested
+        self.assertNotIn(MASTER, json.dumps(t))
+        # a dead key and a stale proxy show up as failed free checks (and the shell-launch hint)
+        with mock.patch.object(accounts, "openrouter_usage", return_value={"state": "rejected", "refreshing": False, "error": "no"}):
+            self.run_test()
+        t = self.state()
+        self.assertEqual({c["id"]: c["state"] for c in t["checks"]}["key_valid"], "fail")
+
+    def test_real_test_needs_cost_confirm_then_classifies(self):
+        self.proxy.statuses.update({"vendor/b": (401, "key"), "vendor/c": (400, "no healthy deployments for this model"),
+                                    "vendor/d": (404, "blocked by guardrail")})
+        code, out = self.run_test(real=True)
+        self.assertEqual(code, 409, out)
+        self.assertEqual(out["needs"], "confirm")
+        self.assertGreater(out["estimate"]["total_usd"], 0)
+        self.assertEqual(self.proxy.posts(), [])                              # nothing sent before the confirm
+        code, out = self.run_test(real=True, confirm=True)
+        self.assertEqual(code, 202, out)
+        t = self.state()
+        self.assertEqual(t["phase"], "real")
+        res = {r["id"]: r["real"]["state"] for r in t["rows"] if r.get("real")}
+        self.assertEqual(res, {"vendor/a": "ok", "vendor/b": "key_rejected", "vendor/c": "not_aliased", "vendor/d": "blocked"})
+        posts = self.proxy.posts()
+        self.assertEqual(sorted(h[2]["model"] for h in posts), ["vendor/a", "vendor/b", "vendor/c", "vendor/d"])
+        self.assertTrue(all(h[1] == "/v1/messages" and h[2]["max_tokens"] == 8 for h in posts))
+        self.assertIn("vendor/d", models._BLOCKED_SEEN)                         # a guardrail 404 makes the id unselectable
+        self.assertTrue([c for c in models.catalog(models.discover()) if c["id"] == "vendor/d"][0]["blocked"])
+        blob = json.dumps(t)
+        self.assertNotIn(MASTER, blob)                                         # the master key (even echoed by the proxy) never leaks
+        self.assertNotIn(SENTINEL, blob)
+        code, out = self.run_test(real=True, confirm=True)                      # the same wrapper again inside 30 s
+        self.assertEqual(code, 400)
+        self.assertIn("wait", out["error"])
+
+    def test_real_test_caps_and_no_key_no_network(self):
+        many = ["vendor/m%02d" % i for i in range(60)]
+        self.proxy.served.extend(many)
+        seed_listing(self.listed + many, prices=self.PRICES)
+        models.sync_aliases(self.path)
+        models.discover(refresh=True, wait=True)
+        self.run_test()
+        code, out = self.run_test(real=True, confirm=True)
+        self.assertEqual(code, 202, out)
+        self.assertEqual(len(self.proxy.posts()), models.TEST_MAX_IDS)          # at most 40 per confirm
+        n = len(self.proxy.hits)
+        models._TEST_LAST_REAL.clear()
+        with open(self.ccfg, "w") as f:
+            json.dump({}, f)                                                    # no key saved: nothing at all goes out
+        code, out = self.run_test(real=True, confirm=True)
+        self.assertEqual(code, 400)
+        self.assertEqual(len(self.proxy.hits), n)
+
+    def test_or_lib_real_test_goes_through_openrouter_probe(self):
+        orw = self.wrapper("claude-or", OR_TEXT)
+        models.discover(refresh=True, wait=True)
+        seen = []
+
+        class Opener:
+            def open(s, req, timeout=None):
+                seen.append((req.full_url, req.get_header("Authorization"), json.loads(req.data), timeout))
+
+                class R:
+                    def read(self, n=-1):
+                        return b'{"content": []}'
+
+                    def close(self):
+                        pass
+                return R()
+        with mock.patch.object(accounts, "_acct_open", return_value=Opener()):
+            code, out = models.api_wrapper_action({"action": "test", "path": orw})
+            models._TEST_THREAD.join(30)
+            self.assertEqual(code, 202, out)
+            self.assertEqual(seen, [])                                          # free checks: no probe
+            code, out = models.api_wrapper_action({"action": "test", "path": orw, "real": True})
+            self.assertEqual(code, 409)
+            code, out = models.api_wrapper_action({"action": "test", "path": orw, "real": True, "confirm": True})
+            models._TEST_THREAD.join(30)
+        self.assertEqual(code, 202, out)
+        self.assertTrue(seen)
+        for url, auth, body, to in seen:
+            self.assertEqual(url, "https://us.openrouter.ai/api/v1/messages")   # the constant URL
+            self.assertEqual(auth, "Bearer " + SENTINEL)
+            self.assertEqual((body["max_tokens"], len(body["messages"])), (8, 1))
+            self.assertLessEqual(to, 20)
+        self.assertEqual(sorted(b["model"] for _u, _a, b, _t in seen), sorted(self.listed))
+        w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == orw][0]
+        self.assertNotIn(SENTINEL, json.dumps(w["test"]))
+
+    def test_openrouter_probe_refuses_bad_ids_and_no_key(self):
+        with mock.patch.object(accounts, "_acct_open", side_effect=AssertionError("no network")):
+            for bad in ("", "x y", "a;b", None, "../x"):
+                with self.assertRaises(ValueError):
+                    accounts.openrouter_probe(bad)
+            with open(self.ccfg, "w") as f:
+                json.dump({}, f)
+            self.assertEqual(accounts.openrouter_probe("vendor/a")[0], None)    # no key: no request
+
+
+class TestWrapperActionsRefuseNonLocal(_TestBase):
+    def setUp(self):
+        super().setUp()
+        from tests.test_cr_routes import _ServerCase
+        self.case = type("C", (_ServerCase,), {"runTest": lambda s: None})()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+
+    def raw(self, payload, headers=None):
+        body = json.dumps(payload).encode()
+        c = http.client.HTTPConnection("127.0.0.1", self.case.port, timeout=10)
+        c.request("POST", "/api/models/wrapper", body=body,
+                  headers=dict({"Content-Type": "application/json", "Content-Length": str(len(body))}, **(headers or {})))
+        r = c.getresponse()
+        out = json.loads(r.read() or "{}")
+        c.close()
+        return r.status, out
+
+    def test_wrapper_actions_new_refuse_non_local(self):
+        n = len(self.proxy.hits)
+        for act in ("test", "upgrade", "restart_proxy"):
+            for h in ({"X-Forwarded-For": "1.2.3.4"}, {"Origin": "http://evil.example"}):
+                with self.subTest(act=act, h=h):
+                    self.assertEqual(self.raw({"action": act, "path": self.path, "real": True, "confirm": True}, h)[0], 403)
+        self.assertEqual(len(self.proxy.hits), n)
+        st, j = self.raw({"action": "test", "path": self.path})                # local: accepted, runs on a thread
+        self.assertEqual(st, 202, j)
+        models._TEST_THREAD.join(30)
 
 
 if __name__ == "__main__":
