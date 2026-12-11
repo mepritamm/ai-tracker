@@ -190,6 +190,9 @@ a = sys.argv
 port = int(a[a.index("--port") + 1])
 with open(os.environ["STUB_STARTED"], "a") as f:
     f.write("started\\n")
+import hashlib
+with open(os.environ["STUB_STARTED"] + ".key", "w") as f:
+    f.write(hashlib.sha256(os.environ.get("OPENROUTER_API_KEY", "").encode()).hexdigest())
 time.sleep(float(os.environ.get("STUB_DELAY", "0")))
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -289,10 +292,8 @@ class TestCreate(_Create):
         models.discover(refresh=True, wait=True)
         r = models.create_wrapper("claude-new")
         blob = "".join(_body(p) for p in self.files("claude-new"))
-        self.assertNotIn(SENTINEL, blob)
-        self.assertNotIn("config.json", blob)
-        self.assertNotIn(os.path.basename(os.path.dirname(config.__file__)), blob.replace("ai-tracker", ""))
-        self.assertIn("openrouter-poc", blob)
+        self.assertNotIn(SENTINEL, blob)                       # template 2 holds the key COMMAND (the config path), never the key
+        self.assertIn(self.ccfg, blob)
         models.discover(refresh=True, wait=True)
         argv, _sid, _mix = models.launch_argv({"wrapper": r["path"], "roles": {"implementer": "vendor/new-model"}})
         self.assertNotIn(SENTINEL, " ".join(argv))
@@ -451,9 +452,13 @@ class TestCreate(_Create):
         b = models.api_models()
         self.assertEqual((b["uv"], b["litellm"]["installed"]), (True, True))
         self.assertNotIn(SENTINEL, json.dumps(b))
-        os.unlink(self.seed)                                        # no wrapper shows a key script: Create refuses
+        os.unlink(self.seed)                                        # no wrapper shows a key script: Create no longer needs one
         models.discover(refresh=True, wait=True)
         self.assertFalse(models.api_models()["or_key_source"])
+        self.assertTrue(models.api_models()["create_ready"])
+        with open(self.ccfg, "w") as f:                             # ...it needs a key SAVED in the tracker
+            json.dump({}, f)
+        self.assertFalse(models.api_models()["create_ready"])
         with self.assertRaises(models.ModelError):
             models.create_wrapper("claude-new")
         self.assertFalse(os.path.lexists(self.files("claude-new")[0]))
@@ -482,8 +487,8 @@ class TestCreate(_Create):
         os.chmod(self.lib, 0o644)
         os.unlink(self.lib)
         self.assertEqual(models.key_source_line(), "")                           # missing: refused
-        with self.assertRaises(models.ModelError):
-            models.create_wrapper("claude-new")
+        self.litellm()
+        self.assertTrue(models.create_wrapper("claude-new")["ok"])               # create no longer sources lib.sh (template 2)
 
     def test_key_source_line_rejects_shell_metacharacters(self):
         for line in ('. "$(curl evil)/lib.sh"', '. "`x`/lib.sh"', '. "/a b/lib.sh"', ". /x/lib.sh"):
@@ -587,6 +592,46 @@ class TestTemplateRuntime(_Create):
             os.umask(old)
         self.assertEqual(int(_body(out).strip(), 8), 0o022)
         self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+
+    def test_template_v2_proxy_gets_tracker_key(self):
+        # the proxy's OPENROUTER_API_KEY is the tracker's saved key even when the Keychain holds a dead one
+        sec = os.path.join(self.tools, "security")
+        with open(sec, "w") as f:
+            f.write("#!/bin/sh\nprintf dead-keychain-key\n")
+        os.chmod(sec, 0o755)
+        self.assertNotIn(SENTINEL, _body(self.r["path"]))
+        self.assertNotIn("OPENROUTER_API_KEY=\"dead", _body(self.r["path"]))
+        self.run_wrapper("k")
+        self.assertTrue(self.wait_for(os.path.join(self.tmp, "claude-k")))
+        import hashlib
+        self.assertEqual(_body(os.path.join(self.tmp, "started.key")), hashlib.sha256(SENTINEL.encode()).hexdigest())
+
+    def test_restart_proxy_restarts_the_real_stub_with_tracker_key(self):
+        # SIGTERM the guarded pid, then run the wrapper with the tracker's key env: a NEW proxy, started with the saved key
+        stub = os.path.join(self.tools, "claude")
+        with open(stub, "w") as f:
+            f.write('#!/bin/sh\n[ "$1" = "--version" ] && exit 0\necho $$ >"$STUB_CLAUDE_PID"\nexec sleep 60\n')
+        os.chmod(stub, 0o755)
+        self.port = self.r["port"]
+        os.environ.update(CLAUDE_WRAPPER_PORT=str(self.port), STUB_DELAY="0", STUB_STARTED=os.path.join(self.tmp, "started"),
+                          STUB_CLAUDE_PID=os.path.join(self.tmp, "claude-r"))
+        models.discover(refresh=True, wait=True)
+        self.run_wrapper("r")
+        self.assertTrue(self.wait_for(os.path.join(self.tmp, "claude-r")))
+        pidf = os.path.join(self.d, "litellm.pid")
+        old = int(_body(pidf).strip())
+        keyf = os.path.join(self.tmp, "started.key")
+        os.unlink(keyf)
+        out = models.restart_proxy(self.r["path"])
+        self.assertEqual(out["state"], "ok", out)
+        new = int(_body(pidf).strip())
+        self.assertNotEqual(new, old)
+        with self.assertRaises(OSError):
+            os.kill(old, 0)
+        self.assertTrue(models._port_ready(self.port))
+        import hashlib
+        self.assertEqual(_body(keyf), hashlib.sha256(SENTINEL.encode()).hexdigest())
+        self.assertNotIn(SENTINEL, json.dumps(out))
 
     def test_template_single_proxy_under_concurrent_start(self):
         # H3a: two panes starting at once start exactly one proxy

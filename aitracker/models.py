@@ -6,7 +6,7 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
-import hmac, os, re, shutil, socket, stat, sys, threading, time, uuid
+import hashlib, hmac, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
 
 from . import config, gateway, store, update
 
@@ -94,7 +94,40 @@ def catalog(wrappers=None):
                 add(up, "wrapper:" + (w.get("name") or ""))
     for m in user_models():
         add(m, "user")
+    listed, known = _listing()
+    for m in sorted(listed):
+        add(m, "key")
+    with _BLOCKED_LOCK:
+        seen_blocked = dict(_BLOCKED_SEEN)
+    for mid, e in seen.items():
+        e["blocked"], e["blocked_reason"] = False, ""
+        if e["provider"] != gateway.OPENROUTER:
+            continue                                 # Anthropic ids are never blocked
+        if known and mid not in listed:
+            e["blocked"], e["blocked_reason"] = True, "not in your key's model list (workspace guardrail)"
+        elif mid in seen_blocked:
+            e["blocked"] = True
+            e["blocked_reason"] = "blocked by OpenRouter guardrail (seen %s)" % time.strftime("%H:%M", time.localtime(seen_blocked[mid]))
     return list(seen.values())
+
+
+_BLOCKED_SEEN, _BLOCKED_LOCK = {}, threading.Lock()   # id -> epoch of a guardrail 404 a real test/probe saw (cleared when the listing changes)
+
+
+def _listing():
+    """(set of ids the key lists, known). Unknown (cold, no key, failed) means NOTHING is judged blocked."""
+    try:
+        from . import accounts
+        ids, known = accounts.openrouter_listed()
+    except Exception:
+        return set(), False
+    return set(ids), known
+
+
+def _or_alias_ids(wr, names_outside=()):
+    """THE alias policy: every OpenRouter catalog id that is not blocked and not already defined outside the fence."""
+    return [c["id"] for c in catalog(wr) if c["provider"] == gateway.OPENROUTER and not c.get("blocked")
+            and c["id"] not in names_outside]
 
 
 # ---------------------------------------------------------------- the env prefix
@@ -126,7 +159,11 @@ def env_prefix(roles, kind="mix", plain=False):
     argv = [ENV_BIN]
     for v in unset:
         argv += ["-u", v]
-    return argv + ["%s=%s" % kv for kv in sets]
+    argv += ["%s=%s" % kv for kv in sets]
+    if kind != "plain":
+        from . import gateway                      # the tracker's saved key reaches every non-plain wrapper
+        argv += gateway.or_key_env()
+    return argv
 
 
 # ---------------------------------------------------------------- the launch record (aitracker/mix.json)
@@ -443,7 +480,9 @@ def _cached():
 # ---------------------------------------------------------------- launch
 def _serves(kind, names, mid, c):
     """Can a wrapper of `kind` (with proxy alias `names`) serve model id `mid` (catalog entry `c`)? ONE policy for
-    validate() and the picker's per-wrapper `servable` list."""
+    validate() and the picker's per-wrapper `servable` list. A blocked id is served by nobody."""
+    if c and c.get("blocked"):
+        return False
     if kind == "plain":
         return bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
     if kind == "mix":
@@ -455,7 +494,7 @@ def _serves(kind, names, mid, c):
 
 def _servable(entry, cmap):
     names = [a["name"] for a in entry["aliases"]]
-    ids = names if entry["kind"] == "mix" else []
+    ids = [n for n in names if not (cmap.get(n) or {}).get("blocked")] if entry["kind"] == "mix" else []
     return ids + [i for i, c in cmap.items() if i not in ids and _serves(entry["kind"], set(names), i, c)]
 
 
@@ -490,6 +529,8 @@ def validate(wrapper, roles):
         if role not in entry["pickable"]:
             raise ModelError("%s cannot pick the %s role" % (entry["name"], role))
         c = cat.get(mid)
+        if c and c.get("blocked"):
+            raise ModelError("%s is blocked: %s" % (mid, c["blocked_reason"]))
         ok = _serves(entry["kind"], names, mid, c)
         if not ok and entry["kind"] == "mix" and c and c["provider"] == gateway.OPENROUTER:
             raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
@@ -553,6 +594,142 @@ def _port_ready(port):
             return True
     except (OSError, TypeError, ValueError):
         return False
+
+
+# ---------------------------------------------------------------- proxy status and restart (key change, manual button)
+_RESTART, _RESTART_LOCK, _RESTART_THREAD = {}, threading.Lock(), None   # path -> {state, detail, at}; one job at a time
+
+
+def stamp_key_change():
+    """mix.json.key_at: when the OpenRouter key last changed (a proxy started before that holds the old key)."""
+    store._update_json(config.MIX_FILE, lambda d: d.__setitem__("key_at", time.time()))
+
+
+def _mtime(p):
+    try:
+        return os.stat(p).st_mtime
+    except OSError:
+        return 0.0
+
+
+def proxy_status(entry):
+    """{running, started_at, stale_key, aliases_pending, live, restart} for a mix wrapper with a config dir and port, else None.
+    No secret, no socket beyond the loopback connect _port_ready makes."""
+    if entry.get("kind") != "mix" or not entry.get("config_dir") or not isinstance(entry.get("port"), int):
+        return None
+    cd = entry["config_dir"]
+    started = _mtime(os.path.join(cd, "litellm.pid"))
+    running = _port_ready(entry["port"])
+    key_at = store._load_json(config.MIX_FILE, {}).get("key_at")
+    key_at = key_at if isinstance(key_at, (int, float)) and not isinstance(key_at, bool) else 0
+    with _RESTART_LOCK:
+        rs = dict(_RESTART.get(entry["path"]) or {})
+    return {"running": running, "started_at": started, "stale_key": bool(running and key_at and key_at > started),
+            "aliases_pending": bool(running and started and _mtime(os.path.join(cd, "litellm.yaml")) > started),
+            "live": live_panes(entry["path"]), "restart": rs or None}
+
+
+def _mix_proxy_entry(path):
+    if not isinstance(path, str) or path not in {w["path"] for w in _cached()}:
+        raise ModelError("unknown wrapper (not found by the scan; Refresh in Config → Models)")
+    e = wrapper_entry(path)
+    if e is None or e["kind"] != "mix" or not e.get("config_dir") or not isinstance(e.get("port"), int):
+        raise ModelError("%s has no LiteLLM proxy the tracker can restart" % os.path.basename(path))
+    return e
+
+
+def _read_pid(p):
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 32:
+            return None
+        with open(p) as f:
+            t = f.read().strip()
+        return int(t) if t.isdigit() and int(t) > 1 else None
+    except (OSError, ValueError):
+        return None
+
+
+def restart_proxy(path):
+    """Restart a scanned mix wrapper's LiteLLM proxy with the tracker's key. SIGTERM (then, after 10 s, SIGKILL) goes ONLY to
+    the pid in <config_dir>/litellm.pid, and only after lsof (the sole listener on the wrapper's port) and ps (this
+    user's, command has `litellm`) agree it is that proxy; otherwise ModelError naming `<wrapper> --stop`. The wrapper's
+    own code then starts the new proxy (`env -u OPENROUTER_API_KEY OR_KEY_CMD=... <wrapper> --version`). -> {state, detail}."""
+    from . import update
+    e = _mix_proxy_entry(path)
+    port, hint = e["port"], "stop it by hand with `%s --stop`" % path
+    pid = _read_pid(os.path.join(e["config_dir"], "litellm.pid"))
+    if pid is None:
+        raise ModelError("%s has no usable litellm.pid; %s" % (e["name"], hint))
+    rc, out, _err = update._run(["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-t"], 10)
+    if (out or b"").decode("utf-8", "replace").split() != [str(pid)]:
+        raise ModelError("pid %d is not the only listener on port %d; %s" % (pid, port, hint))
+    rc, out, _err = update._run(["ps", "-o", "uid=,command=", "-p", str(pid)], 10)
+    parts = (out or b"").decode("utf-8", "replace").strip().split(None, 1)
+    if len(parts) != 2 or parts[0] != str(os.getuid()) or "litellm" not in parts[1]:
+        raise ModelError("pid %d is not your litellm; %s" % (pid, hint))
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError as ex:
+        raise ModelError("cannot stop the proxy: %s; %s" % (ex.strerror or ex, hint))
+    for stage in (0, 1):
+        for _ in range(20 if stage == 0 else 10):
+            if not _port_ready(port):
+                break
+            time.sleep(0.5)
+        else:
+            if stage == 0:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            continue
+        break
+    rc, _o, err = update._run([ENV_BIN] + gateway.or_key_env() + [path, "--version"], 150, env=_clean_env(), cwd=os.path.expanduser("~"))
+    if _port_ready(port):
+        return {"state": "ok", "detail": ""}
+    why = "timed out" if rc is None else "exit %s" % rc
+    return {"state": "error", "detail": "the proxy did not come back on port %d (%s); see %s" % (
+        port, why, os.path.join(e["config_dir"], "litellm.log"))}
+
+
+def _set_restart(path, state, detail=""):
+    with _RESTART_LOCK:
+        _RESTART[path] = {"state": state, "detail": detail, "at": int(time.time())}
+
+
+def _restart_job(paths):
+    for p in paths:
+        try:
+            out = restart_proxy(p)
+            _set_restart(p, out["state"], out["detail"])
+        except ModelError as e:
+            _set_restart(p, "error", str(e))
+        except Exception:
+            _set_restart(p, "error", "internal error")
+
+
+def start_proxy_restart(paths):
+    """Restart `paths` sequentially on ONE background thread (never in a request handler); -> their names."""
+    global _RESTART_THREAD
+    entries = [_mix_proxy_entry(p) for p in paths]
+    with _RESTART_LOCK:
+        if _RESTART_THREAD is not None and _RESTART_THREAD.is_alive():
+            raise ModelError("a proxy restart is already running")
+        for e in entries:
+            _RESTART[e["path"]] = {"state": "restarting", "detail": "", "at": int(time.time())}
+        _RESTART_THREAD = threading.Thread(target=_restart_job, args=([e["path"] for e in entries],), daemon=True)
+        _RESTART_THREAD.start()
+    return [e["name"] for e in entries]
+
+
+def restart_running_proxies():
+    """Every scanned mix wrapper whose proxy is running right now, restarted one after another. -> names ([] if none)."""
+    paths = [w["path"] for w in _cached() if w["kind"] == "mix" and w.get("config_dir") and isinstance(w.get("port"), int)
+             and _port_ready(w["port"])]
+    return start_proxy_restart(paths) if paths else []
 
 
 class Gate:
@@ -681,7 +858,9 @@ def sync_aliases(path):
         if len(top) != 1 or any(l.startswith("model_list:") and l.rstrip() != "model_list:" for l in rest):
             raise ModelError("litellm.yaml needs exactly one block-style `model_list:` line")
         names = {m.group(1) for l in rest for m in [_MODEL_NAME_RE.match(l.split("#", 1)[0])] if m}
-        want = [c["id"] for c in catalog(wr) if c["provider"] == gateway.OPENROUTER and c["id"] not in names]
+        if gateway._saved_or_key() and not _listing()[1]:
+            raise ModelError("the OpenRouter model listing is still loading; retry in a few seconds")
+        want = _or_alias_ids(wr, names)
         item = next((l for l in rest[top[0] + 1:] if l.lstrip().startswith("- ")), "  - ")
         ind = item[:len(item) - len(item.lstrip())]
         block = _alias_block(want, ind)
@@ -720,20 +899,19 @@ def sync_aliases(path):
 NAME_RE = re.compile(r"^claude-[a-z0-9-]{1,32}$")
 LITELLM_SPEC = "litellm[proxy]==1.110.2"
 PORT_LO, PORT_HI = 4010, 4099
-TEMPLATE_VERSION = 1
+TEMPLATE_VERSION = 2
 CONFIRM_TTL = 600
 
 # The wrapper the tracker writes. Differences from a hand-made claude-mix, all deliberate: (H1) the proxy is started in
 # its own process group (bash `set -m` in a subshell that exits; parent launchd; nohup), so it is neither in the pane's process group nor a child of Claude (which
 # `term_vt._claude_work_children` would count as tool work); (H3a) a mkdir lock makes concurrent launches start one
-# proxy; (A5) the OpenRouter key is read by sourcing the SAME key script the user's own wrappers already source (the
-# line is copied from a scanned wrapper at create time; this source names no vendor) -- the tracker's own key never
-# reaches this file, its argv, its env or its yaml.
+# proxy; (A5, template 2) the OpenRouter key is read by running ${OR_KEY_CMD:-<the tracker's key command>}: a fixed
+# command that prints the key saved in the tracker's config.json -- the file holds that command (a path), never the key.
 WRAPPER_TEMPLATE = r"""#!/usr/bin/env bash
-# @NAME@ -- managed by ai-tracker (wrapper template 1). One Claude Code session: subscription Claude models plus
+# @NAME@ -- managed by ai-tracker (wrapper template 2). One Claude Code session: subscription Claude models plus
 # OpenRouter models through a local LiteLLM proxy. The proxy starts detached from the terminal, so closing a pane never
-# stops it for the other sessions, and only one launcher starts it at a time. The OpenRouter key is read from the
-# same key script the user's other wrappers source; the tracker never supplies one.
+# stops it for the other sessions, and only one launcher starts it at a time. The OpenRouter key comes from
+# $OR_KEY_CMD (the tracker sets it) or, from a plain shell, the tracker's saved key; save one in Config > Server.
 set -euo pipefail
 D="$HOME/.config/@NAME@"; PID="$D/litellm.pid"; LOG="$D/litellm.log"; PORT="${CLAUDE_WRAPPER_PORT:-@PORT@}"; LOCK="$D/start.lock"; held=0
 LITELLM="$HOME/.local/bin/litellm"; [ -x "$LITELLM" ] || LITELLM=$(command -v litellm || true)
@@ -772,8 +950,9 @@ if [ -n "$(listener)" ]; then
 fi
 if [ "$need_start" = 1 ]; then
   [ -z "$(listener)" ] || { echo "@NAME@: port $PORT still busy; refusing" >&2; exit 1; }
-  @KEYSRC@
-  key=$(or_key) || { echo "@NAME@: no OpenRouter key (same sources as your other wrappers)" >&2; exit 1; }
+  KEYCMD_DEFAULT=@KEYCMD@
+  key=$(sh -c "${OR_KEY_CMD:-$KEYCMD_DEFAULT}" 2>/dev/null) || key=""
+  [ -n "$key" ] || { echo "@NAME@: no OpenRouter key: save one in the tracker (Config > Server)" >&2; exit 1; }
   # Corporate TLS inspection: python's CA store lacks the org root; export the macOS system roots (public certs) once.
   [ -s "$D/ca-bundle.pem" ] || { command -v security >/dev/null 2>&1 && security find-certificate -a -p /Library/Keychains/System.keychain /System/Library/Keychains/SystemRootCertificates.keychain >"$D/ca-bundle.pem" 2>/dev/null; chmod 600 "$D/ca-bundle.pem" 2>/dev/null; true; }
   CA=(); if [ -s "$D/ca-bundle.pem" ]; then CA=(SSL_CERT_FILE="$D/ca-bundle.pem" REQUESTS_CA_BUNDLE="$D/ca-bundle.pem"); fi
@@ -796,7 +975,7 @@ exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENROUTER_API_KEY -u C
   ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5-5}" \
   claude "$@"
 """
-YAML_TEMPLATE = r"""# @NAME@ LiteLLM config (ai-tracker wrapper template 1). No secrets here: the OpenRouter key comes from env OPENROUTER_API_KEY at proxy start.
+YAML_TEMPLATE = r"""# @NAME@ LiteLLM config (ai-tracker wrapper template 2). No secrets here: the OpenRouter key comes from env OPENROUTER_API_KEY at proxy start.
 model_list:
   # Subscription Claude: NO api_key -> Claude Code's OAuth token (Authorization header) is forwarded.
   - model_name: claude-opus-5-5
@@ -939,20 +1118,23 @@ def _free_port():
     raise ModelError("no free port in %d-%d" % (PORT_LO, PORT_HI))
 
 
+def _render_wrapper(name, port, keycmd):
+    return WRAPPER_TEMPLATE.replace("@KEYCMD@", shlex.quote(keycmd)).replace("@NAME@", name).replace("@PORT@", str(port))
+
+
 def _write_files(name, port, missing_ok):
     """yaml, hooks, then the executable LAST (a half-made create is never classifiable). `missing_ok` (recreate) keeps a
     yaml/hooks that already exist -- the user's own config survives -- but never overwrites the wrapper itself."""
-    keysrc = key_source_line()
-    if not keysrc:
-        raise ModelError("none of your wrappers shows where the OpenRouter key script lives (it sources one that defines "
-                         "or_key), so a created wrapper could not find the key")
+    keycmd = gateway.or_key_cmd()
+    if not keycmd:
+        raise ModelError("save your OpenRouter key in the tracker first (Config → Server): a created wrapper reads it from there")
     root = config.WRAPPER_CONFIG_ROOT
     cfg, binp = os.path.join(root, name), os.path.join(config.WRAPPER_BIN_DIR, name)
-    ids = [c["id"] for c in catalog(_cached()) if c["provider"] == gateway.OPENROUTER]
+    ids = _or_alias_ids(_cached())
     plan = [(os.path.join(cfg, "litellm.yaml"),
              YAML_TEMPLATE.replace("@NAME@", name).replace("@ALIASES@", "".join(_alias_block(ids))), 0o600),
             (os.path.join(cfg, "hooks.py"), HOOKS_PY, 0o600),
-            (binp, WRAPPER_TEMPLATE.replace("@KEYSRC@", keysrc).replace("@NAME@", name).replace("@PORT@", str(port)), 0o755)]
+            (binp, _render_wrapper(name, port, keycmd), 0o755)]
     made, written = False, []
     try:
         os.makedirs(root, exist_ok=True)
@@ -987,7 +1169,17 @@ def _write_files(name, port, missing_ok):
     return binp, cfg
 
 
+def _sha256_file(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return ""
+
+
 def _record_created(path, cfg, port, **extra):
+    extra.setdefault("sha256", _sha256_file(path))
+
     def mut(d):
         c = d.setdefault("created", {})
         if not isinstance(c, dict):
@@ -1011,6 +1203,60 @@ def create_wrapper(name, confirm_litellm=False):
         _start_install()
     discover(refresh=True)                                   # background rescan so the new wrapper is launchable
     return {"ok": True, "path": binp, "name": name, "port": port, "config_dir": cfg, "litellm": litellm_status()}
+
+
+def upgrade_wrapper(path):
+    """Regenerate a tracker-CREATED wrapper from the current template, in place (user decision 2026-12-11: "Yes, with
+    backup"). Only a path in mix.json.created whose record is older than TEMPLATE_VERSION; the bin must be a regular,
+    non-symlink file of ours and, when the record has a sha256, unchanged since. A one-time <bin>.ai-tracker.bak keeps the
+    old file; litellm.yaml, hooks.py and master.key are never touched. Then one alias sync (its refusal is reported, not raised)."""
+    rec = _created().get(path) if isinstance(path, str) else None
+    if not isinstance(rec, dict):
+        raise ModelError("only a wrapper the tracker created can be upgraded")
+    if int(rec.get("template") or 1) >= TEMPLATE_VERSION:
+        raise ModelError("%s is already on the current template" % os.path.basename(path))
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise ModelError("%s not found" % path)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        raise ModelError("%s is not a regular file of yours" % path)
+    if rec.get("sha256") and rec["sha256"] != _sha256_file(path):
+        raise ModelError("%s was edited since the tracker wrote it; not overwriting" % os.path.basename(path))
+    keycmd = gateway.or_key_cmd()
+    if not keycmd:
+        raise ModelError("save your OpenRouter key in the tracker first (Config → Server)")
+    port = rec.get("port") if isinstance(rec.get("port"), int) else None
+    if port is None:
+        raise ModelError("the record for %s has no port" % os.path.basename(path))
+    data = _render_wrapper(os.path.basename(path), port, keycmd)
+    bak = path + ".ai-tracker.bak"
+    tmp = "%s.tmp-%d" % (path, os.getpid())
+    try:
+        if not os.path.lexists(bak):
+            with open(path, "rb") as src:
+                _excl_write(bak, src.read().decode("utf-8", "replace"), 0o755)
+        _excl_write(tmp, data, 0o755)
+        os.replace(tmp, path)
+    except OSError as e:
+        raise ModelError("cannot upgrade the wrapper: %s" % (e.strerror or e))
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+    def mut(d):
+        c = d["created"][path]
+        c.update(template=TEMPLATE_VERSION, sha256=hashlib.sha256(data.encode()).hexdigest(), upgraded_at=int(time.time()))
+    store._update_json(config.MIX_FILE, mut)
+    discover(refresh=True, wait=True)
+    out = {"ok": True, "path": path, "name": os.path.basename(path), "backup": bak}
+    try:
+        out["sync"] = {"written": bool(sync_aliases(path)["written"])}
+    except ModelError as e:
+        out["sync"] = {"error": str(e)}
+    return out
 
 
 def recreate_wrapper(path, confirm=False, token=""):
@@ -1208,6 +1454,15 @@ def api_wrapper_action(body):
             return 200, dict(sync_aliases(body.get("path")), ok=True)
         if act == "create":
             return 200, create_wrapper(body.get("name"), body.get("confirm_litellm") is True)
+        if act == "restart_proxy":
+            e = _mix_proxy_entry(body.get("path"))
+            live = live_panes(e["path"])
+            if live and body.get("confirm") is not True:
+                raise NeedsConfirm("Restarting %s's LiteLLM proxy interrupts %d live tracker pane(s) for a few seconds: %s." % (
+                    e["name"], len(live), ", ".join(str(x.get("title") or x.get("id")) for x in live)), "confirm")
+            return 202, {"ok": True, "restarting": start_proxy_restart([e["path"]])}
+        if act == "upgrade":
+            return 200, upgrade_wrapper(body.get("path"))
         if act == "recreate":
             return 200, recreate_wrapper(body.get("path"), body.get("confirm") is True, body.get("token") or "")
         if act == "install_litellm":
@@ -1236,21 +1491,45 @@ def _missing_wrappers(present):
     return out
 
 
+def _role_conflicts(wrappers, cmap):
+    """{wrapper path: [{role, id, reason, choices}]}: configured MIX_ROLES defaults that wrapper can't serve. `choices` is
+    its servable, non-blocked ids in server order. The SPA only renders this (and asks; nothing is replaced silently)."""
+    out = {}
+    for w in wrappers:
+        sv = w.get("servable") or []
+        rows = []
+        for role, mid in role_defaults().items():
+            if not mid or role not in (w.get("pickable") or ()) or mid in sv:
+                continue
+            c = cmap.get(mid)
+            reason = c["blocked_reason"] if c and c.get("blocked") else "not available on %s" % w.get("name", "")
+            rows.append({"role": role, "id": mid, "reason": reason, "choices": [i for i in sv if not (cmap.get(i) or {}).get("blocked")]})
+        if rows:
+            out[w["path"]] = rows
+    return out
+
+
 def api_models(refresh=False):
     """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first), and what Create needs (uv, LiteLLM,
     the key source's presence). No secret and no wrapper source."""
     wr = discover(refresh)
     cat = catalog(wr)
     cmap = {c["id"]: c for c in cat}
-    ws = []
+    ws, created = [], _created()
+    blocked = [{"id": c["id"], "reason": c["blocked_reason"]} for c in cat if c.get("blocked")]
     for w in wr:
         w = dict(w, live_sessions=live_count(w["path"]), servable=_servable(w, cmap))
+        w["blocked"] = blocked if w["kind"] != "plain" else []
+        w["proxy"] = proxy_status(w)
+        rec = created.get(w["path"])
+        w["upgradable"] = isinstance(rec, dict) and int(rec.get("template") or 1) < TEMPLATE_VERSION
         if w.get("proxy_in_pane"):
             w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
         ws.append(w)
+    allw = [dict(plain_entry(), servable=_servable(plain_entry(), cmap))] + ws
     return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
-            "catalog": cat,
+            "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap),
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
-            "wrappers": [dict(plain_entry(), servable=_servable(plain_entry(), cmap))] + ws + _missing_wrappers([w["path"] for w in ws]),
+            "wrappers": allw + _missing_wrappers([w["path"] for w in ws]),
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
-            "or_key_source": or_key_source()}
+            "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key())}

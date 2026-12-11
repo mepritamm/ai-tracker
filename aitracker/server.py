@@ -852,7 +852,17 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
                 usage_invalidate("openrouter")
-                return self._json({"ok": True, "key": key, "set": bool(v), "file": config.CONFIG_FILE})   # path, never the value
+                restarting = []
+                models = sys.modules.get("aitracker.models")       # absent from the bundle
+                if models is not None:
+                    models.stamp_key_change()                      # a proxy started before now holds the old key
+                    if v and body.get("restart_proxies") is True:  # the SPA sends it only after its confirm popup
+                        try:
+                            restarting = models.restart_running_proxies()
+                        except models.ModelError:
+                            restarting = []
+                return self._json({"ok": True, "key": key, "set": bool(v), "file": config.CONFIG_FILE,   # path, never the value
+                                   "restarting": restarting})
             if not isinstance(key, str) or key not in config.EDITABLE:
                 self._json({"error": "unknown config key", "key": key}, 400)
                 return

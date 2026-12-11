@@ -8,7 +8,7 @@ unique (`_acct_*`, `usage_*`) and server.py imports them by name (never `account
 import datetime, json, os, re, ssl, threading, time, urllib.error, urllib.parse, urllib.request
 from . import config
 from .update import _run
-from .gateway import claude_auth_cached, claude_auth_status, or_launcher, openrouter_configured
+from .gateway import _saved_or_key, claude_auth_cached, claude_auth_status, or_launcher, openrouter_configured
 from .agent_cli import _agent_spec
 from .providers.auggie import month_cost
 from .store import _load_json
@@ -231,10 +231,8 @@ def _acct_open():
 
 
 def _acct_or_key():
-    """The saved key, re-read and re-validated from config.json at call time, or ""."""
-    v = _load_json(config.CONFIG_FILE, {}).get("OPENROUTER_API_KEY")
-    ok, v = config._v_or_key(v)
-    return v if ok and v else ""
+    """The saved key (gateway._saved_or_key: one validator), or ""."""
+    return _saved_or_key()
 
 
 def _acct_usd(v):
@@ -497,6 +495,16 @@ def openrouter_models(fresh=False):
     if not _acct_or_key():
         return dict(_acct_orm_body("not_set", key_set=False), refreshing=False, stale=False, at=0)   # no network
     return _ORM.get(fresh)
+
+
+def openrouter_listed():
+    """(ids, known) from the CACHED key listing -- never calls get(), never opens a socket. known is False until
+    one listing succeeded (and again after a key change drops the cache)."""
+    with _ORM._lock:
+        b = _ORM.body if _ORM.good else None
+    if not isinstance(b, dict) or b.get("state") != "ok":
+        return [], False
+    return [r["id"] for r in b.get("models") or () if isinstance(r, dict) and r.get("id")], True
 
 
 def openrouter_peek():

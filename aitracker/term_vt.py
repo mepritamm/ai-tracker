@@ -3454,7 +3454,7 @@ def _open_pty(handler, parsed, body, own, gates):
             login_row = isinstance(lp, str) and lp.strip() in LOGIN_ARGV     # a login row never takes a wrapper
             try:
                 ml = None if login_row else models.launch_argv(body)         # {wrapper, roles}: the model picker
-                argv = ml[0] if ml else [gateway.launcher(gw_eff)]
+                argv = ml[0] if ml else gateway.launcher_argv(gw_eff)
             except gateway.GatewayError as e:
                 return handler._json({"error": str(e), "openrouter_configured": False}, 400)
             if ml:

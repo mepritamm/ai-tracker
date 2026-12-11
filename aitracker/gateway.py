@@ -1,10 +1,11 @@
 """Which gateway a Claude Code session runs through: plain `claude` (Anthropic) or the configured
 OpenRouter launcher (a wrapper that exports OpenRouter env vars and execs `claude`), and how the
 CLI's opus/sonnet/haiku slots map there. Both OpenRouter settings are empty until the user sets them."""
-import json, os, re, shlex, shutil, signal, subprocess, threading, time
+import json, os, re, shlex, shutil, signal, subprocess, sys, threading, time
 
 from . import config
 from .util import real_model
+from .store import _load_json
 
 ANTHROPIC, OPENROUTER = "anthropic", "openrouter"
 LADDERS = {ANTHROPIC: ["haiku", "sonnet", "opus", "fable"], OPENROUTER: ["haiku", "sonnet", "opus"]}
@@ -46,6 +47,44 @@ def launcher(gw):
     if err:
         raise GatewayError(err)
     return p
+
+
+def _saved_or_key():
+    """The OpenRouter key saved in config.json, re-read and re-validated at call time, or ""."""
+    ok, v = config._v_or_key(_load_json(config.CONFIG_FILE, {}).get("OPENROUTER_API_KEY"))
+    return v if ok and v else ""
+
+
+_OR_KEY_PROG = ("import json,sys\n"
+                "try:\n k=json.load(open(sys.argv[1])).get('OPENROUTER_API_KEY')\n"
+                "except Exception:\n k=None\n"
+                "if isinstance(k,str) and k.startswith('sk-or-'):\n print(k,end='')\nelse:\n sys.exit(1)\n")
+
+
+def or_key_cmd():
+    """A fixed shell command that prints the saved OpenRouter key (it holds only the config path, never the key),
+    for lib.sh's OR_KEY_CMD. "" when no key is saved."""
+    if not _saved_or_key():
+        return ""
+    return " ".join(shlex.quote(a) for a in (sys.executable, "-I", "-c", _OR_KEY_PROG, config.CONFIG_FILE))
+
+
+def or_key_env():
+    """env(1) args that hand a wrapper the tracker's key source: unset any inherited key, set OR_KEY_CMD. [] w/o a key."""
+    cmd = or_key_cmd()
+    return ["-u", "OPENROUTER_API_KEY", "OR_KEY_CMD=" + cmd] if cmd else []
+
+
+def wrap_launcher(path):
+    """argv for the launcher `path`: the OpenRouter launcher gets the key prefix, anything else is returned bare."""
+    if path and path == or_launcher()[0] and or_key_env():
+        return ["/usr/bin/env"] + or_key_env() + [path]
+    return [path]
+
+
+def launcher_argv(gw):
+    """argv prefix for a session on `gw`: `launcher(gw)`, wrapped with the key env for the OpenRouter launcher."""
+    return wrap_launcher(launcher(gw))
 
 
 def slots():

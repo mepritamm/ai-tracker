@@ -1849,7 +1849,7 @@
     function paint() {
       wrap.innerHTML = '';
       var status = denied ? 'Key status is shown on this machine only' : (msg || (peek ? 'API key: ' + (peek.key_set ? 'set' : 'not set') : 'Loading…'));
-      var sub = peek && peek.file ? 'Saved to ' + peek.file + ' (owner-only), the config of the checkout this dashboard runs from. Never shown again. Your OpenRouter launcher reads it from there.' : '';
+      var sub = peek && peek.file ? 'Saved to ' + peek.file + ' (owner-only), the config of the checkout this dashboard runs from. Never shown again. Every wrapper the tracker launches or restarts reads it from there.' : '';
       wrap.appendChild(h('div', { class: 'cr-cfg-row-label' }, [
         h('div', { class: 'cr-cfg-row-name' }, ['OpenRouter API key']),
         h('div', { class: 'cr-cfg-row-sub cr-or-key-status' }, [status]),

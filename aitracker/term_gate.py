@@ -755,7 +755,8 @@ def resume_argv(sid):
     `claude` would break it. Raises gateway.GatewayError when that launcher isn't usable (callers
     report it; it never degrades to `claude`). A transcript lookup failure alone falls back to "claude"."""
     from . import models           # a session launched through the model picker resumes with its recorded wrapper + roles
-    return models.resume_argv_for(sid) or [_launcher_for(sid), "--resume", sid]
+    from . import gateway
+    return models.resume_argv_for(sid) or gateway.wrap_launcher(_launcher_for(sid)) + ["--resume", sid]
 
 
 def _launcher_for(sid):

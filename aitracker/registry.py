@@ -9,7 +9,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
 # `make bundle` emits a file that won't parse.
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync
-from .gateway import gateway_of, model_meta, or_launcher
+from .gateway import gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase
 from .overview import empty_heartbeat, headline, list_headline
 
@@ -222,7 +222,7 @@ def resume_cmd(sid, model):
             return shlex.join(argv)
     if gateway_of(model) == "openrouter":
         lau, _err = or_launcher()
-        return (shlex.quote(lau) + " --resume " + sid) if lau else None
+        return (shlex.join(wrap_launcher(lau)) + " --resume " + sid) if lau else None
     return "claude --resume " + sid
 
 
