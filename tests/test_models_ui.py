@@ -143,6 +143,150 @@ if __name__ == "__main__":
     unittest.main()
 
 
+_DOM = r"""
+function mk(tag) {
+  var kids = [], txt = "", L = {}, e = {tag: tag, children: kids, className: "", value: "", disabled: false, open: false, isConnected: true, listeners: {}};
+  e.classList = {add: function (c) { L[c] = 1; }, remove: function (c) { delete L[c]; }, contains: function (c) { return !!L[c]; }};
+  e.appendChild = function (c) { kids.push(c); return c; };
+  e.addEventListener = function (t, f) { (e.listeners[t] = e.listeners[t] || []).push(f); };
+  e.fire = function (t) { (e.listeners[t] || []).forEach(function (f) { f({}); }); };
+  Object.defineProperty(e, "textContent", {get: function () { return txt; }, set: function (v) { txt = v; if (v === "") kids.length = 0; }});
+  return e;
+}
+global.window = {}; global.document = {createElement: mk};
+function all(n, f, out) { out = out || []; if (f(n)) out.push(n); n.children.forEach(function (c) { all(c, f, out); }); return out; }
+function text(n) { return n.textContent + n.children.map(text).join("|"); }
+function btn(root, label) { return all(root, function (n) { return n.tag === "button" && n.textContent === label; }); }
+var realST = setTimeout, timers = {}, tid = 0, cleared = [];
+global.setTimeout = function (f) { var i = ++tid; timers[i] = f; return i; };
+global.clearTimeout = function (i) { cleared.push(i); delete timers[i]; };
+function runTimers() { var t = timers; timers = {}; Object.keys(t).forEach(function (i) { t[i](); }); }
+function flush() { return new Promise(function (r) { realST(r, 0); }); }
+var fetches = [], resp = {};
+global.fetch = function (u) { fetches.push(u); return Promise.resolve({ok: true, json: function () { return Promise.resolve(resp); }}); };
+resp = {state: "ok", host: "h", total: 1, tiers: [{id: "t", label: "T", rule: "r", role: "implementer"}],
+        models: [{id: "v/m", name: "M", tier: "t", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+eval(require("fs").readFileSync(process.argv[2], "utf8"));
+var EM = window.ExtModels;
+function mkctx(o) { var c = {catalog: [], roles: [{id: "implementer", label: "I"}], roleDefaults: {}, calls: [], isOpen: function () { return true; },
+  setModels: function (t, cb) { c.calls.push(["models", t]); c.cb = cb; }, setRoles: function (t, cb) { c.calls.push(["roles", t]); c.cb = cb; }};
+  for (var k in o) c[k] = o[k]; return c; }
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestOrListingBehaviour(unittest.TestCase):
+    """Behaviour of ext_models.js orListing / the Role-defaults select under node (review fixes F1/F2/F3/F6)."""
+
+    def run_js(self, body, src="ext_models.js"):
+        import json
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_DOM + body)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, src)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:600])
+        return json.loads(r.stdout)
+
+    def test_f1_add_disabled_and_no_post_when_config_unknown(self):
+        out = self.run_js(r"""
+(async function () {
+  var unk = mkctx({modelsText: function () { return null; }}), w = EM.orListing({wrappers: []}, unk);
+  await flush();
+  var b = btn(w, "Add to catalog"), d1 = b[0].disabled; b.forEach(function (x) { x.fire("click"); });
+  var known = mkctx({modelsText: function () { return ""; }}), w2 = EM.orListing({wrappers: []}, known);
+  await flush();
+  var b2 = btn(w2, "Add to catalog"), d2 = b2[0].disabled; b2.forEach(function (x) { x.fire("click"); });
+  console.log(JSON.stringify({n: b.length, disabled: d1, calls: unk.calls.length, note: text(w).indexOf("settings not loaded") >= 0,
+                              n2: b2.length, disabled2: d2, calls2: known.calls}));
+})();
+""")
+        self.assertEqual((out["n"], out["disabled"], out["calls"], out["note"]), (1, True, 0, True))
+        self.assertEqual((out["n2"], out["disabled2"], out["calls2"]), (1, False, [["models", "v/m"]]))   # control: known cfg does save
+
+    def test_f2_only_one_save_in_flight(self):
+        out = self.run_js(r"""
+(async function () {
+  var ctx = mkctx({modelsText: function () { return ""; }}), w = EM.orListing({wrappers: []}, ctx);
+  await flush();
+  btn(w, "Add to catalog")[0].fire("click");
+  btn(w, "Set role")[0].fire("click");
+  btn(w, "Add to catalog")[0].fire("click");
+  var during = {calls: ctx.calls.length, busy: w.classList.contains("is-busy")};
+  ctx.cb(true, {});
+  var busyAfter = w.classList.contains("is-busy");
+  btn(w, "Set role")[0].fire("click");
+  console.log(JSON.stringify({during: during, after: ctx.calls.length, busyAfter: busyAfter}));
+})();
+""")
+        self.assertEqual(out["during"], {"calls": 1, "busy": True})
+        self.assertEqual((out["after"], out["busyAfter"]), (2, False))
+
+    def test_f3_unserved_current_role_value_is_kept_and_flagged(self):
+        import json      # the select lives in ext_cr_dialogs.js, passed as argv[3]
+        body = r"""
+var d = {wrappers: [{servable: ["a/b"]}], roles: [{id: "implementer", label: "I"}], defaults: {roles: {implementer: "x/unserved"}}};
+var h = function (tag, attrs, kids) { var e = mk(tag); attrs = attrs || {}; if (attrs.value != null) e.value = attrs.value; if (attrs.text != null) e.textContent = attrs.text;
+  (kids || []).forEach(function (c) { e.appendChild(c); }); return e; };
+var src = require("fs").readFileSync(process.argv[3], "utf8");
+var a = src.indexOf("var opts = function"), b = src.indexOf("};", a) + 2;
+var c = src.indexOf("function (value, onCommit) {", src.indexOf("serverRow('Role defaults'")), e = src.indexOf("return wrap;", c);
+var ctl = new Function("h", "d", "var opts; " + src.slice(a, b) + " return (" + src.slice(c, e) + " return wrap; });")(h, d);
+var sel = all(ctl(null, function () {}), function (n) { return n.tag === "select"; })[0];
+var ctx = mkctx({roleDefaults: {implementer: "x/unserved"}, modelsText: function () { return ""; }}), w = EM.orListing({wrappers: [{servable: ["a/b"]}]}, ctx);
+resp.models[0].id = "x/unserved";
+(async function () {
+  await flush();
+  var w2 = EM.orListing({wrappers: [{servable: ["a/b"]}]}, ctx); await flush();
+  console.log(JSON.stringify({value: sel.value, opts: sel.children.map(function (o) { return [o.value, o.textContent]; }), note: text(w2).indexOf("not served yet") >= 0}));
+})();
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_DOM + body)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js"), os.path.join(_WEB, "ext_cr_dialogs.js")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:600])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["value"], "x/unserved")
+        vals = [o[0] for o in out["opts"]]
+        self.assertEqual(vals, ["", "a/b", "x/unserved"])
+        self.assertIn("not served yet", dict(out["opts"])["x/unserved"])
+        self.assertTrue(out["note"])        # listing row also says to press Sync models
+
+    def test_f6_repaint_clears_timer_and_detached_listing_stops_polling(self):
+        out = self.run_js(r"""
+(async function () {
+  resp.refreshing = true;
+  var c1 = mkctx({modelsText: function () { return ""; }}), w1 = EM.orListing({wrappers: []}, c1);
+  await flush();
+  var n1 = fetches.length, pending1 = Object.keys(timers).length;
+  var w2 = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));   // repaint: old timer must die
+  var pendingAfterRepaint = Object.keys(timers).length;
+  await flush();
+  var pending2 = Object.keys(timers).length;
+  w2.isConnected = false; var before = fetches.length; runTimers(); await flush();
+  console.log(JSON.stringify({pending1: pending1, pendingAfterRepaint: pendingAfterRepaint, pending2: pending2, detachedFetches: fetches.length - before}));
+})();
+""")
+        self.assertEqual((out["pending1"], out["pendingAfterRepaint"], out["pending2"]), (1, 0, 1))
+        self.assertEqual(out["detachedFetches"], 0)
+
+    def test_f6_poll_cap_reenables_refresh(self):
+        out = self.run_js(r"""
+(async function () {
+  resp.refreshing = true;
+  var w = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
+  for (var i = 0; i < 40; i++) { await flush(); runTimers(); }
+  await flush();
+  var rb = btn(w, "Refresh")[0], st = all(w, function (n) { return n.className === "mixnote" && n.textContent.indexOf("press Refresh") >= 0; });
+  console.log(JSON.stringify({fetches: fetches.length, disabled: rb.disabled, still: st.length}));
+})();
+""")
+        self.assertEqual(out["fetches"], 31)
+        self.assertFalse(out["disabled"])
+        self.assertGreaterEqual(out["still"], 1)
+
+
 class TestConfigModelsSection(unittest.TestCase):
     """The ONE Config -> Models section: grouped sub-headings in order, and no MIX_* row anywhere else."""
 
@@ -183,25 +327,11 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertIn("saveMix('MIX_ROLES'", tail)
 
     def test_fix_round_structural_guards(self):
-        # F1: unknown config is null, and Add is disabled (never POSTs a MIX_MODELS built from nothing)
-        self.assertRegex(self.sec, r"srv\.cfg\.MIX_MODELS; return m \? \(m\.value \|\| ''\) : null")
-        self.assertIn("settings not loaded", self.mdl)
-        self.assertIn("=== null", self.mdl)
-        # F2: one save in flight, other buttons inert while it runs
-        self.assertIn("if (orBusy) return;", self.mdl)
-        self.assertIn("is-busy", self.mdl)
+        # F1/F2/F3/F6 are behaviour-tested under node (TestOrListingBehaviour); these cover what a stub DOM cannot.
         css = open(os.path.join(_WEB, "ext_models.css"), encoding="utf-8").read()
-        self.assertRegex(css, r"\.mixorlist\.is-busy button")
-        # F3: role select keeps an unserved current value; listing says to press Sync models
-        self.assertIn("not served yet", self.sec)
-        self.assertIn("cur[k] && !all[cur[k]]", self.sec)
-        self.assertIn("not served yet", self.mdl)
-        # F5: stale note carries the error
-        self.assertRegex(self.mdl, r'showing the last listing" \+ \(j\.error')
-        # F6: one poll timer across repaints, stops when detached, Refresh re-enabled at the cap
-        self.assertIn("clearTimeout(orTimer)", self.mdl)
-        self.assertIn("wrap.isConnected && ctx.isOpen()", self.mdl)
-        self.assertIn("still loading", self.mdl)
+        self.assertRegex(css, r"\.mixorlist\.is-busy button")                    # F2: other buttons inert while saving
+        self.assertRegex(self.sec, r"srv\.cfg\.MIX_MODELS; return m \? \(m\.value \|\| ''\) : null")   # F1 wiring in the dialog
+        self.assertRegex(self.mdl, r'showing the last listing" \+ \(j\.error')    # F5: stale note carries the error
 
     def test_mix_keys_only_rendered_in_the_models_section(self):
         for key in ("MIX_WRAPPER", "MIX_ROLES", "MIX_MODELS"):

@@ -253,7 +253,7 @@ Then `make check` (TRACKER_AUTH unset, one module per process if OOM) and `make 
 | F5 low — stale listing hides its error | **confirmed** | render the error line above a stale list |
 | F6 low — old pollers survive repaint; Refresh stuck after 30 polls | **confirmed** | clear previous timer on repaint; re-enable Refresh when polling gives up |
 | F7 low — `:free` unpriced label; rule text missing nano/small/tiny | **overstated in part** | `:free` → free chip; fix the rule TEXT to match the code's actual token list — do not widen the token list |
-| F8 low — UI test string-only; no 403-sanitise test | **confirmed, partly blocked** | add Python test for `_acct_or_http_error` sanitising (length, control chars). JS behaviour tests need node (broken on this machine: libsimdjson) → add structural assertions only; known gap, documented |
+| F8 low — UI test string-only; no 403-sanitise test | **confirmed, partly blocked** | add Python test for `_acct_or_http_error` sanitising (length, control chars). JS behaviour tests need node (broken on this machine: libsimdjson) → structural assertions at first; resolved later by the node behaviour tests (see below) |
 Missed by both: none identified beyond the node gap.
 
 ### Fix round (sonnet)
@@ -265,5 +265,12 @@ Applied per the Reconciliation table; each test proven RED by a scoped revert (r
 - **F5** stale note appends `j.error`. RED with the concatenation removed.
 - **F6** module `orTimer` cleared on each orListing mount; poll guarded by `wrap.isConnected`; at the cap `gaveUp` re-enables Refresh with "still loading - press Refresh". RED with the `wrap.isConnected && ctx.isOpen()` guard reverted.
 - **F7** accounts.py `_acct_tier`: `:free` checked before unpriced; haiku rule text built from `_ACCT_TIER_HINTS` haiku tokens (list not widened). Test `test_free_suffix_wins_over_unpriced_and_rule_text_lists_hints`: RED with the `:free` branch removed.
-- **F8** `test_403_message_sanitised` (control chars + 500 chars -> no `\x1b`/`\n`, <=200): RED with `[:200]` -> `[:900]`. JS behaviour tests remain structural only (node broken) - known gap.
+- **F8** `test_403_message_sanitised` (control chars + 500 chars -> no `\x1b`/`\n`, <=200): RED with `[:200]` -> `[:900]`. JS behaviour tests: resolved, see "Node behaviour tests" below.
 - **`+= 10` verdict:** CORRECT. `_ORM = _Bg(3600, 30, ...)`: floor is 30 s, so after a fresh fetch a `fresh=True` get 10 s later is inside the floor (no refetch, `len(reqs)==1`); `+= 100` would exceed the floor and refetch, contradicting the assertion. No change.
+
+### Node behaviour tests
+`TestOrListingBehaviour` in tests/test_models_ui.py runs ext_models.js (and the Role-defaults ctlFn sliced from ext_cr_dialogs.js) under node with a stub DOM. Each proven RED by a scoped revert, restored after:
+- **F1** `test_f1_...config_unknown`: RED with `unk = false` (Add enabled/POSTs); control asserts known cfg does save.
+- **F2** `test_f2_only_one_save_in_flight`: RED with `if (orBusy) return;` removed.
+- **F3** `test_f3_unserved_current_role_value...`: RED with the `cur[k] && !all[cur[k]]` branch disabled, and separately with the "not served yet" note disabled.
+- **F6** `test_f6_repaint_clears_timer...`: RED with both `clearTimeout(orTimer)` removed, and with the `wrap.isConnected` guard removed; `test_f6_poll_cap_reenables_refresh`: RED with `&& !gaveUp` removed.
