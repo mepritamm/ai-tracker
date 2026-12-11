@@ -76,7 +76,7 @@ class FetchTests(Base):
         o = self.opener(DOCS)
         body, ok, _ = self.produce()
         req, timeout = o.reqs[0]
-        self.assertEqual(req.full_url, "https://openrouter.ai/api/v1/key")
+        self.assertEqual(req.full_url, "https://us.openrouter.ai/api/v1/key")
         self.assertEqual(req.get_header("Authorization"), "Bearer " + KEY)
         self.assertEqual(req.get_header("User-agent"), "ai-tracker")
         self.assertEqual(timeout, 10)
@@ -142,12 +142,20 @@ class FetchTests(Base):
         body, ok, hold = self.produce()
         self.assertEqual((hold, body["retry_in"], ok), (900.0, 900, False))
 
+    def test_region_403_message(self):
+        body = json.dumps({"error": {"message": "key permits requests only on these OpenRouter hostnames: us.openrouter.ai.", "code": 403}}).encode()
+        e = urllib.error.HTTPError(accounts._ACCT_OR_URL, 403, "Forbidden", {}, io.BytesIO(body))
+        self.opener(e)
+        b, ok, hold = self.produce()
+        self.assertEqual((b["state"], ok, hold), ("rejected", False, float("inf")))
+        self.assertIn("us.openrouter.ai", b["error"])
+
     def test_real_opener_has_no_redirects(self):
         op = accounts._acct_open()
         self.assertTrue(any(isinstance(h, accounts._AcctNoRedirect) for h in op.handlers))
         self.assertFalse(any(type(h) is urllib.request.HTTPRedirectHandler for h in op.handlers))
         h = accounts._AcctNoRedirect()
-        req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": "Bearer x"})
+        req = urllib.request.Request("https://us.openrouter.ai/api/v1/key", headers={"Authorization": "Bearer x"})
         self.assertIsNone(h.redirect_request(req, None, 302, "Found", {}, "https://evil.example/"))
         # and over real loopback sockets: a 302 raises, and the target never sees the Authorization header
         import http.server

@@ -620,7 +620,7 @@ def live_panes(path):
 # ---------------------------------------------------------------- S5: alias sync (explicit button only, fenced block)
 FENCE_BEGIN = "# >>> ai-tracker aliases (managed; edit in the tracker) >>>"
 FENCE_END = "# <<< ai-tracker aliases <<<"
-OR_API_BASE = "https://us.openrouter.ai/api"
+OR_API_BASE = config.OPENROUTER_API[:-3]   # ".../api" (drops "/v1")
 YAML_MAX = 256 * 1024
 _YAML_LOCK = threading.Lock()
 _MODEL_NAME_RE = re.compile(r'^\s*-\s*model_name:\s*["\']?([^"\'\s]+)')

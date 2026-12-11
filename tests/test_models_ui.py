@@ -159,17 +159,49 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertEqual(heads, sorted(heads))
 
     def test_panels_and_actions_hooks_in_baked_page(self):
-        for needle in ("mixwrappers", "mixcatalog", "mixlitellm", "mixsoon", "Rescan", "/api/models?refresh=1", "Create wrapper",
+        for needle in ("mixwrappers", "mixcatalog", "mixlitellm", "Rescan", "/api/models?refresh=1", "Create wrapper",
                        "Sync models", "Create managed copy", "Recreate", "Install LiteLLM", "plain claude (no wrapper)",
-                       "Comes from your saved OpenRouter key in a later update"):
+                       "mixorlist", "/api/models/openrouter", "Add to catalog", "Set role"):
             self.assertIn(needle, self.page, needle)
 
-    def test_placeholder_is_disabled_and_fetches_nothing(self):
+    def test_listing_is_live_and_renders_server_tiers(self):
         i = self.sec.index("sec('OpenRouter model listing')")
         tail = self.sec[i:]
-        self.assertIn("disabled: 'disabled'", tail)
-        self.assertNotIn("fetch(", tail)
-        self.assertNotIn("openrouter.ai", tail)
+        self.assertIn("EM.orListing(d,", tail)
+        self.assertNotIn("disabled: 'disabled'", tail)
+        self.assertNotIn("mixsoon", self.page)
+        self.assertIn("/api/models/openrouter", self.mdl)
+        self.assertIn("Add to catalog", self.mdl)
+        self.assertIn("Set role", self.mdl)
+        self.assertIn("textContent", self.mdl)
+        self.assertNotIn("openrouter.ai", self.mdl + tail)          # host is the server's (j.host)
+        for lit in ("Opus-like", "Sonnet-like", "Haiku"):             # labels come from tiers[], never JS
+            self.assertNotIn(lit, self.mdl)
+        self.assertNotRegex(self.mdl, r"per_m\s*[<>]=?\s*\d")         # no tier thresholds re-derived
+        self.assertIn("/api/config", self.dlg)                        # saves ride postConfigValue
+        self.assertIn("saveMix('MIX_MODELS'", tail)
+        self.assertIn("saveMix('MIX_ROLES'", tail)
+
+    def test_fix_round_structural_guards(self):
+        # F1: unknown config is null, and Add is disabled (never POSTs a MIX_MODELS built from nothing)
+        self.assertRegex(self.sec, r"srv\.cfg\.MIX_MODELS; return m \? \(m\.value \|\| ''\) : null")
+        self.assertIn("settings not loaded", self.mdl)
+        self.assertIn("=== null", self.mdl)
+        # F2: one save in flight, other buttons inert while it runs
+        self.assertIn("if (orBusy) return;", self.mdl)
+        self.assertIn("is-busy", self.mdl)
+        css = open(os.path.join(_WEB, "ext_models.css"), encoding="utf-8").read()
+        self.assertRegex(css, r"\.mixorlist\.is-busy button")
+        # F3: role select keeps an unserved current value; listing says to press Sync models
+        self.assertIn("not served yet", self.sec)
+        self.assertIn("cur[k] && !all[cur[k]]", self.sec)
+        self.assertIn("not served yet", self.mdl)
+        # F5: stale note carries the error
+        self.assertRegex(self.mdl, r'showing the last listing" \+ \(j\.error')
+        # F6: one poll timer across repaints, stops when detached, Refresh re-enabled at the cap
+        self.assertIn("clearTimeout(orTimer)", self.mdl)
+        self.assertIn("wrap.isConnected && ctx.isOpen()", self.mdl)
+        self.assertIn("still loading", self.mdl)
 
     def test_mix_keys_only_rendered_in_the_models_section(self):
         for key in ("MIX_WRAPPER", "MIX_ROLES", "MIX_MODELS"):

@@ -7,7 +7,7 @@ from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host
 from .page import build_page
 from .gateway import openrouter_configured, claude_auth_status
-from .accounts import claude_usage, openrouter_usage, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
+from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
 from .registry import all_sessions, parse_any, search_all, search_session, drill, _attached_pty
 from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
@@ -243,7 +243,7 @@ def _local_caller(handler):
     return True, ""
 
 
-_USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/usage/auggie", "/api/auggie/auth")
+_USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/models/openrouter", "/api/usage/auggie", "/api/auggie/auth")
 
 
 def _is_config_file(fp):
@@ -556,6 +556,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(claude_usage(fresh))
             if p.path == "/api/usage/openrouter":
                 return self._json(openrouter_peek() if qs.get("peek") == ["1"] else openrouter_usage(fresh))
+            if p.path == "/api/models/openrouter":
+                return self._json(openrouter_models(fresh))
             if p.path == "/api/usage/auggie":
                 return self._json(auggie_usage())
             return self._json(auggie_auth_status(fresh))

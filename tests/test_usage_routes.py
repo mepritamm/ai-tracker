@@ -13,6 +13,7 @@ from tests.test_cr_routes import _ServerCase
 from tests.test_pending_routes_matrix import _RemotePeer, FWD, CF
 
 ROUTES = {"/api/usage/claude": "claude_usage", "/api/usage/openrouter": "openrouter_usage",
+          "/api/models/openrouter": "openrouter_models",
           "/api/usage/auggie": "auggie_usage", "/api/auggie/auth": "auggie_auth_status"}
 
 
@@ -91,6 +92,10 @@ class UsageRouteTests(_ServerCase):
         self.stubs["claude_usage"].assert_called_with(False)
         self.req("/api/usage/openrouter?fresh=1")
         self.stubs["openrouter_usage"].assert_called_once_with(True)
+        self.req("/api/models/openrouter?fresh=1")
+        self.stubs["openrouter_models"].assert_called_once_with(True)
+        self.req("/api/models/openrouter")
+        self.stubs["openrouter_models"].assert_called_with(False)
         self.req("/api/auggie/auth?fresh=1")
         self.stubs["auggie_auth_status"].assert_called_once_with(True)
         self.assertEqual(self.req("/api/usage/openrouter?peek=1"), (200, {"stub": "openrouter_peek"}))

@@ -2102,7 +2102,9 @@
         function (value, onCommit) {
           var all = {};
           (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { all[m] = 1; }); });
-          var ids = Object.keys(all).map(function (m) { return [m, m]; }), cur = (d.defaults && d.defaults.roles) || {}, sels = {};
+          var cur = (d.defaults && d.defaults.roles) || {}, sels = {};
+          var ids = Object.keys(all).map(function (m) { return [m, m]; });
+          Object.keys(cur).forEach(function (k) { if (cur[k] && !all[cur[k]]) ids.push([cur[k], cur[k] + ' (not served yet \u2014 Sync models)']); });
           var wrap = h('div', { class: 'mixactions' });
           (d.roles || []).forEach(function (r) {
             var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', ids);
@@ -2123,10 +2125,20 @@
       sec('LiteLLM');
       body.appendChild(EM.litellm(d, repaint));
       sec('OpenRouter model listing');
-      body.appendChild(h('div', { class: 'mixrow mixsoon' }, [
-        h('span', { class: 'mixrole', text: 'Browse models' }),
-        h('button', { class: 'mini', text: 'Fetch listing', disabled: 'disabled' }),
-        h('span', { class: 'mixnote', text: 'Comes from your saved OpenRouter key in a later update.' })]));
+      function saveMix(key, text, cb) {
+        postConfigValue(key, text, function (ok, resp) {
+          if (ok && srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
+          cb(ok, resp);
+        });
+      }
+      body.appendChild(EM.orListing(d, {
+        catalog: d.catalog || [], roles: d.roles || [], roleDefaults: (d.defaults && d.defaults.roles) || {},
+        modelsText: function () { var m = srv.cfg && srv.cfg.MIX_MODELS; return m ? (m.value || '') : null; },
+        setModels: function (t, cb) { saveMix('MIX_MODELS', t, cb); },
+        setRoles: function (t, cb) { saveMix('MIX_ROLES', t, cb); },
+        isOpen: function () { return active === 'Models' && chrome.panel.isConnected; },
+        repaint: repaint,
+      }));
       if (d.litellm && d.litellm.job && d.litellm.job.state === 'running') {
         clearTimeout(mdlTimer);
         mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);

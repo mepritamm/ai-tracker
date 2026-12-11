@@ -79,6 +79,8 @@ WRAPPER_CONFIG_ROOT = os.path.join(os.path.expanduser("~"), ".config")
 # The fixed role table's ids and the model-id grammar: ONE copy, shared by models.py and the MIX_ROLES validator.
 MIX_ROLE_IDS = ("main", "opus", "implementer", "reviewer", "cheap")
 MIX_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}(/[a-z0-9][a-z0-9._-]{0,63})?(:[a-z]{1,16})?$")
+# OpenRouter: ONE host constant (the key's workspace may only permit the US region). accounts.py and models.py derive from it.
+OPENROUTER_API = "https://us.openrouter.ai/api/v1"
 
 
 # Where the server is actually listening, written at startup. `run()` falls back to the next

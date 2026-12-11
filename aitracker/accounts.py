@@ -5,7 +5,7 @@ are written out in .claude/rules/conventions.md rule 6 (Claude plan usage, OpenR
 
 Bundle note: scripts/bundle.py flattens every module into one namespace, so top-level names here are
 unique (`_acct_*`, `usage_*`) and server.py imports them by name (never `accounts.X`)."""
-import datetime, json, os, re, ssl, threading, time, urllib.error, urllib.request
+import datetime, json, os, re, ssl, threading, time, urllib.error, urllib.parse, urllib.request
 from . import config
 from .update import _run
 from .gateway import claude_auth_cached, claude_auth_status, or_launcher, openrouter_configured
@@ -13,12 +13,12 @@ from .agent_cli import _agent_spec
 from .providers.auggie import month_cost
 from .store import _load_json
 
-_ACCT_OR_URL = "https://openrouter.ai/api/v1/key"
+_ACCT_OR_URL = config.OPENROUTER_API + "/key"
 _ACCT_OR_MAX = 65536
 _ACCT_CLAUDE_ARGV = ["-p", "/usage", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
                      "--settings", '{"disableAllHooks":true}', "--strict-mcp-config"]
 _ACCT_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-_ACCT_STATE = {"or_n": 0}
+_ACCT_STATE = {"or_n": 0, "orm_n": 0}
 
 
 def _acct_now():
@@ -270,6 +270,21 @@ def _acct_or_fail(error, state="error"):
     return _acct_or_body(state, error, retry_in=int(hold)), False, hold
 
 
+def _acct_or_http_error(e):
+    """(state, error) for an OpenRouter HTTPError. 401/403 surface the server's own error.message (a region
+    guardrail 403 names the permitted host); the body read is capped at 4 KiB and the text is sanitised."""
+    if e.code in (401, 403):
+        msg = ""
+        try:
+            m = json.loads(e.read(4096).decode("utf-8", "replace")).get("error", {}).get("message")
+            if isinstance(m, str):
+                msg = "".join(c for c in m if c.isprintable())[:200].strip()
+        except Exception:
+            pass
+        return "rejected", msg or "OpenRouter rejected the saved key"
+    return "error", "OpenRouter returned an error (HTTP %d)" % e.code
+
+
 def _acct_or_producer():
     key = _acct_or_key()
     if not key:
@@ -283,13 +298,14 @@ def _acct_or_producer():
         finally:
             resp.close()
     except urllib.error.HTTPError as e:
+        state, msg = _acct_or_http_error(e)
         try:
             e.close()
         except Exception:
             pass
-        if e.code in (401, 403):
-            return _acct_or_body("rejected", "OpenRouter rejected the saved key"), False, float("inf")
-        return _acct_or_fail("OpenRouter returned an error (HTTP %d)" % e.code)
+        if state == "rejected":
+            return _acct_or_body("rejected", msg), False, float("inf")
+        return _acct_or_fail(msg)
     except Exception as e:
         reason = getattr(e, "reason", None)
         if isinstance(e, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
@@ -317,6 +333,170 @@ def openrouter_usage(fresh=False):
         out = _OR.get(fresh)
     out["launcher_configured"] = openrouter_configured()
     return out
+
+
+# ------------------------------------------------------------------ OpenRouter model listing (Config -> Models)
+_ACCT_ORM_URL = config.OPENROUTER_API + "/models/user"
+_ACCT_ORM_PAGE = 1000                  # documented max limit
+_ACCT_ORM_PAGES = 5                    # hard cap: 5000 models
+_ACCT_ORM_MAX = 4 * 1024 * 1024        # bytes per page
+_ACCT_TIERS = (("opus", "Opus-like", "opus"),            # (tier, label, suggested MIX role id)
+               ("sonnet", "Sonnet-like", "implementer"),
+               ("haiku", "Haiku/Flash-like", "cheap"))
+_ACCT_TIER_OPUS_MIN = 20.0             # completion USD per 1M tokens: >= 20 -> opus
+_ACCT_TIER_SONNET_MIN = 6.0            # 6 <= completion < 20 -> sonnet; < 6 -> haiku
+_ACCT_TIER_HINTS = {"opus": "opus", "sonnet": "sonnet", "haiku": "haiku", "flash": "haiku", "lite": "haiku",
+                    "mini": "haiku", "nano": "haiku", "small": "haiku", "tiny": "haiku"}
+_ACCT_ORM_PARAMS = ("tools", "reasoning", "include_reasoning", "structured_outputs", "response_format", "tool_choice")
+_ACCT_TIER_RULE = "completion \u2265 $%g/M, or 'opus' in the name"
+
+
+def _acct_tier(model_id, price_out):
+    """(tier, basis): the family name in the id wins (first exact token), else the completion price band
+    (USD per 1M tokens); $0 / unpriced with no hint -> haiku. The ONE tier policy (server owns it)."""
+    mid = str(model_id)
+    base = mid.split("/", 1)[-1].split(":", 1)[0].lower()
+    for tok in re.split(r"[-._]", base):
+        if tok in _ACCT_TIER_HINTS:
+            return _ACCT_TIER_HINTS[tok], "name"
+    if mid.endswith(":free"):
+        return "haiku", "free"
+    if price_out is None or price_out < 0:
+        return "haiku", "unpriced"
+    if price_out == 0:
+        return "haiku", "free"
+    if price_out >= _ACCT_TIER_OPUS_MIN:
+        return "opus", "price"
+    if price_out >= _ACCT_TIER_SONNET_MIN:
+        return "sonnet", "price"
+    return "haiku", "price"
+
+
+def _acct_orm_per_m(v):
+    try:
+        f = float(v) * 1e6
+    except (TypeError, ValueError):
+        return None
+    return round(f, 4) if f == f and f != float("inf") and f >= 0 else None
+
+
+def _acct_orm_int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _acct_orm_row(m):
+    """One raw model object -> the trimmed row (S5 shape), or None when malformed. Never keeps descriptions."""
+    if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"]:
+        return None
+    mid = m["id"]
+    pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
+    tp = m.get("top_provider") if isinstance(m.get("top_provider"), dict) else {}
+    ar = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
+    pin, pout = _acct_orm_per_m(pr.get("prompt")), _acct_orm_per_m(pr.get("completion"))
+    tier, basis = _acct_tier(mid, pout)
+    sp = m.get("supported_parameters")
+    sp = sp if isinstance(sp, list) else []
+    name = m.get("name") if isinstance(m.get("name"), str) else mid
+    mod = ar.get("modality") if isinstance(ar.get("modality"), str) else ""
+    clean = lambda t, n: "".join(c for c in t if c.isprintable())[:n]
+    return {"id": mid, "name": clean(name, 80), "tier": tier, "basis": basis,
+            "free": mid.endswith(":free") or (pout == 0 and pin in (0, None)),
+            "id_ok": bool(config.MIX_ID_RE.match(mid)),
+            "context": _acct_orm_int(m.get("context_length")), "max_output": _acct_orm_int(tp.get("max_completion_tokens")),
+            "in_per_m": pin, "out_per_m": pout,
+            "params": [x for x in _ACCT_ORM_PARAMS if x in sp], "modality": clean(mod, 40)}
+
+
+def _acct_orm_sort(rows):
+    order = {t[0]: i for i, t in enumerate(_ACCT_TIERS)}
+    rows.sort(key=lambda r: (order[r["tier"]], r["out_per_m"] is None, -(r["out_per_m"] or 0), r["id"]))
+    return rows
+
+
+def _acct_orm_body(state, error="", rows=None, total=0, skipped=0, truncated=False, retry_in=0, key_set=True):
+    return {"key_set": key_set, "state": state, "error": error, "retry_in": retry_in,
+            "host": urllib.parse.urlsplit(_ACCT_ORM_URL).hostname, "source": "models/user",
+            "total": total, "skipped": skipped, "truncated": truncated,
+            "tiers": [{"id": t, "label": lab, "role": role,
+                       "rule": (_ACCT_TIER_RULE % _ACCT_TIER_OPUS_MIN if t == "opus" else
+                                "$%g\u2013%g/M completion, or 'sonnet' in the name" % (_ACCT_TIER_SONNET_MIN, _ACCT_TIER_OPUS_MIN)
+                                if t == "sonnet" else
+                                "completion < $%g/M, free, unpriced, or %s in the name" % (
+                                    _ACCT_TIER_SONNET_MIN, "/".join(k for k, v in _ACCT_TIER_HINTS.items() if v == "haiku")))}
+                      for t, lab, role in _ACCT_TIERS],
+            "models": rows or []}
+
+
+def _acct_orm_fail(error):
+    _ACCT_STATE["orm_n"] += 1
+    hold = min(30.0 * 2 ** (_ACCT_STATE["orm_n"] - 1), 900.0)
+    return _acct_orm_body("error", error, retry_in=int(hold)), False, hold
+
+
+def _acct_orm_producer():
+    key = _acct_or_key()
+    if not key:
+        return _acct_orm_body("not_set", key_set=False), True, 0.0
+    rows, raw_n, skipped, total, pages = [], 0, 0, 0, 0
+    while True:
+        url = "%s?limit=%d&offset=%d" % (_ACCT_ORM_URL, _ACCT_ORM_PAGE, raw_n)   # constant + ints only; links.next is never followed
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key, "Accept": "application/json",
+                                                   "User-Agent": "ai-tracker"})
+        try:
+            resp = _acct_open().open(req, timeout=20)
+            try:
+                raw = resp.read(_ACCT_ORM_MAX + 1)
+            finally:
+                resp.close()
+        except urllib.error.HTTPError as e:
+            state, msg = _acct_or_http_error(e)
+            try:
+                e.close()
+            except Exception:
+                pass
+            if state == "rejected":
+                return _acct_orm_body("rejected", msg), False, float("inf")
+            return _acct_orm_fail(msg)
+        except Exception as e:
+            reason = getattr(e, "reason", None)
+            if isinstance(e, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
+                return _acct_orm_fail("TLS certificate check failed \u2014 this Python has no CA bundle")
+            return _acct_orm_fail("couldn't reach openrouter.ai")
+        if len(raw) > _ACCT_ORM_MAX:
+            return _acct_orm_fail("OpenRouter listing too large")
+        try:
+            d = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            d = None
+        data = d.get("data") if isinstance(d, dict) else None
+        if not isinstance(data, list):
+            return _acct_orm_fail("unrecognised OpenRouter response")
+        pages += 1
+        tc = d.get("total_count")
+        total = tc if isinstance(tc, int) and not isinstance(tc, bool) and tc >= 0 else max(total, raw_n + len(data))
+        for m in data:
+            r = _acct_orm_row(m)
+            if r is None:
+                skipped += 1
+            else:
+                rows.append(r)
+        raw_n += len(data)
+        if len(data) < _ACCT_ORM_PAGE or raw_n >= total:      # a short page is the last one
+            break
+        if pages >= _ACCT_ORM_PAGES:
+            break
+    _ACCT_STATE["orm_n"] = 0
+    truncated = raw_n < total and len(data) >= _ACCT_ORM_PAGE
+    return _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated), True, 0.0
+
+
+_ORM = _Bg(3600, 30, _acct_orm_producer, _acct_orm_body("loading"))
+
+
+def openrouter_models(fresh=False):
+    if not _acct_or_key():
+        return dict(_acct_orm_body("not_set", key_set=False), refreshing=False, stale=False, at=0)   # no network
+    return _ORM.get(fresh)
 
 
 def openrouter_peek():
@@ -379,5 +559,6 @@ def auggie_usage():
 def usage_invalidate(name):
     """Drop a cached result (login or key change): 'claude', 'openrouter' or 'auggie_auth'."""
     if name == "openrouter":
-        _ACCT_STATE["or_n"] = 0
+        _ACCT_STATE["or_n"] = _ACCT_STATE["orm_n"] = 0
+        _ORM.invalidate()
     {"claude": _CLAUDE, "openrouter": _OR, "auggie_auth": _AUG}[name].invalidate()

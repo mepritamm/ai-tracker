@@ -224,5 +224,120 @@
     return wrap;
   }
 
-  window.ExtModels = { load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm };
+  // 5. OpenRouter model listing (GET /api/models/openrouter). Tiers, labels, prices, sort and `id_ok` are the server's;
+  // this only renders them. ctx = {catalog, roles, roleDefaults, modelsText(), setModels(text, cb), setRoles(text, cb),
+  // isOpen(), repaint()}. Add/Remove/Set role save through ctx (the existing POST /api/config path).
+  function fmtN(n) { return n == null ? "?" : n >= 1e6 ? +(n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n); }
+  function fmtP(x) { return x == null ? "?" : "$" + x.toFixed(2); }
+  var orBusy = false, orTimer = null;     // one save in flight (F2); one poll timer across repaints (F6)
+  function orListing(d, ctx) {
+    var wrap = el("div", "mixactions mixorlist"), top = el("div", "mixrow"), status = el("span", "mixnote");
+    var rb = el("button", "mini", "Refresh"), filt = el("input"), listBox = el("div", "mixorgroups");
+    filt.placeholder = "filter by id or name"; filt.autocomplete = "off";
+    top.appendChild(rb); top.appendChild(filt); top.appendChild(status);
+    wrap.appendChild(top); wrap.appendChild(listBox);
+    var data = null, tries = 0, gaveUp = false;
+    clearTimeout(orTimer);
+    var servable = {};
+    (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { servable[m] = 1; }); });
+    function lines(t) { return String(t || "").split("\n").map(function (x) { return x.trim(); }).filter(Boolean); }
+    function userIds() { return lines(ctx.modelsText && ctx.modelsText()); }
+    function cfgUnknown() { return !ctx.modelsText || ctx.modelsText() === null; }   // never write MIX_MODELS from an unknown base (F1)
+    function inCatalog(id) { return (ctx.catalog || []).some(function (c) { return c.id === id; }); }
+    function note(t) { listBox.appendChild(el("div", "mixnote", t)); }
+    function fetchIt(fresh) {
+      clearTimeout(orTimer); gaveUp = false;
+      fetch("/api/models/openrouter" + (fresh ? "?fresh=1" : "")).then(function (r) { return r.json().then(function (j) { return r.ok ? j : { state: "error", error: j.error || "unavailable" }; }); })
+        .catch(function () { return { state: "error", error: "couldn't reach the server" }; })
+        .then(function (j) {
+          data = j; paint();
+          if (j.refreshing && ctx.isOpen && ctx.isOpen() && wrap.isConnected) {
+            if (tries < 30) { tries++; orTimer = setTimeout(function () { if (wrap.isConnected && ctx.isOpen()) fetchIt(false); }, 2000); }
+            else { gaveUp = true; paint(); }
+          }
+        });
+    }
+    function save(btn, st, fn, id) {
+      if (orBusy) return;
+      orBusy = true; wrap.classList.add("is-busy"); btn.disabled = true; st.textContent = "saving…";
+      fn(function (ok, resp) {
+        orBusy = false; wrap.classList.remove("is-busy"); btn.disabled = false;
+        if (ok) { st.textContent = id && !servable[id] ? "saved — press Sync models to serve it" : "saved"; if (ctx.repaint) ctx.repaint(); }
+        else st.textContent = (resp && resp.error) || "failed";
+      });
+    }
+    function modelRow(m, tier) {
+      var row = el("div", "mixorrow"), head = el("div", "mixrow");
+      head.appendChild(el("code", "mixorid", m.id));
+      if (m.name && m.name !== m.id) head.appendChild(el("span", "mixnote", m.name));
+      if (m.free) head.appendChild(el("span", "mixchip", "free"));
+      if (m.basis && m.basis !== "price" && m.basis !== "free") head.appendChild(el("span", "mixchip", m.basis));
+      row.appendChild(head);
+      row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
+      if (m.id_ok) {
+        var act = el("div", "mixrow"), st = el("span", "mixnote");
+        var mine = userIds().indexOf(m.id) >= 0, unk = cfgUnknown();
+        if (unk) {
+          var nb = el("button", "mini", "Add to catalog"); nb.disabled = true;
+          act.appendChild(nb); act.appendChild(el("span", "mixnote", "settings not loaded — reopen Config"));
+        } else if (mine) {
+          var rm = el("button", "mini", "Remove");
+          rm.addEventListener("click", function () { save(rm, st, function (cb) { ctx.setModels(userIds().filter(function (x) { return x !== m.id; }).join("\n"), cb); }); });
+          act.appendChild(rm);
+        } else if (inCatalog(m.id)) {
+          act.appendChild(el("span", "mixnote", "in catalog"));
+        } else {
+          var add = el("button", "mini", "Add to catalog");
+          add.addEventListener("click", function () { save(add, st, function (cb) { ctx.setModels(userIds().concat([m.id]).join("\n"), cb); }, m.id); });
+          act.appendChild(add);
+        }
+        var sel = el("select");
+        (ctx.roles || []).forEach(function (r) { sel.appendChild(opt(r.id, r.label || r.id)); });
+        if (tier && tier.role) sel.value = tier.role;
+        var sb = el("button", "mini", "Set role");
+        sb.addEventListener("click", function () {
+          var cur = Object.assign({}, ctx.roleDefaults || {}); cur[sel.value] = m.id;
+          save(sb, st, function (cb) { ctx.setRoles(Object.keys(cur).filter(function (k) { return cur[k]; }).map(function (k) { return k + "=" + cur[k]; }).join("\n"), cb); }, m.id);
+        });
+        act.appendChild(sel); act.appendChild(sb); act.appendChild(st);
+        var picked = userIds().indexOf(m.id) >= 0 || Object.keys(ctx.roleDefaults || {}).some(function (k) { return ctx.roleDefaults[k] === m.id; });
+        if (picked && !servable[m.id]) act.appendChild(el("span", "mixnote", "not served yet — press Sync models on your wrapper"));
+        row.appendChild(act);
+      } else row.appendChild(el("div", "mixnote", "id not usable as a catalog id"));
+      return row;
+    }
+    function paint() {
+      listBox.textContent = "";
+      var j = data || {};
+      rb.disabled = !!j.refreshing && !gaveUp;
+      status.textContent = gaveUp ? "still loading — press Refresh" : j.refreshing ? "loading…" : "";
+      if (!data || j.state === "loading") { note("loading…"); return; }
+      if (j.state === "not_set") { note("Save an OpenRouter key in Config → Server first"); return; }
+      if (j.state === "rejected" || j.state === "error") {
+        note((j.error || "failed") + (j.retry_in ? " — retry in " + j.retry_in + "s" : ""));
+        if (!(j.models || []).length) return;
+      }
+      if (j.stale) note("showing the last listing" + (j.error ? " — " + j.error : ""));
+      note((j.host || "") + (j.total != null ? " · " + j.total + " models" : "") + (j.skipped ? " · " + j.skipped + " skipped" : "") + (j.truncated ? " · truncated" : ""));
+      var q = filt.value.trim().toLowerCase(), any = false;
+      (j.tiers || []).forEach(function (t) {
+        var ms = (j.models || []).filter(function (m) { return m.tier === t.id && (!q || (m.id + " " + (m.name || "")).toLowerCase().indexOf(q) >= 0); });
+        if (!ms.length) return;
+        any = true;
+        var g = el("details", "mixorgroup"); g.open = true;
+        g.appendChild(el("summary", null, t.label + " (" + ms.length + ")"));
+        if (t.rule) g.appendChild(el("div", "mixnote", t.rule));
+        ms.forEach(function (m) { g.appendChild(modelRow(m, t)); });
+        listBox.appendChild(g);
+      });
+      if (!any) note(q ? "No model matches the filter." : "No models.");
+    }
+    filt.addEventListener("input", paint);
+    rb.addEventListener("click", function () { tries = 0; fetchIt(true); });
+    paint();
+    fetchIt(false);
+    return wrap;
+  }
+
+  window.ExtModels = { load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
 })();

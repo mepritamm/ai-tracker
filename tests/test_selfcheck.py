@@ -1578,3 +1578,10 @@ def _run():
     assert _tv._ra_need(["/a", "/a", "/b"], {"/a"}) == 2, "resume-all: an idle folder shell is reused once"
 
     print("selfcheck ok")
+
+
+class OpenRouterTierSelfcheck(unittest.TestCase):
+    def test_tier_policy(self):
+        from aitracker.accounts import _acct_tier
+        self.assertEqual(_acct_tier("anthropic/claude-haiku-4.5", 5.0), ("haiku", "name"))
+        self.assertEqual(_acct_tier("openai/gpt-5", 10.0), ("sonnet", "price"))
