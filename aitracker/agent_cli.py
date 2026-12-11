@@ -463,8 +463,17 @@ def _agent_job_proxy_cycle(job, path, reason):
         if not got:
             return _agent_fail(job, "a pending-work scan is running; the proxy was not restarted", "proxy cycle")
         live = {p["id"] for p in tv._wrapper_live(path)}
-        cands = [c for c in tv.upgrade_candidates() if c["tty"] in live]
-        stop, cannot = _agent_split(cands)
+        try:
+            models._restart_target(path)                  # refuse BEFORE any terminal is stopped
+        except Exception as e:
+            return _agent_fail(job, "%s: proxy not restarted (%s); its new aliases apply on the next proxy start" % (name, e),
+                               "proxy cycle")
+        cands_all = tv.upgrade_candidates()
+        cands = [c for c in cands_all if c["tty"] in live]
+        ttys = {c["tty"] for c in cands}
+        outside = [dict(c, stoppable=False, reason="a copy of this session runs in %s, not on %s" % (c["tty"], name))
+                   for c in cands_all if c["tty"] not in live and set(c.get("dup_group") or ()) & ttys]
+        stop, cannot = _agent_split(cands + outside)      # a copy elsewhere blocks its group (D15)
         rows, verdict = [(c, False) for c in stop] + [(c, True) for c in cannot], {}
         for c in cannot:
             verdict[id(c)] = ("not_restarted", c.get("reason") or "")

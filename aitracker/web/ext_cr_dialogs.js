@@ -1420,10 +1420,12 @@
 
   // A background agent job this page did not start (the alias proxy_cycle, announced by /api/list's X-Agent-Job header):
   // toast the server's job.step at once (it names the wrapper and the terminals about to close), then watch it to its summary.
-  function agentAnnounceJob(id) {
+  function agentAnnounceJob(id, n) {
     crCall('/api/agents').then(function (r) {
       var j = r.ok && r.body ? r.body.job : null;
       if (!j || j.id !== id) return;
+      // the job is published before its notice step is set: ask again until it is (the toast must precede the stops)
+      if (j.state === 'running' && !j.step && (n || 0) < 10) { setTimeout(function () { agentAnnounceJob(id, (n || 0) + 1); }, 1000); return; }
       if (j.state === 'running' && j.step) toast({ title: j.step, duration: 30000 });
       agentWatchJob(id);
     });
@@ -1941,6 +1943,7 @@
       crCall('/api/config', 'POST', body).then(function (r) {
         if (r.ok) {
           editing = false; msg = restart && r.body && (r.body.restarting || []).length ? 'Saved. Restarting: ' + r.body.restarting.join(', ') + '\u2026' : '';
+          if (r.body && r.body.restart_error) msg = 'Saved. ' + r.body.restart_error + ' \u2014 press Restart proxy in Config \u2192 Models.';
           if (input) input.value = ''; input = null; load(); return;
         }
         if (input) input.value = '';

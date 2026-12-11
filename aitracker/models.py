@@ -615,10 +615,11 @@ def _cycle_record(path, error):
     _record_auto(path, "error", error)
 
 
-def auto_sync_one(path, reason):
+def auto_sync_one(path, reason, cycle=False):
     """One wrapper's automatic alias sync (the listing thread, create, upgrade): sync_aliases with every one of its
     refusals, the outcome recorded in mix.json `auto_sync` and the synced listing/alias hashes written BEFORE any proxy
-    cycle is requested. A write that changed the wrapper's alias set while its proxy is running asks for a cycle. Never raises."""
+    cycle is requested. A write that changed the wrapper's alias set while its proxy is running asks for a cycle, but only
+    the listing thread passes cycle=True (rule 6: never from a request handler). Never raises."""
     try:
         res = sync_aliases(path)
     except ModelError as e:
@@ -639,7 +640,7 @@ def auto_sync_one(path, reason):
     _record_auto(path, "ok")
     try:
         e = wrapper_entry(path)
-        if res.get("written") and prev != ah and e and isinstance(e.get("port"), int) and _port_ready(e["port"]):
+        if cycle and _auto_on() and res.get("written") and prev != ah and e and isinstance(e.get("port"), int) and _port_ready(e["port"]):
             request_proxy_cycle(path, "aliases")
     except Exception:
         pass
@@ -673,7 +674,7 @@ def on_listing(ids):
         with _AUTO_LOCK:
             if _AUTO_THREAD is not None and _AUTO_THREAD.is_alive():
                 return
-            _AUTO_THREAD = threading.Thread(target=lambda: [auto_sync_one(p, "listing") for p in todo],
+            _AUTO_THREAD = threading.Thread(target=lambda: [auto_sync_one(p, "listing", cycle=True) for p in todo],
                                             name="auto-sync", daemon=True)
             _AUTO_THREAD.start()
     except Exception:
@@ -715,7 +716,9 @@ def request_proxy_cycle(path, reason):
     now = _cycle_now()
     with _CYCLE_LOCK:
         last = _CYCLE_LAST.get(path)
-        if last is not None and now - last < CYCLE_MIN_INTERVAL:
+        if path in _CYCLE_PENDING:                       # already parked: coalesce, never run ahead of the drain
+            park = True
+        elif last is not None and now - last < CYCLE_MIN_INTERVAL:
             _CYCLE_PENDING.setdefault(path, {"reason": reason, "due": last + CYCLE_MIN_INTERVAL, "tries": 0})
             park = True
         else:
@@ -739,6 +742,11 @@ def _cycle_drain():
         items = list(_CYCLE_PENDING.items())
     for path, it in items:
         if it["due"] > now:
+            continue
+        with _CYCLE_LOCK:
+            last = _CYCLE_LAST.get(path)
+        if last is not None and now - last < CYCLE_MIN_INTERVAL:
+            it["due"] = last + CYCLE_MIN_INTERVAL        # a cycle ran meanwhile: wait out the window
             continue
         code = _cycle_try(path, it["reason"])
         gave_up = False
@@ -1066,43 +1074,70 @@ def restart_proxy(path):
     user's, command has `litellm`) agree it is that proxy; otherwise ModelError naming `<wrapper> --stop`. The wrapper's
     own code then starts the new proxy (`env -u OPENROUTER_API_KEY OR_KEY_CMD=... <wrapper> --version`). -> {state, detail}."""
     from . import update
+    _mix_proxy_entry(path)                                     # an unscanned / non-mix path is refused outright
+    with _GATES_LOCK:                                          # one launch-or-restart of a wrapper at a time (the launch Gate)
+        lock = _GATES.setdefault(path, threading.Lock())
+    if not lock.acquire(timeout=GATE_CAP + 5):
+        raise ModelError("a launch or restart of %s is in progress; try again" % os.path.basename(path))
+    try:
+        e, pid = _restart_target(path)
+        port, hint = e["port"], "stop it by hand with `%s --stop`" % path
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as ex:
+            raise ModelError("cannot stop the proxy: %s; %s" % (ex.strerror or ex, hint))
+        for stage in (0, 1):                                   # wait on the PID (a re-bound port must not fool us)
+            for _ in range(20 if stage == 0 else 10):
+                if not _is_proxy_pid(pid):
+                    break
+                time.sleep(0.5)
+            else:
+                if stage == 0 and _is_proxy_pid(pid):          # still this user's litellm: only then SIGKILL
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                continue
+            break
+        if _is_proxy_pid(pid) or _port_ready(port):
+            return {"state": "error", "detail": "the old proxy did not stop or its port was taken; %s" % hint}
+        rc, _o, err = update._run([ENV_BIN] + gateway.or_key_env() + [path, "--version"], 150, env=_clean_env(), cwd=os.path.expanduser("~"))
+        if _port_ready(port):
+            return {"state": "ok", "detail": ""}
+        why = "timed out" if rc is None else "exit %s" % rc
+        return {"state": "error", "detail": "the proxy did not come back on port %d (%s); see %s" % (
+            port, why, os.path.join(e["config_dir"], "litellm.log"))}
+    finally:
+        lock.release()
+
+
+def _is_proxy_pid(pid):
+    """True while `pid` is this user's process whose command has `litellm` (ps agrees; a gone or reused pid is False)."""
+    from . import update
+    _rc, out, _err = update._run(["ps", "-o", "uid=,command=", "-p", str(pid)], 10)
+    parts = (out or b"").decode("utf-8", "replace").strip().split(None, 1)
+    return len(parts) == 2 and parts[0] == str(os.getuid()) and "litellm" in parts[1]
+
+
+def _restart_target(path):
+    """The checks a restart needs, with no side effect: -> (entry, pid) or ModelError. No saved key, no pidfile, pid not the
+    sole listener on the port, or not this user's litellm all refuse BEFORE any signal (or any terminal is stopped)."""
+    from . import update
     e = _mix_proxy_entry(path)
     port, hint = e["port"], "stop it by hand with `%s --stop`" % path
+    if not gateway.or_key_env():
+        raise ModelError("save your OpenRouter key in the tracker first (Config -> Server)")
     pid = _read_pid(os.path.join(e["config_dir"], "litellm.pid"))
     if pid is None:
         raise ModelError("%s has no usable litellm.pid; %s" % (e["name"], hint))
     rc, out, _err = update._run(["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-t"], 10)
     if (out or b"").decode("utf-8", "replace").split() != [str(pid)]:
         raise ModelError("pid %d is not the only listener on port %d; %s" % (pid, port, hint))
-    rc, out, _err = update._run(["ps", "-o", "uid=,command=", "-p", str(pid)], 10)
-    parts = (out or b"").decode("utf-8", "replace").strip().split(None, 1)
-    if len(parts) != 2 or parts[0] != str(os.getuid()) or "litellm" not in parts[1]:
+    if not _is_proxy_pid(pid):
         raise ModelError("pid %d is not your litellm; %s" % (pid, hint))
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except OSError as ex:
-        raise ModelError("cannot stop the proxy: %s; %s" % (ex.strerror or ex, hint))
-    for stage in (0, 1):
-        for _ in range(20 if stage == 0 else 10):
-            if not _port_ready(port):
-                break
-            time.sleep(0.5)
-        else:
-            if stage == 0:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-            continue
-        break
-    rc, _o, err = update._run([ENV_BIN] + gateway.or_key_env() + [path, "--version"], 150, env=_clean_env(), cwd=os.path.expanduser("~"))
-    if _port_ready(port):
-        return {"state": "ok", "detail": ""}
-    why = "timed out" if rc is None else "exit %s" % rc
-    return {"state": "error", "detail": "the proxy did not come back on port %d (%s); see %s" % (
-        port, why, os.path.join(e["config_dir"], "litellm.log"))}
+    return e, pid
 
 
 def _set_restart(path, state, detail=""):

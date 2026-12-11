@@ -191,3 +191,19 @@ console.log(JSON.stringify(calls));""")
         self.assertEqual(out[1][0], out[0][0])     # a finished job: no step toast, but still watched (its summary toast follows)
         self.assertEqual(out[1][1], [7, 7])
         self.assertEqual(out[2], [1, 2])           # a different job id: ignored
+
+    def test_empty_step_is_retried_until_the_notice_is_known(self):          # review B-m3
+        code = _slice(_src(), "function agentAnnounceJob(", "window.agentAnnounceJob")
+        out = self.node("""var toasts = [], watched = [], JOB = {id: 7, state: "running", step: ""};
+var _st = setTimeout; setTimeout = function (f) { return _st(f, 5); };
+function crCall() { return Promise.resolve({ok: true, body: {job: JOB}}); }
+function toast(o) { toasts.push(o.title); }
+function agentWatchJob(id) { watched.push(id); }
+""" + code + """
+(async function () {
+  agentAnnounceJob(7); await new Promise(r => _st(r, 15));
+  var early = toasts.length;
+  JOB = {id: 7, state: "running", step: "claude-a: restarting"}; await new Promise(r => _st(r, 100));
+  console.log(JSON.stringify([early, toasts, watched]));
+})();""")
+        self.assertEqual(out, [0, ["claude-a: restarting"], [7]])

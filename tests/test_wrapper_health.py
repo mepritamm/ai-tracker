@@ -349,18 +349,18 @@ class TestRestartProxyGuards(_Sync):
             self.kill = v.start()
             self.addCleanup(v.stop)
 
-    def run_with(self, lsof=b"4242\n", ps=None):
+    def run_with(self, lsof=b"4242\n", ps=None, ports=(False, True, True, True)):
         ps = ps if ps is not None else ("%d /x/bin/python /x/litellm --port 4010" % os.getuid()).encode()
 
         def fake(argv, timeout, env=None, cwd=None):
             if argv[0] == "lsof":
                 return 0, lsof, b""
             if argv[0] == "ps":
-                return 0, ps, b""
+                return 0, (b"" if self.kill.called else ps), b""     # the old proxy is gone once it was signalled
             return 0, b"claude 1\n", b""
         self.calls = []
         with mock.patch("aitracker.update._run", side_effect=lambda *a, **k: (self.calls.append((a, k)), fake(*a, **k))[1]), \
-                mock.patch.object(models, "_port_ready", side_effect=[False, True, True, True]), \
+                mock.patch.object(models, "_port_ready", side_effect=list(ports) if len(ports) < 5 else (lambda port: True)), \
                 mock.patch.object(gateway, "_saved_or_key", return_value=SENTINEL), \
                 mock.patch.object(gateway, "or_key_cmd", return_value="keycmd"):
             return models.restart_proxy(self.mix)
@@ -393,6 +393,26 @@ class TestRestartProxyGuards(_Sync):
         self.assertEqual(argv[1], 150)
         self.assertNotIn("OPENROUTER_API_KEY", kw["env"])
         self.assertEqual(kw["cwd"], os.path.expanduser("~"))
+
+    def test_restart_waits_for_the_gate_and_never_kills_a_rebound_port(self):      # review B-M2
+        import signal
+        lock = models._GATES.setdefault(self.mix, threading.Lock())
+        with lock, mock.patch.object(models, "GATE_CAP", -4.9):
+            with self.assertRaises(models.ModelError) as cm:
+                self.run_with()
+        self.assertIn("in progress", str(cm.exception))
+        self.kill.assert_not_called()
+        out = self.run_with(ports=(True,) * 5)                  # pid gone after SIGTERM, but the port is bound again
+        self.assertEqual(out["state"], "error")
+        self.kill.assert_called_once_with(4242, signal.SIGTERM)  # no SIGKILL to an unverified pid
+        self.assertFalse([a for a, _k in self.calls if a[0][-1:] == ["--version"]])
+
+    def test_restart_refuses_before_any_signal_when_no_key_is_saved(self):         # review B-m1
+        with mock.patch.object(gateway, "or_key_env", return_value=[]):
+            with self.assertRaises(models.ModelError) as cm:
+                self.run_with()
+        self.assertIn("save your OpenRouter key", str(cm.exception))
+        self.kill.assert_not_called()
 
 
 class TestKeyChangeRoute(_Create):
@@ -453,6 +473,15 @@ class TestKeyChangeRoute(_Create):
         self.assertNotIn("NEWKEY", json.dumps(j))
         self.assertEqual(self.mixproxy()["restart"]["state"], "ok")
 
+    def test_key_save_reports_a_restart_that_could_not_start(self):               # review B-m4
+        live = threading.Thread(target=time.sleep, args=(5,), daemon=True)
+        live.start()
+        with mock.patch.object(models, "_RESTART_THREAD", live):
+            st, j = self.post({"key": "OPENROUTER_API_KEY", "value": "sk-or-v1-NEWKEY0123456789abcdef", "restart_proxies": True})
+        self.assertEqual((st, j["restarting"]), (200, []))
+        self.assertIn("already running", j["restart_error"])
+        self.assertNotIn("NEWKEY", json.dumps(j))
+
 
 def _mixjson():
     return models.store._load_json(config.MIX_FILE, {})
@@ -469,11 +498,26 @@ class TestAutoSync(_Listed):
         self.addCleanup(p.stop)
 
     def listing(self, ids):
-        seed_listing(ids)
-        models.on_listing(ids)
+        """Drive the live order: the producer returns, _Bg stores the body, THEN the on_ok hook fires on_listing."""
+        body = accounts._acct_orm_body("ok", rows=[{"id": i, "in_per_m": None, "out_per_m": None} for i in ids])
+        with mock.patch.object(accounts._ORM, "producer", return_value=(body, True, 0.0)):
+            accounts._ORM._work(accounts._ORM._gen)
         t = models._AUTO_THREAD
         if t is not None:
             t.join(10)
+
+    def test_on_listing_fires_after_the_store_and_not_when_invalidated(self):    # review B-M1
+        clear_listing()                                                       # cold start: no earlier body at all
+        self.listing(self.LISTED + ["new/model"])
+        self.assertIn('model_name: "new/model"', _body(self.ypath))
+        self.assertEqual(_mixjson()["auto_sync"][self.mix]["state"], "ok")
+        self.assertEqual(_mixjson()["synced"][self.mix]["listing"], models._listing_hash(self.LISTED + ["new/model"]))
+        body = accounts._acct_orm_body("ok", rows=[{"id": "x/y", "in_per_m": None, "out_per_m": None}])
+        with mock.patch.object(accounts._ORM, "producer",
+                               side_effect=lambda: (accounts._ORM.invalidate(), (body, True, 0.0))[1]), \
+             mock.patch.object(models, "on_listing") as ol:
+            accounts._ORM._work(accounts._ORM._gen)
+        ol.assert_not_called()
 
     def test_auto_sync_on_listing_change(self):
         before = _body(self.ypath)
@@ -568,19 +612,28 @@ class TestAutoSync(_Listed):
         seed_listing(self.LISTED)
         order = []
         self.cycle.side_effect = lambda path, reason: order.append((_mixjson()["synced"][path]["aliases"], reason))
-        models.auto_sync_one(self.mix, "t")
+        models.auto_sync_one(self.mix, "t", cycle=True)
         self.assertEqual(len(order), 1)
         h = hashlib.sha256("\n".join(sorted(self.LISTED)).encode()).hexdigest()
         self.assertEqual(order[0], (h, "aliases"))                             # synced[...] was written BEFORE the cycle
-        models.auto_sync_one(self.mix, "t")                                    # same alias set: no write, no cycle
+        models.auto_sync_one(self.mix, "t", cycle=True)                                    # same alias set: no write, no cycle
         self.assertEqual(len(order), 1)
         seed_listing(["vendor/new-model"])
-        models.auto_sync_one(self.mix, "t")                                    # smaller set: written, so another cycle
+        models.auto_sync_one(self.mix, "t", cycle=True)                                    # smaller set: written, so another cycle
         self.assertEqual(len(order), 2)
         self.cycle.reset_mock()
         with mock.patch.object(models, "_port_ready", return_value=False):     # proxy not running: next launch picks it up
             seed_listing(self.LISTED)
-            models.auto_sync_one(self.mix, "t")
+            models.auto_sync_one(self.mix, "t", cycle=True)
+        self.cycle.assert_not_called()
+
+    def test_only_the_listing_thread_may_cycle(self):                          # review B-M3
+        seed_listing(self.LISTED)
+        models.auto_sync_one(self.mix, "upgrade")                              # create/upgrade run in a request handler
+        self.cycle.assert_not_called()
+        seed_listing(["vendor/new-model"])
+        with mock.patch.dict(os.environ, {"TRACKER_MIX_AUTO_SYNC": "0"}):
+            models.auto_sync_one(self.mix, "listing", cycle=True)
         self.cycle.assert_not_called()
 
 
@@ -620,6 +673,21 @@ class TestCycleRequest(unittest.TestCase):
         models.request_proxy_cycle("/w/b", "aliases")                          # another wrapper is independent
         self.assertEqual(len(self.launched), 3)
 
+    def test_a_pending_request_coalesces_and_the_drain_honours_the_window(self):    # review B-m2
+        self.code[0] = 409                                                    # slot busy: parked
+        models.request_proxy_cycle("/w/a", "aliases")
+        self.assertEqual(list(models._CYCLE_PENDING), ["/w/a"])
+        self.code[0] = 202
+        self.assertEqual(models.request_proxy_cycle("/w/a", "aliases"), "deferred")   # already pending: coalesced, not run
+        self.assertEqual(len(self.launched), 1)
+        models._CYCLE_LAST["/w/a"] = self.now[0]                              # a cycle just ran
+        self.now[0] += 30
+        models._cycle_drain()
+        self.assertEqual(len(self.launched), 1)                               # drain waits for the 600 s window
+        self.now[0] += models.CYCLE_MIN_INTERVAL
+        models._cycle_drain()
+        self.assertEqual(len(self.launched), 2)
+
     def test_defers_while_agent_job_busy_then_runs_once_and_gives_up(self):
         self.code[0] = 409
         models.request_proxy_cycle("/w/a", "aliases")
@@ -652,6 +720,7 @@ class TestProxyCycleJob(JobBase):
         self.states = {"S1": "busy", "S2": "idle", "S3": "idle"}
         self.restarts = []
         for p in (mock.patch.object(ac, "AGENT_CYCLE_NOTICE_S", 0),
+                  mock.patch.object(models, "_restart_target", lambda path: (None, 1)),
                   mock.patch.object(models, "restart_proxy",
                                     lambda path: (self.tv.calls.append(("restart", path)), {"state": "ok", "detail": ""})[1])):
             p.start()
@@ -681,6 +750,20 @@ class TestProxyCycleJob(JobBase):
         self.assertEqual(job["state"], "done")
         self.assertIn("proxy restarted", job["summary"])
         self.assertIn("resumed 3 of 3", job["summary"])
+
+    def test_a_restart_that_cannot_succeed_stops_nothing(self):                  # review B-m1
+        with mock.patch.object(models, "_restart_target", side_effect=models.ModelError("no usable litellm.pid")):
+            job = self.cycle()
+        self.assertEqual(self.tv.stops(), [])
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("no usable litellm.pid", job["summary"])
+
+    def test_a_copy_of_the_session_outside_the_wrapper_blocks_its_group(self):    # review B-m5
+        self.panes.append("t8")
+        self.tv.cands += [cand("t8", "S8", dup_group=["t8", "t9"]), cand("t9", "S8", dup_group=["t8", "t9"])]
+        job = self.cycle()                                                   # t9 is a plain pane of another wrapper
+        self.assertNotIn("t8", self.tv.stops())
+        self.assertEqual({i["tty"]: i["outcome"] for i in job["items"]}["t8"], "not_restarted")
 
     def test_notice_names_wrapper_and_terminals_before_any_stop(self):
         seen = []
