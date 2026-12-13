@@ -23,6 +23,23 @@ def clear_listing():
     accounts._ORM.invalidate()
 
 
+def assert_env_options_first(tc, argv):
+    """env(1) stops reading options at the first NAME=VALUE: no `-u` may follow an assignment."""
+    if not argv or os.path.basename(argv[0]) != "env":
+        return
+    i, assigned = 1, False
+    while i < len(argv):
+        a = argv[i]
+        if a == "-u":
+            tc.assertFalse(assigned, "`-u` after an assignment: %r" % argv)
+            i += 2
+        elif "=" in a and not a.startswith("-"):
+            assigned = True
+            i += 1
+        else:
+            break
+
+
 class TestSuiteHermetic(unittest.TestCase):
     def test_suite_never_reads_the_real_config_json(self):       # review A3
         self.assertNotEqual(os.path.dirname(config.CONFIG_FILE), os.path.dirname(config.__file__))
@@ -84,6 +101,42 @@ class TestKeyCmd(_Create):
         models.discover(refresh=True, wait=True)
         argv = models.launch_argv({"wrapper": fx, "roles": {}})[0]
         self.assertFalse([a for a in argv if a.startswith("OR_KEY_CMD") or a == "OPENROUTER_API_KEY"])
+
+    def test_env_prefix_options_before_assignments_with_roles(self):
+        from aitracker import registry, term_gate
+        orw = self.wrapper("claude-or", OR_TEXT)
+        mix = self.wrapper("claude-mix", MIX_TEXT)
+        config.MIX_MODELS = "vendor/new-model"
+        models.discover(refresh=True, wait=True)
+        for path, roles in ((orw, {"main": "vendor/new-model", "implementer": "vendor/new-model"}),
+                            (mix, {"main": "claude-opus-5-5", "implementer": "claude-sonnet-5-5"})):
+            argv, sid, _m = models.launch_argv({"wrapper": path, "roles": roles})
+            self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), argv, path)
+            assert_env_options_first(self, argv)
+            models.record_session(sid, path, roles)
+            assert_env_options_first(self, models.resume_argv_for(sid))
+            assert_env_options_first(self, term_gate.resume_argv(sid))
+            assert_env_options_first(self, shlex.split(registry.resume_cmd(sid, None)))
+        assert_env_options_first(self, models.env_prefix({"main": "claude-opus-5-5"}, "plain", plain=True))
+        lau = self.wrapper("claude-or-gw", OR_TEXT)
+        with mock.patch.object(config, "OPENROUTER_LAUNCHER", lau):
+            assert_env_options_first(self, gateway.launcher_argv(gateway.OPENROUTER))
+
+    def test_env_prefix_executes_under_real_env(self):
+        mix = self.wrapper("claude-mix", MIX_TEXT)
+        models.discover(refresh=True, wait=True)
+        argv = models.launch_argv({"wrapper": mix, "roles": {"main": "claude-opus-5-5"}})[0]
+        probe = [sys.executable, "-I", "-c", "import os,json;print(json.dumps({k: os.environ.get(k) for k in "
+                 "('ANTHROPIC_MODEL','OR_KEY_CMD','OPENROUTER_API_KEY')}))"]
+        cmd = argv[:-3] + probe
+        env = {"PATH": "/usr/bin:/bin", "OPENROUTER_API_KEY": "inherited"}
+        for run in (cmd, ["/bin/sh", "-c", shlex.join(cmd)]):     # direct exec, and the typed-into-a-shell path
+            out = subprocess.run(run, capture_output=True, text=True, env=env)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            got = json.loads(out.stdout)
+            self.assertEqual(got, {"ANTHROPIC_MODEL": "claude-opus-5-5", "OR_KEY_CMD": gateway.or_key_cmd(),
+                                   "OPENROUTER_API_KEY": None})
+            self.assertNotIn(SENTINEL, out.stdout)
 
     def test_launch_and_resume_argv_carry_key_cmd_not_key(self):
         orw = self.wrapper("claude-or", OR_TEXT)
@@ -311,6 +364,16 @@ class TestUpgrade(_Create):
         w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == binp][0]
         self.assertFalse(w["upgradable"])
         self.assertEqual(models.api_wrapper_action({"action": "upgrade", "path": binp})[0], 400)   # already current
+
+    def test_scan_skips_upgrade_backup(self):
+        r, binp, yp, hp, mk = self._v1()
+        code, out = models.api_wrapper_action({"action": "upgrade", "path": binp})
+        self.assertEqual(code, 200, out)
+        self.assertTrue(os.path.exists(binp + ".ai-tracker.bak"))
+        models.discover(refresh=True, wait=True)
+        paths = [w["path"] for w in models.api_models(refresh=True)["wrappers"]]
+        self.assertIn(binp, paths)
+        self.assertFalse([p for p in paths if p.endswith(".ai-tracker.bak")], paths)
 
     def test_upgrade_refuses_uncreated_symlink_or_edited(self):
         r, binp, yp, hp, mk = self._v1()

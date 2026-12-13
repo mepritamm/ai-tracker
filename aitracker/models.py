@@ -157,7 +157,8 @@ def role_vars(kind):
 
 
 def env_prefix(roles, kind="mix", plain=False):
-    """[/usr/bin/env, (-u VAR)..., VAR=id...]: every role var NOT picked is unset (so the tracker's own inherited
+    """[/usr/bin/env, (-u VAR)..., (-u OPENROUTER_API_KEY OR_KEY_CMD=cmd), VAR=id...]: env(1) stops reading options at
+    the first NAME=VALUE, so every `-u` (the key pair's included) precedes every assignment. Every role var NOT picked is unset (so the tracker's own inherited
     env can never override "the wrapper's default"), every picked role sets its vars; PLAIN also unsets the routing
     vars. Pure and always an env prefix, so a launch and a resume build the identical shape."""
     table = KIND_ENV.get(kind) or CLAUDE_ENV
@@ -174,10 +175,10 @@ def env_prefix(roles, kind="mix", plain=False):
     argv = [ENV_BIN]
     for v in unset:
         argv += ["-u", v]
-    argv += ["%s=%s" % kv for kv in sets]
     if kind in ("or-lib", "mix"):
         from . import gateway                      # the saved key reaches only wrappers that read OR_KEY_CMD
-        argv += gateway.or_key_env()
+        argv += gateway.or_key_env()               # [-u OPENROUTER_API_KEY, OR_KEY_CMD=cmd]: its -u must precede every VAR=id
+    argv += ["%s=%s" % kv for kv in sets]
     return argv
 
 
@@ -429,8 +430,8 @@ def _scan():
                 n += 1
                 if n > SCAN_MAX_FILES:
                     return found
-                if e.name in seen:
-                    continue
+                if e.name in seen or e.name.endswith(".ai-tracker.bak"):
+                    continue                       # models.upgrade's one-time copy of a created wrapper: never a launcher
                 try:
                     if not e.is_file():
                         continue
