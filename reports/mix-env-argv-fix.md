@@ -10,9 +10,9 @@ Skill: `/tracker-gap` (land at the shared seam, cover every path, ship the test 
 | Clause | Status |
 |---|---|
 | debug the wrapper launch failure | discharged by this plan (root cause confirmed, below) |
-| fix | not discharged: implementation pending |
+| fix | discharged: implemented (80914ae) and F2 applied |
 | get everything working | not discharged: the downstream chain is verified working with the corrected order (below); extra defect D2 is still to fix |
-| plan → review loop through /tracker-gap | plan written; review not yet run |
+| plan → review loop through /tracker-gap | discharged: plan, one review, reconciliation done |
 | /tracker-push once review issues are addressed | not discharged |
 
 ## Root cause (confirmed)
@@ -283,3 +283,75 @@ tests in place and the fix not yet applied (models.py unchanged); green = after 
 
 Decisions applied: key pair moved as a unit before the assignments (`gateway.or_key_env` untouched); D2 folded in;
 rule-6 shape text fixed in `.claude/rules/conventions.md`.
+
+## Adversarial review
+
+Reviewer: separate opus agent, told to assume the implementer's report is false. Reviewed commit 80914ae (head) on
+base c65fcd6, using `git show 80914ae -- <file>`, grep and sed ranges only. No file was edited except this section.
+
+### Verdict
+
+**The fix holds.** The defect lives in one builder (`models.env_prefix`), every launch and resume path reaches it, and
+the reorder fixes all of them. No other composer can put `-u` after an assignment. No consumer parses the prefix by
+position. All three new tests go red on the reverted source for the right reason. The findings below are about
+evidence and test strength. None of them is a code defect in the fix.
+
+### What was checked (attack surface)
+
+| Attack | Result |
+|---|---|
+| Another `/usr/bin/env` composer with `-u` after an assignment | None. `grep ENV_BIN\|/usr/bin/env\|or_key_env\|wrap_launcher\|launcher_argv` finds only: `models.env_prefix` (fixed), `gateway.wrap_launcher` (gateway.py:80, `[env] + or_key_env() + [path]`, no assignments), and the proxy restart (models.py:1122, `[ENV_BIN] + or_key_env() + [path, --version]`, no assignments). |
+| Paths that bypass the seam | None. `term_vt` new-session (term_vt.py:3456) uses `models.launch_argv`, which uses `env_prefix`. `models.resume_argv_for` (models.py:257/263) feeds `term_gate.resume_argv` (term_gate.py:759) and `registry.resume_cmd` (registry.py:218). `term_launch.build_script` (term_launch.py:228), the agent_cli restarts and the daemon rows (`agent_cli.py:370`, `term_vt.py:2075`, through `registry.resume_cmd_or_plain`) all go through those two. |
+| SPA builds or edits the command | No. No `web/*.js` file contains `/usr/bin/env`, `OR_KEY` or a `-u` literal. It only shows the server's string. |
+| Positional parsers broken by the new order | None. `term_vt._strip_env` (term_vt.py:2362) skips any run of `-u X` and `NAME=VALUE` in any order. `_cmd_argv0`, `_argv_name` and `_wrapper_live` use it. `test_pane_cmd_round_trips…` stays green. |
+| Existing tests pinning the old order | None. `tests/test_models.py` TestCore runs with no key saved. `test_wrapper_health.py:149` checks only that `-u OPENROUTER_API_KEY` sits directly before `OR_KEY_CMD=`, and that pair is moved together. `:464` is the proxy restart. `python -m unittest tests.test_wrapper_health tests.test_models`: 117 tests, OK. |
+| Tests reach the live path | Yes. Test 1 drives `models.launch_argv`, `resume_argv_for`, `term_gate.resume_argv` and `registry.resume_cmd`. I confirmed with an instrumented temp copy that the resume legs return a real env argv carrying `OR_KEY_CMD` and the role vars, so they are not vacuous. Test 2 runs the real `/usr/bin/env` directly and through `/bin/sh -c shlex.join(...)`, which is the typed-into-a-shell path that `_inject_argv` uses (term_vt.py:2157). |
+| Revert check, done independently | I extracted `git archive HEAD` to a temp dir and reverse-applied only the models.py hunk. All three tests failed. Test 1: "`-u` after an assignment". Test 2: `127 != 0 : env: -u: No such file or directory`, the user's exact symptom. Test 3: `['…/bin/claude-old.ai-tracker.bak'] is not false`. Temp dir removed. |
+| `.ai-tracker.bak` skip | Right place. `_scan` (models.py:433) is the only enumerator. `MIX_WRAPPER` only selects among scanned entries. `_SAFE_NAME_RE` allows dots, so before the fix the backup really was classified as `mix`, with the same `config_dir` and port. The auto-sync todo (models.py:686) iterates `_cached()` scan results, so excluding the backup from the scan also stops it from being synced and cycled. `litellm.yaml.ai-tracker.bak` lives in the config dir, not on PATH. |
+| Shell quoting and wrapper reading `OR_KEY_CMD` | OK. `shlex.join` single-quotes the `OR_KEY_CMD=…` element, and `_inject_argv` waits for the prompt, so ZLE/readline is in raw mode and no canonical-line limit applies. Template 2 reads `${OR_KEY_CMD:-$KEYCMD_DEFAULT}` (models.py:1419). The user's `claude-mix` reads it through lib.sh `or_key()` (report §Downstream 3). Test 2 proves that `OPENROUTER_API_KEY` is unset and `OR_KEY_CMD` arrives byte-exact. |
+
+### Findings
+
+**F1 (Medium, process/evidence): the gate result and SHAs are not recorded, and the contract table is stale.**
+- Defect: the `## Implementation evidence` section (reports/mix-env-argv-fix.md:273-285) records only the 3 new tests. It has no full `make check` result and no head/base SHA pair, which rule 5 requires on every gate result. The `## Contract` table (lines 10-16) still says "fix: not discharged" and "review not yet run". Repro: `grep -n 'selfcheck ok' reports/mix-env-argv-fix.md` finds only the plan's instruction, no result.
+- Fix direction: run the full gate and record it. Do not change any code for this.
+- Way: `git fetch personal`, then `/branch-sync` if the branch is behind, then `unset TRACKER_AUTH; make check`. Run one module per process if it is OOM-killed (`Killed: 9`); the known flaky `term_vt` backstop passes in isolation. Append the verdict with `head=<sha> base=<sha>` under Implementation evidence. Update each Contract row to discharged / not discharged.
+- Test: none. This is evidence, not behaviour.
+
+**F2 (Low, test strength): `assert_env_options_first` passes silently on `None` or `[]`.**
+- Defect: tests/test_wrapper_health.py:26-28 returns early when `not argv`. Suppose `resume_argv_for(sid)` (or `term_gate.resume_argv`) later regressed to `None`, or to a bare `[wrapper, --resume, sid]` with no env prefix. The resume legs of test 1 would still pass, without checking any ordering. Repro: `mock.patch.object(models, "resume_argv_for", return_value=None)` around the resume legs makes them pass. Expected: fail. I confirmed today's legs are not vacuous, so this is latent.
+- Fix direction: make the helper (or the call sites) require a real env prefix that carries at least one assignment. Do not change the helper's ordering logic.
+- Way: in `assert_env_options_first`, replace the early return with `tc.assertTrue(argv and os.path.basename(argv[0]) == "env", "no env prefix: %r" % (argv,))`. Keep the helper unconditional for the `plain` and `launcher_argv` legs, which also start with env. The `launcher_argv` leg has no assignments; that is fine. Add `tc.assertTrue(any("=" in a for a in argv[1:]), argv)` only at the mix/or-lib call sites in test 1, as a one-line `self.assertTrue(...)` before each helper call. Do not put it in the helper.
+- Test: the mock above turns red after the change.
+
+**F3 (Nit, no change): stale `synced` / `auto_sync` keys for the backup in the live mix.json.**
+- The user's `aitracker/mix.json` has one `synced` key and one `auto_sync` key for `~/.local/bin/claude-mine.ai-tracker.bak`. Both are read only by keyed lookup for wrappers that are scanned now (models.py:648/686/1993), so once the scan skips the backup they are inert. No `sessions` or `created` entry references the backup.
+- Direction: no change. Pruning is unnecessary and would add a mix.json write path. Mention it in the push summary.
+
+**F4 (Nit, no change): `upgrade_wrapper` writes a transient `<path>.tmp-<pid>` with mode 0755 into the PATH dir.**
+- models.py:1701-1706. A scan that runs in the microseconds between `_excl_write(tmp)` and `os.replace` could list it until the next scan (SCAN_TTL). This is pre-existing and practically unreachable.
+- Direction: no change. If it is ever seen, extend the `_scan` skip to `re.search(r"\.tmp-\d+$", e.name)` in the same line.
+
+**F5 (Nit, no change): a user's own backups (`claude-mix.bak`, `claude-mix~`) are still scanned.**
+- By design: the skip covers only the tracker's own `.ai-tracker.bak`. A user's file is theirs to classify. No change.
+
+**Not examined, out of scope:** `dist/tracker.py`. It is untracked and generated, and it predates `env_prefix` with the key pair. A live launch through the running 8790 service: the service still runs the old code until `/tracker-push` and `make serve`. The report's §Risks already says so.
+
+### Overall clean fix list
+
+1. **F1:** branch-sync, then the full `make check` on the synced HEAD. Record the verdict with head and base SHAs under Implementation evidence, and update the Contract table.
+2. **F2:** harden `assert_env_options_first` so it fails on a missing env prefix. Add a has-assignment `assertTrue` at the mix/or-lib call sites of `test_env_prefix_options_before_assignments_with_roles`. Prove it red with `resume_argv_for` mocked to `None`.
+3. F3, F4 and F5 need no change; mention F3 in the push summary.
+4. After landing: `make serve` from the primary checkout, so the background service picks up the fix. Then run one real launch of `claude-mix` with roles picked to prove it end to end.
+
+## Reconciliation (main thread)
+
+| # | Verdict | Action |
+|---|---|---|
+| F1 evidence/gate+SHAs | confirmed (process) | ship leg: branch-sync, full gate, both SHAs recorded |
+| F2 helper passes on empty argv | confirmed | applied: helper requires env prefix + role assignment |
+| F3 stale mix.json entries for .bak | confirmed, harmless | no change; mention in push report |
+| F4 upgrade tmp file on PATH | overstated, pre-existing | no change |
+| F5 hand-made backups scanned | by design | no change |
+
+F2 proof: with one call site's argv set to None the ordering test failed ("empty argv"); restored, green.

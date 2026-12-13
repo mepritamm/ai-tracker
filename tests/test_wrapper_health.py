@@ -23,10 +23,14 @@ def clear_listing():
     accounts._ORM.invalidate()
 
 
-def assert_env_options_first(tc, argv):
-    """env(1) stops reading options at the first NAME=VALUE: no `-u` may follow an assignment."""
-    if not argv or os.path.basename(argv[0]) != "env":
-        return
+def assert_env_options_first(tc, argv, roles=False):
+    """env(1) stops reading options at the first NAME=VALUE: no `-u` may follow an assignment.
+    An empty argv or one not led by /usr/bin/env fails; roles=True also needs a `<ROLE>=` assignment."""
+    tc.assertTrue(argv, "empty argv")
+    tc.assertEqual(argv[0], "/usr/bin/env", argv)
+    if roles:
+        tc.assertTrue([a for a in argv if "=" in a and not a.startswith("-") and not a.startswith("OR_KEY_CMD=")],
+                      "no role assignment: %r" % argv)
     i, assigned = 1, False
     while i < len(argv):
         a = argv[i]
@@ -112,12 +116,12 @@ class TestKeyCmd(_Create):
                             (mix, {"main": "claude-opus-5-5", "implementer": "claude-sonnet-5-5"})):
             argv, sid, _m = models.launch_argv({"wrapper": path, "roles": roles})
             self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), argv, path)
-            assert_env_options_first(self, argv)
+            assert_env_options_first(self, argv, True)
             models.record_session(sid, path, roles)
-            assert_env_options_first(self, models.resume_argv_for(sid))
-            assert_env_options_first(self, term_gate.resume_argv(sid))
-            assert_env_options_first(self, shlex.split(registry.resume_cmd(sid, None)))
-        assert_env_options_first(self, models.env_prefix({"main": "claude-opus-5-5"}, "plain", plain=True))
+            assert_env_options_first(self, models.resume_argv_for(sid), True)
+            assert_env_options_first(self, term_gate.resume_argv(sid), True)
+            assert_env_options_first(self, shlex.split(registry.resume_cmd(sid, None)), True)
+        assert_env_options_first(self, models.env_prefix({"main": "claude-opus-5-5"}, "plain", plain=True), True)
         lau = self.wrapper("claude-or-gw", OR_TEXT)
         with mock.patch.object(config, "OPENROUTER_LAUNCHER", lau):
             assert_env_options_first(self, gateway.launcher_argv(gateway.OPENROUTER))
