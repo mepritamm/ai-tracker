@@ -1370,6 +1370,7 @@
             '<span class="crd-metaline mono"></span>' +
             '<span class="cr-model-chip" hidden></span>' +
             '<span class="crd-pill crd-pill-state"></span>' +
+            '<span class="crd-mcp-slot"></span>' +
             // GAP CLOSE (owner ask: "make the N AGENTS RUNNING tab clickable ...
             // track the agent live from the session header itself"): this used to
             // be a display-only <span>, inert no matter how many agents were
@@ -1423,7 +1424,6 @@
           // hidden by default; paintTitleNote() below fills/reveals it on every
           // render pass, same convention as .crd-goalline just above.
           '<div class="crd-titlenote" hidden></div>' +
-          '<div class="crd-mcp-notice" hidden><span class="crd-mcp-text"></span><span class="crd-mcp-reload"></span></div>' +
           // Row 3 — stat chips (doc 03 Row 3 / doc 04 capability #21). PERMANENT
           // — no preference, no `hidden` gate; renderStatChips() fills it on
           // every render pass. Hidden on phone via CSS only (doc's phone layout
@@ -2434,10 +2434,7 @@
   }
 
   function renderMcpNotice(node, session) {
-    var m = session.mcp, notice = qs(node, ".crd-mcp-notice");
-    notice.hidden = !(m && (m.label || m.reload_status));
-    qs(node, ".crd-mcp-text").textContent = m && m.label || "";
-    if (window.renderMcpReload) window.renderMcpReload(qs(node, ".crd-mcp-reload"), session);
+    if (window.renderMcpChip) window.renderMcpChip(qs(node, ".crd-mcp-slot"), session);
   }
 
   function renderHeader(node, ctx, session, nowSec) {

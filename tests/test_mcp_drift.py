@@ -76,8 +76,8 @@ class TestMcpDrift(unittest.TestCase):
         self.assertIn('mcp__called__run', seen['tools'])
         claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta', 'addedNames': 5}}, seen)
         page = build_page()
-        self.assertIn('function paintMcp(d)', page)
-        self.assertIn('function renderMcpNotice(node, session)', page)
+        self.assertIn('function renderMcpChip(host,d)', page)
+        self.assertIn('window.renderMcpChip(qs(node, ".crd-mcp-slot"), session)', page)
 
     def test_labels_evidence_sources_and_renderers(self):
         seen = {'names': {'seen'}, 'cwd0': self.cwd, 'delta': False}
@@ -93,7 +93,7 @@ class TestMcpDrift(unittest.TestCase):
             self.assertTrue(claude.mcp_state(seen, 123, source)['stale'])
         for path in ('aitracker/web/app.js', 'aitracker/web/ext_cr_detail.js'):
             with open(path) as f: source = f.read()
-            self.assertIn('m.label', source)
+            self.assertIn('renderMcpChip', source)
             self.assertNotIn('MCP config changed since this session started', source)
 
     def test_transcript_without_delta_is_not_stale(self):
@@ -119,6 +119,49 @@ class TestMcpDrift(unittest.TestCase):
             state = claude.mcp_state(seen, 123, 'cli')
         self.assertEqual(state['missing'], ['my'])
         self.assertIn('my__srv', state['loaded'])
+
+    def test_servers_rows_status_scope(self):
+        m = registry.parse_any('sid')['mcp']
+        rows = {r['name']: r for r in m['servers']}
+        self.assertEqual(set(rows), {'seen', 'approved', 'claude_ai_connector', 'local', 'missing'})
+        self.assertEqual((rows['seen']['scope'], rows['seen']['type'], rows['seen']['status']), ('user', 'http', 'active'))
+        self.assertEqual((rows['approved']['scope'], rows['approved']['status']), ('project', 'active'))
+        self.assertEqual((rows['claude_ai_connector']['scope'], rows['claude_ai_connector']['status']), ('claude.ai', 'active'))
+        self.assertEqual((rows['local']['scope'], rows['local']['status']), ('local', 'pending'))
+        self.assertEqual(rows['missing']['status'], 'not-loaded')
+        self.assertIn('Reload', rows['missing']['note'])
+        self.assertEqual((m['count'], m['chip']), (3, 'MCP 3 +1'))
+        self.assertIn('3 active', m['summary'])
+        self.assertIn('1 configured but not loaded', m['summary'])
+        self.assertIn('1 connecting', m['summary'])
+        self.assertTrue(all(set(row) == {'name', 'scope', 'type', 'status', 'note'} for row in rows.values()))
+
+    def test_servers_raw_names_disconnect_and_readd(self):
+        seen = {'names': set(), 'cwd0': self.cwd}
+        claude._mcp_evidence({'attachment': {'type': 'mcp_instructions_delta', 'addedNames': ['claude.ai Gamma', 'plugin:x:y']}}, seen)
+        claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta',
+            'addedNames': ['mcp__claude_ai_Gamma__x', 'mcp__gone__t', 'mcp__my__srv__x']}}, seen)
+        claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta',
+            'removedNames': ['mcp__gone__t']}}, seen)
+        with mock.patch.object(claude, 'mcp_configured', return_value=[{'name': 'my'}, {'name': 'my__srv'}]):
+            rows = {r['name']: r for r in claude.mcp_state(seen, 123, 'cli')['servers']}
+            self.assertEqual(rows['claude.ai Gamma']['scope'], 'claude.ai')
+            self.assertEqual(rows['plugin:x:y']['scope'], 'plugin')
+            self.assertEqual(rows['gone']['status'], 'disconnected')
+            self.assertEqual(rows['my__srv']['status'], 'active')
+            claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta', 'readdedNames': ['mcp__gone__t']}}, seen)
+            rows = {r['name']: r for r in claude.mcp_state(seen, 123, 'cli')['servers']}
+            self.assertEqual(rows['gone']['status'], 'active')
+
+    def test_servers_none_without_evidence_or_judgment(self):
+        for entry in ('claude-desktop', 'sdk-cli'):
+            state = claude.mcp_state({'names': {'seen'}, 'cwd0': self.cwd}, 123, entry)
+            self.assertIsNone(state['servers'])
+            self.assertEqual(state['chip'], '')
+        state = claude.mcp_state({'names': set(), 'cwd0': self.cwd}, 123, 'cli')
+        self.assertIsNone(state['servers'])
+        self.assertEqual(state['count'], 0)
+        self.assertIsNone(registry.parse_any('auggie:a')['mcp'])
 
     def test_nonregular_symlink_and_nul_paths(self):
         path = os.path.join(self.cwd, '.mcp.json')
@@ -160,6 +203,8 @@ class TestMcpDrift(unittest.TestCase):
             payload = json.loads(body)['mcp']
             self.assertEqual(payload['missing'], ['missing'])
             self.assertTrue(all('url' not in entry for entry in payload['configured']))
+            self.assertTrue(payload['servers'])
+            self.assertTrue(all(set(row) <= {'name', 'scope', 'type', 'status', 'note'} for row in payload['servers']))
             self.assertNotIn(b'SECRET-FIXTURE-TOKEN-123', body)
         finally:
             srv.shutdown()

@@ -2331,7 +2331,7 @@ function render(d){
   const ov=d.overview||{};
   curOv=ov;
   paintHeadline(d);
-  paintMcp(d);
+  renderMcpChip($("ov_mcpchip"),d);
   $("ov_goal").innerHTML=md(ov.goal||"—");
   $("ov_now").innerHTML=ico('play')+" "+md(ov.now||(live?"working…":"idle"));
   $("ov_sofar").innerHTML=md(ov.sofar||"—");
@@ -2762,12 +2762,49 @@ function renderMcpReload(slot,d){
   slot.appendChild(b);
 }
 window.renderMcpReload=renderMcpReload;
-function paintMcp(d){
-  const m=d.mcp, row=$("ov_mcp_row");
-  row.style.display=m&&(m.label||m.reload_status)?"":"none";
-  $("ov_mcp").textContent=m&&m.label||"";
-  renderMcpReload($("ov_mcp_reload"),d);
+const MCPCHIPS=[];
+let mcpChipListeners=false;
+function renderMcpChip(host,d){
+  if(!host)return;
+  let w=host._mcp;
+  if(!w){
+    const det=document.createElement("details"), sum=document.createElement("summary"), pop=document.createElement("div");
+    const head=document.createElement("div"), label=document.createElement("div"), list=document.createElement("ul"), reload=document.createElement("span");
+    det.className="mcpchip"; sum.className="mcpchip-btn"; pop.className="mcpchip-pop";
+    pop.setAttribute("role","group"); pop.setAttribute("aria-label","MCP servers");
+    head.className="mcpchip-head"; label.className="mcpchip-label"; list.className="mcpchip-list"; reload.className="mcpchip-reload";
+    pop.appendChild(head); pop.appendChild(label); pop.appendChild(list); pop.appendChild(reload);
+    det.appendChild(sum); det.appendChild(pop); host.appendChild(det);
+    w=host._mcp={det,sum,pop,head,label,list,reload,sig:null,sid:null};
+    for(let i=MCPCHIPS.length-1;i>=0;i--)if(!MCPCHIPS[i].isConnected)MCPCHIPS.splice(i,1);
+    MCPCHIPS.push(det);
+    det.addEventListener("toggle",()=>{if(det.open&&window.innerWidth<=600)pop.style.top=Math.min(sum.getBoundingClientRect().bottom+4,window.innerHeight*0.4)+"px";else pop.style.top="";});
+    if(!mcpChipListeners){
+      document.addEventListener("click",e=>{MCPCHIPS.forEach(chip=>{if(chip.open&&!chip.contains(e.target))chip.open=false;});},true);
+      document.addEventListener("keydown",e=>{if(e.key==="Escape")MCPCHIPS.forEach(chip=>{if(chip.open)chip.open=false;});},true);
+      mcpChipListeners=true;
+    }
+  }
+  const m=d.mcp||{}, show=!!((m.servers&&m.servers.length)||m.reload_status);
+  if(w.sid!==d.id||!show)w.det.open=false;
+  w.sid=d.id; w.det.hidden=!show; w.sum.textContent=m.chip||"MCP";
+  w.det.classList.toggle("mcpchip-warn",!!m.stale);
+  w.sum.title=m.summary||""; w.sum.setAttribute("aria-label",m.summary||"MCP servers");
+  const sig=JSON.stringify([d.id,m.servers,m.label,m.stale,m.reload,m.reload_status,mcpReloadErrors[d.id]]);
+  if(w.sig===sig)return;
+  w.sig=sig; w.head.textContent=m.summary||"MCP servers"; w.label.textContent=m.label||""; w.list.textContent="";
+  (m.servers||[]).forEach(row=>{
+    const li=document.createElement("li"), name=document.createElement("b"), scope=document.createElement("span"), status=document.createElement("span");
+    name.textContent=row.name; scope.className="mcpchip-scope"; scope.textContent=[row.scope,row.type].filter(Boolean).join(" · ");
+    status.className="mcpchip-st st-"+row.status; status.textContent=row.note||row.status;
+    li.appendChild(name); li.appendChild(scope); li.appendChild(status); w.list.appendChild(li);
+  });
+  renderMcpReload(w.reload,d);
+  if(!m.stale&&!(m.missing||[]).length&&!m.reload_status){
+    const footer=document.createElement("span"); footer.textContent="All configured servers are loaded."; w.reload.appendChild(footer);
+  }
 }
+window.renderMcpChip=renderMcpChip;
 function paintHeadline(d){
   const hl=d.headline||{};
   $("ov_hlrow").style.display=hl.text?"":"none";

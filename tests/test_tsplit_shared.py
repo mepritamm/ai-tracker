@@ -368,8 +368,10 @@ class TestSources(unittest.TestCase):
         nxt = after.split("\n", 1)[1]
         self.assertTrue(nxt.lstrip().startswith("/* Read-only view"), "read-only rule must sit directly before html.tracker-readonly .ren")
         self.assertIn("html.tracker-readonly .ren,", nxt)
-        for gone in ("tsplit-menu", "::-webkit-details-marker", "#extnative"):
+        for gone in ("tsplit-menu", "#extnative"):
             self.assertNotIn(gone, css, gone)
+        # The split control uses buttons, but unrelated disclosures can hide their own marker.
+        self.assertNotIn("::-webkit-details-marker", block)
 
     def test_15f_caret_min_width_is_28px(self):
         m = re.search(r"\.tsplit:not\(\.tsplit-solo\):not\(\.tsplit-nomenu\)>\.tsplit-caret\{([^}]*)\}", _css())

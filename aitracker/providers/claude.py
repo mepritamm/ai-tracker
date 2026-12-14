@@ -104,16 +104,54 @@ def mcp_state(seen, hs, entrypoint):
     configured = mcp_configured(seen["cwd0"])
     names = set(seen["names"])
     configured_names = sorted((_mcp_norm(e["name"]) for e in configured), key=len, reverse=True)
+    tools_by_server = {}
     for tool_name in seen.get("tools", set()):
         name = next((n for n in configured_names if tool_name.startswith("mcp__" + n + "__")), None)
-        names.add(name or tool_name[5:].split("__", 1)[0])
+        name = name or tool_name[5:].split("__", 1)[0]
+        names.add(name)
+        tools_by_server.setdefault(name, set()).add(tool_name)
     loaded = sorted(names) if names else None
     missing = [e["name"] for e in configured if loaded is not None and _mcp_norm(e["name"]) not in names]
     judged = entrypoint in ("cli", "claude-vscode")
     stale = bool(hs and missing) if judged and loaded is not None and seen.get("delta") else (False if not judged else None)
     label = "MCP servers configured but not loaded in this session: " + ", ".join(missing) if judged and hs and missing else ""
+    rows, count, chip, summary = None, 0, "", ""
+    if judged and loaded is not None:
+        entries = {_mcp_norm(e["name"]): e for e in configured}
+        raw, connected = seen.get("raw", {}), seen.get("connected", set())
+        problem, gone = seen.get("problem", {}), seen.get("gone", set())
+        rank = {"active": 0, "pending": 1, "needs-auth": 2, "failed": 3, "disconnected": 4, "not-loaded": 5}
+        notes = {"active": "", "pending": "still connecting when last seen", "needs-auth": "needs sign-in (/mcp)",
+                 "failed": "failed to start", "disconnected": "disconnected during the session"}
+        rows = []
+        for norm in names | {_mcp_norm(n) for n in missing}:
+            entry = entries.get(norm, {})
+            tools = tools_by_server.get(norm, set())
+            if tools - gone or norm in connected:
+                status = "active"
+            elif norm in problem:
+                status = problem[norm]
+            elif tools:
+                status = "disconnected"
+            else:
+                status = "not-loaded"
+            scope = entry.get("scope") or ("claude.ai" if norm.startswith("claude_ai_") else "plugin" if norm.startswith("plugin_") else "other")
+            note = notes.get(status, "configured after this session started — Reload MCP loads it" if stale else "configured, not loaded in this session")
+            rows.append({"name": entry.get("name", raw.get(norm, norm)), "scope": scope,
+                         "type": entry.get("type", ""), "status": status, "note": note})
+        rows.sort(key=lambda row: (rank[row["status"]], row["name"].casefold()))
+        rows = rows[:200]
+        count = sum(row["status"] == "active" for row in rows)
+        chip = "MCP " + str(count) + (" +" + str(len(missing)) if stale else "")
+        parts = [str(count) + " active"]
+        if missing: parts.append(str(len(missing)) + " configured but not loaded")
+        for status, text in (("pending", "connecting"), ("needs-auth", "needs sign-in"), ("failed", "failed"), ("disconnected", "disconnected")):
+            n = sum(row["status"] == status for row in rows)
+            if n: parts.append(str(n) + " " + text)
+        summary = " · ".join(parts)
     return {"configured": configured, "loaded": loaded, "missing": missing,
-            "stale": stale, "label": label, "started": hs or None, "reload": None}
+            "stale": stale, "label": label, "started": hs or None, "reload": None,
+            "servers": rows, "count": count, "chip": chip, "summary": summary}
 
 
 def _mcp_evidence(o, seen):
@@ -121,7 +159,11 @@ def _mcp_evidence(o, seen):
         seen["cwd0"] = o["cwd"]
     def server(name):
         if isinstance(name, str) and name:
-            seen["names"].add(_mcp_norm(name[:120]))
+            name = name[:120]
+            norm = _mcp_norm(name)
+            seen["names"].add(norm)
+            seen.setdefault("raw", {}).setdefault(norm, name)
+            return norm
     def tool(name):
         if isinstance(name, str) and name.startswith("mcp__") and "__" in name[5:]:
             seen.setdefault("tools", set()).add(name)
@@ -131,14 +173,24 @@ def _mcp_evidence(o, seen):
     if isinstance(a, dict):
         if a.get("type") == "deferred_tools_delta":
             seen["delta"] = True
-            for name in items(a.get("addedNames")):
+            gone = seen.setdefault("gone", set())
+            for name in items(a.get("removedNames")):
+                if isinstance(name, str) and name.startswith("mcp__"):
+                    gone.add(name)
+            for name in items(a.get("addedNames")) + items(a.get("readdedNames")):
                 tool(name)
-            for key in ("pendingMcpServers", "needsAuthMcpServers", "failedMcpServers"):
+                if isinstance(name, str):
+                    gone.discard(name)
+            for key, status in (("pendingMcpServers", "pending"), ("needsAuthMcpServers", "needs-auth"), ("failedMcpServers", "failed")):
                 for item in items(a.get(key)):
-                    server(item.get("name") if isinstance(item, dict) else item)
+                    norm = server(item.get("name") if isinstance(item, dict) else item)
+                    if norm:
+                        seen.setdefault("problem", {})[norm] = status
         elif a.get("type") == "mcp_instructions_delta":
             for name in items(a.get("addedNames")):
-                server(name)
+                norm = server(name)
+                if norm:
+                    seen.setdefault("connected", set()).add(norm)
     shape = o.get("shape")
     if o.get("type") == "api-request-shape" and isinstance(shape, dict):
         for item in items(shape.get("tools")):
@@ -2295,7 +2347,8 @@ _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_
 def _transcript_pass(path):
     """The part of parse_session that is a pure function of ONE transcript file's bytes: no clock,
     no config, no other file. Cached by util.file_pass; everything live is assembled in parse_session."""
-    mcp_seen = {"names": set(), "tools": set(), "delta": False, "cwd0": ""}
+    mcp_seen = {"names": set(), "tools": set(), "delta": False, "cwd0": "",
+                "raw": {}, "connected": set(), "problem": {}, "gone": set()}
     todos = []
     task_times = {}        # taskId (str, == the task-store file's stem) -> {"started": ts, "ended": ts}
                             # filled from TaskUpdate tool calls below — the transcript is already

@@ -490,3 +490,6 @@ All tests below passed after restoring each temporary scoped mutation. HEAD unde
 Known gaps B-5/B-6: reload does not continue the interrupted turn; external-terminal opens are not reserved during the stop window. Neither changed under the scoped contract.
 
 Focused gate: 49 tests green (`tests.test_mcp_drift`, `tests.test_mcp_reload`, `tests.test_term_vt.TestSessionOwnership`, `tests.test_folder_terminal.TestFolderOwnership`, `tests.test_term_vt_client.TestTtyAddressedCallsCarryTheirSession`); both changed JS files pass `node --check`; `git diff --check` clean. Server restart intentionally not performed.
+
+## Shipped (2026-12-14)
+personal/main b9422e7..6fcfc54 (c43b680 drift, db0421b reload, 4bbfa63 review fixes, fb015f7 reviews, 6fcfc54 README); branch worktree-mcp-drift-reload pushed; LICENSE ok. Health panel deferred. Known gaps: idle pre-warmed spares keep stale config; forked sessions inherit parent evidence (A-F7); folder_terminal startup-wait test flakes ~1/10 on base too.

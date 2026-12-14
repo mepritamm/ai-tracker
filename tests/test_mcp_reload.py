@@ -268,7 +268,7 @@ class TestMcpReloadRoute(_ServerCase):
     def test_page_wires_both_views(self):
         page = build_page()
         self.assertIn('window.renderMcpReload=renderMcpReload', page)
-        self.assertIn('window.renderMcpReload(qs(node, ".crd-mcp-reload"), session)', page)
+        self.assertIn('window.renderMcpChip(qs(node, ".crd-mcp-slot"), session)', page)
         self.assertIn('/api/session/mcp-reload', page)
 
 if __name__ == '__main__':

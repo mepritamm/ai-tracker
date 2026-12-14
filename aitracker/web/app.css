@@ -660,6 +660,17 @@ main[data-sess=refreshing] #hmeta::after{content:" · " attr(data-snap)}
 .pendbar .pendbtn{background:none;font:inherit;font-size:11px}
 .pendside .pasof{opacity:.7}
 .pendbar .pendbtn:hover{color:var(--text);border-color:var(--violet)}
+/* MCP disclosure: shared by both session headers. */
+.mcpchip{position:relative;display:inline-flex}
+.mcpchip[hidden]{display:none!important}
+.mcpchip>summary{list-style:none;cursor:pointer;border:1px solid var(--line3);border-radius:999px;padding:3px 8px;font-size:10.5px;text-transform:uppercase;color:var(--text);background:var(--chipbg);white-space:nowrap}
+.mcpchip>summary::-webkit-details-marker{display:none}
+.mcpchip-warn>summary{color:var(--amber);background:var(--amber-bg);border-color:var(--amber-line)}
+.mcpchip-pop{position:absolute;top:100%;left:0;z-index:80;width:max-content;max-width:min(380px,calc(100vw - 24px));max-height:60vh;overflow:auto;margin-top:4px;padding:10px;background:var(--surface-raised,var(--raised));border:1px solid var(--line-subtle,var(--line3));border-radius:8px;box-shadow:var(--shadow-overlay,0 6px 18px rgba(0,0,0,.25));color:var(--text);font-size:12px}
+.mcpchip-head{font-weight:700}.mcpchip-label{color:var(--muted);overflow-wrap:anywhere}
+.mcpchip-list{list-style:none;padding:0;margin:8px 0}.mcpchip-list li{display:flex;gap:6px;flex-wrap:wrap;padding:4px 0;overflow-wrap:anywhere}.mcpchip-scope,.mcpchip-st{color:var(--muted)}
+.mcpchip-reload{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+@media(max-width:600px){.mcpchip-pop{position:fixed;left:12px;right:12px;top:auto;width:auto;max-width:none}}
 /* Split button (termSplit in app.js): primary + joined menu button. One block for every caller. */
 .tsplit{display:inline-flex;flex-wrap:nowrap;align-items:stretch;gap:0;position:relative;white-space:nowrap}
 .tsplit[hidden],.tsplit-list[hidden],.tsplit [hidden]{display:none!important}
@@ -673,6 +684,7 @@ main[data-sess=refreshing] #hmeta::after{content:" · " attr(data-snap)}
   align-items:stretch;gap:2px;min-width:100%;padding:4px;background:var(--surface-raised,var(--raised));
   border:1px solid var(--line-subtle,var(--line3));border-radius:8px;box-shadow:var(--shadow-overlay,0 6px 18px rgba(0,0,0,.25))}
 .tsplit.tsplit-start .tsplit-list{left:0;right:auto}
+
 .tsplit-item{display:flex;align-items:center;gap:12px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:none;
   color:var(--text-primary,var(--text));font:inherit;font-size:12px;text-align:left;white-space:nowrap;cursor:pointer}
 .tsplit-item:hover,.tsplit-item:focus-visible{background:var(--fill-row-hover,var(--selbg))}
