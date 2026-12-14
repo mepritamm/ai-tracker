@@ -1314,6 +1314,7 @@ _SLOTS_RESERVED = 0       # terminal slots promised to openers whose fork is sti
                           # (folder-shell, overflow and /login reservations). Guarded by _LOCK; checked together with
                           # `_live_count()` in the SAME section that increments it, so K concurrent
                           # openers can never overshoot config.MAX_TERMS.
+_MCP_RELOAD_RESERVED = {}  # sid -> private token; guarded by _LOCK
 _RESUME_SPAWNING = {}     # resume session id -> threading.Event: some open_pty() is opening that session
                           # right now. Guarded by _LOCK; released by open_pty()'s wrapper on EVERY
                           # exit. A second opener of the same session waits (FOLDER_SPAWN_WAIT) and
@@ -2979,7 +2980,7 @@ def _retry_with_attach(pt, sid, target, cols, rows):
     return True
 
 
-def _resume_backstop(pt, sid, already_forked, cols, rows):
+def _resume_backstop(pt, sid, already_forked, cols, rows, no_recovery=False):
     """Watches a just-spawned `mode="resume"` child's raw output for up to BACKSTOP_WINDOW
     seconds, via the SAME tee `raw_stream()` uses (`pt.raw_queues`) -- not a second read of the
     fd. Two independent things it reacts to:
@@ -3116,6 +3117,10 @@ def _resume_backstop(pt, sid, already_forked, cols, rows):
                       % (pt.id, sid))
             if (not already_forked and not attach_tried and died
                     and term_gate.looks_like_bg_refusal(text)):
+                if no_recovery:
+                    pt.notice = "MCP reload could not resume the session; run the displayed resume command manually."
+                    _feed_note(pt, "[ai-tracker] " + pt.notice)
+                    return
                 # `died` folds in two guards, because they catch different actors, and the intent
                 # one is the load-bearing half:
                 #   `pt.closing` -- the user clicked ✕ to free a capacity slot. This is INTENT,
@@ -3373,6 +3378,9 @@ def _open_pty(handler, parsed, body, own, gates):
     if mode not in ("cwd", "resume", "new"):
         return handler._json({"error": "bad mode"}, 400)
     req_sid, bg = sid, ""
+    token = body.get("_mcp_reload_token")
+    with _LOCK:
+        no_recovery = bool(token is not None and _MCP_RELOAD_RESERVED.get(sid) is token)
     if sid:
         # Original, session-scoped form -- unchanged from before the cwd form existed.
         if mode == "resume" and not _is_claude(sid):
@@ -3384,7 +3392,7 @@ def _open_pty(handler, parsed, body, own, gates):
             # it has a transcript (a session can move into a worktree after the park), else the
             # REQUESTED id's: a fresh job has no transcript until its first turn, and a missing
             # folder 404s exactly as before.
-            bg = _background_target(sid)
+            bg = "" if no_recovery else _background_target(sid)
             if bg and bg != sid:
                 sid = bg
         # resume=True: a removed worktree/folder shouldn't block resuming -- claude looks the
@@ -3492,6 +3500,9 @@ def _open_pty(handler, parsed, body, own, gates):
         # is still opening S waits for it, and the loop's `_session_pty` then finds its pty or claim
         # (without this two openers of S against a busy root each spawn an overflow claude).
         with _LOCK:
+            reserved_reload = _MCP_RELOAD_RESERVED.get(sid) or _MCP_RELOAD_RESERVED.get(req_sid)
+            if reserved_reload is not None and reserved_reload is not token:
+                return handler._json({"error": "MCP reload is in progress for this session"}, 409)
             other = _RESUME_SPAWNING.get(sid)
             if other is None:
                 ev = _RESUME_SPAWNING[sid] = threading.Event()
@@ -3639,7 +3650,7 @@ def _open_pty(handler, parsed, body, own, gates):
         try:
             fp.deferred = threading.Thread(
                 target=_deferred_folder_start, name="folder-start-%s" % fp.id, daemon=True,
-                args=(fp, argv, sid, mode, forked, cols, rows, mix, run_dir or cwd))
+                args=(fp, argv, sid, mode, forked, cols, rows, mix, run_dir or cwd) + ((True,) if no_recovery else ()))
             fp.deferred.start()
             _mark_launched(gates)
         except RuntimeError:     # thread exhaustion: undo the claim and the placeholder
@@ -3667,7 +3678,8 @@ def _open_pty(handler, parsed, body, own, gates):
             _mark_launched(gates)
             _record_launch(mix, mode, run_dir or cwd)
             if starting:
-                starting = _start_backstop(fp, sid, forked, cols, rows)
+                starting = (_start_backstop(fp, sid, forked, cols, rows, True) if no_recovery
+                            else _start_backstop(fp, sid, forked, cols, rows))
             with _LOCK:
                 fp.grants.add(sid)
             return handler._json({"tty": fp.id, "session": sid, "renderer": config.TERM_RENDERER, "forked": forked,
@@ -3695,7 +3707,8 @@ def _open_pty(handler, parsed, body, own, gates):
             return handler._json({"error": "too many running terminals (max %d)" % config.MAX_TERMS,
                                   "terminals": _live_list(orl)}, 429)
         _slots_add(1)     # held across the fork so a burst of overflows cannot overshoot the cap
-    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix, gates=gates))
+    extra = {"no_recovery": True} if no_recovery else {}
+    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix, gates=gates, **extra))
 
 
 def _mark_launched(gates):
@@ -3704,7 +3717,7 @@ def _mark_launched(gates):
         g.launched = True
 
 
-def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None):
+def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False):
     """Spawn a dedicated overflow pty running `argv` in `spawn_cwd` and register it. Returns the
     `(body, status)` for `_json`. `held`: the caller reserved one slot in `_SLOTS_RESERVED`; it is
     given back once the pty is in PTYS or the spawn failed (never under `_LOCK` while forking)."""
@@ -3741,7 +3754,8 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
         except RuntimeError:
             pass        # no watcher: login still works; it just has no timeout
     if mode == "resume":
-        starting = _start_backstop(pt, sid, forked, cols, rows)
+        starting = (_start_backstop(pt, sid, forked, cols, rows, True) if no_recovery
+                    else _start_backstop(pt, sid, forked, cols, rows))
     # `renderer` is server-owned policy handed to the client, never asked of it (conventions rule
     # 5). `starting` rides the same way: True only for a fresh `mode="resume"` pty (a "cwd"/"new"
     # pty answers False here and never touches the flag again), so a viewer attaching later already
@@ -4107,6 +4121,22 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None):
             "notice": notice, "starting": starting, "reused": True, "folder": True}
 
 
+def mcp_reload_reserve(sid):
+    """Block concurrent terminal resumes while a verified daemon job is stopped."""
+    with _LOCK:
+        if sid in _MCP_RELOAD_RESERVED or sid in _RESUME_SPAWNING or _session_pty(sid):
+            return None
+        token = object()
+        _MCP_RELOAD_RESERVED[sid] = token
+        return token
+
+
+def mcp_reload_release(sid, token):
+    with _LOCK:
+        if _MCP_RELOAD_RESERVED.get(sid) is token:
+            del _MCP_RELOAD_RESERVED[sid]
+
+
 def _session_pty(sid):
     """The live pty already running Claude session `sid` (a folder shell whose `fg` names it, or
     a dedicated pty opened/latched onto it), or None. Call under `_LOCK`. A resume of such a
@@ -4255,7 +4285,7 @@ def _folder_settled(fp, deadline, on_slow=None):
             fp.startup_done = True
 
 
-def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, where=""):
+def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, where="", no_recovery=False):
     """Type `argv` into a just-spawned folder shell once its startup has finished. Runs on a
     daemon thread (`fp.deferred`); never spawns a pty. The claim on `fp.fg` (pending) was made
     by open_pty; on failure it is released and a note is fed to the terminal.
@@ -4284,7 +4314,10 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
         if ok:
             _record_launch(mix, mode, where)
         if ok and mode == "resume":
-            _start_backstop(fp, sid, forked, cols, rows)
+            if no_recovery:
+                _start_backstop(fp, sid, forked, cols, rows, True)
+            else:
+                _start_backstop(fp, sid, forked, cols, rows)
     finally:
         if not ok:
             with _LOCK:
@@ -4299,12 +4332,13 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
                     pass
 
 
-def _start_backstop(pt, sid, forked, cols, rows):
+def _start_backstop(pt, sid, forked, cols, rows, no_recovery=False):
     """Start `_resume_backstop` for a just-launched `mode="resume"` -- dedicated pty or a line
     typed into a folder shell, one copy of the one failure case. Returns the `starting` value
     the response should carry: True, or False when the thread could not start."""
     try:
-        threading.Thread(target=_resume_backstop, args=(pt, sid, forked, cols, rows),
+        args = (pt, sid, forked, cols, rows) + ((True,) if no_recovery else ())
+        threading.Thread(target=_resume_backstop, args=args,
                           daemon=True).start()
         return True
     except RuntimeError:

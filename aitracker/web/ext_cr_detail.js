@@ -2435,9 +2435,10 @@
 
   function renderMcpNotice(node, session) {
     var m = session.mcp, notice = qs(node, ".crd-mcp-notice");
-    notice.hidden = !(m && m.stale);
+    notice.hidden = !(m && (m.stale || m.reload_status));
     qs(node, ".crd-mcp-text").textContent = m && m.stale ?
       "MCP config changed since this session started: " + m.missing.join(", ") + " not loaded" : "";
+    if (window.renderMcpReload) window.renderMcpReload(qs(node, ".crd-mcp-reload"), session);
   }
 
   function renderHeader(node, ctx, session, nowSec) {

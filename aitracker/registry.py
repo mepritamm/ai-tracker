@@ -2,7 +2,7 @@ import shlex
 from . import config
 import time
 
-from .providers.claude import ClaudeProvider
+from .providers.claude import ClaudeProvider, job_short, _live_workers
 from .providers.auggie import AuggieProvider
 from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
@@ -238,6 +238,26 @@ def resume_cmd_or_plain(sid, model):
     return "claude --resume " + sid
 
 
+def mcp_reload_hint(sid, meta):
+    """Server-owned reload policy; only a verified plain daemon job is stoppable."""
+    cmd = meta.get("resume_cmd") or ""
+    commands = ["/exit"] + ([cmd] if cmd else [])
+    model = _models()
+    picker = model is not None and model.mix_record(sid) is not None
+    desktop = meta.get("entrypoint") == "claude-desktop"
+    short = job_short(sid)
+    worker = _live_workers().get(short) if short else None
+    is_job = bool(worker and worker.get("sessionId") == sid)
+    allowed = is_job and not desktop and model is not None and not picker and meta.get("gateway") == "anthropic"
+    kind = "desktop" if desktop else "job" if is_job else "interactive"
+    result = {"kind": kind, "allowed": allowed, "commands": commands}
+    if allowed:
+        result["short"] = short
+    if not cmd:
+        result["note"] = "The original resume launcher is unavailable; restore it before resuming."
+    return result
+
+
 def term_home(sid, meta=None):
     """(raw run dir, branch) the owning provider recorded for a session, or ("", ""). The one
     seam placement goes through; `meta` (when the caller IS parse_any) is never re-parsed."""
@@ -357,6 +377,15 @@ def parse_any(sid):
             meta["resume_cmd"] = resume_cmd(sid, meta.get("model"))
             _m = _models()      # Claude-only: the picker has no Auggie role slots (a stated decision)
             meta["mix"] = _m.session_mix(sid) if _m is not None else None
+            if isinstance(d.get("mcp"), dict):
+                try:
+                    ac = __import__("%s.agent_cli" % __package__, fromlist=["agent_cli"])
+                    d["mcp"]["reload_status"] = ac.mcp_reload_status(sid)
+                except (ImportError, AttributeError):
+                    d["mcp"]["reload_status"] = None
+                status = d["mcp"]["reload_status"] or {}
+                if d["mcp"].get("stale") or status.get("step") == "failed":
+                    d["mcp"]["reload"] = mcp_reload_hint(sid, meta)
         cur = model_version(meta.get("model"))
         if cur and meta.get("gateway") != "openrouter":   # nudge is Anthropic-family logic
             family, cur_ver = cur

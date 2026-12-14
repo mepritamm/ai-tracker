@@ -2728,11 +2728,45 @@ async function openPendingItem(id){
   body.insertBefore(bar,body.firstChild||null);
 }
 window.openPendingList=openPendingList; window.openPendingItem=openPendingItem; window.loadPending=loadPending;
-// classic Overview card: the header line the server chose (job summary or latest narration), with its band pill
+// Shared by both detail views; the server owns the action variant and commands.
+const mcpReloadErrors={};
+function renderMcpReload(slot,d){
+  if(!slot)return;
+  slot.textContent="";
+  const m=d.mcp||{}, hint=m.reload||{}, status=m.reload_status;
+  if(status&&status.detail){ const n=document.createElement("span"); n.textContent=" "+status.detail; slot.appendChild(n); }
+  if(status&&status.tty){ const open=document.createElement("button"); open.type="button"; open.className="mini"; open.textContent="Open terminal"; open.onclick=()=>{if(window.ExtVT&&window.ExtVT.term)window.ExtVT.term.peek({tty:status.tty,session:d.id,mode:"resume"});}; slot.appendChild(open); }
+  if(mcpReloadErrors[d.id]){ const n=document.createElement("span"); n.textContent=" "+mcpReloadErrors[d.id]; slot.appendChild(n); }
+  if(!m.stale&&(!status||status.step!=="failed"))return;
+  if(!m.stale||!hint.allowed){
+    (hint.commands||[]).forEach(command=>{
+      const n=document.createElement("code"); n.textContent=command; n.style.overflowWrap="anywhere"; slot.appendChild(n);
+      const copy=document.createElement("button"); copy.type="button"; copy.className="mini"; copy.textContent="Copy";
+      copy.onclick=()=>copyText(command,()=>{copy.textContent="Copied";}); slot.appendChild(copy);
+    });
+    if(hint.note){ const note=document.createElement("span"); note.textContent=hint.note; slot.appendChild(note); }
+    return;
+  }
+  const b=document.createElement("button"); b.type="button"; b.textContent="Reload MCP"; b.className="mini";
+  b.disabled=!!(status&&["starting","stopping","resuming"].includes(status.step));
+  b.onclick=async()=>{
+    b.disabled=true; delete mcpReloadErrors[d.id];
+    const post=async confirm=>{const r=await fetch("/api/session/mcp-reload",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:d.id,confirm})}); return {status:r.status,body:await r.json()};};
+    try{
+      let r=await post(false);
+      if(r.body.needs_confirm&&window.confirm(r.body.message))r=await post(true);
+      if(!r.body.needs_confirm&&!r.body.started)mcpReloadErrors[d.id]=r.body.error||"Reload failed";
+    }catch(e){mcpReloadErrors[d.id]="Reload failed: "+String(e);}
+    b.disabled=false;
+  };
+  slot.appendChild(b);
+}
+window.renderMcpReload=renderMcpReload;
 function paintMcp(d){
   const m=d.mcp, row=$("ov_mcp_row");
-  row.style.display=m&&m.stale?"":"none";
+  row.style.display=m&&(m.stale||m.reload_status)?"":"none";
   $("ov_mcp").textContent=m&&m.stale?"MCP config changed since this session started: "+m.missing.join(", ")+" not loaded":"";
+  renderMcpReload($("ov_mcp_reload"),d);
 }
 function paintHeadline(d){
   const hl=d.headline||{};

@@ -225,6 +225,104 @@ def agent_job_running():
     return _AGENT_JOB is not None and _AGENT_JOB["state"] == "running"
 
 
+_MCP_RELOAD = {}
+_MCP_RELOAD_STATUS_LOCK = threading.Lock()
+
+
+def mcp_reload_status(sid):
+    with _MCP_RELOAD_STATUS_LOCK:
+        now = time.time()
+        for key in list(_MCP_RELOAD):
+            if now - _MCP_RELOAD[key]["at"] > 600:
+                del _MCP_RELOAD[key]
+        row = _MCP_RELOAD.get(sid)
+        return dict(row) if row else None
+
+
+def _agent_mcp_status(sid, step, detail="", tty=None):
+    with _MCP_RELOAD_STATUS_LOCK:
+        if sid not in _MCP_RELOAD and len(_MCP_RELOAD) >= 64:
+            del _MCP_RELOAD[min(_MCP_RELOAD, key=lambda k: _MCP_RELOAD[k]["at"])]
+        _MCP_RELOAD[sid] = {"step": step, "detail": detail, "tty": tty, "at": time.time()}
+
+
+def mcp_reload_start(sid, confirm):
+    """Start a confirmed, local-only reload; the route enforces caller identity."""
+    registry = sys.modules.get("aitracker.registry")
+    if not registry or not isinstance(sid, str) or not sid or getattr(registry.provider_for(sid), "prefix", None) != "":
+        return 400, {"error": "a Claude session is required"}
+    detail = registry.parse_any(sid)
+    mcp = (detail or {}).get("mcp") or {}
+    if not mcp.get("stale"):
+        return 409, {"error": "session has no stale MCP configuration"}
+    hint = mcp.get("reload") or {}
+    if not hint.get("allowed"):
+        return 409, {"error": "Restart this session manually.", "reload": hint}
+    tv = _agent_tv()
+    if tv is None or not tv.term_gate.allowed():
+        return 409, {"error": AGENT_RA_DISABLED}
+    if confirm is not True:
+        return 409, {"needs_confirm": True, "message": "This stops the background job and kills its running turn, then resumes it in a tracker terminal. Continue?"}
+    if not _AGENT_JOB_LOCK.acquire(blocking=False):
+        return 409, {"error": "an agent job or MCP reload is already running"}
+    token, handed_off = None, False
+    try:
+        if _APPLY.locked():
+            return 409, {"error": "the tracker is updating itself"}
+        token = tv.mcp_reload_reserve(sid)
+        if token is None:
+            return 409, {"error": "a tracker terminal is already attached or opening for this session"}
+        path = shutil.which("claude")
+        if not path:
+            return 409, {"error": "claude not found on the server's PATH"}
+        _agent_mcp_status(sid, "starting", "Preparing MCP reload")
+        threading.Thread(target=_agent_mcp_run, args=(sid, token, path, tv),
+                         name="agent-mcp-reload", daemon=True).start()
+        handed_off = True  # the worker owns the reservation and lock
+        return 202, {"started": True}
+    except Exception:
+        _agent_mcp_status(sid, "failed", "Could not start MCP reload; nothing was stopped.")
+        return 500, {"error": "could not start MCP reload"}
+    finally:
+        if not handed_off:
+            if token is not None:
+                tv.mcp_reload_release(sid, token)
+            _AGENT_JOB_LOCK.release()
+
+
+def _agent_mcp_run(sid, token, path, tv):
+    try:
+        registry = sys.modules["aitracker.registry"]
+        detail = registry.parse_any(sid) or {}
+        mcp = detail.get("mcp") or {}
+        hint = mcp.get("reload") or {}
+        short = hint.get("short") or ""
+        worker = _live_workers().get(short) or {}
+        pids = [worker.get("pid"), worker.get("replPid")]
+        if (not mcp.get("stale") or not hint.get("allowed") or worker.get("sessionId") != sid
+                or not re.fullmatch(r"[0-9a-f]{4,64}", short)
+                or not all(type(p) is int and p > 0 for p in pids)):
+            _agent_mcp_status(sid, "failed", "The background job changed; nothing was stopped.")
+            return
+        _agent_mcp_status(sid, "stopping", "Stopping background job; its running turn is interrupted.")
+        outcome = _agent_stop_daemon_job(path, short, pids)
+        if outcome != "ok":
+            _agent_mcp_status(sid, "failed", "Stop failed or worker exit was not confirmed; resume manually.")
+            return
+        _agent_mcp_status(sid, "resuming", "Opening the resumed session in a tracker terminal.")
+        code, result = tv.call_route(tv.open_pty, {"session": sid, "mode": "resume", "cols": 120,
+                                                  "rows": 32, "_mcp_reload_token": token})
+        if code != 200 or result.get("attached"):
+            _agent_mcp_status(sid, "failed", result.get("error") or "Could not open a new resume; run the resume command manually.")
+            return
+        _agent_mcp_status(sid, "done", "Resume requested in tracker terminal; check it for errors.", result.get("tty"))
+    except Exception:
+        _agent_mcp_status(sid, "failed", "MCP reload failed; check the session and resume it manually.")
+    finally:
+        tv.mcp_reload_release(sid, token)
+        _AGENT_JOB_LOCK.release()
+
+
 # --------------------------------------------------------------------------- specs, versions, status
 def agent_specs():
     """PROVIDERS that declare an agent_cli descriptor, plus provider and the resolved binary path."""
@@ -832,9 +930,17 @@ def _agent_stop_daemon(spec, cand):
     print("ai-tracker: agent upgrade: restarting %s (%s); if this dashboard dies, resume it with: %s"
           % (cand.get("title") or cand["session"][:8], cand["session"], " then ".join(cand.get("command") or [])),
           flush=True)
-    rc, _out, _er = _run([spec["path"], "stop", short], AGENT_STOP_TIMEOUT, cwd=os.path.expanduser("~"))
+    result = _agent_stop_daemon_job(spec["path"], short, pids)
+    if result != "ok":
+        return None, _agent_item(cand, result, AGENT_UNCONFIRMED if result == "unconfirmed" else AGENT_DAEMON_STOP_FAILED)
+    return _agent_clear_thin(tv, cand, kids, st)
+
+
+def _agent_stop_daemon_job(path, short, pids):
+    """Stop one verified job and confirm its recorded workers have exited."""
+    rc, _out, _er = _run([path, "stop", short], AGENT_STOP_TIMEOUT, cwd=os.path.expanduser("~"))
     if rc != 0:
-        return None, _agent_item(cand, "failed", AGENT_DAEMON_STOP_FAILED)
+        return "failed"
     end = time.time() + AGENT_DAEMON_STOP_WAIT
     while True:
         alive = []
@@ -846,12 +952,11 @@ def _agent_stop_daemon(spec, cand):
                 pass
             except OSError:
                 alive.append(p)
-        if not alive or time.time() >= end:
-            break
+        if not alive:
+            return "ok"
+        if time.time() >= end:
+            return "unconfirmed"
         time.sleep(0.2)
-    if alive:
-        return None, _agent_item(cand, "unconfirmed", AGENT_UNCONFIRMED)
-    return _agent_clear_thin(tv, cand, kids, st)
 
 
 def _agent_clear_thin(tv, cand, kids=(), st=""):

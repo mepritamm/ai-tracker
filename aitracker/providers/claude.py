@@ -1147,11 +1147,8 @@ def _job_shape(short, f, live):
             "result": f["result"], "state": f["state"], "updated": f["updated"] or None}
 
 
-def job_for(sid, live):
-    """The background job whose sessionId OR resumeSessionId is `sid`, as the header shape, else None.
-    Direct dir sid[:8] first (the common case, O(1)); else scan JOBS_DIR (resumed jobs). `live` is
-    _live_daemon_shorts(): a non-"done" band whose job dir isn't live loses its pill (the text
-    stays: a dead job's detail is still its right summary). Never raises."""
+def _job_hit(sid):
+    """Find the job state naming sid, preferring its direct directory."""
     if not isinstance(sid, str) or not sid:
         return None
     root = config.JOBS_DIR
@@ -1181,9 +1178,18 @@ def job_for(sid, live):
             if f:
                 hit = (short, f)
                 break
-    if not hit:
-        return None
-    return _job_shape(*hit, live)
+    return hit
+
+
+def job_short(sid):
+    hit = _job_hit(sid)
+    return hit[0] if hit and re.fullmatch(r"[0-9a-f]{4,64}", hit[0]) else ""
+
+
+def job_for(sid, live):
+    """Return the matching job's header shape, or None."""
+    hit = _job_hit(sid)
+    return _job_shape(*hit, live) if hit else None
 
 
 def job_index(live):
