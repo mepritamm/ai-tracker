@@ -261,7 +261,8 @@ class TestBlocked(_Listed):
         self.assertEqual(sorted(rc), ["cheap", "reviewer"])                    # implementer is fine: no conflict
         self.assertIn("model list", rc["reviewer"]["reason"])
         self.assertNotIn("moonshotai/kimi-k3", rc["reviewer"]["choices"])
-        self.assertIn("vendor/new-model", rc["reviewer"]["choices"])
+        self.assertNotIn("vendor/new-model", rc["reviewer"]["choices"])  # unclassified is Supervisor-only
+        self.assertIn("claude-fable-5-2", rc["reviewer"]["choices"])
         # nothing is replaced silently: a launch drops the unservable role and still works
         config.MIX_WRAPPER = self.mix
         argv, _s, mix = models.launch_argv({})
@@ -555,7 +556,8 @@ class TestKeyChangeRoute(_Create):
         config.MIX_ROLES = ""
         st, j = self.post({"key": "MIX_ROLES", "value": "cheap=moonshotai/kimi-k3"})
         self.assertEqual(st, 400, j)
-        self.assertIn("blocked", j["error"])
+        self.assertIn("not in your key's model list", j["error"])
+        self.assertIn("Haiku-tier", j["error"])
         self.assertEqual(config.MIX_ROLES, "")
         config.MIX_ROLES = "reviewer=moonshotai/kimi-k3"                      # saved earlier, blocked since
         st, j = self.post({"key": "MIX_ROLES", "value": "reviewer=moonshotai/kimi-k3\ncheap=vendor/new-model"})

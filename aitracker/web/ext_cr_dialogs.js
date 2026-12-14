@@ -2182,15 +2182,16 @@
         'Preselected model per role; a role the chosen wrapper cannot serve is left on its own default.',
         function (value, onCommit) {
           var cur = (d.defaults && d.defaults.roles) || {}, sels = {};
-          var ids = EM.roleDefaultOptions(d);
           var wrap = h('div', { class: 'mixactions' });
           (d.roles || []).forEach(function (r) {
-            var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', ids);
+            var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', EM.roleDefaultOptions(d, r));
             sel.addEventListener('change', function () {
               onCommit(Object.keys(sels).filter(function (k) { return sels[k].value; }).map(function (k) { return k + '=' + sels[k].value; }).join('\n'));
             });
             sels[r.id] = sel;
-            wrap.appendChild(h('label', { class: 'mixrow' }, [h('span', { class: 'mixrole', text: r.label || r.id }), sel]));
+            var lab = h('span', { class: 'mixrole', text: r.label || r.id });
+            lab.appendChild(EM.hint(r.hint));
+            wrap.appendChild(h('label', { class: 'mixrow' }, [lab, sel]));
           });
           return wrap;
         }));
@@ -2198,7 +2199,6 @@
       body.appendChild(serverRow('Extra model ids', 'MIX_MODELS',
         'One id per line, added to the catalog. Adding an id never edits a wrapper: use Sync models above to publish it.',
         function (value, onCommit) { return textareaCtl(value || '', function (t) { onCommit(t); }, 'vendor/model'); }));
-      body.appendChild(h('p', { class: 'cr-help-note', text: 'Catalog: the ids each wrapper can serve.' }));
       body.appendChild(EM.catalog(d));
       sec('LiteLLM');
       body.appendChild(EM.litellm(d, repaint));

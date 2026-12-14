@@ -37,6 +37,12 @@
 
   function opt(value, label) { var o = el("option", null, label); o.value = value; return o; }
   function byPath(d, p) { return (d.wrappers || []).filter(function (w) { return w.path === p; })[0]; }
+  function hint(text) {
+    var d = el("details", "mixhint"), s = el("summary", null, "ⓘ");
+    s.setAttribute("aria-label", "How this is mapped"); s.title = "How this is mapped";
+    d.appendChild(s); d.appendChild(el("div", "mixnote", text || ""));
+    return d;
+  }
 
   // ---- the new-session dialog's collapsed "Models" section. get() -> null (collapsed: the launch request
   // carries no wrapper, so the server applies its configured default) or {wrapper, roles} exactly as displayed.
@@ -54,13 +60,20 @@
       var defs = (data.defaults && data.defaults.roles) || {};
       (data.roles || []).forEach(function (r) {
         var row = el("label", "mixrow"), s = el("select");
-        row.appendChild(el("span", "mixrole", r.label || r.id));
+        var label = el("span", "mixrole", r.label || r.id); label.appendChild(hint(r.hint)); row.appendChild(label);
         s.appendChild(opt("", "wrapper default"));
         var state = w ? (w.roles || {})[r.id] : null;
         var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
-        (can ? w.servable || [] : []).forEach(function (m) { s.appendChild(opt(m, m)); });
-        (can ? w.blocked || [] : []).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });   // server's disclaimer; never selectable
-        if (can && prefill && defs[r.id] && (w.servable || []).indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
+        var ids = can ? (w.servable_by_role || {})[r.id] || [] : [];
+        if (r.tier == null) {
+          Object.keys(data.tier_labels || {}).forEach(function (tier) {
+            var group = el("optgroup"), matching = ids.filter(function (m) { return ((w.servable_tier || {})[m] || "unclassified") === tier; });
+            if (!matching.length) return;
+            group.label = data.tier_labels[tier]; matching.forEach(function (m) { group.appendChild(opt(m, m)); }); s.appendChild(group);
+          });
+        } else ids.forEach(function (m) { s.appendChild(opt(m, m)); });
+        (can ? w.blocked || [] : []).filter(function (b) { return r.tier == null || b.tier === r.tier; }).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
+        if (can && prefill && defs[r.id] && ids.indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
         s.disabled = !can;
         rsel[r.id] = s;
         row.appendChild(s);
@@ -274,7 +287,8 @@
 
   // 3b. read-only catalog: per wrapper, the ids the server says it can serve.
   function catalog(d) {
-    var wrap = el("div", "mixactions mixcatalog");
+    var wrap = el("details", "mixactions mixcatalog");
+    wrap.appendChild(el("summary", null, "Show catalog"));
     var list = (d.wrappers || []).filter(function (w) { return !w.missing; });
     if (!list.length) wrap.appendChild(el("div", "mixnote", "No catalog."));
     list.forEach(function (w) {
@@ -369,7 +383,7 @@
           act.appendChild(add);
         }
         var sel = el("select");
-        (ctx.roles || []).forEach(function (r) { sel.appendChild(opt(r.id, r.label || r.id)); });
+        (ctx.roles || []).filter(function (r) { return r.tier == null || (tier && r.tier === tier.id); }).forEach(function (r) { sel.appendChild(opt(r.id, r.label || r.id)); });
         if (tier && tier.role) sel.value = tier.role;
         var sb = el("button", "mini", "Set role");
         sb.addEventListener("click", function () {
@@ -402,8 +416,9 @@
         if (!ms.length) return;
         any = true;
         var g = el("details", "mixorgroup"); g.open = true;
-        g.appendChild(el("summary", null, t.label + " (" + ms.length + ")"));
-        if (t.rule) g.appendChild(el("div", "mixnote", t.rule));
+        var summary = el("summary", null, t.label + " (" + ms.length + ")");
+        g.appendChild(summary);
+        if (t.rule) g.appendChild(hint(t.rule));
         ms.forEach(function (m) { g.appendChild(modelRow(m, t)); });
         listBox.appendChild(g);
       });
@@ -423,7 +438,7 @@
     box.appendChild(el("div", "mixnote", wname + " can't run these defaults. Pick a replacement for each:"));
     conf.forEach(function (c) {
       var row = el("label", "mixrow"), sl = el("select");
-      row.appendChild(el("span", "mixrole", c.role + " = " + c.id + " \u2014 " + c.reason));
+      row.appendChild(el("span", "mixrole", (c.label || c.role) + " = " + c.id + " \u2014 " + c.reason));
       sl.appendChild(opt("", "leave on the wrapper's own default"));
       (c.choices || []).forEach(function (m) { sl.appendChild(opt(m, m)); });
       sels[c.role] = sl; row.appendChild(sl); box.appendChild(row);
@@ -453,7 +468,7 @@
     var cur = d.defaults && d.defaults.wrapper, conf = cur && d.role_conflicts && d.role_conflicts[cur];
     if (!conf || !conf.length) return null;
     var row = el("div", "mixrow"), b = el("button", "mini", "Fix");
-    row.appendChild(el("span", "mixnote", "The default wrapper can't run: " + conf.map(function (c) { return c.role + " = " + c.id + " (" + c.reason + ")"; }).join("; ")));
+    row.appendChild(el("span", "mixnote", "The default wrapper can't run: " + conf.map(function (c) { return (c.label || c.role) + " = " + c.id + " (" + c.reason + ")"; }).join("; ")));
     row.appendChild(b);
     b.addEventListener("click", function () {
       askReplacements(conf, byPath(d, cur) ? byPath(d, cur).name : "the default wrapper", function (picks) {
@@ -465,15 +480,15 @@
 
   // Role-defaults select options [value, label, disabled?]: servable ids, blocked ids (disabled, with the server's reason), and a
   // current default no wrapper serves yet. A blocked id is NEVER offered enabled (the server owns what is blocked).
-  function roleDefaultOptions(d) {
+  function roleDefaultOptions(d, role) {
     var all = {}, blk = {};
-    (d.wrappers || []).forEach(function (w) { (w.servable || []).forEach(function (m) { all[m] = 1; }); });
-    var cur = (d.defaults && d.defaults.roles) || {};
+    (d.wrappers || []).forEach(function (w) { ((w.servable_by_role || {})[role.id] || []).forEach(function (m) { all[m] = 1; }); });
+    var cur = ((d.defaults && d.defaults.roles) || {})[role.id];
     var ids = Object.keys(all).map(function (m) { return [m, m]; });
-    (d.catalog || []).forEach(function (c) { if (c.blocked) { blk[c.id] = 1; ids.push([c.id, c.id + " \u2014 blocked: " + c.blocked_reason, true]); } });
-    Object.keys(cur).forEach(function (k) { if (cur[k] && !all[cur[k]] && !blk[cur[k]]) ids.push([cur[k], cur[k] + " (not served yet \u2014 Sync models)"]); });
+    (d.catalog || []).forEach(function (c) { if (c.blocked && (role.tier == null || c.tier === role.tier)) { blk[c.id] = 1; ids.push([c.id, c.id + " \u2014 blocked: " + c.blocked_reason, true]); } });
+    if (cur && !all[cur] && !blk[cur]) ids.push([cur, cur + " (not served yet \u2014 Sync models)"]);
     return ids;
   }
 
-  window.ExtModels = { roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
+  window.ExtModels = { hint: hint, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
 })();

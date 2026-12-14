@@ -47,6 +47,7 @@ _STUB = r"""
 function mk(tag) {
   var e = {tag: tag, children: [], listeners: {}, value: "", open: false, textContent: "", className: "", disabled: false};
   e.appendChild = function (c) { e.children.push(c); if (tag === "select" && c.tag === "option" && e.children.length === 1) e.value = c.value; return c; };
+  e.setAttribute = function (n, v) { e[n] = v; };
   e.addEventListener = function (n, f) { (e.listeners[n] = e.listeners[n] || []).push(f); };
   e.fire = function (n) { (e.listeners[n] || []).forEach(function (f) { f(); }); };
   e.querySelector = function (sel) { var f = null; (function w(x) { x.children.forEach(function (c) { if (!f && c.className === sel.slice(1)) f = c; w(c); }); })(e); return f; };
@@ -80,8 +81,8 @@ class TestPickerGet(unittest.TestCase):
         return json.loads(r.stdout)
 
     def test_open_untouched_picker_sends_displayed_default(self):
-        out = self.run_stub({"wrappers": [{"path": "/b/w1", "name": "w1", "pickable": ["implementer"], "servable": ["m-1"]}],
-                             "roles": [{"id": "implementer", "label": "Implementer"}],
+        out = self.run_stub({"wrappers": [{"path": "/b/w1", "name": "w1", "pickable": ["implementer"], "servable_by_role": {"implementer": ["m-1"]}}],
+                             "roles": [{"id": "implementer", "label": "Sonnet-tier", "tier": "sonnet"}],
                              "defaults": {"wrapper": "/b/w1", "roles": {"implementer": "m-1"}}})
         self.assertIsNone(out["closed"])
         self.assertIsNone(out["collapsed"])
@@ -148,6 +149,8 @@ function mk(tag) {
   var kids = [], txt = "", L = {}, e = {tag: tag, children: kids, className: "", value: "", disabled: false, open: false, isConnected: true, listeners: {}};
   e.classList = {add: function (c) { L[c] = 1; }, remove: function (c) { delete L[c]; }, contains: function (c) { return !!L[c]; }};
   e.appendChild = function (c) { kids.push(c); return c; };
+  e.setAttribute = function (n, v) { e[n] = v; };
+  e.querySelector = function (sel) { return all(e, function (x) { return x.className === sel.slice(1); })[0] || null; };
   e.addEventListener = function (t, f) { (e.listeners[t] = e.listeners[t] || []).push(f); };
   e.fire = function (t) { (e.listeners[t] || []).forEach(function (f) { f({}); }); };
   Object.defineProperty(e, "textContent", {get: function () { return txt; }, set: function (v) { txt = v; if (v === "") kids.length = 0; }});
@@ -187,6 +190,20 @@ class TestOrListingBehaviour(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[:600])
         return json.loads(r.stdout)
 
+    def test_tier_picker_options_and_hint_closed(self):
+        out = self.run_js(r"""
+resp = {key_set: false, roles: [{id: 'opus', label: 'Opus-tier', tier: 'opus', hint: 'mapping'}],
+ defaults: {wrapper: '/b/w', roles: {}}, tier_labels: {opus: 'Opus-tier'},
+ wrappers: [{path: '/b/w', name: 'w', pickable: ['opus'], servable_by_role: {opus: ['claude-opus-5-5']}, servable_tier: {'claude-opus-5-5': 'opus'}, blocked: []}]};
+var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = true; det.fire('toggle');
+(async function () { await flush(); await flush(); var rows = all(host, function (n) { return n.className === 'mixroles'; })[0];
+ var opts = all(rows, function (n) { return n.tag === 'option'; });
+ var hints = all(rows, function (n) { return n.className === 'mixhint'; });
+ console.log(JSON.stringify({options: opts.map(function (n) { return n.value; }), closed: hints.length === 1 && !hints[0].open})); })();
+""")
+        self.assertEqual(out, {"options": ["", "claude-opus-5-5"], "closed": True})
+        self.assertIn("mixhint", page.build_page())
+
     def test_f1_add_disabled_and_no_post_when_config_unknown(self):
         out = self.run_js(r"""
 (async function () {
@@ -224,7 +241,7 @@ class TestOrListingBehaviour(unittest.TestCase):
     def test_f3_unserved_current_role_value_is_kept_and_flagged(self):
         import json      # the select lives in ext_cr_dialogs.js, passed as argv[3]
         body = r"""
-var d = {wrappers: [{servable: ["a/b"]}], roles: [{id: "implementer", label: "I"}], defaults: {roles: {implementer: "x/unserved"}}};
+var d = {wrappers: [{servable_by_role: {implementer: ["a/b"]}}], roles: [{id: "implementer", label: "I", tier: "sonnet"}], defaults: {roles: {implementer: "x/unserved"}}};
 var h = function (tag, attrs, kids) { var e = mk(tag); attrs = attrs || {}; if (attrs.value != null) e.value = attrs.value; if (attrs.text != null) e.textContent = attrs.text;
   (kids || []).forEach(function (c) { e.appendChild(c); }); return e; };
 var src = require("fs").readFileSync(process.argv[3], "utf8");
@@ -398,8 +415,8 @@ console.log(JSON.stringify({text: text(w)}));
 
     def test_e_blocked_ids_are_disabled_options_with_the_server_reason(self):
         out = self.run_js(r"""
-DATA = {roles: [{id: "reviewer", label: "Reviewer"}], defaults: {wrapper: "/b/w1", roles: {reviewer: "v/blocked"}},
-  wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable: ["v/ok"], blocked: [{id: "v/blocked", reason: "not in your key's model list"}]}]};
+DATA = {roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", roles: {reviewer: "v/blocked"}},
+  wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: ["v/ok"]}, blocked: [{id: "v/blocked", tier: "fable", reason: "not in your key's model list"}]}]};
 global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
 var host = mk("div"), m = EM.mount(host), det = host.children[0];
 det.open = true; det.fire("toggle");
@@ -450,25 +467,26 @@ console.log(JSON.stringify(res));
 
     def test_g_role_default_options_never_offer_a_blocked_id(self):                   # review C-M3 (replaces the grep-only test)
         out = self.run_js(r"""
-var d = {roles: [{id: "reviewer"}, {id: "cheap"}], defaults: {roles: {reviewer: "v/blocked", cheap: "v/unserved"}},
-  wrappers: [{servable: ["v/ok"]}], catalog: [{id: "v/blocked", blocked: true, blocked_reason: "not in your key's model list"}]};
-var o = EM.roleDefaultOptions(d);
+var role = {id: "reviewer", tier: "fable"};
+var d = {roles: [role], defaults: {roles: {reviewer: "v/blocked"}},
+  wrappers: [{servable_by_role: {reviewer: ["v/ok"]}}], catalog: [{id: "v/blocked", tier: "fable", blocked: true, blocked_reason: "not in your key's model list"}]};
+var o = EM.roleDefaultOptions(d, role);
 console.log(JSON.stringify(o));
 """)
         enabled = [x[0] for x in out if len(x) < 3 or not x[2]]
-        self.assertEqual(enabled, ["v/ok", "v/unserved"])                         # a blocked current default is NOT re-offered as enabled
+        self.assertEqual(enabled, ["v/ok"])                         # a blocked current default is NOT re-offered as enabled
         self.assertEqual([x for x in out if x[0] == "v/blocked" and (len(x) < 3 or not x[2])], [])
         self.assertTrue([x for x in out if x[0] == "v/blocked" and x[2]])          # it stays visible, disabled
         src = open(os.path.join(_WEB, "ext_cr_dialogs.js"), encoding="utf-8").read()
-        self.assertIn("EM.roleDefaultOptions(d)", src)                             # the dialog uses the tested builder
+        self.assertIn("EM.roleDefaultOptions(d, r)", src)                             # the dialog uses the tested builder
 
     def test_h_picker_warms_the_listing_once_then_blocks_the_unlisted_id(self):       # review C-M2
         out = self.run_js(r"""
 var urls = [], step = 0;
-var COLD = {key_set: true, listing_known: false, roles: [{id: "reviewer", label: "Reviewer"}], defaults: {wrapper: "/b/w1", roles: {}},
-  wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable: ["v/ok", "v/bad"], blocked: []}]};
+var COLD = {key_set: true, listing_known: false, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", roles: {}},
+  wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: ["v/ok", "v/bad"]}, blocked: []}]};
 var WARM = JSON.parse(JSON.stringify(COLD)); WARM.listing_known = true;
-WARM.wrappers[0].servable = ["v/ok"]; WARM.wrappers[0].blocked = [{id: "v/bad", reason: "not in your key's model list"}];
+WARM.wrappers[0].servable_by_role.reviewer = ["v/ok"]; WARM.wrappers[0].blocked = [{id: "v/bad", tier: "fable", reason: "not in your key's model list"}];
 global.fetch = function (u) {
   urls.push(u);
   var body = u.indexOf("/api/models/openrouter") === 0 ? {state: "ok"} : (urls.filter(function (x) { return x === "/api/models"; }).length > 1 ? WARM : COLD);
@@ -533,7 +551,7 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertIn("Set role", self.mdl)
         self.assertIn("textContent", self.mdl)
         self.assertNotIn("openrouter.ai", self.mdl + tail)          # host is the server's (j.host)
-        for lit in ("Opus-like", "Sonnet-like", "Haiku"):             # labels come from tiers[], never JS
+        for lit in ("Opus-tier", "Sonnet-tier", "Haiku-tier", "Fable-tier", "Supervisor", "ANTHROPIC_", "OR_MODEL", "planner", "Implementer", "Reviewer", "Cheap"):  # policy comes from server
             self.assertNotIn(lit, self.mdl)
         self.assertNotRegex(self.mdl, r"per_m\s*[<>]=?\s*\d")         # no tier thresholds re-derived
         self.assertIn("/api/config", self.dlg)                        # saves ride postConfigValue

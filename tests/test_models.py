@@ -101,7 +101,8 @@ class TestCore(_Base):
         for i in range(60):                                # no count-pruning: an old session must not lose its mix
             models.record_session("bulk%d" % i, "/w/x", {}, "")
         self.assertEqual(models.session_mix("s1"), {"wrapper": "/w/claude-mix", "name": "claude-mix",
-                                                    "roles": {"implementer": "or-high"}})
+                                                    "roles": {"implementer": "or-high"},
+                                                    "labels": {"implementer": "Sonnet-tier"}})
         self.assertEqual(models.mix_record("s2")["parent"], "s1")
         self.assertIsNone(models.session_mix("nope"))
         with open(config.MIX_FILE) as fh:
@@ -259,7 +260,7 @@ class TestDiscover(_Wrappers):
         self.yaml("claude-mix")
         models.discover(refresh=True, wait=True)               # the route never waits for the walk; the test does
         body = models.api_models()
-        self.assertEqual([r["id"] for r in body["roles"]], list(models.ROLE_IDS))
+        self.assertEqual([r["id"] for r in body["roles"]], list(models.ROLE_DISPLAY))
         self.assertEqual(body["wrappers"][0]["name"], "claude")                         # PLAIN first, then the scan
         self.assertEqual([w["name"] for w in body["wrappers"]], ["claude", "claude-mix"])
         self.assertIn("claude-opus-5-5", [c["id"] for c in body["catalog"]])
@@ -420,7 +421,8 @@ class TestResume(_Resume):
         self.session(SID2, "claude-opus-5-5")
         models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
         meta = registry.parse_any(SID)["meta"]
-        self.assertEqual(meta["mix"], {"wrapper": self.mix_path, "name": "claude-mix", "roles": {"implementer": "or-high"}})
+        self.assertEqual(meta["mix"], {"wrapper": self.mix_path, "name": "claude-mix", "roles": {"implementer": "or-high"},
+                                      "labels": {"implementer": "Sonnet-tier"}})
         self.assertIsNone(registry.parse_any(SID2)["meta"]["mix"])
 
 

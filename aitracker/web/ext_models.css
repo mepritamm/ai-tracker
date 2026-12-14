@@ -5,6 +5,10 @@
 .mixrole { min-width: 110px; color: var(--muted); }
 .mixrow select, .mixrow input { max-width: 100%; min-width: 0; }
 .mixnote { color: var(--muted); font-size: 12px; }
+.mixhint { display: inline-block; margin-left: 4px; }
+.mixhint > summary { list-style: none; cursor: pointer; color: var(--muted); font-size: 12px; }
+.mixhint > summary::-webkit-details-marker { display: none; }
+.mixhint[open] > div { max-width: 42ch; }
 .mixactions { margin: 8px 0; }
 .mixwrapper { margin: 6px 0; padding: 6px 0; border-bottom: 1px solid var(--border, rgba(128,128,128,.25)); }
 .mixpath { word-break: break-all; }

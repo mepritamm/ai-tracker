@@ -8,15 +8,15 @@ folder shell, a dedicated pty and an external-terminal script. Catalog membershi
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
 import hashlib, hmac, http.client, json, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
 
-from . import config, gateway, store, update
+from . import accounts, config, gateway, store, update, util
 
 # (role id, label, env var for a Claude-env wrapper). The request only ever names a role id.
 ROLES = (
-    ("main",        "Main / planner",                       "ANTHROPIC_MODEL"),
-    ("opus",        "Opus tier (plan · research · review)", "ANTHROPIC_DEFAULT_OPUS_MODEL"),
-    ("implementer", "Implementer (sonnet tier)",            "ANTHROPIC_DEFAULT_SONNET_MODEL"),
-    ("reviewer",    "Reviewer (fable tier)",                "ANTHROPIC_DEFAULT_FABLE_MODEL"),
-    ("cheap",       "Cheap (haiku tier)",                   "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
+    ("main",        "Supervisor",  "ANTHROPIC_MODEL"),
+    ("opus",        "Opus-tier",   "ANTHROPIC_DEFAULT_OPUS_MODEL"),
+    ("implementer", "Sonnet-tier", "ANTHROPIC_DEFAULT_SONNET_MODEL"),
+    ("reviewer",    "Fable-tier",  "ANTHROPIC_DEFAULT_FABLE_MODEL"),
+    ("cheap",       "Haiku-tier",  "ANTHROPIC_DEFAULT_HAIKU_MODEL"),
 )
 ROLE_IDS = tuple(r[0] for r in ROLES)
 assert ROLE_IDS == config.MIX_ROLE_IDS
@@ -36,6 +36,41 @@ ANTHROPIC_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", 
 ID_RE = config.MIX_ID_RE
 PLAIN = "claude"          # the pseudo-wrapper: plain claude, Anthropic ids only
 ENV_BIN = "/usr/bin/env"
+TIERS = ("fable", "opus", "sonnet", "haiku")
+ROLE_TIER = {"main": None, "opus": "opus", "implementer": "sonnet", "cheap": "haiku", "reviewer": "fable"}
+TIER_LABEL = {"fable": "Fable-tier", "opus": "Opus-tier", "sonnet": "Sonnet-tier", "haiku": "Haiku-tier"}
+ROLE_DISPLAY = ("main", "opus", "implementer", "cheap", "reviewer")
+TIER_UNCLASSIFIED_IN_EVERY_TIER = False
+
+
+def role_label(role):
+    return next((label for rid, label, _ in ROLES if rid == role), role)
+
+
+def tier_of(mid, or_tiers=None):
+    if not isinstance(mid, str):
+        return None
+    family = util.model_version(mid)
+    if family:
+        return family[0]
+    if or_tiers is None:
+        or_tiers = accounts.openrouter_tiers()
+    return or_tiers.get(mid) or accounts._acct_tier_hint(mid)
+
+
+def role_hint(role):
+    plain = ", ".join(CLAUDE_ENV[role])
+    plugin = ", ".join(KIND_ENV["or-lib"][role])
+    tier = ROLE_TIER[role]
+    rule = accounts._acct_tier_rules().get(tier) if tier else "Any model, grouped by tier"
+    return "Sets %s (plain claude and LiteLLM) · %s (OpenRouter-plugin). %s." % (plain, plugin, rule)
+
+
+def _tier_mismatch(role, tier):
+    wanted = ROLE_TIER.get(role)
+    if wanted and tier and wanted != tier:
+        return "not a %s model (it is %s)" % (TIER_LABEL[wanted], TIER_LABEL[tier])
+    return ""
 
 
 class ModelError(gateway.GatewayError):
@@ -75,14 +110,22 @@ def blocked_new_roles(text):
     """[(role, id, reason)] for ids in a MIX_ROLES save `text` that are blocked now AND differ from the saved value for that
     role (a default that became blocked after it was saved stays editable around). Grammar is config._v_mix_roles's job."""
     saved = role_defaults()
-    cat = {c["id"]: c for c in catalog(_cached())}
+    wrappers = _cached()
+    cat = {c["id"]: c for c in catalog(wrappers)}
+    selected = default_wrapper(wrappers)
+    entry = next((w for w in wrappers if w.get("path") == selected), None)
     out = []
     for l in _lines(text):
         role, _eq, mid = l.partition("=")
         role, mid = role.strip(), mid.strip()
         c = cat.get(mid)
-        if role in ROLE_IDS and mid and c and c.get("blocked") and saved.get(role) != mid:
-            out.append((role, mid, c.get("blocked_reason") or "blocked"))
+        if role not in ROLE_IDS or not mid or saved.get(role) == mid:
+            continue
+        alias = next((a for a in (entry or {}).get("aliases", ()) if a.get("name") == mid), None)
+        classified = mid if not alias or mid.startswith("claude-") else alias.get("upstream", "")
+        reason = (c.get("blocked_reason") or "blocked") if c and c.get("blocked") else _tier_mismatch(role, tier_of(classified))
+        if reason:
+            out.append((role, mid, reason))
     return out
 
 
@@ -114,7 +157,9 @@ def catalog(wrappers=None):
         add(m, "key")
     with _BLOCKED_LOCK:
         seen_blocked = dict(_BLOCKED_SEEN)
+    or_tiers = accounts.openrouter_tiers()
     for mid, e in seen.items():
+        e["tier"] = tier_of(mid, or_tiers)
         e["blocked"], e["blocked_reason"] = False, ""
         if e["provider"] != gateway.OPENROUTER:
             continue                                 # Anthropic ids are never blocked
@@ -242,8 +287,9 @@ def session_mix(sid):
     r = mix_record(sid)
     if not r or not isinstance(r.get("wrapper"), str):
         return None
+    roles = r["roles"] if isinstance(r.get("roles"), dict) else {}
     return {"wrapper": r["wrapper"], "name": os.path.basename(r["wrapper"]),
-            "roles": r["roles"] if isinstance(r.get("roles"), dict) else {}}
+            "roles": roles, "labels": {role: role_label(role) for role in roles}}
 
 
 def pane_mix(sid):
@@ -541,6 +587,22 @@ def _servable(entry, cmap):
     return ids + [i for i, c in cmap.items() if i not in ids and _serves(entry["kind"], set(names), i, c)]
 
 
+def _servable_tiers(entry, cmap, or_tiers):
+    aliases = {a["name"]: a for a in entry.get("aliases", ())}
+    out = {}
+    for mid in _servable(entry, cmap):
+        alias = aliases.get(mid)
+        out[mid] = (tier_of(mid, or_tiers) if not alias or mid.startswith("claude-")
+                    else tier_of(alias.get("upstream", ""), or_tiers))
+    return out
+
+
+def _servable_by_role(entry, servable, tiers):
+    return {role: ([mid for mid in servable if ROLE_TIER[role] is None or tiers.get(mid) == ROLE_TIER[role]
+                    or (TIER_UNCLASSIFIED_IN_EVERY_TIER and tiers.get(mid) is None)]
+                   if role in entry.get("pickable", ()) else []) for role in ROLE_IDS}
+
+
 def validate(wrapper, roles):
     """(entry, clean_roles) for a launch request, or ModelError(reason). The wrapper must be `claude` or a path the
     last scan returned, re-classified NOW (one stat+read; no directory walk on the launch path). Every role must be
@@ -570,7 +632,7 @@ def validate(wrapper, roles):
         if not isinstance(mid, str) or not ID_RE.match(mid):
             raise ModelError("%r is not a valid model id" % str(mid)[:80])
         if role not in entry["pickable"]:
-            raise ModelError("%s cannot pick the %s role" % (entry["name"], role))
+            raise ModelError("%s cannot pick the %s role" % (entry["name"], role_label(role)))
         c = cat.get(mid)
         if c and c.get("blocked"):
             raise ModelError("%s is blocked: %s" % (mid, c["blocked_reason"]))
@@ -579,6 +641,11 @@ def validate(wrapper, roles):
             raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
         if not ok:
             raise ModelError("%s is not available on %s" % (mid, entry["name"]))
+        alias = next((a for a in entry["aliases"] if a["name"] == mid), None)
+        classified = mid if not alias or mid.startswith("claude-") else alias.get("upstream", "")
+        reason = _tier_mismatch(role, tier_of(classified))
+        if reason:
+            raise ModelError("%s is %s" % (mid, reason))
         clean[role] = mid
     return entry, clean
 
@@ -1995,11 +2062,17 @@ def _role_conflicts(wrappers, cmap):
         sv = w.get("servable") or []
         rows = []
         for role, mid in role_defaults().items():
-            if not mid or role not in (w.get("pickable") or ()) or mid in sv:
+            if not mid or role not in (w.get("pickable") or ()):
                 continue
             c = cmap.get(mid)
-            reason = c["blocked_reason"] if c and c.get("blocked") else "not available on %s" % w.get("name", "")
-            rows.append({"role": role, "id": mid, "reason": reason, "choices": [i for i in sv if not (cmap.get(i) or {}).get("blocked")]})
+            tier = (w.get("servable_tier") or {}).get(mid, (c or {}).get("tier"))
+            mismatch = _tier_mismatch(role, tier)
+            if mid in sv and not mismatch:
+                continue
+            reason = c["blocked_reason"] if c and c.get("blocked") else mismatch or "not available on %s" % w.get("name", "")
+            choices = (w.get("servable_by_role") or {}).get(role, [])
+            rows.append({"role": role, "label": role_label(role), "id": mid, "reason": reason,
+                         "choices": [i for i in choices if not (cmap.get(i) or {}).get("blocked")]})
         if rows:
             out[w["path"]] = rows
     return out
@@ -2014,9 +2087,16 @@ def api_models(refresh=False):
     ws, created = [], _created()
     auto = store._load_json(config.MIX_FILE, {}).get("auto_sync")
     auto = auto if isinstance(auto, dict) else {}
-    blocked = [{"id": c["id"], "reason": c["blocked_reason"]} for c in cat if c.get("blocked")]
+    blocked = [{"id": c["id"], "reason": c["blocked_reason"], "tier": c["tier"]} for c in cat if c.get("blocked")]
+    or_tiers = accounts.openrouter_tiers()
+
+    def with_tiers(entry):
+        sv = _servable(entry, cmap)
+        tiers = _servable_tiers(entry, cmap, or_tiers)
+        return dict(entry, servable=sv, servable_tier=tiers, servable_by_role=_servable_by_role(entry, sv, tiers))
+
     for w in wr:
-        w = dict(w, live_sessions=live_count(w["path"]), servable=_servable(w, cmap))
+        w = with_tiers(dict(w, live_sessions=live_count(w["path"])))
         w["blocked"] = blocked if w["kind"] != "plain" else []
         w["proxy"] = proxy_status(w)
         w["auto_sync"] = auto.get(w["path"]) if w["kind"] == "mix" else None
@@ -2027,8 +2107,10 @@ def api_models(refresh=False):
         if w.get("proxy_in_pane"):
             w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
         ws.append(w)
-    allw = [dict(plain_entry(), servable=_servable(plain_entry(), cmap))] + ws
-    return {"roles": [{"id": i, "label": l, "env": v} for i, l, v in ROLES],
+    allw = [with_tiers(plain_entry())] + ws
+    return {"roles": [{"id": i, "label": role_label(i), "env": CLAUDE_ENV[i][0],
+                       "tier": ROLE_TIER[i], "hint": role_hint(i)} for i in ROLE_DISPLAY],
+            "tier_labels": dict(TIER_LABEL, unclassified="Unclassified"),
             "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap),
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
             "wrappers": allw + _missing_wrappers([w["path"] for w in ws]),

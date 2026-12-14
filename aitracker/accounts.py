@@ -346,31 +346,43 @@ _ACCT_ORM_URL = config.OPENROUTER_API + "/models/user"
 _ACCT_ORM_PAGE = 1000                  # documented max limit
 _ACCT_ORM_PAGES = 5                    # hard cap: 5000 models
 _ACCT_ORM_MAX = 4 * 1024 * 1024        # bytes per page
-_ACCT_TIERS = (("opus", "Opus-like", "opus"),            # (tier, label, suggested MIX role id)
-               ("sonnet", "Sonnet-like", "implementer"),
-               ("haiku", "Haiku/Flash-like", "cheap"))
-_ACCT_TIER_OPUS_MIN = 20.0             # completion USD per 1M tokens: >= 20 -> opus
-_ACCT_TIER_SONNET_MIN = 6.0            # 6 <= completion < 20 -> sonnet; < 6 -> haiku
-_ACCT_TIER_HINTS = {"opus": "opus", "sonnet": "sonnet", "haiku": "haiku", "flash": "haiku", "lite": "haiku",
+_ACCT_TIERS = (("fable", "Fable-tier", "reviewer"),
+               ("opus", "Opus-tier", "opus"),
+               ("sonnet", "Sonnet-tier", "implementer"),
+               ("haiku", "Haiku-tier", "cheap"))
+_ACCT_TIER_FABLE_MIN = 40.0
+_ACCT_TIER_OPUS_MIN = 20.0
+_ACCT_TIER_SONNET_MIN = 6.0
+_ACCT_TIER_HINTS = {"fable": "fable", "opus": "opus", "sonnet": "sonnet", "haiku": "haiku", "flash": "haiku", "lite": "haiku",
                     "mini": "haiku", "nano": "haiku", "small": "haiku", "tiny": "haiku"}
 _ACCT_ORM_PARAMS = ("tools", "reasoning", "include_reasoning", "structured_outputs", "response_format", "tool_choice")
-_ACCT_TIER_RULE = "completion \u2265 $%g/M, or 'opus' in the name"
+def _acct_tier_hint(model_id):
+    base = str(model_id).split("/", 1)[-1].split(":", 1)[0].lower()
+    return next((_ACCT_TIER_HINTS[tok] for tok in re.split(r"[-._]", base) if tok in _ACCT_TIER_HINTS), None)
+
+
+def _acct_tier_rules():
+    return {"fable": "completion \u2265 $%g/M, or 'fable' in the name" % _ACCT_TIER_FABLE_MIN,
+            "opus": "$%g\u2013%g/M completion, or 'opus' in the name" % (_ACCT_TIER_OPUS_MIN, _ACCT_TIER_FABLE_MIN),
+            "sonnet": "$%g\u2013%g/M completion, or 'sonnet' in the name" % (_ACCT_TIER_SONNET_MIN, _ACCT_TIER_OPUS_MIN),
+            "haiku": "completion < $%g/M, free, unpriced, or %s in the name" % (
+                _ACCT_TIER_SONNET_MIN, "/".join(k for k, v in _ACCT_TIER_HINTS.items() if v == "haiku"))}
 
 
 def _acct_tier(model_id, price_out):
-    """(tier, basis): the family name in the id wins (first exact token), else the completion price band
-    (USD per 1M tokens); $0 / unpriced with no hint -> haiku. The ONE tier policy (server owns it)."""
+    """Family token wins; otherwise classify by completion price (USD per million)."""
     mid = str(model_id)
-    base = mid.split("/", 1)[-1].split(":", 1)[0].lower()
-    for tok in re.split(r"[-._]", base):
-        if tok in _ACCT_TIER_HINTS:
-            return _ACCT_TIER_HINTS[tok], "name"
+    hint = _acct_tier_hint(mid)
+    if hint:
+        return hint, "name"
     if mid.endswith(":free"):
         return "haiku", "free"
     if price_out is None or price_out < 0:
         return "haiku", "unpriced"
     if price_out == 0:
         return "haiku", "free"
+    if price_out >= _ACCT_TIER_FABLE_MIN:
+        return "fable", "price"
     if price_out >= _ACCT_TIER_OPUS_MIN:
         return "opus", "price"
     if price_out >= _ACCT_TIER_SONNET_MIN:
@@ -423,12 +435,7 @@ def _acct_orm_body(state, error="", rows=None, total=0, skipped=0, truncated=Fal
     return {"key_set": key_set, "state": state, "error": error, "retry_in": retry_in,
             "host": urllib.parse.urlsplit(_ACCT_ORM_URL).hostname, "source": "models/user",
             "total": total, "skipped": skipped, "truncated": truncated,
-            "tiers": [{"id": t, "label": lab, "role": role,
-                       "rule": (_ACCT_TIER_RULE % _ACCT_TIER_OPUS_MIN if t == "opus" else
-                                "$%g\u2013%g/M completion, or 'sonnet' in the name" % (_ACCT_TIER_SONNET_MIN, _ACCT_TIER_OPUS_MIN)
-                                if t == "sonnet" else
-                                "completion < $%g/M, free, unpriced, or %s in the name" % (
-                                    _ACCT_TIER_SONNET_MIN, "/".join(k for k, v in _ACCT_TIER_HINTS.items() if v == "haiku")))}
+            "tiers": [{"id": t, "label": lab, "role": role, "rule": _acct_tier_rules()[t]}
                       for t, lab, role in _ACCT_TIERS],
             "models": rows or []}
 
@@ -521,6 +528,16 @@ def openrouter_listed():
     if not isinstance(b, dict) or b.get("state") != "ok":
         return [], False
     return [r["id"] for r in b.get("models") or () if isinstance(r, dict) and r.get("id")], True
+
+
+def openrouter_tiers():
+    """Classifications from the last successful cached listing; never starts a request."""
+    with _ORM._lock:
+        b = _ORM.body if _ORM.good else None
+    if not isinstance(b, dict) or b.get("state") != "ok":
+        return {}
+    return {r["id"]: r["tier"] for r in b.get("models") or ()
+            if isinstance(r, dict) and r.get("id") and r.get("tier") in {t[0] for t in _ACCT_TIERS}}
 
 
 def openrouter_listing_state():

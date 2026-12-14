@@ -889,7 +889,7 @@ class Handler(BaseHTTPRequestHandler):
                 m = sys.modules.get("aitracker.models")
                 bad = m.blocked_new_roles(coerced) if m is not None else []
                 if bad:
-                    self._json({"error": "%s = %s is blocked: %s" % bad[0]}, 400)
+                    self._json({"error": "%s = %s: %s" % (m.role_label(bad[0][0]), bad[0][1], bad[0][2])}, 400)
                     return
             # config.py holds no filesystem access of its own (see its module comment) --
             # read-modify-write config.json right here, the SAME shape as every other

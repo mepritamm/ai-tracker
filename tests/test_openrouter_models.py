@@ -45,7 +45,7 @@ class ListingTests(Base):
         self.assertNotIn("description", json.dumps(b))
         self.assertNotIn("aa_index", json.dumps(b))
         self.assertEqual(b["host"], "us.openrouter.ai")
-        self.assertEqual([t["id"] for t in b["tiers"]], ["opus", "sonnet", "haiku"])
+        self.assertEqual([t["id"] for t in b["tiers"]], ["fable", "opus", "sonnet", "haiku"])
 
     def test_tier_rule_on_fixture(self):
         self.opener(fixture())
@@ -59,6 +59,9 @@ class ListingTests(Base):
 
     def test_tier_unit_cases(self):
         t = accounts._acct_tier
+        self.assertEqual(t("a/b", 40.0), ("fable", "price"))
+        self.assertEqual(t("a/b", 39.99), ("opus", "price"))
+        self.assertEqual(t("v/fable-x", 1.0), ("fable", "name"))
         self.assertEqual(t("x/claude-haiku-9", 30.0), ("haiku", "name"))
         self.assertEqual(t("minimax/minimax-m2", 1.0), ("haiku", "price"))      # "minimax" is not "mini"
         self.assertEqual(t("minimax/minimax-m2", 7.0), ("sonnet", "price"))

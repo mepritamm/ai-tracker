@@ -2227,7 +2227,7 @@ function render(d){
   meta.push(`${(d.tokens.in/1000|0)}k in / ${(d.tokens.out/1000|0)}k out`);
   if(m.version)meta.push("v"+esc(m.version));
   if(m.model_label)meta.push(modelChipHtml(m.model_label,m.model));
-  if(m.mix)meta.push("Models: "+esc(m.mix.name||m.mix.wrapper)+Object.keys(m.mix.roles||{}).map(k=>" · "+esc(k)+"="+esc(m.mix.roles[k])).join(""));
+  if(m.mix)meta.push("Models: "+esc(m.mix.name||m.mix.wrapper)+Object.keys(m.mix.roles||{}).map(k=>" · "+esc((m.mix.labels||{})[k]||k)+"="+esc(m.mix.roles[k])).join(""));
   $("hmeta").innerHTML=meta.map(x=>`<span>${x}</span>`).join("");
   paintTitleNote(m,cur);
 

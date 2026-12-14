@@ -1621,3 +1621,6 @@ class OpenRouterTierSelfcheck(unittest.TestCase):
         from aitracker.accounts import _acct_tier
         self.assertEqual(_acct_tier("anthropic/claude-haiku-4.5", 5.0), ("haiku", "name"))
         self.assertEqual(_acct_tier("openai/gpt-5", 10.0), ("sonnet", "price"))
+        self.assertEqual(_acct_tier("x/premium-1", 45.0), ("fable", "price"))
+        from aitracker import models
+        self.assertEqual(models.tier_of("claude-fable-5-2"), "fable")
