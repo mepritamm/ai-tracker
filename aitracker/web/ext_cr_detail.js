@@ -1423,6 +1423,7 @@
           // hidden by default; paintTitleNote() below fills/reveals it on every
           // render pass, same convention as .crd-goalline just above.
           '<div class="crd-titlenote" hidden></div>' +
+          '<div class="crd-mcp-notice" hidden><span class="crd-mcp-text"></span><span class="crd-mcp-reload"></span></div>' +
           // Row 3 — stat chips (doc 03 Row 3 / doc 04 capability #21). PERMANENT
           // — no preference, no `hidden` gate; renderStatChips() fills it on
           // every render pass. Hidden on phone via CSS only (doc's phone layout
@@ -2432,7 +2433,15 @@
     });
   }
 
+  function renderMcpNotice(node, session) {
+    var m = session.mcp, notice = qs(node, ".crd-mcp-notice");
+    notice.hidden = !(m && m.stale);
+    qs(node, ".crd-mcp-text").textContent = m && m.stale ?
+      "MCP config changed since this session started: " + m.missing.join(", ") + " not loaded" : "";
+  }
+
   function renderHeader(node, ctx, session, nowSec) {
+    renderMcpNotice(node, session);
     var meta = session.meta || {};
     qs(node, ".crd-src").textContent = sourceLabel(meta);
 

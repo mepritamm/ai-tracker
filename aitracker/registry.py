@@ -301,6 +301,7 @@ def parse_any(sid):
     if d["continued_from"]:   # a fork copies its parent's history, so its transcript $ includes it
         d["cost"]["note"] = ((d["cost"].get("note") or "") + " Includes history copied from the session it continues.").strip()
     d.setdefault("job", None)   # Auggie/Augment ext: no background-job concept -> honest None
+    d.setdefault("mcp", None)   # other providers do not expose Claude MCP configuration
     d["headline"] = headline(d, config.HEADER_LINE)   # the detail header's one line (server owns the policy)
     # pinned/open_flags/note_count: same shared seam as all_sessions() above, same store.py
     # helpers, one implementation for every provider. Without this the detail header (pinned

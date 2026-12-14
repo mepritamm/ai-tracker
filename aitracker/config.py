@@ -3,6 +3,7 @@ import re
 
 
 PROJECTS = os.path.expanduser("~/.claude/projects")
+CLAUDE_JSON = os.path.expanduser("~/.claude.json")
 
 
 _HERE = os.path.dirname(os.path.abspath(__file__))

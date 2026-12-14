@@ -656,6 +656,7 @@ def _run():
 
     # provider registry routes ids to the owning adapter
     assert parse_any("auggie:sess1")["meta"]["source"] == "auggie", "auggie prefix must route to Auggie"
+    assert parse_any("auggie:sess1")["mcp"] is None, "Auggie must expose unsupported MCP state as None"
     assert parse_any("auggie:missing") is None
     # the shared seam stamps the namespaced id it was asked for (client refuses a payload whose id isn't the session on screen)
     assert parse_any("auggie:sess1")["id"] == "auggie:sess1", "Auggie detail must carry its auggie:-prefixed id"

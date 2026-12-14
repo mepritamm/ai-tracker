@@ -2331,6 +2331,7 @@ function render(d){
   const ov=d.overview||{};
   curOv=ov;
   paintHeadline(d);
+  paintMcp(d);
   $("ov_goal").innerHTML=md(ov.goal||"—");
   $("ov_now").innerHTML=ico('play')+" "+md(ov.now||(live?"working…":"idle"));
   $("ov_sofar").innerHTML=md(ov.sofar||"—");
@@ -2728,6 +2729,11 @@ async function openPendingItem(id){
 }
 window.openPendingList=openPendingList; window.openPendingItem=openPendingItem; window.loadPending=loadPending;
 // classic Overview card: the header line the server chose (job summary or latest narration), with its band pill
+function paintMcp(d){
+  const m=d.mcp, row=$("ov_mcp_row");
+  row.style.display=m&&m.stale?"":"none";
+  $("ov_mcp").textContent=m&&m.stale?"MCP config changed since this session started: "+m.missing.join(", ")+" not loaded":"";
+}
 function paintHeadline(d){
   const hl=d.headline||{};
   $("ov_hlrow").style.display=hl.text?"":"none";
