@@ -205,3 +205,26 @@ Phone uses the fixed inset sheet from the start.
 - Commit-hook first attempt stopped on the known pre-existing `tests.test_folder_terminal.TestFreshFolderShellQueuesInsteadOfOverflow.test_startup_wait_expiry_feeds_a_note_and_still_leaves_one_pty` timing flake; its isolated rerun passed. The single flake retry then exposed a real test import error: the hook loads `tests.test_mcp_chip` as a package, unlike discovery; changed the harness import to `tests._tsplit_dom` and the package-mode MCP suite passed (26 tests). Hook tested HEAD `6fcfc542376809b9a87f70a101fb6f28d925c666` against `personal/main` at the same SHA.
 - The repaired hook run passed MCP and stopped at `tests.test_tsplit_shared.TestSources.test_15_css_block`: its old blanket marker ban conflicted with the explicitly planned native disclosure. Moved MCP CSS out of the split block and narrowed the marker assertion to that block; the assertion fails if a split marker is reintroduced. `tests.test_tsplit_shared` and the MCP package suite passed together (53 tests).
 - Deviations: session id is part of the render signature to prevent a reused button retaining a prior session's reload target; gate is the requested commit hook rather than a separate `make check`. No server restarted, no push. Viewport/live-server checks deferred per explicit no-restart instruction. Full hook outcome recorded in the implementer handback.
+
+## Reconciliation (main thread, 2026-12-15)
+Review: `reports/mcp-chip.review.md` (opus). Verdict per finding:
+
+| # | Sev | Verdict | Note |
+|---|---|---|---|
+| F1 | high | confirmed | Reviewer replayed real transcript ce252714: auth-stub-only servers counted active. Apply the review's fix as written. |
+| F2 | medium | confirmed | `removedNames` ignored + sticky per-server status from snapshot lists. Apply; keep `loaded`/`missing`/`stale` and the reload gate semantics unchanged. |
+| F3 | medium | confirmed | No edge clamp; `.crd{overflow:hidden}` / `main{overflow-x:hidden}` can clip. Apply the planned small clamp (fixed position from chip rect, flip left when it would overflow) — no positioning library. |
+| F4 | low | confirmed | Footer wording must not claim "all loaded" when a row is failed/needs sign-in. One-line condition. |
+| F5 | low | confirmed | Add session-switch test (popover closes, Reload targets new sid) and make the XSS test fail under `innerHTML`. |
+| F6 | low | confirmed | Return focus to the chip on Escape. One line. |
+
+Missed by both: none identified. Not examined by the review: a live browser render at 390/768/1280 (no browser in the review sandbox) — after `make serve` the user sees it live.
+
+## Review fixes (fixer)
+
+- F1 `test_servers_auth_stub_is_needs_auth`: red → green.
+- F2 `test_servers_snapshot_disconnect_reconnect`: red → green; loaded/missing/stale unchanged.
+- F3 `test_popover_clamped_to_viewport`: red → green; fixed chip-rect positioning with flip.
+- F4 `test_hidden_without_servers_and_no_reload_when_fresh`: red → green.
+- F5 `test_session_switch_closes_and_retargets` and `test_slot_next_to_status_pill`: already green on reviewed code; both red on scoped mutations, green on restoration (session close, signature, and innerHTML mutations).
+- F6 `test_escape_restores_focus_only_inside_chip`: red → green.

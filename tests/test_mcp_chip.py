@@ -21,6 +21,7 @@ class TestMcpChip(unittest.TestCase):
         self.assertRegex(page, r'id=activebadge[^>]*>.*?</span><span id=ov_mcpchip>')
         self.assertNotIn('crd-mcp-notice', page)
         self.assertNotIn('ov_mcp_row', page)
+        self.assertNotIn('innerHTML', extract(read('app.js'), 'renderMcpChip'))
 
     @unittest.skipUnless(HAS_NODE, 'node required')
     def test_stale_chip_popover_has_reload(self):
@@ -34,6 +35,24 @@ console.log('OUT:'+JSON.stringify({visible:!w.det.hidden,chip:w.sum.textContent,
         self.assertEqual(result, {'visible': True, 'chip': 'MCP 3 +1', 'warn': True, 'n': 5, 'name': '<img>', 'reload': True})
 
     @unittest.skipUnless(HAS_NODE, 'node required')
+    def test_popover_clamped_to_viewport(self):
+        result = go('''
+const host=mount(document.createElement('span')); window.innerWidth=768; window.innerHeight=1024;
+renderMcpChip(host,{id:'x',mcp:{servers:[{name:'s',status:'active'}]}}); const w=host._mcp;
+w.sum.getBoundingClientRect=()=>({left:500,right:550,bottom:40});
+w.pop.getBoundingClientRect=()=>({width:380});
+w.det.open=true; dispatch(w.det,'toggle'); const flipped={left:w.pop.style.left,top:w.pop.style.top};
+w.det.open=false; dispatch(w.det,'toggle'); const closed={left:w.pop.style.left,top:w.pop.style.top};
+window.innerWidth=1280;w.det.open=true; dispatch(w.det,'toggle'); const normal={left:w.pop.style.left,top:w.pop.style.top};
+window.innerWidth=375;w.det.open=false;dispatch(w.det,'toggle');w.det.open=true;dispatch(w.det,'toggle');
+console.log('OUT:'+JSON.stringify({flipped,closed,normal,phone:{left:w.pop.style.left,top:w.pop.style.top}}));
+''')
+        self.assertEqual(result, {'flipped': {'left': '170px', 'top': '44px'},
+                                  'closed': {'left': '', 'top': ''},
+                                  'normal': {'left': '500px', 'top': '44px'},
+                                  'phone': {'left': '', 'top': '44px'}})
+
+    @unittest.skipUnless(HAS_NODE, 'node required')
     def test_open_state_survives_poll(self):
         result = go('''
 const host=mount(document.createElement('span'));
@@ -44,10 +63,40 @@ console.log('OUT:'+JSON.stringify({same:host._mcp.det===w.det,open:w.det.open,bu
         self.assertEqual(result, {'same': True, 'open': True, 'button': True})
 
     @unittest.skipUnless(HAS_NODE, 'node required')
+    def test_escape_restores_focus_only_inside_chip(self):
+        result = go('''
+const host=mount(document.createElement('span'));
+renderMcpChip(host,{id:'s',mcp:{servers:[{name:'s',status:'active'}],stale:true,reload:{allowed:true}}});
+const w=host._mcp, button=w.reload.children[0], outside=mount(document.createElement('button'));
+w.det.open=true;button.focus();dispatch(document,'keydown',{key:'Escape'});
+const inner={open:w.det.open,focus:document.activeElement===w.sum};
+w.det.open=true;outside.focus();dispatch(document,'keydown',{key:'Escape'});
+console.log('OUT:'+JSON.stringify({inner,outside:{open:w.det.open,focus:document.activeElement===outside}}));
+''')
+        self.assertEqual(result, {'inner': {'open': False, 'focus': True},
+                                  'outside': {'open': False, 'focus': True}})
+
+    @unittest.skipUnless(HAS_NODE, 'node required')
+    def test_session_switch_closes_and_retargets(self):
+        result = go('''
+const host=mount(document.createElement('span'));
+const m={servers:[{name:'s',status:'active'}],stale:true,missing:['new'],reload:{allowed:true}};
+renderMcpChip(host,{id:'s1',mcp:m});const w=host._mcp,button=w.reload.children[0];w.det.open=true;
+renderMcpChip(host,{id:'s2',mcp:m});const replacement=w.reload.children[0];
+fetchImpl=()=>Promise.resolve({status:200,json:()=>Promise.resolve({needs_confirm:true})});
+await replacement.onclick();
+console.log('OUT:'+JSON.stringify({open:w.det.open,replaced:button!==replacement,session:JSON.parse(fetchCalls[0].opts.body).session}));
+''')
+        self.assertEqual(result, {'open': False, 'replaced': True, 'session': 's2'})
+
+    @unittest.skipUnless(HAS_NODE, 'node required')
     def test_hidden_without_servers_and_no_reload_when_fresh(self):
         result = go('''
 const host=mount(document.createElement('span'));renderMcpChip(host,{id:'x',mcp:null});const w=host._mcp;const hidden=w.det.hidden;
 renderMcpChip(host,{id:'x',mcp:{servers:[{name:'s',scope:'user',type:'',status:'active',note:''}],stale:false,missing:[],chip:'MCP 1'}});
-console.log('OUT:'+JSON.stringify({hidden,visible:!w.det.hidden,buttons:w.reload.children.filter(x=>x.tagName==='BUTTON').length,footer:w.reload.textContent}));
+const visible=!w.det.hidden,buttons=w.reload.children.filter(x=>x.tagName==='BUTTON').length,footer=w.reload.textContent;
+renderMcpChip(host,{id:'x',mcp:{servers:[{name:'s',status:'failed',note:'failed to start'}],stale:false,missing:[],chip:'MCP 0'}});
+console.log('OUT:'+JSON.stringify({hidden,visible,buttons,footer,failedFooter:w.reload.textContent}));
 ''')
-        self.assertEqual(result, {'hidden': True, 'visible': True, 'buttons': 0, 'footer': 'All configured servers are loaded.'})
+        self.assertEqual(result, {'hidden': True, 'visible': True, 'buttons': 0,
+                                  'footer': 'All configured servers are loaded.', 'failedFooter': ''})

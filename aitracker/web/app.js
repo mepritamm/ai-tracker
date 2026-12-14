@@ -2775,13 +2775,22 @@ function renderMcpChip(host,d){
     head.className="mcpchip-head"; label.className="mcpchip-label"; list.className="mcpchip-list"; reload.className="mcpchip-reload";
     pop.appendChild(head); pop.appendChild(label); pop.appendChild(list); pop.appendChild(reload);
     det.appendChild(sum); det.appendChild(pop); host.appendChild(det);
-    w=host._mcp={det,sum,pop,head,label,list,reload,sig:null,sid:null};
+    w=host._mcp={det,sum,pop,head,label,list,reload,sig:null,sid:null}; det._sum=sum;
     for(let i=MCPCHIPS.length-1;i>=0;i--)if(!MCPCHIPS[i].isConnected)MCPCHIPS.splice(i,1);
     MCPCHIPS.push(det);
-    det.addEventListener("toggle",()=>{if(det.open&&window.innerWidth<=600)pop.style.top=Math.min(sum.getBoundingClientRect().bottom+4,window.innerHeight*0.4)+"px";else pop.style.top="";});
+    det.addEventListener("toggle",()=>{
+      pop.style.top=""; pop.style.left="";
+      if(!det.open)return;
+      const r=sum.getBoundingClientRect();
+      if(window.innerWidth<=600){pop.style.top=Math.min(r.bottom+4,window.innerHeight*0.4)+"px";return;}
+      const width=pop.getBoundingClientRect().width;
+      const left=r.left+width>window.innerWidth-12?r.right-width:r.left;
+      pop.style.left=Math.max(12,Math.min(left,window.innerWidth-12-width))+"px";
+      pop.style.top=(r.bottom+4)+"px";
+    });
     if(!mcpChipListeners){
       document.addEventListener("click",e=>{MCPCHIPS.forEach(chip=>{if(chip.open&&!chip.contains(e.target))chip.open=false;});},true);
-      document.addEventListener("keydown",e=>{if(e.key==="Escape")MCPCHIPS.forEach(chip=>{if(chip.open)chip.open=false;});},true);
+      document.addEventListener("keydown",e=>{if(e.key==="Escape")MCPCHIPS.forEach(chip=>{if(chip.open){const focus=chip.contains(document.activeElement);chip.open=false;if(focus)chip._sum.focus();}});},true);
       mcpChipListeners=true;
     }
   }
@@ -2800,7 +2809,7 @@ function renderMcpChip(host,d){
     li.appendChild(name); li.appendChild(scope); li.appendChild(status); w.list.appendChild(li);
   });
   renderMcpReload(w.reload,d);
-  if(!m.stale&&!(m.missing||[]).length&&!m.reload_status){
+  if(!m.stale&&!(m.missing||[]).length&&!m.reload_status&&(m.servers||[]).every(r=>r.status==="active")){
     const footer=document.createElement("span"); footer.textContent="All configured servers are loaded."; w.reload.appendChild(footer);
   }
 }

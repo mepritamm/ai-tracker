@@ -153,6 +153,54 @@ class TestMcpDrift(unittest.TestCase):
             rows = {r['name']: r for r in claude.mcp_state(seen, 123, 'cli')['servers']}
             self.assertEqual(rows['gone']['status'], 'active')
 
+    def test_servers_auth_stub_is_needs_auth(self):
+        seen = {'names': set(), 'cwd0': self.cwd}
+        stubs = ['mcp__plugin_design_figma__authenticate', 'mcp__plugin_design_figma__complete_authentication']
+        with mock.patch.object(claude, 'mcp_configured', return_value=[]):
+            claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta',
+                'addedNames': stubs + ['mcp__real__run']}}, seen)
+            state = claude.mcp_state(seen, 123, 'cli')
+            row = next(r for r in state['servers'] if r['name'] == 'plugin_design_figma')
+            self.assertEqual(row['status'], 'needs-auth')
+            self.assertEqual((state['count'], state['chip']), (1, 'MCP 1'))
+            self.assertIn('1 needs sign-in', state['summary'])
+            claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta',
+                'removedNames': stubs, 'addedNames': ['mcp__plugin_design_figma__get_file']}}, seen)
+            state = claude.mcp_state(seen, 123, 'cli')
+            self.assertEqual(next(r for r in state['servers'] if r['name'] == 'plugin_design_figma')['status'], 'active')
+            self.assertEqual(state['count'], 2)
+
+    def test_servers_snapshot_disconnect_reconnect(self):
+        seen = {'names': set(), 'cwd0': self.cwd}
+        configured = [{'name': 'a360-knowledge-mcp', 'scope': 'user', 'type': 'stdio'}]
+        def delta(**kw):
+            claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta', **kw}}, seen)
+        def instruction(**kw):
+            claude._mcp_evidence({'attachment': {'type': 'mcp_instructions_delta', **kw}}, seen)
+        def state():
+            return claude.mcp_state(seen, 123, 'cli')
+        def status(name):
+            return next(r['status'] for r in state()['servers'] if r['name'] == name)
+        with mock.patch.object(claude, 'mcp_configured', return_value=configured):
+            delta(pendingMcpServers=['a360-knowledge-mcp'])
+            delta(addedNames=['mcp__a360-knowledge-mcp__run'], pendingMcpServers=[])
+            instruction(addedNames=['a360-knowledge-mcp'])
+            self.assertEqual(status('a360-knowledge-mcp'), 'active')
+            before = state()
+            delta(pendingMcpServers=['a360-knowledge-mcp'], removedNames=['mcp__a360-knowledge-mcp__run'])
+            instruction(removedNames=['a360-knowledge-mcp'])
+            self.assertEqual(status('a360-knowledge-mcp'), 'pending')
+            self.assertEqual([state()[k] for k in ('loaded', 'missing', 'stale')],
+                             [before[k] for k in ('loaded', 'missing', 'stale')])
+            delta(pendingMcpServers=[], readdedNames=['mcp__a360-knowledge-mcp__run'])
+            instruction(addedNames=['a360-knowledge-mcp'])
+            self.assertEqual(status('a360-knowledge-mcp'), 'active')
+            delta(failedMcpServers=[{'name': 'plugin:x:y', 'error': 'ignored'}])
+            self.assertEqual(status('plugin:x:y'), 'failed')
+            delta(failedMcpServers=[])
+            self.assertEqual(status('plugin:x:y'), 'disconnected')
+            self.assertNotIn('Reload', next(r['note'] for r in state()['servers'] if r['name'] == 'plugin:x:y'))
+
     def test_servers_none_without_evidence_or_judgment(self):
         for entry in ('claude-desktop', 'sdk-cli'):
             state = claude.mcp_state({'names': {'seen'}, 'cwd0': self.cwd}, 123, entry)

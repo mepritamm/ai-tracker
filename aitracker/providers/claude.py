@@ -16,6 +16,7 @@ _TASK_CREATE_ID_RE = re.compile(r"Task #(\d+) created successfully")
 
 
 _MCP_TYPES = ("stdio", "http", "sse", "ws", "sse-ide", "ws-ide")
+_MCP_AUTH_STUBS = ("authenticate", "complete_authentication")
 _MCP_CFG_MAX = 8 << 20
 _MCPJSON_MAX = 256 << 10
 
@@ -124,17 +125,23 @@ def mcp_state(seen, hs, entrypoint):
         notes = {"active": "", "pending": "still connecting when last seen", "needs-auth": "needs sign-in (/mcp)",
                  "failed": "failed to start", "disconnected": "disconnected during the session"}
         rows = []
-        for norm in names | {_mcp_norm(n) for n in missing}:
+        missing_norms = {_mcp_norm(n) for n in missing}
+        for norm in names | missing_norms:
             entry = entries.get(norm, {})
             tools = tools_by_server.get(norm, set())
-            if tools - gone or norm in connected:
+            live = tools - gone
+            if any(t.rsplit("__", 1)[-1] not in _MCP_AUTH_STUBS for t in live):
                 status = "active"
             elif norm in problem:
                 status = problem[norm]
-            elif tools:
-                status = "disconnected"
-            else:
+            elif live:
+                status = "needs-auth"
+            elif norm in connected:
+                status = "active"
+            elif norm in missing_norms:
                 status = "not-loaded"
+            else:
+                status = "disconnected"
             scope = entry.get("scope") or ("claude.ai" if norm.startswith("claude_ai_") else "plugin" if norm.startswith("plugin_") else "other")
             note = notes.get(status, "configured after this session started — Reload MCP loads it" if stale else "configured, not loaded in this session")
             rows.append({"name": entry.get("name", raw.get(norm, norm)), "scope": scope,
@@ -182,11 +189,18 @@ def _mcp_evidence(o, seen):
                 if isinstance(name, str):
                     gone.discard(name)
             for key, status in (("pendingMcpServers", "pending"), ("needsAuthMcpServers", "needs-auth"), ("failedMcpServers", "failed")):
-                for item in items(a.get(key)):
-                    norm = server(item.get("name") if isinstance(item, dict) else item)
-                    if norm:
-                        seen.setdefault("problem", {})[norm] = status
+                if isinstance(a.get(key), list):
+                    problem = seen.setdefault("problem", {})
+                    for norm in [n for n, value in problem.items() if value == status]:
+                        del problem[norm]
+                    for item in a[key]:
+                        norm = server(item.get("name") if isinstance(item, dict) else item)
+                        if norm:
+                            problem[norm] = status
         elif a.get("type") == "mcp_instructions_delta":
+            for name in items(a.get("removedNames")):
+                if isinstance(name, str) and name:
+                    seen.setdefault("connected", set()).discard(_mcp_norm(name[:120]))
             for name in items(a.get("addedNames")):
                 norm = server(name)
                 if norm:
