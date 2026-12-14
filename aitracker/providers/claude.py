@@ -1,5 +1,5 @@
 import calendar, glob, json, os, re, subprocess, threading, time
-import urllib.parse
+import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd
@@ -24,23 +24,6 @@ def _mcp_norm(name):
     return re.sub(r"[^A-Za-z0-9_-]", "_", name)
 
 
-def _safe_url(value):
-    if not isinstance(value, str):
-        return ""
-    try:
-        u = urllib.parse.urlsplit(value)
-        if u.scheme not in ("http", "https", "ws", "wss") or not u.hostname:
-            return ""
-        host = u.hostname
-        if ":" in host:
-            host = "[" + host + "]"
-        if u.port is not None:
-            host += ":" + str(u.port)
-        return urllib.parse.urlunsplit((u.scheme, host, u.path, "", ""))
-    except ValueError:
-        return ""
-
-
 def _mcp_entries(servers, scope):
     if not isinstance(servers, dict):
         return []
@@ -51,7 +34,7 @@ def _mcp_entries(servers, scope):
         typ = spec.get("type")
         if not isinstance(typ, str) or typ not in _MCP_TYPES:
             typ = "stdio" if "command" in spec else "?"
-        out.append({"name": name, "scope": scope, "type": typ, "url": _safe_url(spec.get("url"))})
+        out.append({"name": name, "scope": scope, "type": typ})
         if len(out) == 200:
             break
     return out
@@ -59,7 +42,10 @@ def _mcp_entries(servers, scope):
 
 def _mcp_json(path, limit):
     try:
-        with open(path, "rb") as f:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return {}
             data = f.read(limit + 1)
         if len(data) > limit:
             return {}
@@ -98,12 +84,12 @@ def _mcpjson_pass(path):
 def mcp_configured(cwd):
     try:
         cfg = file_pass("claude.mcp-config", config.CLAUDE_JSON, _mcp_cfg_pass)
-    except OSError:
+    except (OSError, ValueError):
         cfg = {}
     project = cfg.get("projects", {}).get(cwd, {})
     try:
         entries = file_pass("claude.mcp-project", os.path.join(cwd, ".mcp.json"), _mcpjson_pass) if cwd else []
-    except OSError:
+    except (OSError, ValueError):
         entries = []
     allowed, denied = set(project.get("json_on", [])), set(project.get("json_off", []))
     selected = [e for e in entries if (project.get("json_all") or e["name"] in allowed) and e["name"] not in denied]
@@ -114,13 +100,20 @@ def mcp_configured(cwd):
     return [e for name, e in effective.items() if name not in disabled]
 
 
-def mcp_state(seen, hs):
+def mcp_state(seen, hs, entrypoint):
     configured = mcp_configured(seen["cwd0"])
-    loaded = sorted(seen["names"]) if seen["names"] else None
-    missing = [e["name"] for e in configured if loaded is not None and _mcp_norm(e["name"]) not in seen["names"]]
+    names = set(seen["names"])
+    configured_names = sorted((_mcp_norm(e["name"]) for e in configured), key=len, reverse=True)
+    for tool_name in seen.get("tools", set()):
+        name = next((n for n in configured_names if tool_name.startswith("mcp__" + n + "__")), None)
+        names.add(name or tool_name[5:].split("__", 1)[0])
+    loaded = sorted(names) if names else None
+    missing = [e["name"] for e in configured if loaded is not None and _mcp_norm(e["name"]) not in names]
+    judged = entrypoint in ("cli", "claude-vscode")
+    stale = bool(hs and missing) if judged and loaded is not None and seen.get("delta") else (False if not judged else None)
+    label = "MCP servers configured but not loaded in this session: " + ", ".join(missing) if judged and hs and missing else ""
     return {"configured": configured, "loaded": loaded, "missing": missing,
-            "stale": bool(hs and missing) if loaded is not None else None,
-            "started": hs or None, "reload": None}
+            "stale": stale, "label": label, "started": hs or None, "reload": None}
 
 
 def _mcp_evidence(o, seen):
@@ -131,12 +124,13 @@ def _mcp_evidence(o, seen):
             seen["names"].add(_mcp_norm(name[:120]))
     def tool(name):
         if isinstance(name, str) and name.startswith("mcp__") and "__" in name[5:]:
-            server(name[5:].split("__", 1)[0])
+            seen.setdefault("tools", set()).add(name)
     def items(value):
         return value if isinstance(value, list) else []
     a = o.get("attachment")
     if isinstance(a, dict):
         if a.get("type") == "deferred_tools_delta":
+            seen["delta"] = True
             for name in items(a.get("addedNames")):
                 tool(name)
             for key in ("pendingMcpServers", "needsAuthMcpServers", "failedMcpServers"):
@@ -2301,7 +2295,7 @@ _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_
 def _transcript_pass(path):
     """The part of parse_session that is a pure function of ONE transcript file's bytes: no clock,
     no config, no other file. Cached by util.file_pass; everything live is assembled in parse_session."""
-    mcp_seen = {"names": set(), "cwd0": ""}
+    mcp_seen = {"names": set(), "tools": set(), "delta": False, "cwd0": ""}
     todos = []
     task_times = {}        # taskId (str, == the task-store file's stem) -> {"started": ts, "ended": ts}
                             # filled from TaskUpdate tool calls below — the transcript is already
@@ -2770,7 +2764,7 @@ def parse_session(path):
         "tokens": {"in": tok_in, "out": tok_out},
         # the background job (~/.claude/jobs/<sid8>/state.json) this session is, or None; see job_for
         "job": job_for(sid, _live_daemon_shorts()),
-        "mcp": mcp_state(mcp_seen, hs),
+        "mcp": mcp_state(mcp_seen, hs, meta.get("entrypoint")),
         # $ burned: main transcript + its background agents (list-price recompute), plus Claude Code's own
         # exit-time figure when one trails the last usage line. See util.cost_summary for the shape.
         "cost": cost_summary(cost_tok, agent_cost["tok"], agent_cost["per"], reported=cost_state),

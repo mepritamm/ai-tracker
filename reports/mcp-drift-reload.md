@@ -452,3 +452,41 @@ Attach verification = ATTACH_PREWARMED: `claude attach` woke the job in a spare 
 - RED proofs (scoped changes restored): omitted `_run` stop or selected cwd instead of resume (background test); removed commands (interactive); removed picker/gateway/desktop exclusions and separately the gateway exclusion; bypassed confirm; used request short as session; removed local-caller guard; removed read-only guard; removed no-attach backstop guard. Each corresponding focused test failed, then passed after restoration. Both changed JS files passed `node --check`.
 - Initial full `make check` at HEAD `c43b6805190d1a86f7515ced70101cfdb56b7dee`, base `b9422e796520770dacb742eb64d6268fd5a8f4c2`: 189/191 modules passed; session-isolation exposed the new renderer's unsupported `replaceChildren` in its DOM fixture, and `test_term_vt.TestInject.test_inject_while_output_streaming_waits_then_sends_once_quiet` failed under parallel load. After replacing the clear with `textContent`, all 65 focused/session-isolation tests, including the inject test in isolation, passed. A serial rerun was stopped early by the coordinator to avoid duplicating the commit hook's full serial gate.
 - Deviations: automatic reload is conservatively disabled if gateway or picker-record support is unknown; attach/fork backstop suppression and a private PTY reservation are required to honor the approved no-attach/no-other-process safety contract. No server was restarted.
+
+## Reconciliation (main thread) — review-A.md + review-B.md
+| # | Finding | Verdict | Fix to apply |
+|---|---|---|---|
+| A-F1 | failed-at-start server reads as "config changed" (live false positive) | confirmed | Set `stale` only when a `deferred_tools_delta` is present in the transcript (no evidence → no badge). Server sends an honest `mcp.label` ("MCP servers configured but not loaded in this session: …"); both renderers print `mcp.label` only. |
+| A-F2 | desktop / `sdk-cli` sessions run their own MCP list → every server "missing" | confirmed | Judge only `source` ∈ {cli, claude-vscode}; others get `stale: false` (field still present). |
+| A-F3 | `_safe_url` keeps path; keys can live in a path; served to read-only/tunnel viewers; unused by UI | confirmed | Drop `url` from the `mcp` payload entirely (smallest). Main thread narrows the rule-6 data note to name/scope/type. |
+| A-F4 | server names containing `__` mis-match | confirmed, low | Match a tool to a server by prefix `mcp__<name>__` against configured names (longest first), not by split. |
+| A-F5 | badge sentence duplicated in two renderers | confirmed | Folded into A-F1 (`mcp.label`). |
+| A-F6 | `.mcp.json` no regular-file check; uncaught `ValueError` | confirmed | `os.path.isfile` + not symlink-followed per existing pattern; catch `ValueError` with the other parse errors. |
+| A-F7 | forked sessions inherit parent evidence | known gap | No change; note in report. |
+| B-1 | `claude stop` runs before checking the resume can open → turn killed, nothing resumes | confirmed, high | Before the stop: check `resume_argv` builds, `place()` succeeds, and capacity (`resume_all_plan()` + `_ra_need`); refuse with a reason otherwise. |
+| B-2 | show-only commands always `/exit` + resume | confirmed | `mcp_reload_hint`: interactive → `/exit` then resume_cmd; picker/OpenRouter/unknown-gateway background job → `claude stop <short>` then resume_cmd; desktop → no commands, note "restart it in the Claude app". Fix `tests/test_mcp_reload.py:54`. |
+| B-3 | no test on the live path token → open_pty → suppressed attach/fork retries | confirmed | Add a test through `open_pty` that goes red when `bg = ""` or `no_recovery` is reverted. |
+| B-low (+2 known-gap) | see review-B.md | apply the low fix unless wider than its defect; known-gap items → note only | — |
+Missed by both: none identified. Apply order: after Part B commit lands (no working-tree edits during a running hook).
+
+### Review fixes applied (implementer)
+
+All tests below passed after restoring each temporary scoped mutation. HEAD under test: `db0421b6406213431ea2bc241225c9b2dd9bbaba`; fetched `personal/main`: `b9422e796520770dacb742eb64d6268fd5a8f4c2` (ancestor). Mutations were restored without git stash.
+
+| Row | Change and proof |
+|---|---|
+| A-F1 | `aitracker/providers/claude.py:103,119,2298,2767` requires deferred-delta evidence and owns the honest label; `tests/test_mcp_drift.py:test_labels_evidence_sources_and_renderers` and `test_transcript_without_delta_is_not_stale` red with evidence guard or label reverted, green restored. |
+| A-F2 | `aitracker/providers/claude.py:103,2767` limits judgment to cli/vscode; `test_labels_evidence_sources_and_renderers` red with source filter removed, green restored. |
+| A-F3 | `aitracker/providers/claude.py:27` omits URL and secret path entirely; `test_secret_absent_from_detail_cache_and_http` red with URL reintroduced, green restored (checks payload, cache and HTTP). |
+| A-F4 | `aitracker/providers/claude.py:103,119` matches the longest configured name prefix for tool evidence; `test_tool_name_longest_configured_prefix` red with matching reverted, green restored. |
+| A-F5 | `aitracker/web/app.js:2765` and `aitracker/web/ext_cr_detail.js:2436` render `m.label`; `test_labels_evidence_sources_and_renderers` red with either renderer reverted, green restored. |
+| A-F6 | `aitracker/providers/claude.py:43,84` nonblocking no-follow open, fstat regular-file guard, ValueError handling; `test_nonregular_symlink_and_nul_paths` red on each individual guard mutation, green restored. |
+| A-F7 | Known gap only: forks can inherit parent evidence, masking a server absent in the fork. No code change or test applicable. |
+| B-1 | `aitracker/agent_cli.py:293` preflights launcher, placement, capacity immediately before stop; `test_resume_preflight_refuses_before_stop` red for each removed guard, green restored. Capacity remains a point-in-time preflight, not a reservation. |
+| B-2 | `aitracker/registry.py:241` emits interactive, job and desktop-specific instructions; `test_picker_openrouter_desktop_show_only` red for job and desktop reversions, green restored; `test_interactive_show_only` green. |
+| B-3 | `tests/test_mcp_reload.py:167` exercises actual `open_pty` token and tokenless path; red independently when `aitracker/term_vt.py:3395` background suppression or `:3710` no-recovery propagation is reverted; green restored. |
+| B-low | `aitracker/agent_cli.py:326` distinguishes uncertain stop from failure, without automatic resume; `test_unconfirmed_stop_message_distinct` red with distinction reverted, green restored. |
+
+Known gaps B-5/B-6: reload does not continue the interrupted turn; external-terminal opens are not reserved during the stop window. Neither changed under the scoped contract.
+
+Focused gate: 49 tests green (`tests.test_mcp_drift`, `tests.test_mcp_reload`, `tests.test_term_vt.TestSessionOwnership`, `tests.test_folder_terminal.TestFolderOwnership`, `tests.test_term_vt_client.TestTtyAddressedCallsCarryTheirSession`); both changed JS files pass `node --check`; `git diff --check` clean. Server restart intentionally not performed.

@@ -6,7 +6,7 @@ term_vt.open_pty mode=resume). Everything the request picks is the agent id and 
 descriptor. Every module-level name starts with agent_/_agent_/AGENT_ (the bundle flattens all modules into one
 namespace). term_vt is optional and absent from the bundle, so it is reached through sys.modules only."""
 import json, os, re, shutil, sys, threading, time
-from . import config
+from . import config, gateway
 from .update import _run, _APPLY, _AGENT_JOB_LOCK
 from .pending import _pending_lock
 from .registry import PROVIDERS, all_sessions, resume_cmd, resume_cmd_or_plain
@@ -304,10 +304,28 @@ def _agent_mcp_run(sid, token, path, tv):
                 or not all(type(p) is int and p > 0 for p in pids)):
             _agent_mcp_status(sid, "failed", "The background job changed; nothing was stopped.")
             return
+        try:
+            argv = tv.term_gate.resume_argv(sid)
+            if not argv:
+                raise gateway.GatewayError("empty resume command")
+        except gateway.GatewayError as e:
+            _agent_mcp_status(sid, "failed", "Resume launcher unavailable: %s. Nothing was stopped." % e)
+            return
+        cwd = tv.term_gate.session_cwd(sid, resume=True)
+        pl = tv.term_gate.place(sid, cwd, "resume")
+        if pl.get("error") or not pl.get("shell"):
+            _agent_mcp_status(sid, "failed", "%s. Nothing was stopped." % (pl.get("error") or "Session folder unavailable"))
+            return
+        plan = tv.resume_all_plan()
+        if tv._ra_need([pl["shell"]], set(plan["idle"])) > plan["free"]:
+            _agent_mcp_status(sid, "failed", "No free tracker terminal; close one and retry. Nothing was stopped.")
+            return
         _agent_mcp_status(sid, "stopping", "Stopping background job; its running turn is interrupted.")
         outcome = _agent_stop_daemon_job(path, short, pids)
         if outcome != "ok":
-            _agent_mcp_status(sid, "failed", "Stop failed or worker exit was not confirmed; resume manually.")
+            msg = ("Worker exit not confirmed; it may already be stopped. Once it exits, resume manually."
+                   if outcome == "unconfirmed" else "Stop failed; check the job before resuming manually.")
+            _agent_mcp_status(sid, "failed", msg)
             return
         _agent_mcp_status(sid, "resuming", "Opening the resumed session in a tracker terminal.")
         code, result = tv.call_route(tv.open_pty, {"session": sid, "mode": "resume", "cols": 120,

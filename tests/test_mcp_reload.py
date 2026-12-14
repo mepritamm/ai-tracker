@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli, config, registry, server, term_gate, term_vt
+from aitracker import agent_cli, config, gateway, registry, server, term_gate, term_vt
 from aitracker.page import build_page
 from aitracker.providers import claude
 from tests.test_cr_routes import _ServerCase
@@ -47,11 +47,25 @@ class TestMcpReload(unittest.TestCase):
     def test_picker_openrouter_desktop_show_only(self):
         for patcher in (mock.patch.object(registry._models(), 'mix_record', return_value={'wrapper': 'x'}),
                         mock.patch.dict(self.meta, gateway='openrouter'),
-                        mock.patch.dict(self.meta, entrypoint='claude-desktop')):
+                        mock.patch.dict(self.meta, gateway='unknown')):
             with patcher:
                 hint = registry.mcp_reload_hint(SID, self.meta)
                 self.assertFalse(hint['allowed'])
-                self.assertEqual(hint['commands'], ['/exit', self.meta['resume_cmd']])
+                self.assertEqual(hint['commands'], ['claude stop ' + SHORT, self.meta['resume_cmd']])
+        with mock.patch.dict(self.meta, entrypoint='claude-desktop'):
+            hint = registry.mcp_reload_hint(SID, self.meta)
+            self.assertFalse(hint['allowed'])
+            self.assertEqual(hint['commands'], [])
+            self.assertIn('Claude app', hint['note'])
+
+    def ready_tv(self):
+        tv = mock.Mock()
+        tv.term_gate.resume_argv.return_value = ['claude', '--resume', SID]
+        tv.term_gate.session_cwd.return_value = '/'
+        tv.term_gate.place.return_value = {'shell': '/'}
+        tv.resume_all_plan.return_value = {'idle': [], 'free': 1}
+        tv._ra_need.return_value = 1
+        return tv
 
     def test_confirm_and_busy(self):
         tv = mock.Mock()
@@ -71,7 +85,7 @@ class TestMcpReload(unittest.TestCase):
 
     def test_background_stop_then_resume(self):
         calls = []
-        tv = mock.Mock()
+        tv = self.ready_tv()
         token = object()
         tv.term_gate.allowed.return_value = True
         tv.mcp_reload_reserve.return_value = token
@@ -107,7 +121,7 @@ class TestMcpReload(unittest.TestCase):
         tv.mcp_reload_release.assert_called_once_with(SID, token)
 
     def test_changed_job_and_unconfirmed_stop_never_resume(self):
-        tv = mock.Mock()
+        tv = self.ready_tv()
         token = object()
         for workers, stop_result in (({}, 'ok'), ({SHORT: WORKER}, 'unconfirmed')):
             with self.subTest(workers=bool(workers)), \
@@ -120,6 +134,67 @@ class TestMcpReload(unittest.TestCase):
                 tv.call_route.assert_not_called()
                 if not workers:
                     stop.assert_not_called()
+
+    def test_resume_preflight_refuses_before_stop(self):
+        for reason in ('launcher', 'placement', 'missing', 'capacity'):
+            tv = self.ready_tv()
+            if reason == 'launcher': tv.term_gate.resume_argv.side_effect = gateway.GatewayError('missing launcher')
+            if reason == 'placement': tv.term_gate.place.return_value = {'error': 'removed worktree'}
+            if reason == 'missing': tv.term_gate.place.return_value = {}
+            if reason == 'capacity': tv.resume_all_plan.return_value = {'idle': [], 'free': 0}
+            with self.subTest(reason=reason), mock.patch.object(registry, 'parse_any', side_effect=lambda _: self.detail()), \
+                 mock.patch.object(agent_cli, '_live_workers', return_value={SHORT: WORKER}), \
+                 mock.patch.object(agent_cli, '_agent_stop_daemon_job') as stop:
+                self.assertTrue(agent_cli._AGENT_JOB_LOCK.acquire(False))
+                agent_cli._agent_mcp_run(SID, object(), '/usr/bin/claude', tv)
+                stop.assert_not_called()
+                self.assertIn('Nothing was stopped', agent_cli.mcp_reload_status(SID)['detail'])
+
+    def test_unconfirmed_stop_message_distinct(self):
+        messages = []
+        for outcome in ('unconfirmed', 'failed'):
+            tv = self.ready_tv()
+            with mock.patch.object(registry, 'parse_any', side_effect=lambda _: self.detail()), \
+                 mock.patch.object(agent_cli, '_live_workers', return_value={SHORT: WORKER}), \
+                 mock.patch.object(agent_cli, '_agent_stop_daemon_job', return_value=outcome):
+                self.assertTrue(agent_cli._AGENT_JOB_LOCK.acquire(False))
+                agent_cli._agent_mcp_run(SID, object(), '/usr/bin/claude', tv)
+                tv.call_route.assert_not_called()
+                messages.append(agent_cli.mcp_reload_status(SID)['detail'])
+        self.assertIn('may already be stopped', messages[0])
+        self.assertNotEqual(messages[0], messages[1])
+
+    def test_open_pty_reload_token_disables_recovery_only_for_reload(self):
+        fp = _bare_pty(cwd='/'); fp.fg = {'session': 'other'}; fp.startup_done = True
+        token = term_vt.mcp_reload_reserve(SID)
+        self.assertIsNotNone(token)
+        try:
+            with mock.patch.object(term_gate, 'guard', return_value=True), \
+                 mock.patch.object(term_gate, 'session_cwd', return_value='/'), \
+                 mock.patch.object(term_gate, 'place', return_value={'shell': '/'}), \
+                 mock.patch.object(term_gate, 'resume_argv', return_value=['claude', '--resume', SID]), \
+                 mock.patch.object(term_vt, 'resolve_spawned'), \
+                 mock.patch.object(term_vt, '_background_target', return_value=SID) as background, \
+                 mock.patch.object(term_vt.models, 'pane_mix', return_value=None), \
+                 mock.patch.object(term_vt, '_folder_pty', return_value=fp), \
+                 mock.patch.object(term_vt, '_session_pty', return_value=None), \
+                 mock.patch.object(term_vt, '_refresh_fg'), mock.patch.object(term_vt, '_reap'), \
+                 mock.patch.object(term_vt, '_slots_add'), \
+                 mock.patch.object(term_vt, '_spawn_dedicated', return_value=({'tty':'x'}, 200)) as spawn:
+                h = term_vt._Internal()
+                term_vt.open_pty(h, None, {'session': SID, 'mode': 'resume', '_mcp_reload_token': token})
+                self.assertEqual(h.reply[0], 200)
+                background.assert_not_called()
+                self.assertIs(spawn.call_args.kwargs.get('no_recovery'), True)
+                term_vt.mcp_reload_release(SID, token)
+                background.reset_mock(); spawn.reset_mock()
+                h = term_vt._Internal()
+                term_vt.open_pty(h, None, {'session': SID, 'mode': 'resume'})
+                self.assertEqual(h.reply[0], 200)
+                background.assert_called_once_with(SID)
+                self.assertFalse(spawn.call_args.kwargs.get('no_recovery', False))
+        finally:
+            term_vt.mcp_reload_release(SID, token)
 
     def test_real_terminal_reservation(self):
         token = term_vt.mcp_reload_reserve(SID)

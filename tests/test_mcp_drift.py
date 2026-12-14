@@ -31,7 +31,7 @@ class TestMcpDrift(unittest.TestCase):
         self.start_patch.start()
         self.addCleanup(self.start_patch.stop)
         self.secret = 'Bearer SECRET-FIXTURE-TOKEN-123'
-        spec = {'type': 'http', 'url': 'https://u:p@example.com:8080/path?token=SECRET-FIXTURE-TOKEN-123#fragment',
+        spec = {'type': 'http', 'url': 'https://u:p@example.com:8080/SECRET-FIXTURE-TOKEN-123?token=SECRET-FIXTURE-TOKEN-123#fragment',
                 'headers': {'Authorization': self.secret}, 'env': {'KEY': self.secret},
                 'headersHelper': self.secret, 'args': [self.secret]}
         with open(self.cfg, 'w') as f:
@@ -41,7 +41,7 @@ class TestMcpDrift(unittest.TestCase):
         with open(os.path.join(self.cwd, '.mcp.json'), 'w') as f:
             json.dump({'mcpServers': {'approved': spec, 'unapproved': spec}}, f)
         self.path = os.path.join(self.projects, 'project', 'sid.jsonl')
-        rows = [{'type': 'user', 'cwd': self.cwd, 'sessionId': 'sid', 'message': {'role': 'user', 'content': 'hello'}},
+        rows = [{'type': 'user', 'cwd': self.cwd, 'sessionId': 'sid', 'entrypoint': 'cli', 'message': {'role': 'user', 'content': 'hello'}},
                 {'type': 'attachment', 'cwd': '/changed', 'attachment': {'type': 'deferred_tools_delta',
                     'addedNames': ['mcp__seen__read'], 'pendingMcpServers': ['local']}},
                 {'type': 'api-request-shape', 'shape': {'tools': [{'name': 'mcp__approved__go'},
@@ -64,7 +64,7 @@ class TestMcpDrift(unittest.TestCase):
         self.assertIsNone(registry.parse_any('auggie:a')['mcp'])
         with mock.patch.object(claude, '_host_start', return_value=None):
             self.assertFalse(registry.parse_any('sid')['mcp']['stale'])
-        no_evidence = claude.mcp_state({'names': set(), 'cwd0': self.cwd}, 123.0)
+        no_evidence = claude.mcp_state({'names': set(), 'cwd0': self.cwd}, 123.0, 'cli')
         self.assertIsNone(no_evidence['loaded'])
         self.assertIsNone(no_evidence['stale'])
         seen = {'names': set(), 'cwd0': ''}
@@ -72,18 +72,78 @@ class TestMcpDrift(unittest.TestCase):
             'needsAuthMcpServers': ['needs-auth'], 'failedMcpServers': [{'name': 'broken'}]}}, seen)
         claude._mcp_evidence({'attachment': {'type': 'mcp_instructions_delta', 'addedNames': ['with space']}}, seen)
         claude._mcp_evidence({'message': {'content': [{'type': 'tool_use', 'name': 'mcp__called__run'}]}}, seen)
-        self.assertEqual(seen['names'], {'needs-auth', 'broken', 'with_space', 'called'})
+        self.assertEqual(seen['names'], {'needs-auth', 'broken', 'with_space'})
+        self.assertIn('mcp__called__run', seen['tools'])
         claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta', 'addedNames': 5}}, seen)
-        self.assertEqual(claude._safe_url('file:///secret'), '')
         page = build_page()
         self.assertIn('function paintMcp(d)', page)
         self.assertIn('function renderMcpNotice(node, session)', page)
+
+    def test_labels_evidence_sources_and_renderers(self):
+        seen = {'names': {'seen'}, 'cwd0': self.cwd, 'delta': False}
+        m = claude.mcp_state(seen, 123, 'cli')
+        self.assertIsNone(m['stale'])
+        self.assertIn('MCP servers configured but not loaded in this session:', m['label'])
+        seen['delta'] = True
+        for source in ('claude-desktop', 'sdk-cli', ''):
+            m = claude.mcp_state(seen, 123, source)
+            self.assertFalse(m['stale'])
+            self.assertEqual(m['label'], '')
+        for source in ('cli', 'claude-vscode'):
+            self.assertTrue(claude.mcp_state(seen, 123, source)['stale'])
+        for path in ('aitracker/web/app.js', 'aitracker/web/ext_cr_detail.js'):
+            with open(path) as f: source = f.read()
+            self.assertIn('m.label', source)
+            self.assertNotIn('MCP config changed since this session started', source)
+
+    def test_transcript_without_delta_is_not_stale(self):
+        for entrypoint in ('cli', 'claude-vscode', 'claude-desktop', 'sdk-cli'):
+            rows = [{'type': 'user', 'cwd': self.cwd, 'sessionId': 'sid', 'entrypoint': entrypoint,
+                     'message': {'role': 'user', 'content': 'hi'}},
+                    {'type': 'attachment', 'attachment': {'type': 'mcp_instructions_delta', 'addedNames': ['seen']}}]
+            with open(self.path, 'w') as f:
+                for row in rows: f.write(json.dumps(row) + '\n')
+            with self.subTest(entrypoint=entrypoint):
+                state = registry.parse_any('sid')['mcp']
+                self.assertFalse(state['stale'])
+                if entrypoint in ('cli', 'claude-vscode'):
+                    self.assertIn('missing', state['label'])
+                else:
+                    self.assertEqual(state['label'], '')
+
+    def test_tool_name_longest_configured_prefix(self):
+        seen = {'names': set(), 'cwd0': self.cwd}
+        claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta',
+            'addedNames': ['mcp__my__srv__x']}}, seen)
+        with mock.patch.object(claude, 'mcp_configured', return_value=[{'name': 'my'}, {'name': 'my__srv'}]):
+            state = claude.mcp_state(seen, 123, 'cli')
+        self.assertEqual(state['missing'], ['my'])
+        self.assertIn('my__srv', state['loaded'])
+
+    def test_nonregular_symlink_and_nul_paths(self):
+        path = os.path.join(self.cwd, '.mcp.json')
+        os.unlink(path)
+        os.mkfifo(path)
+        result = []
+        thread = threading.Thread(target=lambda: result.append(claude._mcp_json(path, 1024)), daemon=True)
+        with mock.patch.object(claude.json, 'loads', wraps=json.loads) as loads:
+            thread.start(); thread.join(1)
+            self.assertFalse(thread.is_alive(), 'FIFO blocked the reader')
+            self.assertEqual(result, [{}])
+            loads.assert_not_called()
+        self.assertIn('seen', {e['name'] for e in claude.mcp_configured(self.cwd)})
+        target = os.path.join(self.tmp.name, 'target.json')
+        with open(target, 'w') as f: json.dump({'visible': True}, f)
+        os.unlink(path); os.symlink(target, path)
+        self.assertEqual(claude._mcp_json(path, 1024), {})
+        self.assertTrue(claude.mcp_configured('bad\0cwd'))
 
     def test_secret_absent_from_detail_cache_and_http(self):
         detail = registry.parse_any('sid')
         self.assertNotIn(self.secret, repr(detail))
         self.assertNotIn('SECRET-FIXTURE-TOKEN-123', repr(claude._mcp_cfg_pass(self.cfg)))
-        self.assertEqual(detail['mcp']['configured'][0]['url'], 'https://example.com:8080/path')
+        self.assertTrue(all('url' not in item for item in detail['mcp']['configured']))
+        self.assertNotIn('SECRET-FIXTURE-TOKEN-123', repr(detail))
         cache = util._PASS_CACHE.get(('claude.mcp-config', self.cfg))
         self.assertIsNotNone(cache)
         self.assertNotIn(b'SECRET-FIXTURE-TOKEN-123', cache[1])
@@ -97,7 +157,9 @@ class TestMcpDrift(unittest.TestCase):
             body = response.read()
             conn.close()
             self.assertEqual(response.status, 200)
-            self.assertEqual(json.loads(body)['mcp']['missing'], ['missing'])
+            payload = json.loads(body)['mcp']
+            self.assertEqual(payload['missing'], ['missing'])
+            self.assertTrue(all('url' not in entry for entry in payload['configured']))
             self.assertNotIn(b'SECRET-FIXTURE-TOKEN-123', body)
         finally:
             srv.shutdown()

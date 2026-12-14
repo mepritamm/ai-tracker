@@ -2764,8 +2764,8 @@ function renderMcpReload(slot,d){
 window.renderMcpReload=renderMcpReload;
 function paintMcp(d){
   const m=d.mcp, row=$("ov_mcp_row");
-  row.style.display=m&&(m.stale||m.reload_status)?"":"none";
-  $("ov_mcp").textContent=m&&m.stale?"MCP config changed since this session started: "+m.missing.join(", ")+" not loaded":"";
+  row.style.display=m&&(m.label||m.reload_status)?"":"none";
+  $("ov_mcp").textContent=m&&m.label||"";
   renderMcpReload($("ov_mcp_reload"),d);
 }
 function paintHeadline(d){

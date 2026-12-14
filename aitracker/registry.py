@@ -241,7 +241,6 @@ def resume_cmd_or_plain(sid, model):
 def mcp_reload_hint(sid, meta):
     """Server-owned reload policy; only a verified plain daemon job is stoppable."""
     cmd = meta.get("resume_cmd") or ""
-    commands = ["/exit"] + ([cmd] if cmd else [])
     model = _models()
     picker = model is not None and model.mix_record(sid) is not None
     desktop = meta.get("entrypoint") == "claude-desktop"
@@ -250,10 +249,19 @@ def mcp_reload_hint(sid, meta):
     is_job = bool(worker and worker.get("sessionId") == sid)
     allowed = is_job and not desktop and model is not None and not picker and meta.get("gateway") == "anthropic"
     kind = "desktop" if desktop else "job" if is_job else "interactive"
+    if desktop:
+        commands = []
+    elif is_job:
+        cmd = cmd or resume_cmd_or_plain(sid, meta.get("model"))
+        commands = ["claude stop " + short] + ([cmd] if cmd else [])
+    else:
+        commands = ["/exit"] + ([cmd] if cmd else [])
     result = {"kind": kind, "allowed": allowed, "commands": commands}
     if allowed:
         result["short"] = short
-    if not cmd:
+    if desktop:
+        result["note"] = "Restart this conversation in the Claude app to reload MCP."
+    elif not cmd:
         result["note"] = "The original resume launcher is unavailable; restore it before resuming."
     return result
 
