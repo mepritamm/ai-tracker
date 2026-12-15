@@ -330,17 +330,18 @@ class TestResume(_Resume):
         argv = term_gate.resume_argv(SID)
         self.assertEqual(argv, [models.ENV_BIN, "-u", "ANTHROPIC_MODEL", "-u", "ANTHROPIC_DEFAULT_OPUS_MODEL",
                                 "-u", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL=or-high",
-                                "ANTHROPIC_DEFAULT_FABLE_MODEL=or-mid", self.mix_path, "--resume", SID])
+                                "ANTHROPIC_DEFAULT_FABLE_MODEL=or-mid", self.mix_path, "--resume", SID,
+                                gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
 
     def test_no_sidecar_unchanged(self):
         self.session(SID, "claude-opus-5-5")
-        self.assertEqual(term_gate.resume_argv(SID), ["claude", "--resume", SID])
+        self.assertEqual(term_gate.resume_argv(SID), ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
         self.assertIsNone(models.resume_argv_for(SID))
 
     def test_plain_record_resumes_on_claude_and_unsets_routing(self):
         models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
         argv = models.resume_argv_for(SID)
-        self.assertEqual(argv[-3:], ["claude", "--resume", SID])
+        self.assertEqual(argv[-4:], ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
         self.assertIn("ANTHROPIC_MODEL=claude-sonnet-5-5", argv)
         self.assertIn("ANTHROPIC_BASE_URL", argv)                  # PLAIN never inherits a proxy's routing
 
@@ -380,10 +381,10 @@ class TestResume(_Resume):
         models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
         cmd = registry.resume_cmd(SID, "claude-opus-5-5")
         self.assertTrue(cmd.startswith(models.ENV_BIN + " -u ANTHROPIC_MODEL"))
-        self.assertTrue(cmd.endswith("%s --resume %s" % (self.mix_path, SID)))
+        self.assertTrue(cmd.endswith(shlex.join([self.mix_path, "--resume", SID, gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])))
         script = term_launch.build_script("/tmp", SID, "resume", "Terminal", term_gate.resume_argv(SID))
         self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", script)
-        self.assertEqual(registry.resume_cmd("nosidecar", "claude-opus-5-5"), "claude --resume nosidecar")
+        self.assertEqual(registry.resume_cmd("nosidecar", "claude-opus-5-5"), "claude --resume nosidecar " + gateway.ALLOW_BYPASS)
         os.unlink(self.mix_path)
         self.assertIsNone(registry.resume_cmd(SID, "claude-opus-5-5"))       # unusable wrapper = "not available", as today
 
@@ -397,7 +398,7 @@ class TestResume(_Resume):
             row = ac._agent_outside(spec, "2.1.325", set(), set())[0]
         self.assertEqual(row["command"][0], "claude stop ab12")
         self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", row["command"][1])
-        self.assertEqual(term_vt._daemon_commands("ab12", "other"), ["claude stop ab12", "claude --resume other"])
+        self.assertEqual(term_vt._daemon_commands("ab12", "other"), ["claude stop ab12", "claude --resume other " + gateway.ALLOW_BYPASS])
         self.assertIn(self.mix_path, term_vt._daemon_commands("ab12", "dmn")[1])
 
     def test_daemon_and_agent_commands_never_plain_for_missing_wrapper(self):
@@ -405,7 +406,7 @@ class TestResume(_Resume):
         gone = os.path.join(self.bin, "claude-gone")
         models.record_session("dmn2", gone, {"implementer": "or-high"}, "/tmp")
         self.assertFalse(any("claude --resume" in c for c in term_vt._daemon_commands("abcd", "dmn2")))
-        self.assertEqual(term_vt._daemon_commands("abcd", "plain9"), ["claude stop abcd", "claude --resume plain9"])
+        self.assertEqual(term_vt._daemon_commands("abcd", "plain9"), ["claude stop abcd", "claude --resume plain9 " + gateway.ALLOW_BYPASS])
         run = {"id": "dmn2", "pid": 5, "version": "2.1.300", "kind": "bg", "entrypoint": "cli", "job": "ab12",
                "host": "daemon", "state": "idle", "status_raw": "idle", "cwd": "/w", "title": "T", "model": "claude-opus-5-5"}
         spec = next(s for s in ac.agent_specs() if s["id"] == "claude")
@@ -446,7 +447,7 @@ class TestPaneMix(_Resume):
             term_vt.remember_terminals(final=True)
         rec = models.mix_record(SID2)
         self.assertEqual((rec["wrapper"], rec["roles"], rec["parent"]), (self.mix_path, {"implementer": "or-high"}, SID))
-        self.assertEqual(term_gate.resume_argv(SID2)[-3:], [self.mix_path, "--resume", SID2])
+        self.assertEqual(term_gate.resume_argv(SID2)[-6:], [self.mix_path, "--resume", SID2, gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
 
     def test_daemon_target_not_inherited(self):
         mix = {"wrapper": self.mix_path, "roles": {"implementer": "or-high"}, "sid": SID}
@@ -532,10 +533,10 @@ class TestLaunch(_Launch):
         (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high", "main": "claude-opus-5-5"})
         self.assertEqual(code, 200, obj)
         argv = inj.call_args[0][1]
-        sid = argv[-1]
+        sid = argv[argv.index("--session-id") + 1]
         self.assertTrue(re.fullmatch(r"[0-9a-f-]{36}", sid))
         self.assertEqual(argv[:1], [models.ENV_BIN])
-        self.assertEqual(argv[-3:], [self.mix_path, "--session-id", sid][-3:])
+        self.assertEqual(argv[-6:], [self.mix_path, "--session-id", sid, gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
         self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", argv)
         self.assertIn("ANTHROPIC_MODEL=claude-opus-5-5", argv)
         rec = self.sessions()[sid]
@@ -580,7 +581,7 @@ class TestLaunch(_Launch):
 
     def test_body_without_wrapper_is_byte_identical_today(self):
         (obj, code), inj = self.new()
-        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude"]))
+        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude", gateway.ALLOW_BYPASS]))
         self.assertEqual(self.sessions(), {})
         self.spawned.clear()
         (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high"}, prompt=term_vt.LOGIN_PROMPT)
@@ -592,7 +593,7 @@ class TestLaunch(_Launch):
         (obj, code), inj = self.new()
         self.assertEqual(code, 200, obj)
         argv = inj.call_args[0][1]
-        self.assertEqual(argv[-3:-2], [self.mix_path])
+        self.assertEqual(argv[-6:-5], [self.mix_path])
         self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-high", argv)          # the configured role default
         self.assertFalse(any(a.startswith("ANTHROPIC_MODEL=not-servable") for a in argv))   # an unservable default is dropped, not fatal
         self.assertEqual(list(self.sessions().values())[0]["wrapper"], self.mix_path)
@@ -600,7 +601,7 @@ class TestLaunch(_Launch):
     def test_empty_wrapper_opts_out_of_the_configured_default(self):
         config.MIX_WRAPPER, config.MIX_ROLES = "claude-mix", "implementer=or-high"
         (obj, code), inj = self.new("", {})
-        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude"]))
+        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude", gateway.ALLOW_BYPASS]))
         self.assertEqual(self.sessions(), {})
         (obj, code), inj = self.new("", {"implementer": "or-high"})              # roles without a wrapper stay refused
         self.assertEqual(code, 400)
@@ -620,7 +621,7 @@ class TestLaunch(_Launch):
         (obj, code), inj = self.new("claude", {"main": "claude-sonnet-5-5"})
         self.assertEqual(code, 200, obj)
         argv = inj.call_args[0][1]
-        self.assertEqual(argv[-3], "claude")
+        self.assertEqual(argv[-4], "claude")
         self.assertIn("ANTHROPIC_MODEL=claude-sonnet-5-5", argv)
         self.assertEqual(argv[argv.index("ANTHROPIC_BASE_URL") - 1], "-u")
         for bad in ("moonshotai/kimi-k3", "or-high"):                  # an OR id / a yaml alias must never go to Anthropic
@@ -708,6 +709,61 @@ class TestLaunch(_Launch):
         term_vt.PTYS["l3"] = fp
         self.assertEqual(models.live_count(self.mix_path), 2)
 
+
+HAIKU_YAML = YAML_TEXT.replace("  - model_name: or-high", """  - model_name: claude-haiku-5-5
+    litellm_params: { model: anthropic/claude-haiku-5-5 }
+  - model_name: or-high""", 1)
+OWN_SETTINGS_MIX = MIX_TEXT.replace('claude "$@"', 'claude "$@" --settings "$D/settings.json"')
+from aitracker import gateway                                         # noqa: E402
+
+
+class TestSessionFlags(_Resume):
+    def _mix_argv(self):
+        models.discover(refresh=True, wait=True)
+        argv, sid, _m = models.launch_argv({"wrapper": self.mix_path, "roles": {"implementer": "or-high"}})
+        return argv, sid
+
+    def test_launch_argv_plain_appends_allow_after_sid(self):
+        argv, sid, _m = models.launch_argv({"wrapper": "claude", "roles": {"main": "claude-sonnet-5-5"}})
+        self.assertEqual(argv[-3:], ["--session-id", sid, gateway.ALLOW_BYPASS])
+        self.assertNotIn("--settings", argv)
+        self.assertFalse([a for a in argv if a.startswith("CLAUDE_CODE_AUTO_MODE_MODEL=")])
+
+    def test_launch_argv_mix_trust_and_classifier(self):
+        self.yaml("claude-mix", HAIKU_YAML)
+        argv, sid = self._mix_argv()
+        i = argv.index(self.mix_path)
+        self.assertEqual(argv[i - 1], "CLAUDE_CODE_AUTO_MODE_MODEL=claude-haiku-5-5")
+        self.assertGreater(i - 1, max(j for j, a in enumerate(argv) if a == "-u"))
+        self.assertEqual(argv[i + 1:], ["--session-id", sid, gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+
+    def test_auto_model_skips_ignored_and_wildcard(self):
+        argv, _sid = self._mix_argv()                       # YAML_TEXT: opus + "anthropic/*" only
+        self.assertFalse([a for a in argv if a.startswith("CLAUDE_CODE_AUTO_MODE_MODEL=")])
+        self.assertEqual(models._auto_model({"kind": "or-lib", "aliases": [{"name": "claude-haiku-5-5"}]}), "")
+        self.assertEqual(models._auto_model({"kind": "plain", "aliases": [{"name": "claude-haiku-5-5"}]}), "")
+        self.assertEqual(models._auto_model({"kind": "mix", "aliases": [{"name": "claude-sonnet-5-5"}, {"name": "claude-opus-5-5"}]}), "")
+
+    def test_resume_argv_for_carries_session_flags(self):
+        models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
+        self.assertEqual(models.resume_argv_for(SID)[-3:], ["--resume", SID, gateway.ALLOW_BYPASS])
+        self.yaml("claude-mix", HAIKU_YAML)
+        models.record_session(SID2, self.mix_path, {"implementer": "or-high"}, "/tmp")
+        a = models.resume_argv_for(SID2)
+        self.assertEqual(a[a.index(self.mix_path) + 1:], ["--resume", SID2, gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+        self.assertIn("CLAUDE_CODE_AUTO_MODE_MODEL=claude-haiku-5-5", a)
+
+    def test_own_settings_wrapper_gets_no_trust_settings(self):
+        p = self.wrapper("claude-own", OWN_SETTINGS_MIX)
+        self.assertTrue(models.classify(p, OWN_SETTINGS_MIX)["own_settings"])
+        self.assertFalse(models.classify(self.mix_path, MIX_TEXT)["own_settings"])
+        self.assertTrue(models.passes_own_settings(p))
+        self.assertFalse(models.passes_own_settings(self.mix_path))
+        self.assertTrue(models.passes_own_settings(os.path.join(self.bin, "missing")))     # unreadable: safe side
+        models.discover(refresh=True, wait=True)
+        argv, sid, _m = models.launch_argv({"wrapper": p, "roles": {"implementer": "or-high"}})
+        self.assertEqual(argv[-3:], ["--session-id", sid, gateway.ALLOW_BYPASS])
+        self.assertNotIn("--settings", argv)
 
 if __name__ == "__main__":
     unittest.main()

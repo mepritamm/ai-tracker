@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from aitracker import config, registry
+from aitracker import gateway
 from aitracker.providers import claude
 from aitracker.providers.base import Provider
 from aitracker.providers.auggie import AuggieProvider
@@ -155,10 +156,10 @@ class Descriptors(unittest.TestCase):
             "update": ["upgrade", "--skip-confirmation"], "update_timeout": 300, "restarts_sessions": False})
 
     def test_resume_cmd(self):
-        self.assertEqual(registry.resume_cmd("abc-1", "claude-opus-4-1"), "claude --resume abc-1")
+        self.assertEqual(registry.resume_cmd("abc-1", "claude-opus-4-1"), "claude --resume abc-1 " + gateway.ALLOW_BYPASS)
         with mock.patch.object(registry, "gateway_of", return_value="openrouter"):
             with mock.patch.object(registry, "or_launcher", return_value=("/opt/my launcher", None)):
-                self.assertEqual(registry.resume_cmd("X", "m"), "'/opt/my launcher' --resume X")
+                self.assertEqual(registry.resume_cmd("X", "m"), "'/opt/my launcher' --resume X " + gateway.ALLOW_BYPASS)
             with mock.patch.object(registry, "or_launcher", return_value=(None, "unset")):
                 self.assertIsNone(registry.resume_cmd("X", "m"))
 

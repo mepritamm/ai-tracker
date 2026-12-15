@@ -720,5 +720,26 @@ class PlanAndStatusTests(JobBase):
             t.join()
 
 
+class TestNonSessionInvocationsHaveNoBypassFlag(unittest.TestCase):
+    def test_non_session_invocations_have_no_bypass_flag(self):
+        import glob, os
+        from aitracker import accounts, gateway
+        # the flags are a session-launch concern: only these modules may build them
+        allowed = {"gateway.py", "models.py", "term_gate.py", "term_vt.py", "registry.py"}
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
+        for f in glob.glob(os.path.join(root, "*.py")):
+            if os.path.basename(f) in allowed:
+                continue
+            with open(f, encoding="utf-8") as fh:
+                src = fh.read()
+            for needle in ("ALLOW_BYPASS", "AUTO_MODE_SETTINGS", "add_session_flags", "skip-permissions"):
+                self.assertNotIn(needle, src, "%s must not build session flags" % os.path.basename(f))
+        for spec in ac.agent_specs():
+            for key in ("version", "doctor", "update"):
+                argv = spec.get(key) or []
+                self.assertNotIn(gateway.ALLOW_BYPASS, argv)
+        self.assertNotIn(gateway.ALLOW_BYPASS, getattr(accounts, "USAGE_ARGV", []) or [])
+
+
 if __name__ == "__main__":
     unittest.main()

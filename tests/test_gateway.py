@@ -1,6 +1,6 @@
 """Gateway seam: the OpenRouter launcher + slot file are configurable and EMPTY by default; an unconfigured
 OpenRouter launch is a clear GatewayError, never a silent fallback to plain `claude`."""
-import base64, glob, os, re, stat, tempfile, unittest
+import base64, glob, json, os, re, stat, tempfile, unittest
 from unittest import mock
 
 from aitracker import config, gateway
@@ -167,7 +167,9 @@ class TestPublicScrub(unittest.TestCase):
         for f in files:
             with open(f, encoding="utf-8", errors="replace") as fh:
                 hits += ["%s:%d" % (os.path.relpath(f, _ROOT), n)
-                         for n, line in enumerate(fh, 1) if pat.search(line)]
+                         for n, line in enumerate(fh, 1)
+                         # the user-requested auto-mode trust list (gateway.AUTO_MODE_TRUST) names their orgs by design
+                         if pat.search(line) and not (f.endswith("gateway.py") and '"Source control: ' in line)]
         self.assertEqual(hits, [])
         with open(os.path.join(_ROOT, "README.md"), encoding="utf-8") as fh:
             self.assertIn("Model gateway", fh.read())   # the README documents the feature
@@ -214,7 +216,7 @@ class TestResumeLauncher(_Transcripts):
         boom = AssertionError("full parse on the resume path")
         with mock.patch.object(registry, "parse_any", side_effect=boom), \
              mock.patch.object(_claude, "parse_session", side_effect=boom):
-            self.assertEqual(term_gate.resume_argv("s-or"), [self.launcher, "--resume", "s-or"])
+            self.assertEqual(term_gate.resume_argv("s-or"), [self.launcher, "--resume", "s-or", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
 
     def test_resume_latest_model_wins(self):
         config.OPENROUTER_LAUNCHER = self.launcher
@@ -245,7 +247,7 @@ class TestResumeSeamErrors(_Transcripts):
 
     def test_anthropic_resume_unconfigured_is_plain_claude(self):
         self._session("s-a", _AN_MODEL)
-        self.assertEqual(term_gate.resume_argv("s-a"), ["claude", "--resume", "s-a"])
+        self.assertEqual(term_gate.resume_argv("s-a"), ["claude", "--resume", "s-a", gateway.ALLOW_BYPASS])
 
 
 class TestResumeCmd(_Base):
@@ -264,8 +266,8 @@ class TestResumeCmd(_Base):
         self.assertIsNone(self._meta(_OR_MODEL)["resume_cmd"])
         p = self._file("or launch", "#!/bin/sh\n", 0o755)
         config.OPENROUTER_LAUNCHER = p
-        self.assertEqual(self._meta(_OR_MODEL)["resume_cmd"], shlex.quote(p) + " --resume zz-1")
-        self.assertEqual(self._meta(_AN_MODEL)["resume_cmd"], "claude --resume zz-1")
+        self.assertEqual(self._meta(_OR_MODEL)["resume_cmd"], shlex.join([p, "--resume", "zz-1", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS]))
+        self.assertEqual(self._meta(_AN_MODEL)["resume_cmd"], "claude --resume zz-1 " + gateway.ALLOW_BYPASS)
 
     def test_resume_cmd_expands_tilde(self):
         home = os.path.join(self.tmp, "home")
@@ -277,7 +279,7 @@ class TestResumeCmd(_Base):
         with mock.patch.dict(os.environ, {"HOME": home}):
             config.OPENROUTER_LAUNCHER = "~/bin/or-launch"
             self.assertEqual(self._meta(_OR_MODEL)["resume_cmd"],
-                             shlex.quote(os.path.abspath(p)) + " --resume zz-1")
+                             shlex.join([os.path.abspath(p), "--resume", "zz-1", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS]))
 
     def test_resume_cmd_only_for_unprefixed_provider(self):
         self.assertNotIn("resume_cmd", self._meta(_AN_MODEL, sid="zz:1", prefix="zz:"))
@@ -289,6 +291,41 @@ class TestSessionListModelLabel(_Transcripts):
         rows = {s["id"]: s for s in registry.all_sessions()}
         self.assertEqual(rows["s-or"]["model_label"], "gpt-6.1-sol (OpenRouter)")
 
+
+class TestSessionFlags(unittest.TestCase):
+    def test_session_flags_plain_is_allow_only(self):
+        self.assertEqual(gateway.session_flags(False), [gateway.ALLOW_BYPASS])
+
+    def test_session_flags_routed_adds_trust_settings(self):
+        f = gateway.session_flags(True)
+        self.assertEqual(f[:2], [gateway.ALLOW_BYPASS, "--settings"])
+        s = f[2]
+        self.assertEqual(s, gateway.AUTO_MODE_SETTINGS)
+        env = json.loads(s)["autoMode"]["environment"]
+        self.assertEqual(env[0], "$defaults")
+        for want in ("github.com/advisor360", "bitbucket.org/advisor360", "us.openrouter.ai"):
+            self.assertTrue(any(want in e for e in env), want)
+        self.assertNotIn("\n", s)
+        self.assertNotIn("sk-or", s)
+
+    def test_session_flags_own_settings_skips_trust(self):
+        self.assertEqual(gateway.session_flags(True, own_settings=True), [gateway.ALLOW_BYPASS])
+
+    def test_add_session_flags_never_duplicates(self):
+        a = gateway.add_session_flags(["x", gateway.ALLOW_BYPASS], False)
+        self.assertEqual(a.count(gateway.ALLOW_BYPASS), 1)
+        b = gateway.add_session_flags(["x", "--settings", "{}"], True)
+        self.assertEqual(b.count("--settings"), 1)
+        self.assertEqual(gateway.add_session_flags(["x"], True)[-3:], [gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+
+    def test_resume_cmd_shown_commands_carry_flag(self):
+        from aitracker import registry, term_vt
+        self.assertEqual(registry.resume_cmd("s1", "claude-opus-5-5"), "claude --resume s1 " + gateway.ALLOW_BYPASS)
+        self.assertEqual(registry.resume_cmd_or_plain("s1", "claude-opus-5-5"), "claude --resume s1 " + gateway.ALLOW_BYPASS)
+        with mock.patch.object(registry, "gateway_of", return_value="openrouter"), \
+             mock.patch.object(registry, "or_launcher", return_value=("/opt/my launcher", None)):
+            self.assertEqual(registry.resume_cmd("X", "m"), "'/opt/my launcher' --resume X " + gateway.ALLOW_BYPASS)
+        self.assertEqual(term_vt._daemon_commands("abcd", "sid")[0], "claude stop abcd")
 
 if __name__ == "__main__":
     unittest.main()

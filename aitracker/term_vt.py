@@ -3462,7 +3462,9 @@ def _open_pty(handler, parsed, body, own, gates):
             login_row = isinstance(lp, str) and lp.strip() in LOGIN_ARGV     # a login row never takes a wrapper
             try:
                 ml = None if login_row else models.launch_argv(body)         # {wrapper, roles}: the model picker
-                argv = ml[0] if ml else gateway.launcher_argv(gw_eff)
+                orgw = gw_eff == gateway.OPENROUTER
+                argv = ml[0] if ml else gateway.add_session_flags(
+                    gateway.launcher_argv(gw_eff), orgw, orgw and models.passes_own_settings(gateway.or_launcher()[0]))
             except gateway.GatewayError as e:
                 return handler._json({"error": str(e), "openrouter_configured": False}, 400)
             if ml:

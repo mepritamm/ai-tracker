@@ -132,7 +132,7 @@ class TestKeyCmd(_Create):
         argv = models.launch_argv({"wrapper": mix, "roles": {"main": "claude-opus-5-5"}})[0]
         probe = [sys.executable, "-I", "-c", "import os,json;print(json.dumps({k: os.environ.get(k) for k in "
                  "('ANTHROPIC_MODEL','OR_KEY_CMD','OPENROUTER_API_KEY')}))"]
-        cmd = argv[:-3] + probe
+        cmd = argv[:argv.index(mix)] + probe
         env = {"PATH": "/usr/bin:/bin", "OPENROUTER_API_KEY": "inherited"}
         for run in (cmd, ["/bin/sh", "-c", shlex.join(cmd)]):     # direct exec, and the typed-into-a-shell path
             out = subprocess.run(run, capture_output=True, text=True, env=env)
@@ -153,7 +153,7 @@ class TestKeyCmd(_Create):
             self.assertEqual(argv[argv.index("OR_KEY_CMD=" + cmd) - 2:argv.index("OR_KEY_CMD=" + cmd)],
                              ["-u", "OPENROUTER_API_KEY"])
             self.assertNotIn(SENTINEL, " ".join(argv))
-            self.assertEqual(argv[-3:-2], [path])
+            self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--session-id", sid])
             models.record_session(sid, path, {})
             r = models.resume_argv_for(sid)
             self.assertIn("OR_KEY_CMD=" + cmd, r)
@@ -203,13 +203,13 @@ class TestKeyCmd(_Create):
             self.assertEqual(gateway.launcher_argv(gateway.ANTHROPIC), ["claude"])
             cmd = registry.resume_cmd("sid-x", "vendor/some-model")
             self.assertIn("OR_KEY_CMD=", cmd)
-            self.assertTrue(cmd.endswith(shlex.quote(lau) + " --resume sid-x"))
+            self.assertTrue(cmd.endswith(shlex.join([lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])))
             self.assertNotIn(SENTINEL, cmd)
             from aitracker import term_gate
             with mock.patch.object(term_gate, "_launcher_for", return_value=lau), \
                  mock.patch("aitracker.models.resume_argv_for", return_value=None):
                 a = term_gate.resume_argv("sid-x")
-            self.assertEqual(a[-3:], [lau, "--resume", "sid-x"])
+            self.assertEqual(a[-6:], [lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
             self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), a)
 
 

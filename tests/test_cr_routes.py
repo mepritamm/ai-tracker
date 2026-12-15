@@ -15,6 +15,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import tempfile
 import threading
 import time
@@ -23,6 +24,7 @@ import urllib.parse
 
 import aitracker.config as config
 from aitracker import server as _server
+from aitracker import gateway
 from aitracker.providers import auggie as _auggie
 from aitracker.providers import claude as _claude
 
@@ -736,7 +738,7 @@ class TestGatewayEndToEnd(_ServerCase):
         self.assertEqual(a["gateway"], "anthropic")
         self.assertEqual(a["model_ladder"], ["haiku", "sonnet", "opus", "fable"])
         self.assertEqual(a["model_hints"], {})
-        self.assertEqual(a["resume_cmd"], "claude --resume an-sess")
+        self.assertEqual(a["resume_cmd"], "claude --resume an-sess " + gateway.ALLOW_BYPASS)
         self.assertNotIn("openrouter_configured", a)
         # configured: slot file + launcher flip the OpenRouter meta, Anthropic is untouched
         lau = _mk_exec()
@@ -747,7 +749,7 @@ class TestGatewayEndToEnd(_ServerCase):
         self._post("/api/config", {"key": "OPENROUTER_SLOTS_FILE", "value": slots})
         m2 = self._meta("or-sess")
         self.assertIs(m2["openrouter_configured"], True)
-        self.assertEqual(m2["resume_cmd"], lau + " --resume or-sess")
+        self.assertEqual(m2["resume_cmd"], shlex.join([lau, "--resume", "or-sess", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS]))
         self.assertEqual(m2["model_hints"], {"opus": "openai/gpt-6.1-sol", "sonnet": "openai/gpt-6.1-sol",
                                               "haiku": "vendor/small"})
         self.assertIsNone(m2["model_slot"])                  # opus and sonnet share it: ambiguous

@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 
 from aitracker import config, term_gate, term_vt
+from aitracker import gateway
 from aitracker.providers import claude as claude_provider
 from tests.test_folder_terminal import _FakeHandler, _stub_kill, _wait_until
 
@@ -430,7 +431,7 @@ exec cat
         with self.assertRaises(OSError):
             os.killpg(old_pg, 0)          # A's client is gone
         self.assertLess(time.time() - t0, 20)
-        self.assertEqual(open(self.log).read().split("\n")[:2], ["--resume " + A, "--resume " + B])
+        self.assertEqual(open(self.log).read().split("\n")[:2], ["--resume " + A + " " + gateway.ALLOW_BYPASS, "--resume " + B + " " + gateway.ALLOW_BYPASS])
         self.assertEqual(fp.fg["session"], B)
 
     def test_watched_pane_is_left_alone(self):

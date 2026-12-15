@@ -86,6 +86,31 @@ def launcher_argv(gw):
     return wrap_launcher(launcher(gw))
 
 
+ALLOW_BYPASS = "--allow-dangerously-skip-permissions"   # adds bypass to Shift+Tab; does NOT start in bypass (user, 2026-12-15)
+AUTO_MODE_TRUST = ("$defaults",
+                   "Source control: github.com/advisor360 and all repos under it",
+                   "Source control: bitbucket.org/advisor360 and all repos under it",
+                   "Trusted internal domains: us.openrouter.ai, openrouter.ai (the LLM gateway this session runs through)")
+AUTO_MODE_SETTINGS = json.dumps({"autoMode": {"environment": list(AUTO_MODE_TRUST)}}, separators=(",", ":"))
+
+
+def session_flags(routed, own_settings=False):
+    """Trailing claude flags for every interactive session the tracker opens or shows. `routed` = the launcher is a
+    gateway wrapper (anything but plain claude). The trust --settings is skipped when the wrapper passes its own
+    --settings, because repeated --settings are last-wins (verified) and ours would drop the wrapper's."""
+    return [ALLOW_BYPASS] + (["--settings", AUTO_MODE_SETTINGS] if routed and not own_settings else [])
+
+
+def add_session_flags(argv, routed, own_settings=False):
+    """argv + session_flags, never duplicating a flag already present (a recorded or replayed argv)."""
+    out, f = list(argv), session_flags(routed, own_settings)
+    if ALLOW_BYPASS in f and ALLOW_BYPASS not in out:
+        out.append(ALLOW_BYPASS)
+    if "--settings" in f and "--settings" not in out:
+        out += ["--settings", AUTO_MODE_SETTINGS]
+    return out
+
+
 def slots():
     """{"opus","sonnet","haiku"} -> OpenRouter model id from the configured slot file; {} when it is
     unset. A set env var beats the file; MID defaults to HIGH, LOW to MID. Never raises."""

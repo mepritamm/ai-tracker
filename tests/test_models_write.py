@@ -5,6 +5,7 @@ import http.client, json, os, shutil, stat, subprocess, sys, tempfile, textwrap,
 from unittest import mock
 
 from aitracker import config, models
+from aitracker import gateway
 from tests.test_models import MIX_TEXT, YAML_TEXT, OR_TEXT, _Wrappers
 
 
@@ -427,7 +428,7 @@ class TestCreate(_Create):
         self.assertEqual(code, 200, out)
         self.assertEqual(_body(os.path.join(self.cfg, "claude-mix", "litellm.yaml")), YAML_TEXT)
         models.discover(refresh=True, wait=True)
-        self.assertEqual(models.resume_argv_for("s1")[-3:], [gone, "--resume", "s1"])   # the resume now goes through
+        self.assertEqual(models.resume_argv_for("s1")[-6:], [gone, "--resume", "s1", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])   # the resume now goes through
         # a path nobody recorded, outside the bin dir, or already present is refused
         for p in (os.path.join(self.bin, "claude-other"), "/etc/claude-x", gone):
             with self.subTest(p=p):

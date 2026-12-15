@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate, term_vt
+from aitracker import config, gateway, term_gate, term_vt
 from tests import test_folder_terminal as tft
 
 
@@ -90,12 +90,42 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "do it"})
         self.assertEqual(code, 200, obj)
         inj.assert_called_once()
-        self.assertEqual(inj.call_args[0][1], ["claude", "do it"])
+        self.assertEqual(inj.call_args[0][1], ["claude", gateway.ALLOW_BYPASS, "do it"])
+
+    def test_open_pty_new_flag_precedes_prompt(self):
+        (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "hi"})
+        self.assertEqual(inj.call_args[0][1][-2:], [gateway.ALLOW_BYPASS, "hi"])
+        # Gateway=OpenRouter with a launcher script that passes no --settings of its own: trust pair before the prompt
+        lau = self._tmpdir + "/or-launch"
+        with open(lau, "w") as f:
+            f.write("#!/bin/sh\nexec claude \"$@\"\n")
+        import os
+        os.chmod(lau, 0o755)
+        (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "gateway": "openrouter",
+                                       "prompt": "hi"}, or_launcher=lau)
+        self.assertEqual(inj.call_args[0][1][-4:], [gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS, "hi"])
+        with open(lau, "w") as f:                       # a launcher that passes its own --settings: allow flag only
+            f.write("#!/bin/sh\nexec claude --settings x \"$@\"\n")
+        (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "gateway": "openrouter",
+                                       "prompt": "hi"}, or_launcher=lau)
+        self.assertEqual(inj.call_args[0][1][-2:], [gateway.ALLOW_BYPASS, "hi"])
+        self.assertNotIn("--settings", inj.call_args[0][1])
+
+    def test_login_rows_never_get_session_flags(self):
+        for prompt in term_vt.LOGIN_ARGV:
+            self.spawned.clear()
+            (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": prompt})
+            self.assertEqual(code, 200, obj)
+            inj.assert_not_called()
+            self.assertEqual(len(self.spawned), 1)
+            self.assertNotIn(gateway.ALLOW_BYPASS, self.spawned[0])
+            self.assertNotIn("--settings", self.spawned[0])
+            term_vt.PTYS.pop("dd1", None)
 
     def test_new_mode_without_prompt_is_a_bare_launcher(self):
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir})
         self.assertEqual(code, 200, obj)
-        self.assertEqual(inj.call_args[0][1], ["claude"])
+        self.assertEqual(inj.call_args[0][1], ["claude", gateway.ALLOW_BYPASS])
 
     def test_login_prompt_pin_anthropic_launcher(self):
         # A login open is a dedicated pty on a server-chosen session id; nothing is typed into the folder shell.
@@ -124,7 +154,7 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         body = {"session": "", "mode": "new", "cwd": self._tmpdir, "gateway": "openrouter", "prompt": "/login"}
         (obj, code), inj = self._open(body, or_launcher="/opt/or/claude-or")
         self.assertEqual(code, 200, obj)
-        self.assertEqual(inj.call_args[0][1], ["/opt/or/claude-or", "/login"])
+        self.assertEqual(inj.call_args[0][1], ["/opt/or/claude-or", gateway.ALLOW_BYPASS, "/login"])
         self.assertEqual(self.spawned, [])
         self.watch.assert_not_called()
 

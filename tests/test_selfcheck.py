@@ -1504,8 +1504,11 @@ def _run():
         _transcript("s-a", "claude-opus-5-5")
         _transcript("s-o", "openai/gpt-6.1-sol")
         _transcript("s-switch", "openai/gpt-6.1-sol", "claude-opus-5-5")
-        assert _tg.resume_argv("s-a") == ["claude", "--resume", "s-a"]
-        assert _tg.resume_argv("s-o") == [_launch, "--resume", "s-o"], "an OpenRouter session resumes via the launcher"
+        from aitracker import gateway as _gw
+        assert _tg.resume_argv("s-a") == ["claude", "--resume", "s-a", _gw.ALLOW_BYPASS]
+        assert _tg.resume_argv("s-a")[-1] == _gw.ALLOW_BYPASS, "every resume carries the allow-bypass flag"
+        assert _tg.resume_argv("s-o")[:3] == [_launch, "--resume", "s-o"], "an OpenRouter session resumes via the launcher"
+        assert _gw.ALLOW_BYPASS in _tg.resume_argv("s-o")
         assert _tg.resume_argv("s-switch")[0] == "claude", "the LATEST model decides"
         assert _tg.resume_argv("unknown")[0] == "claude", "unknown session falls back to claude"
         config.OPENROUTER_LAUNCHER = ""
@@ -1540,11 +1543,11 @@ def _run():
         # F5: server-owned resume command string (unprefixed provider only; None when unconfigured)
         try:
             _reg.provider_for = lambda sid: _FakeProv("openai/gpt-6.1-sol")
-            assert _reg.parse_any("zz-or")["meta"]["resume_cmd"] == _launch + " --resume zz-or"
+            assert _reg.parse_any("zz-or")["meta"]["resume_cmd"].startswith(_launch + " --resume zz-or " + _gw.ALLOW_BYPASS)
             config.OPENROUTER_LAUNCHER = ""
             assert _reg.parse_any("zz-or")["meta"]["resume_cmd"] is None, "unconfigured -> no command to offer"
             _reg.provider_for = lambda sid: _FakeProv("claude-opus-5-5")
-            assert _reg.parse_any("zz-an")["meta"]["resume_cmd"] == "claude --resume zz-an"
+            assert _reg.parse_any("zz-an")["meta"]["resume_cmd"] == "claude --resume zz-an " + _gw.ALLOW_BYPASS
             _reg.provider_for = lambda sid: _FakeProv("claude-opus-5-5", prefix="auggie:")
             assert "resume_cmd" not in _reg.parse_any("auggie:zz")["meta"], "non-Claude sessions get no resume_cmd"
         finally:

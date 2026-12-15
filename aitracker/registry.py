@@ -9,7 +9,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
 # `make bundle` emits a file that won't parse.
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync
-from .gateway import gateway_of, model_meta, or_launcher, wrap_launcher
+from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase
 from .overview import empty_heartbeat, headline, list_headline
 
@@ -222,8 +222,14 @@ def resume_cmd(sid, model):
             return shlex.join(argv)
     if gateway_of(model) == "openrouter":
         lau, _err = or_launcher()
-        return (shlex.join(wrap_launcher(lau)) + " --resume " + sid) if lau else None
-    return "claude --resume " + sid
+        m = _models()
+        own = m.passes_own_settings(lau) if (m is not None and lau) else True
+        return shlex.join(add_session_flags(wrap_launcher(lau) + ["--resume", sid], True, own)) if lau else None
+    return _plain_resume(sid)
+
+
+def _plain_resume(sid):
+    return shlex.join(add_session_flags(["claude", "--resume", sid], False))
 
 
 def resume_cmd_or_plain(sid, model):
@@ -235,7 +241,7 @@ def resume_cmd_or_plain(sid, model):
     m = _models()
     if m is not None and m.mix_record(sid) is not None:
         return ""
-    return "claude --resume " + sid
+    return _plain_resume(sid)
 
 
 def mcp_reload_hint(sid, meta):

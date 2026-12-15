@@ -156,7 +156,7 @@ def role_vars(kind):
     return out
 
 
-def env_prefix(roles, kind="mix", plain=False):
+def env_prefix(roles, kind="mix", plain=False, auto_model=""):
     """[/usr/bin/env, (-u VAR)..., (-u OPENROUTER_API_KEY OR_KEY_CMD=cmd), VAR=id...]: env(1) stops reading options at
     the first NAME=VALUE, so every `-u` (the key pair's included) precedes every assignment. Every role var NOT picked is unset (so the tracker's own inherited
     env can never override "the wrapper's default"), every picked role sets its vars; PLAIN also unsets the routing
@@ -179,7 +179,22 @@ def env_prefix(roles, kind="mix", plain=False):
         from . import gateway                      # the saved key reaches only wrappers that read OR_KEY_CMD
         argv += gateway.or_key_env()               # [-u OPENROUTER_API_KEY, OR_KEY_CMD=cmd]: its -u must precede every VAR=id
     argv += ["%s=%s" % kv for kv in sets]
+    if auto_model:
+        argv.append("%s=%s" % (AUTO_MODE_ENV, auto_model))
     return argv
+
+
+AUTO_MODE_ENV = "CLAUDE_CODE_AUTO_MODE_MODEL"
+AUTO_MODE_MODELS = ("claude-sonnet-5", "claude-haiku-5-5")   # fixed table: ids the auto-mode classifier does not ignore
+
+
+def _auto_model(entry):
+    """The classifier model for a `mix` wrapper: the first AUTO_MODE_MODELS id served as an EXACT litellm model_name
+    (never a wildcard), else "". Never for plain or or-lib."""
+    if not entry or entry.get("kind") != "mix":
+        return ""
+    names = {a.get("name") for a in entry.get("aliases") or []}
+    return next((m for m in AUTO_MODE_MODELS if m in names), "")
 
 
 # ---------------------------------------------------------------- the launch record (aitracker/mix.json)
@@ -254,13 +269,14 @@ def resume_argv_for(sid):
             raise ModelError("the launch record for this session is corrupt")
         clean[r] = m
     if wrapper == PLAIN:
-        return env_prefix(clean, "plain", plain=True) + [PLAIN, "--resume", sid]
+        return gateway.add_session_flags(env_prefix(clean, "plain", plain=True) + [PLAIN, "--resume", sid], False)
     if _read_wrapper(wrapper) is None and not os.path.exists(wrapper):
         raise ModelError("wrapper %s is missing; Recreate it in Config → Models" % wrapper, recreate=wrapper)
     entry = wrapper_entry(wrapper)
     if entry is None:
         raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
-    return env_prefix(clean, entry["kind"]) + [wrapper, "--resume", sid]
+    return gateway.add_session_flags(env_prefix(clean, entry["kind"], auto_model=_auto_model(entry)) + [wrapper, "--resume", sid],
+                                     entry["kind"] != "plain", entry.get("own_settings", True))
 
 
 # ---------------------------------------------------------------- wrappers: scan and classify
@@ -269,6 +285,7 @@ _SKIP_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/System", "/usr/libexec
 _EXEC_RE = re.compile(r'(\bexec\b[^\n]*\bclaude\b|\bclaude\s+"\$@"|"?\$\{?claude_bin\b)')
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+$")           # `=`/whitespace in a path would break `env` (L1)
 _CFG_DIR_RE = re.compile(r'\$\{?HOME\}?/\.config/([A-Za-z0-9._-]+)')
+_OWN_SETTINGS_RE = re.compile(r"(^|[\s(])--settings\b", re.M)
 _PORT_RE = re.compile(r'PORT="?\$\{[A-Z_]+:-(\d{2,5})\}"?')
 _SCAN = {"at": 0.0, "list": [], "thread": None}
 _SCAN_LOCK = threading.Lock()
@@ -284,7 +301,7 @@ def plain_entry():
     return {"path": PLAIN, "name": PLAIN, "label": "claude (Anthropic, per-role models)", "kind": "plain", "created": False, "uses_litellm": False,
             "roles": {r: "overridable" for r in ROLE_IDS}, "pickable": list(ROLE_IDS),
             "providers": [gateway.ANTHROPIC], "config_dir": None, "aliases": [], "port": None,
-            "proxy_in_pane": False}
+            "proxy_in_pane": False, "own_settings": False}
 
 
 def _role_state(text, var):
@@ -381,7 +398,8 @@ def classify(path, text):
             "providers": {"mix": [gateway.ANTHROPIC, gateway.OPENROUTER], "or-lib": [gateway.OPENROUTER]}.get(kind, []),
             "config_dir": cdir, "aliases": _parse_aliases(os.path.join(cdir, "litellm.yaml")) if cdir else [],
             "port": int(pm.group(1)) if pm else None,
-            "proxy_in_pane": uses_litellm and "nohup" in text and "setsid" not in text and "set -m" not in text}
+            "proxy_in_pane": uses_litellm and "nohup" in text and "setsid" not in text and "set -m" not in text,
+            "own_settings": bool(_OWN_SETTINGS_RE.search(text))}
 
 
 def _read_wrapper(path):
@@ -397,6 +415,13 @@ def _read_wrapper(path):
         return raw.decode("utf-8")
     except (OSError, ValueError):
         return None
+
+
+def passes_own_settings(path):
+    """True when the wrapper script passes its own `--settings` to claude (a tracker --settings would replace it,
+    last wins). True also when unreadable: never risk dropping a wrapper's settings."""
+    text = _read_wrapper(path) if isinstance(path, str) and path else None
+    return True if text is None else bool(_OWN_SETTINGS_RE.search(text))
 
 
 def wrapper_entry(path):
@@ -594,7 +619,9 @@ def launch_argv(body):
         raise ModelError("a wrapper is required to pick roles")
     entry, clean = validate(wrapper, roles)
     sid = str(uuid.uuid4())
-    argv = env_prefix(clean, entry["kind"], plain=entry["kind"] == "plain") + [entry["path"], "--session-id", sid]
+    argv = gateway.add_session_flags(
+        env_prefix(clean, entry["kind"], plain=entry["kind"] == "plain", auto_model=_auto_model(entry)) + [entry["path"], "--session-id", sid],
+        entry["kind"] != "plain", entry.get("own_settings", True))
     return argv, sid, {"wrapper": entry["path"], "roles": clean, "sid": sid}
 
 

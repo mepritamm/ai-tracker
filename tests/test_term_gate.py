@@ -10,8 +10,9 @@ These tests exercise the gate directly (no route, no PTY) with a minimal fake ha
 standing in for http.server.BaseHTTPRequestHandler.
 """
 import unittest
+from unittest import mock
 
-from aitracker import config, term_gate
+from aitracker import config, gateway, models, term_gate
 
 
 class _FakeHeaders:
@@ -245,6 +246,29 @@ class TestIsLoopback(unittest.TestCase):
         """Unknown input is treated as NOT loopback -- fail closed, not open."""
         self.assertFalse(term_gate._is_loopback(""))
         self.assertFalse(term_gate._is_loopback("not-an-ip"))
+
+
+class TestResumeArgvSessionFlags(unittest.TestCase):
+    def test_resume_argv_plain_appends_allow(self):
+        with mock.patch.object(models, "resume_argv_for", return_value=None), \
+             mock.patch.object(term_gate, "_launcher_for", return_value="claude"):
+            self.assertEqual(term_gate.resume_argv("sid"), ["claude", "--resume", "sid", gateway.ALLOW_BYPASS])
+
+    def test_resume_argv_openrouter_launcher_trust_unless_own_settings(self):
+        import os, tempfile
+        d = tempfile.mkdtemp()
+        lau = os.path.join(d, "or-launch")
+        with open(lau, "w") as f:
+            f.write("#!/bin/sh\nexec claude \"$@\"\n")
+        os.chmod(lau, 0o755)
+        with mock.patch.object(models, "resume_argv_for", return_value=None), \
+             mock.patch.object(term_gate, "_launcher_for", return_value=lau), \
+             mock.patch.object(gateway, "wrap_launcher", side_effect=lambda p: [p]):
+            self.assertEqual(term_gate.resume_argv("sid"),
+                             [lau, "--resume", "sid", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+            with open(lau, "w") as f:
+                f.write("#!/bin/sh\nexec claude --settings x \"$@\"\n")
+            self.assertEqual(term_gate.resume_argv("sid"), [lau, "--resume", "sid", gateway.ALLOW_BYPASS])
 
 
 if __name__ == "__main__":

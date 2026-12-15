@@ -181,7 +181,7 @@ class UpgradeCandidates(_Base):
         (r,) = self.cands()
         self.assertTrue(r["daemon"])
         self.assertEqual((r["target"], r["job_short"], r["version"], r["stoppable"]), ("B", "ab12cd", "2.1.0", True))
-        self.assertEqual(r["command"], ["claude stop ab12cd", "claude --resume B"])
+        self.assertEqual(r["command"], ["claude stop ab12cd", "claude --resume B " + gateway.ALLOW_BYPASS])
 
     def test_daemon_without_a_job_short_is_not_stoppable(self):
         self.pane("a", 100, label="X")

@@ -21,6 +21,7 @@ from unittest import mock
 
 import aitracker.config as config
 from aitracker import server as _server
+from aitracker import gateway
 from aitracker.page import build_page
 from aitracker.registry import search_all
 from aitracker.overview import build_overview
@@ -1978,7 +1979,7 @@ class TestBundle(unittest.TestCase):
         """The model picker (models.py) is terminal tier and not bundled: registry's resume_cmd must degrade to
         today's text, not NameError."""
         ns = runpy.run_path(self.dist, run_name="tracker_bundle_smoke2")
-        self.assertEqual(ns["resume_cmd"]("sid-x", "claude-opus-5-5"), "claude --resume sid-x")
+        self.assertEqual(ns["resume_cmd"]("sid-x", "claude-opus-5-5"), "claude --resume sid-x " + gateway.ALLOW_BYPASS)
         self.assertIsNone(ns["_models"]())
 
     def test_bundle_readonly_gate_does_not_break_local_callers(self):

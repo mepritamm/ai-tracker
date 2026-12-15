@@ -48,6 +48,7 @@ import unittest
 from unittest import mock
 
 from aitracker import config, term_gate, term_launch, term_vt
+from aitracker import gateway
 from aitracker.providers import claude as _claude
 
 
@@ -98,7 +99,7 @@ class TestResumeArgvNeverForksProactively(_ResumeArgvBase):
     def test_sdk_cli_session_does_not_fork(self):
         _write_session("live-agent", entrypoint="sdk-cli", age_seconds=5)
         self.assertEqual(term_gate.resume_argv("live-agent"),
-                          ["claude", "--resume", "live-agent"])
+                          ["claude", "--resume", "live-agent", gateway.ALLOW_BYPASS])
 
     def test_sessionKind_bg_session_does_not_fork(self):
         """A REAL `claude --bg` agent (sessionKind == "bg") -- the matrix found this is
@@ -107,26 +108,26 @@ class TestResumeArgvNeverForksProactively(_ResumeArgvBase):
         registration, so it must not trigger a proactive fork either."""
         _write_session("real-bg-agent", entrypoint="cli", session_kind="bg", age_seconds=5)
         self.assertEqual(term_gate.resume_argv("real-bg-agent"),
-                          ["claude", "--resume", "real-bg-agent"])
+                          ["claude", "--resume", "real-bg-agent", gateway.ALLOW_BYPASS])
 
     def test_stale_agent_session_does_not_fork(self):
         _write_session("stale-agent", entrypoint="sdk-cli", age_seconds=config.LIVE_WINDOW + 600)
         self.assertEqual(term_gate.resume_argv("stale-agent"),
-                          ["claude", "--resume", "stale-agent"])
+                          ["claude", "--resume", "stale-agent", gateway.ALLOW_BYPASS])
 
     def test_stale_real_bg_agent_does_not_fork(self):
         _write_session("stale-real-bg", session_kind="bg", age_seconds=config.LIVE_WINDOW + 600)
         self.assertEqual(term_gate.resume_argv("stale-real-bg"),
-                          ["claude", "--resume", "stale-real-bg"])
+                          ["claude", "--resume", "stale-real-bg", gateway.ALLOW_BYPASS])
 
     def test_plain_session_does_not_fork(self):
         _write_session("live-human", entrypoint="cli", age_seconds=5)
         self.assertEqual(term_gate.resume_argv("live-human"),
-                          ["claude", "--resume", "live-human"])
+                          ["claude", "--resume", "live-human", gateway.ALLOW_BYPASS])
 
     def test_unknown_session_does_not_fork(self):
         self.assertEqual(term_gate.resume_argv("no-such-session"),
-                          ["claude", "--resume", "no-such-session"])
+                          ["claude", "--resume", "no-such-session", gateway.ALLOW_BYPASS])
 
     def test_resume_argv_does_not_touch_the_filesystem_at_all(self):
         """The whole point of dropping the transcript classifier: resume_argv() no
@@ -134,7 +135,7 @@ class TestResumeArgvNeverForksProactively(_ResumeArgvBase):
         the id now. Proven by pointing config.PROJECTS at an empty dir (no session file
         for `sid` exists anywhere) and getting the identical plain argv back."""
         self.assertEqual(term_gate.resume_argv("anything-at-all"),
-                          ["claude", "--resume", "anything-at-all"])
+                          ["claude", "--resume", "anything-at-all", gateway.ALLOW_BYPASS])
 
 
 class TestTranscriptClassifierNoLongerReachableFromTheFastPath(_ResumeArgvBase):

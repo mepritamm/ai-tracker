@@ -756,7 +756,12 @@ def resume_argv(sid):
     report it; it never degrades to `claude`). A transcript lookup failure alone falls back to "claude"."""
     from . import models           # a session launched through the model picker resumes with its recorded wrapper + roles
     from . import gateway
-    return models.resume_argv_for(sid) or gateway.wrap_launcher(_launcher_for(sid)) + ["--resume", sid]
+    mine = models.resume_argv_for(sid)
+    if mine:
+        return mine
+    lau = _launcher_for(sid)
+    routed = lau != "claude"
+    return gateway.add_session_flags(gateway.wrap_launcher(lau) + ["--resume", sid], routed, routed and models.passes_own_settings(lau))
 
 
 def _launcher_for(sid):

@@ -115,7 +115,7 @@ class TestMcpReload(unittest.TestCase):
         with mock.patch('aitracker.models.resume_argv_for', return_value=None), \
              mock.patch.object(term_gate, '_launcher_for', return_value='claude'):
             argv = term_gate.resume_argv(SID)
-        self.assertEqual(argv[-2:], ['--resume', SID])
+        self.assertEqual(argv[-3:], ['--resume', SID, gateway.ALLOW_BYPASS])
         self.assertNotIn('attach', argv)
         self.assertEqual(agent_cli.mcp_reload_status(SID)['step'], 'done')
         tv.mcp_reload_release.assert_called_once_with(SID, token)

@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from aitracker import agent_cli as ac
+from aitracker import gateway
 from aitracker import registry
 from aitracker.providers import claude as _claude
 
@@ -21,7 +22,7 @@ class OutsideTests(unittest.TestCase):
 
     def test_tui_row_command_and_out_of_date(self):
         r = self._out([run("abc")])[0]
-        self.assertEqual((r["how"], r["command"], r["out_of_date"]), (ac.AGENT_HOW_TUI, ["claude --resume abc"], True))
+        self.assertEqual((r["how"], r["command"], r["out_of_date"]), (ac.AGENT_HOW_TUI, ["claude --resume abc " + gateway.ALLOW_BYPASS], True))
         self.assertEqual(r["host"], "tui")
 
     def test_out_of_date_text_is_server_written(self):
@@ -33,14 +34,14 @@ class OutsideTests(unittest.TestCase):
         with mock.patch.object(registry, "gateway_of", return_value="openrouter"):
             with mock.patch.object(registry, "or_launcher", return_value=("/opt/my launcher", None)):
                 r = self._out([run("abc", model="x/y")])[0]
-            self.assertEqual(r["command"], ["'/opt/my launcher' --resume abc"])
+            self.assertEqual(r["command"], ["'/opt/my launcher' --resume abc " + gateway.ALLOW_BYPASS])
             with mock.patch.object(registry, "or_launcher", return_value=(None, "unset")):
                 self.assertEqual(self._out([run("abc", model="x/y")])[0]["command"], [])
 
     def test_daemon_row_two_commands(self):
         r = self._out([run("abc", host="daemon", kind="bg", job="ab12")])[0]
         self.assertEqual(r["how"], ac.AGENT_HOW_DAEMON)
-        self.assertEqual(r["command"], ["claude stop ab12", "claude --resume abc"])
+        self.assertEqual(r["command"], ["claude stop ab12", "claude --resume abc " + gateway.ALLOW_BYPASS])
 
     def test_desktop_row(self):
         r = self._out([run("abc", host="desktop", version="2.0.1")])[0]

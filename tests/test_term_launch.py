@@ -150,6 +150,15 @@ class TestBuildScriptResumeFallback(unittest.TestCase):
             " && (claude --resume abc-123 || claude attach abc-123"
             " || claude --resume abc-123 --fork-session)")
 
+    def test_build_script_chain_keeps_flag_attach_flagless(self):
+        argv = ["claude", "--resume", "abc-123", gateway.ALLOW_BYPASS]
+        inner = self._unescape(term_launch.build_script("/tmp/proj", "abc-123", "resume", "Terminal", argv))
+        legs = inner.split(" && (", 1)[1].rstrip(")").split(" || ")
+        self.assertEqual(len(legs), 3)
+        self.assertIn(gateway.ALLOW_BYPASS, legs[0])
+        self.assertTrue(legs[2].endswith("--fork-session") and gateway.ALLOW_BYPASS in legs[2])
+        self.assertTrue(legs[1].startswith("claude attach") and gateway.ALLOW_BYPASS not in legs[1])
+
     def test_already_forked_argv_is_not_wrapped_in_a_redundant_or(self):
         """When the fast path already appended --fork-session (a background-agent
         session), there is nothing left to fall back to -- the command must stay a
