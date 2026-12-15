@@ -749,7 +749,7 @@ class TestGatewayEndToEnd(_ServerCase):
         self._post("/api/config", {"key": "OPENROUTER_SLOTS_FILE", "value": slots})
         m2 = self._meta("or-sess")
         self.assertIs(m2["openrouter_configured"], True)
-        self.assertEqual(m2["resume_cmd"], shlex.join([lau, "--resume", "or-sess", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS]))
+        self.assertEqual(m2["resume_cmd"], shlex.join([lau, "--resume", "or-sess", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()]))
         self.assertEqual(m2["model_hints"], {"opus": "openai/gpt-6.1-sol", "sonnet": "openai/gpt-6.1-sol",
                                               "haiku": "vendor/small"})
         self.assertIsNone(m2["model_slot"])                  # opus and sonnet share it: ambiguous

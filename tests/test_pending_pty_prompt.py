@@ -103,7 +103,7 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         os.chmod(lau, 0o755)
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "gateway": "openrouter",
                                        "prompt": "hi"}, or_launcher=lau)
-        self.assertEqual(inj.call_args[0][1][-4:], [gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS, "hi"])
+        self.assertEqual(inj.call_args[0][1][-4:], [gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings(), "hi"])
         with open(lau, "w") as f:                       # a launcher that passes its own --settings: allow flag only
             f.write("#!/bin/sh\nexec claude --settings x \"$@\"\n")
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "gateway": "openrouter",

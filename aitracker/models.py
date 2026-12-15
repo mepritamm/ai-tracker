@@ -172,6 +172,8 @@ def env_prefix(roles, kind="mix", plain=False, auto_model=""):
     unset = [v for v in role_vars(kind) if v not in picked]
     if plain:
         unset += [v for v in PLAIN_UNSET if v not in unset]
+    if not auto_model:                             # an inherited classifier model must not leak into a launch that sets none
+        unset.append(AUTO_MODE_ENV)
     argv = [ENV_BIN]
     for v in unset:
         argv += ["-u", v]
@@ -285,7 +287,7 @@ _SKIP_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/System", "/usr/libexec
 _EXEC_RE = re.compile(r'(\bexec\b[^\n]*\bclaude\b|\bclaude\s+"\$@"|"?\$\{?claude_bin\b)')
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+$")           # `=`/whitespace in a path would break `env` (L1)
 _CFG_DIR_RE = re.compile(r'\$\{?HOME\}?/\.config/([A-Za-z0-9._-]+)')
-_OWN_SETTINGS_RE = re.compile(r"(^|[\s(])--settings\b", re.M)
+_OWN_SETTINGS_RE = re.compile(r"""(^|[\s("'])--settings\b""", re.M)
 _PORT_RE = re.compile(r'PORT="?\$\{[A-Z_]+:-(\d{2,5})\}"?')
 _SCAN = {"at": 0.0, "list": [], "thread": None}
 _SCAN_LOCK = threading.Lock()

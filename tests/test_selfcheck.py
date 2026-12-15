@@ -1504,11 +1504,12 @@ def _run():
         _transcript("s-a", "claude-opus-5-5")
         _transcript("s-o", "openai/gpt-6.1-sol")
         _transcript("s-switch", "openai/gpt-6.1-sol", "claude-opus-5-5")
+        import shlex
         from aitracker import gateway as _gw
         assert _tg.resume_argv("s-a") == ["claude", "--resume", "s-a", _gw.ALLOW_BYPASS]
         assert _tg.resume_argv("s-a")[-1] == _gw.ALLOW_BYPASS, "every resume carries the allow-bypass flag"
-        assert _tg.resume_argv("s-o")[:3] == [_launch, "--resume", "s-o"], "an OpenRouter session resumes via the launcher"
-        assert _gw.ALLOW_BYPASS in _tg.resume_argv("s-o")
+        assert _tg.resume_argv("s-o") == [_launch, "--resume", "s-o", _gw.ALLOW_BYPASS, "--settings", _gw.auto_mode_settings()], \
+            "an OpenRouter session resumes via the launcher, flag + trust settings exactly once"
         assert _tg.resume_argv("s-switch")[0] == "claude", "the LATEST model decides"
         assert _tg.resume_argv("unknown")[0] == "claude", "unknown session falls back to claude"
         config.OPENROUTER_LAUNCHER = ""
@@ -1543,7 +1544,7 @@ def _run():
         # F5: server-owned resume command string (unprefixed provider only; None when unconfigured)
         try:
             _reg.provider_for = lambda sid: _FakeProv("openai/gpt-6.1-sol")
-            assert _reg.parse_any("zz-or")["meta"]["resume_cmd"].startswith(_launch + " --resume zz-or " + _gw.ALLOW_BYPASS)
+            assert _reg.parse_any("zz-or")["meta"]["resume_cmd"] == shlex.join([_launch, "--resume", "zz-or", _gw.ALLOW_BYPASS, "--settings", _gw.auto_mode_settings()])
             config.OPENROUTER_LAUNCHER = ""
             assert _reg.parse_any("zz-or")["meta"]["resume_cmd"] is None, "unconfigured -> no command to offer"
             _reg.provider_for = lambda sid: _FakeProv("claude-opus-5-5")

@@ -203,13 +203,13 @@ class TestKeyCmd(_Create):
             self.assertEqual(gateway.launcher_argv(gateway.ANTHROPIC), ["claude"])
             cmd = registry.resume_cmd("sid-x", "vendor/some-model")
             self.assertIn("OR_KEY_CMD=", cmd)
-            self.assertTrue(cmd.endswith(shlex.join([lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])))
+            self.assertTrue(cmd.endswith(shlex.join([lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])))
             self.assertNotIn(SENTINEL, cmd)
             from aitracker import term_gate
             with mock.patch.object(term_gate, "_launcher_for", return_value=lau), \
                  mock.patch("aitracker.models.resume_argv_for", return_value=None):
                 a = term_gate.resume_argv("sid-x")
-            self.assertEqual(a[-6:], [lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+            self.assertEqual(a[-6:], [lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
             self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), a)
 
 

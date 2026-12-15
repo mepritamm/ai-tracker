@@ -15,6 +15,7 @@ last_login.json
 last_login.json.lock
 mix.json
 mix.json.lock
+auto_mode_trust.json
 config.json
 port
 token

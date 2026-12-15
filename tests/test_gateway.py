@@ -1,6 +1,6 @@
 """Gateway seam: the OpenRouter launcher + slot file are configurable and EMPTY by default; an unconfigured
 OpenRouter launch is a clear GatewayError, never a silent fallback to plain `claude`."""
-import base64, glob, json, os, re, stat, tempfile, unittest
+import base64, glob, json, os, re, shutil, stat, tempfile, unittest
 from unittest import mock
 
 from aitracker import config, gateway
@@ -167,9 +167,7 @@ class TestPublicScrub(unittest.TestCase):
         for f in files:
             with open(f, encoding="utf-8", errors="replace") as fh:
                 hits += ["%s:%d" % (os.path.relpath(f, _ROOT), n)
-                         for n, line in enumerate(fh, 1)
-                         # the user-requested auto-mode trust list (gateway.AUTO_MODE_TRUST) names their orgs by design
-                         if pat.search(line) and not (f.endswith("gateway.py") and '"Source control: ' in line)]
+                         for n, line in enumerate(fh, 1) if pat.search(line)]
         self.assertEqual(hits, [])
         with open(os.path.join(_ROOT, "README.md"), encoding="utf-8") as fh:
             self.assertIn("Model gateway", fh.read())   # the README documents the feature
@@ -216,7 +214,7 @@ class TestResumeLauncher(_Transcripts):
         boom = AssertionError("full parse on the resume path")
         with mock.patch.object(registry, "parse_any", side_effect=boom), \
              mock.patch.object(_claude, "parse_session", side_effect=boom):
-            self.assertEqual(term_gate.resume_argv("s-or"), [self.launcher, "--resume", "s-or", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+            self.assertEqual(term_gate.resume_argv("s-or"), [self.launcher, "--resume", "s-or", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
 
     def test_resume_latest_model_wins(self):
         config.OPENROUTER_LAUNCHER = self.launcher
@@ -266,7 +264,7 @@ class TestResumeCmd(_Base):
         self.assertIsNone(self._meta(_OR_MODEL)["resume_cmd"])
         p = self._file("or launch", "#!/bin/sh\n", 0o755)
         config.OPENROUTER_LAUNCHER = p
-        self.assertEqual(self._meta(_OR_MODEL)["resume_cmd"], shlex.join([p, "--resume", "zz-1", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS]))
+        self.assertEqual(self._meta(_OR_MODEL)["resume_cmd"], shlex.join([p, "--resume", "zz-1", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()]))
         self.assertEqual(self._meta(_AN_MODEL)["resume_cmd"], "claude --resume zz-1 " + gateway.ALLOW_BYPASS)
 
     def test_resume_cmd_expands_tilde(self):
@@ -279,7 +277,7 @@ class TestResumeCmd(_Base):
         with mock.patch.dict(os.environ, {"HOME": home}):
             config.OPENROUTER_LAUNCHER = "~/bin/or-launch"
             self.assertEqual(self._meta(_OR_MODEL)["resume_cmd"],
-                             shlex.join([os.path.abspath(p), "--resume", "zz-1", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS]))
+                             shlex.join([os.path.abspath(p), "--resume", "zz-1", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()]))
 
     def test_resume_cmd_only_for_unprefixed_provider(self):
         self.assertNotIn("resume_cmd", self._meta(_AN_MODEL, sid="zz:1", prefix="zz:"))
@@ -300,13 +298,33 @@ class TestSessionFlags(unittest.TestCase):
         f = gateway.session_flags(True)
         self.assertEqual(f[:2], [gateway.ALLOW_BYPASS, "--settings"])
         s = f[2]
-        self.assertEqual(s, gateway.AUTO_MODE_SETTINGS)
+        self.assertEqual(s, gateway.auto_mode_settings())
         env = json.loads(s)["autoMode"]["environment"]
         self.assertEqual(env[0], "$defaults")
-        for want in ("github.com/advisor360", "bitbucket.org/advisor360", "us.openrouter.ai"):
-            self.assertTrue(any(want in e for e in env), want)
+        self.assertEqual(env, list(gateway.AUTO_MODE_BASE))   # no trust file: just the defaults + the gateway domains
+        self.assertIn("us.openrouter.ai", env[-1])
         self.assertNotIn("\n", s)
         self.assertNotIn("sk-or", s)
+
+    def test_auto_mode_settings_reads_trust_file(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "trust.json")
+        want = "Source control: github.com/example-org and all repos under it"
+        old = config.AUTO_MODE_TRUST_FILE
+        try:
+            config.AUTO_MODE_TRUST_FILE = p
+            self.assertEqual(json.loads(gateway.auto_mode_settings())["autoMode"]["environment"], list(gateway.AUTO_MODE_BASE))   # absent
+            with open(p, "w") as f:
+                json.dump([want, "bad\nline", 7, "x" * 201], f)
+            env = json.loads(gateway.auto_mode_settings())["autoMode"]["environment"]
+            self.assertEqual(env, [gateway.AUTO_MODE_BASE[0], want, gateway.AUTO_MODE_BASE[1]])   # between $defaults and the domains; bad entries dropped
+            with open(p, "w") as f:
+                f.write("{not json")
+            self.assertEqual(json.loads(gateway.auto_mode_settings())["autoMode"]["environment"], list(gateway.AUTO_MODE_BASE))
+        finally:
+            config.AUTO_MODE_TRUST_FILE = old
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_session_flags_own_settings_skips_trust(self):
         self.assertEqual(gateway.session_flags(True, own_settings=True), [gateway.ALLOW_BYPASS])
@@ -316,7 +334,7 @@ class TestSessionFlags(unittest.TestCase):
         self.assertEqual(a.count(gateway.ALLOW_BYPASS), 1)
         b = gateway.add_session_flags(["x", "--settings", "{}"], True)
         self.assertEqual(b.count("--settings"), 1)
-        self.assertEqual(gateway.add_session_flags(["x"], True)[-3:], [gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+        self.assertEqual(gateway.add_session_flags(["x"], True)[-3:], [gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
 
     def test_resume_cmd_shown_commands_carry_flag(self):
         from aitracker import registry, term_vt

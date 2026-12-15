@@ -87,18 +87,32 @@ def launcher_argv(gw):
 
 
 ALLOW_BYPASS = "--allow-dangerously-skip-permissions"   # adds bypass to Shift+Tab; does NOT start in bypass (user, 2026-12-15)
-AUTO_MODE_TRUST = ("$defaults",
-                   "Source control: github.com/advisor360 and all repos under it",
-                   "Source control: bitbucket.org/advisor360 and all repos under it",
-                   "Trusted internal domains: us.openrouter.ai, openrouter.ai (the LLM gateway this session runs through)")
-AUTO_MODE_SETTINGS = json.dumps({"autoMode": {"environment": list(AUTO_MODE_TRUST)}}, separators=(",", ":"))
+AUTO_MODE_BASE = ("$defaults",
+                  "Trusted internal domains: us.openrouter.ai, openrouter.ai (the LLM gateway this session runs through)")
+
+
+def auto_mode_settings():
+    """The inline --settings JSON for a routed session: `$defaults`, then the user's own entries from the gitignored
+    `config.AUTO_MODE_TRUST_FILE` (a JSON list of strings; the tracker never writes it), then the OpenRouter domains.
+    Read at call time; a missing/oversize/invalid file or entry is skipped, so it can only ever add short plain strings."""
+    extra = []
+    try:
+        p = config.AUTO_MODE_TRUST_FILE
+        if os.path.getsize(p) <= 16384:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                extra = [e for e in data if isinstance(e, str) and 0 < len(e) <= 200 and all(ord(c) >= 32 for c in e)][:20]
+    except (OSError, ValueError):
+        pass
+    return json.dumps({"autoMode": {"environment": [AUTO_MODE_BASE[0], *extra, AUTO_MODE_BASE[1]]}}, separators=(",", ":"))
 
 
 def session_flags(routed, own_settings=False):
     """Trailing claude flags for every interactive session the tracker opens or shows. `routed` = the launcher is a
     gateway wrapper (anything but plain claude). The trust --settings is skipped when the wrapper passes its own
     --settings, because repeated --settings are last-wins (verified) and ours would drop the wrapper's."""
-    return [ALLOW_BYPASS] + (["--settings", AUTO_MODE_SETTINGS] if routed and not own_settings else [])
+    return [ALLOW_BYPASS] + (["--settings", auto_mode_settings()] if routed and not own_settings else [])
 
 
 def add_session_flags(argv, routed, own_settings=False):
@@ -107,7 +121,7 @@ def add_session_flags(argv, routed, own_settings=False):
     if ALLOW_BYPASS in f and ALLOW_BYPASS not in out:
         out.append(ALLOW_BYPASS)
     if "--settings" in f and "--settings" not in out:
-        out += ["--settings", AUTO_MODE_SETTINGS]
+        out += ["--settings", auto_mode_settings()]
     return out
 
 

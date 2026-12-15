@@ -265,7 +265,7 @@ class TestResumeArgvSessionFlags(unittest.TestCase):
              mock.patch.object(term_gate, "_launcher_for", return_value=lau), \
              mock.patch.object(gateway, "wrap_launcher", side_effect=lambda p: [p]):
             self.assertEqual(term_gate.resume_argv("sid"),
-                             [lau, "--resume", "sid", gateway.ALLOW_BYPASS, "--settings", gateway.AUTO_MODE_SETTINGS])
+                             [lau, "--resume", "sid", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
             with open(lau, "w") as f:
                 f.write("#!/bin/sh\nexec claude --settings x \"$@\"\n")
             self.assertEqual(term_gate.resume_argv("sid"), [lau, "--resume", "sid", gateway.ALLOW_BYPASS])

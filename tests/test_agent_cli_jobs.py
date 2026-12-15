@@ -732,13 +732,13 @@ class TestNonSessionInvocationsHaveNoBypassFlag(unittest.TestCase):
                 continue
             with open(f, encoding="utf-8") as fh:
                 src = fh.read()
-            for needle in ("ALLOW_BYPASS", "AUTO_MODE_SETTINGS", "add_session_flags", "skip-permissions"):
+            for needle in ("ALLOW_BYPASS", "auto_mode_settings", "add_session_flags", "skip-permissions"):
                 self.assertNotIn(needle, src, "%s must not build session flags" % os.path.basename(f))
         for spec in ac.agent_specs():
             for key in ("version", "doctor", "update"):
                 argv = spec.get(key) or []
                 self.assertNotIn(gateway.ALLOW_BYPASS, argv)
-        self.assertNotIn(gateway.ALLOW_BYPASS, getattr(accounts, "USAGE_ARGV", []) or [])
+        self.assertNotIn(gateway.ALLOW_BYPASS, accounts._ACCT_CLAUDE_ARGV or [])
 
 
 if __name__ == "__main__":
