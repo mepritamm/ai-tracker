@@ -96,6 +96,37 @@ def _extract_after_marker(stdout, marker):
 # untouched.
 # ---------------------------------------------------------------------------
 
+class TestClassicAgentNarration(unittest.TestCase):
+    def test_narration_label_modal_and_report_index(self):
+        js = _read_app_js()
+        self.assertIn("x.from_agent.name||'agent'", js)
+        self.assertIn('"Message from "+(n.from_agent.name||"agent")', js)
+        start, end = js.index('async function openAgent('), js.index('function closeMsg()')
+        modal = js[start:end]
+        self.assertIn('d.report_index', modal)
+        self.assertNotIn('d.narration?', modal)
+
+    @unittest.skipUnless(_HAS_NODE, 'node not available')
+    def test_classic_modal_renders_report_once_and_label(self):
+        js = _read_app_js()
+        agent = js[js.index('async function openAgent('):js.index('function closeMsg()')]
+        message = js[js.index('function openMsg('):js.index('\n', js.index('function openMsg('))]
+        harness = r'''
+var curAgents=[{aid:'a',running:false}], cur='s', STALE={}, curNarr=[{from_agent:{name:'worker'},text:'message'}];
+var nodes={}; function $(id){return nodes[id]||(nodes[id]={style:{},scrollTop:0});}
+function _setNav(){} function tago(){return ''} function esc(x){return x} function mdBlock(x){return x}
+function md(x){return x} function looksLikeBlockMd(){return false} function upgradeMermaidIn(){}
+function openText(title){globalThis.title=title}
+async function sessJSON(){return {report:'long-report',report_index:1,messages:[{text:'intro'},{text:'long-report'}]}}
+''' + agent + '\n' + message + r'''
+(async function(){await openAgent(0); openMsg(0); var s=nodes.msgbody.innerHTML;
+if ((s.match(/long-report/g)||[]).length!==1 || !s.includes('intro') || title!=='Message from worker') process.exit(1);
+})().catch(e=>{console.error(e);process.exit(1)});
+'''
+        rc, out, err = _run_node(harness)
+        self.assertEqual(rc, 0, err + out)
+
+
 class TestClassicConsumersRouteThroughMarkdown(unittest.TestCase):
 
     @classmethod

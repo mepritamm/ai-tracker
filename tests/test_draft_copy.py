@@ -403,8 +403,10 @@ class WiringTests(unittest.TestCase):
         self.assertIn('typeof looksLikeBlockMd === "function" && looksLikeBlockMd(text)', page)
         self.assertIn("function looksLikeBlockMd", page)
         self.assertNotIn("location.hostname", page.split("function looksLikeBlockMd")[1][:400])
-        # R3: the classic Agent modal routes an agent's narration through the same detector
-        self.assertIn("looksLikeBlockMd(d.narration)?mdBlock(d.narration):md(d.narration)", page)
+        # R3: the classic Agent modal routes individual messages through the same detector.
+        modal = page.split("async function openAgent", 1)[1].split("function closeMsg", 1)[0]
+        self.assertIn("looksLikeBlockMd(m.text)?mdBlock(m.text):md(m.text)", modal)
+        self.assertIn("index!==d.report_index", modal)
 
     def test_file_previews_pass_file_flag_and_agent_modal_upgrades_mermaid(self):
         from aitracker.page import build_page

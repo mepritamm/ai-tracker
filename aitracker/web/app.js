@@ -2901,9 +2901,10 @@ async function openAgent(i,quiet){
   $("msgmodal").style.display="flex";
   let d;try{d=await sessJSON(`/api/agent?id=${encodeURIComponent(cur)}&agent=${encodeURIComponent(a.aid||a.id)}`)}catch(e){d={}}
   if(d===STALE)return;
+  const messages=(d.messages||[]).filter((_,index)=>index!==d.report_index);
   $("msgbody").innerHTML=(d.report?`<div class=agenttag>Final report</div>${mdBlock(d.report)}`:"")+(d.task?`<div class=cmdcode>${esc(d.task)}</div>`:"")+
     `<div class="muted mono" style=margin-bottom:10px>${d.tools||0} tool calls · ${d.running?'running':'done'}</div>`+
-    (d.narration?(looksLikeBlockMd(d.narration)?mdBlock(d.narration):md(d.narration)):"<div class=empty>no narration recorded</div>");
+    (messages.length?messages.map(m=>looksLikeBlockMd(m.text)?mdBlock(m.text):md(m.text)).join('<br><br>'):(d.report?"":"<div class=empty>no narration recorded</div>"));
   upgradeMermaidIn($("msgbody"));
   if(quiet)body.scrollTop=st;
 }

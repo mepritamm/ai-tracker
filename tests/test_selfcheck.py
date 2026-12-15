@@ -543,9 +543,14 @@ def _run():
                             "origin": {"kind": "peer", "handback": True, "senderTaskId": "agent1",
                                        "handbackReportText": "selfcheck agent report"},
                             "message": {"role": "user", "content": "notice"}}) + "\n")
+        f.write(json.dumps({"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt",
+                            "origin": {"kind": "peer", "handback": True, "senderTaskId": "agent2",
+                                       "handbackReportText": "queued selfcheck report"}}}) + "\n")
         agent_report_path = f.name
     try:
-        assert any(n.get("from_agent", {}).get("aid") == "agent1" for n in parse_session(agent_report_path)["narrative"])
+        agent_reports = parse_session(agent_report_path)["narrative"]
+        assert any(n.get("from_agent", {}).get("aid") == "agent1" for n in agent_reports)
+        assert any(n.get("from_agent", {}).get("aid") == "agent2" and n["text"] == "queued selfcheck report" for n in agent_reports)
         assert all("from_agent" not in n for n in pa["narrative"])
     finally:
         os.unlink(agent_report_path)

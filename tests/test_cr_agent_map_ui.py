@@ -230,9 +230,18 @@ var p = agentPaneModel({state:'running',doing:{label:'Edit'}}, {report:'report',
 assert.strictEqual(p.doing, 'Edit'); assert.strictEqual(p.report, 'report');
 assert.strictEqual(p.messages.length, 1); assert.strictEqual(p.activity.length, 1); assert.strictEqual(p.messagesTotal, 60);
 assert.strictEqual(agentPaneModel({}, {}).doing, '');
+assert.strictEqual(agentPaneModel({n_msgs:3}, null).messagesTotal, 3);
+assert.strictEqual(agentPaneModel({}, {report_index:0}).reportIndex, 0);
 '''
         rc, out, err = _run_node(js)
         self.assertEqual(rc, 0, err + out)
+
+    def test_pane_uses_server_report_index_and_loading_count(self):
+        with open(os.path.join(_ROOT, 'aitracker', 'web', 'ext_cr_dialogs.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        self.assertIn('i === pm.reportIndex', js)
+        self.assertIn("'Messages · ' + pm.messagesTotal", js)
+        self.assertNotIn('pm.messages[i].text === pm.report', js)
 
     def test_tree_shape(self):
         O = self.O

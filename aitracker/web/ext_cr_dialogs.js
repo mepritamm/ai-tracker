@@ -3656,9 +3656,10 @@
       lastOutput: tail,
       doing: (node.state === 'running' || node.state === 'waiting') && node.doing ? node.doing.label || '' : '',
       report: (detail && detail.report) || '',
+      reportIndex: detail && Number.isInteger(detail.report_index) ? detail.report_index : -1,
       messages: (detail && detail.messages) || [],
       activity: (detail && detail.activity) || [],
-      messagesTotal: (detail && detail.messages_total) || ((detail && detail.messages) || []).length,
+      messagesTotal: detail ? (detail.messages_total || (detail.messages || []).length) : (node.n_msgs || 0),
       emptyText: (node.state === 'waiting' || (node.state !== 'running' && !(detail && detail.running))) ? 'No text output' : '(no output yet)',
       error: detail && detail.error ? String(detail.error) : '',
       loading: !detail,
@@ -3863,7 +3864,10 @@
         paneEl.appendChild(h('div', { class: 'cr-amap-act' }, [pm.doing]));
       }
       if (pm.error) paneEl.appendChild(h('div', { class: 'cr-amap-hint', role: 'alert' }, ["Couldn't load: " + pm.error]));
-      else if (pm.loading) paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, ['Loading…']));
+      else if (pm.loading) {
+        if (pm.messagesTotal) paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Messages · ' + pm.messagesTotal]));
+        paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, ['Loading…']));
+      }
       else {
         if (pm.report) {
           paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Final report']));
@@ -3872,12 +3876,8 @@
         if (pm.messages.length) {
           paneEl.appendChild(h('div', { class: 'cr-amap-label' }, [pm.messages.length < pm.messagesTotal
             ? 'Messages · showing last ' + pm.messages.length + ' of ' + pm.messagesTotal : 'Messages · ' + pm.messagesTotal]));
-          var reportIndex = -1;
-          for (var i = pm.messages.length - 1; i >= 0; i--) {
-            if (pm.messages[i].text === pm.report && (pm.messages[i].kind === 'handback' || pm.messages[i].kind === 'text')) { reportIndex = i; break; }
-          }
           pm.messages.forEach(function (msg, i) {
-            if (i === reportIndex) return;
+            if (i === pm.reportIndex) return;
             var box = h('div', { class: 'cr-amap-msg' });
             box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.kind === 'handback' ? 'report' : msg.kind === 'send' ? 'message' : 'text']));
             if (msg.t) box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.t]));

@@ -53,6 +53,60 @@ def agent_report_rows():
 
 
 class TestAgentReports(unittest.TestCase):
+    def test_queued_agent_reports_and_resumed_dedup(self):
+        def attachment(aid, text):
+            return {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt",
+                    "timestamp": "2026-01-01T00:00:01Z", "origin": {"kind": "peer", "handback": True,
+                    "senderTaskId": aid, "handbackReportText": text}}}
+        note = {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "task-notification",
+                "prompt": '<task-notification><task-id>b</task-id><summary>Agent "beta" finished</summary><result>notification text</result></task-notification>'}}
+        rows = [attachment("a", "one"), attachment("a", "two"), attachment("a", "three"),
+                attachment("a", "one"), note]
+        p = _write(rows)
+        self.addCleanup(os.unlink, p)
+        reports = [n for n in parse_session(p)["narrative"] if n.get("from_agent")]
+        self.assertEqual([n["text"] for n in reports], ["notification text", "three", "two", "one"])
+        self.assertEqual([n["from_agent"]["via"] for n in reports], ["notification", "handback", "handback", "handback"])
+        self.assertEqual(reports[-1]["t"], "2026-01-01T00:00:01Z")
+
+    def test_resumed_reports_with_same_long_prefix_remain_distinct(self):
+        prefix = "x" * 2000
+        rows = [{"type": "user", "isMeta": True, "origin": {"kind": "peer", "handback": True,
+                 "senderTaskId": "a", "handbackReportText": prefix + suffix},
+                 "message": {"role": "user", "content": "notice"}} for suffix in ("one", "two", "three")]
+        p = _write(rows); self.addCleanup(os.unlink, p)
+        self.assertEqual([n["text"] for n in parse_session(p)["narrative"] if n.get("from_agent")],
+                         [prefix + "three", prefix + "two", prefix + "one"])
+
+    def test_dict_handback_result(self):
+        rows = agent_report_rows()[:4]
+        rows.append({"type": "user", "toolUseResult": {"status": "completed", "agentId": "a",
+                     "handbackReport": {"text": "dict report", "toolUseId": "t1"},
+                     "content": [{"type": "text", "text": "The report was delivered to you as a message from an agent"}]},
+                     "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]}})
+        p = _write(rows); self.addCleanup(os.unlink, p)
+        self.assertEqual([n["text"] for n in parse_session(p)["narrative"] if n.get("from_agent")], ["dict report"])
+
+    def test_agent_result_without_id_keeps_narration_but_not_search(self):
+        result = {"type": "user", "toolUseResult": {"status": "completed", "handbackReport": "unidentified report"},
+                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]}}
+        p = _write(agent_report_rows()[:4] + [result]); self.addCleanup(os.unlink, p)
+        self.assertEqual([n["text"] for n in parse_session(p)["narrative"] if n.get("from_agent")], ["unidentified report"])
+        self.assertEqual(_match_content(json.dumps(result), "unidentified report")[0], 0)
+
+    def test_report_search_is_not_user_prompt(self):
+        rows = [{"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "prompt",
+                 "origin": {"kind": "peer", "handback": True, "senderTaskId": "a", "handbackReportText": "attachmentuniqueword"}}},
+                {"type": "user", "isMeta": True, "origin": {"kind": "peer", "handback": True,
+                 "senderTaskId": "a", "handbackReportText": "peeruniqueword"},
+                 "message": {"role": "user", "content": "peeruniqueword"}},
+                {"type": "user", "toolUseResult": {"status": "completed", "agentId": "a", "handbackReport": {"text": "resultuniqueword"}},
+                 "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]}}]
+        data = "\n".join(json.dumps(row) for row in rows)
+        for word in ("attachmentuniqueword", "peeruniqueword", "resultuniqueword"):
+            count, _, is_user = _match_content(data, word)
+            self.assertEqual((count, is_user), (1, False), word)
+
     def test_agent_reports_land_in_narration(self):
         p = _write(agent_report_rows())
         self.addCleanup(os.unlink, p)

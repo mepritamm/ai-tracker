@@ -77,6 +77,29 @@ class Base(unittest.TestCase):
 
 
 class TestAgentMessages(Base):
+    def test_finished_sidecar_final_report(self):
+        self.agent("a", [_msg("2026-01-01T00:00:00Z", "last text")], {"finished": True})
+        d = agent_detail(self.main, "a")
+        self.assertEqual((d["running"], d["report"]), (False, "last text"))
+
+    def test_finished_sidecar_report_index(self):
+        text = "long report " + "x" * 9000
+        self.agent("a", [_msg("2026-01-01T00:00:00Z", text)], {"finished": True})
+        d = agent_detail(self.main, "a")
+        self.assertFalse(d["running"])
+        self.assertEqual(d["report"], text)
+        self.assertEqual(d["report_index"], 0)
+        self.assertEqual(len(d["messages"][0]["text"]), 8000)
+
+    def test_report_index_is_relative_to_retained_messages(self):
+        report = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "report"}}
+        rows = [_msg("2026-01-01T00:00:00Z", "", tool_use=report)]
+        rows += [_msg("2026-01-01T00:00:00Z", "m%d" % i) for i in range(55)]
+        self.agent("a", rows)
+        d = agent_detail(self.main, "a")
+        self.assertEqual(d["report_index"], -1)
+        self.assertEqual(d["report"], "report")
+
     def test_blob_prompt_is_not_last_and_not_a_tool(self):
         prompt = {"type": "user", "message": {"role": "user", "content": "SECRET PROMPT"}}
         replay = {"type": "api-request-blob", "message": {"role": "user", "content": [

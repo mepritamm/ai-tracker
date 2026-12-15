@@ -1425,6 +1425,19 @@ def _searchable_texts(o):
     user prompts, assistant replies, and tool inputs. Excludes system reminders,
     command wrappers, attachments, and tool output — the injected boilerplate
     (skill/tool lists) that otherwise made common words match nearly every session."""
+    if o.get("type") in _BLOB_TYPES:
+        return
+    report = _agent_report(o)
+    if report:
+        aid, _, _, text, via, _, desc = report
+        if (via != "notification" or (aid and desc)) and isinstance(text, str) and text.strip() and not _HANDBACK_POINTER_RE.search(text):
+            yield (text, False)
+        return
+    r = o.get("toolUseResult")
+    result = _agent_result_report(r) if o.get("type") == "user" and isinstance(r, dict) and r.get("agentId") else ""
+    if result:
+        yield (result, False)
+        return
     q = _queued_prompt(o)
     if q:
         if not q.startswith("<") and not q.startswith("Caveat:"):
@@ -1582,6 +1595,53 @@ def _agent_blocks(o):
                     yield o.get("timestamp"), _AGENT_MSG_TOOLS[name], text.strip()
             elif isinstance(name, str) and name:
                 yield o.get("timestamp"), "tool", (name, inp)
+
+
+def _agent_report(o):
+    """Extract a delivered peer hand-back or task notification, never a replay."""
+    if not isinstance(o, dict) or o.get("type") in _BLOB_TYPES:
+        return None
+    attachment = o.get("attachment") if o.get("type") == "attachment" else None
+    if isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+        origin = attachment.get("origin")
+        content = attachment.get("prompt") if attachment.get("commandMode") == "task-notification" else None
+        ts = o.get("timestamp") or attachment.get("timestamp")
+    elif o.get("type") == "user":
+        origin = o.get("origin")
+        msg = o.get("message")
+        content = msg.get("content") if isinstance(msg, dict) else None
+        ts = o.get("timestamp")
+    else:
+        return None
+    if isinstance(origin, dict) and origin.get("kind") == "peer" and origin.get("handback"):
+        aid = origin.get("senderTaskId") or origin.get("from") or ""
+        report = origin.get("handbackReportText")
+        if not isinstance(report, str) or not report.strip():
+            body = origin.get("body")
+            report = re.sub(r"^\s*\[Subagent hand-back\][^\n]*\n?", "", body).strip() if isinstance(body, str) else ""
+        return (aid, origin.get("name"), origin.get("handbackToolUseId"), report, "handback", ts, "")
+    if isinstance(content, str) and content.lstrip().startswith("<task-notification>"):
+        def tag(name):
+            match = re.search(r"<" + name + r">(.*?)</" + name + r">", content, re.S)
+            return match.group(1).strip() if match else ""
+        match = re.match(r'Agent "([^"]+)"', tag("summary"))
+        return (tag("task-id"), "", tag("tool-use-id"), tag("result"), "notification", ts,
+                match.group(1) if match else "")
+    return None
+
+
+def _agent_result_report(result):
+    """Extract completed agent result text; never index a pointer or other tool output."""
+    if not isinstance(result, dict) or result.get("status") != "completed":
+        return ""
+    report = result.get("handbackReport")
+    if isinstance(report, dict):
+        report = report.get("text")
+    if not isinstance(report, str) or not report.strip():
+        blocks = result.get("content")
+        report = "\n\n".join(x.get("text", "") for x in blocks if isinstance(x, dict)
+                            and x.get("type") == "text" and isinstance(x.get("text"), str)) if isinstance(blocks, list) else ""
+    return report if report.strip() and not _HANDBACK_POINTER_RE.search(report) else ""
 
 
 def _queued_prompt(o):
@@ -2358,6 +2418,7 @@ def agent_detail(path, aid):
         if os.path.basename(af)[6:-6] != aid:  # strip "agent-"/".jsonl"
             continue
         task, texts, tools, messages, activity, report, last_text = "", [], 0, [], [], "", ""
+        report_pos = last_text_pos = -1
         try:
             with open(af, encoding="utf-8") as fh:
                 for line in fh:
@@ -2386,24 +2447,28 @@ def agent_detail(path, aid):
                                              "text": value[:NARRATION_CAP if kind == "handback" else 8000]})
                             if kind == "handback":
                                 report = value[:NARRATION_CAP]
+                                report_pos = len(messages) - 1
                             elif kind == "text":
                                 last_text = value[:NARRATION_CAP]
+                                last_text_pos = len(messages) - 1
         except OSError:
             break
-        running = False
-        try:
-            running = (time.time() - os.path.getmtime(af)) < config.LIVE_WINDOW
-        except OSError:
-            pass
+        mt, entry = _agent_entry(af)
+        running = bool(mt is not None and (time.time() - mt) < config.LIVE_WINDOW and not
+                       (entry and (entry["stop_after"] or (not entry["n_stop"] and entry["finished"]))))
+        final_report = report or (last_text if not running else "")
+        pos = report_pos if report else (last_text_pos if final_report else -1)
+        first = max(0, len(messages) - 50)
+        report_index = pos - first if pos >= first else -1
         j = "\n\n".join(texts)
         result = {"task": task, "narration": j[:NARRATION_CAP], "tail": j[-4000:], "tools": tools,
-                  "running": running, "messages": messages[-50:],
-                  "report": report or (last_text if not running else ""), "activity": activity[-30:]}
+                  "running": running, "messages": messages[-50:], "report_index": report_index,
+                  "report": final_report, "activity": activity[-30:]}
         if len(messages) > 50:
             result["messages_total"] = len(messages)
         return result
     return {"task": "", "narration": "", "tail": "", "tools": 0, "running": False,
-            "messages": [], "report": "", "activity": []}
+            "messages": [], "report": "", "report_index": -1, "activity": []}
 
 
 # The names that cross the split (derived with an `ast` walk: free in the assembly half, bound in
@@ -2473,7 +2538,7 @@ def _transcript_pass(path):
             return
         text = text.strip()
         aid = aid if isinstance(aid, str) else ""
-        key = (aid, hash(" ".join(text.split())[:2000]))
+        key = (aid, text)
         if key in report_seen:
             return
         report_seen.add(key)
@@ -2529,6 +2594,15 @@ def _transcript_pass(path):
                     requests.append({"t": ts, "text": q[:8000]})
                     collect_prs(prs, q, ts)
                 continue
+            delivered = _agent_report(o)
+            if delivered:
+                aid, name, tid, report, via, report_ts, desc = delivered
+                aid = aid if isinstance(aid, str) else ""
+                tid = tid if isinstance(tid, str) else ""
+                if via != "notification" or (aid and (aid in hb_desc or desc)):
+                    add_agent_report(report_ts, report, aid, name,
+                                     desc or agent_desc.get(tid) or hb_desc.get(aid, ""), via)
+                continue
             msg = o.get("message")
             if not isinstance(msg, dict):
                 continue
@@ -2554,28 +2628,6 @@ def _transcript_pass(path):
             if o.get("effort"):  # top-level sibling of "message", not nested in it; last value wins
                 meta["effort"] = o["effort"]
             content = msg.get("content")
-            if o.get("type") == "user":
-                origin = o.get("origin")
-                if isinstance(origin, dict) and origin.get("kind") == "peer" and origin.get("handback"):
-                    aid = origin.get("senderTaskId") or origin.get("from") or ""
-                    aid = aid if isinstance(aid, str) else ""
-                    tid = origin.get("handbackToolUseId")
-                    tid = tid if isinstance(tid, str) else ""
-                    report = origin.get("handbackReportText")
-                    if not isinstance(report, str) or not report.strip():
-                        body = origin.get("body")
-                        report = re.sub(r"^\s*\[Subagent hand-back\][^\n]*\n?", "", body).strip() if isinstance(body, str) else ""
-                    add_agent_report(ts, report, aid, origin.get("name"),
-                                     agent_desc.get(tid) or hb_desc.get(aid, ""), "handback")
-                elif isinstance(content, str) and content.lstrip().startswith("<task-notification>"):
-                    def tag(name):
-                        match = re.search(r"<" + name + r">(.*?)</" + name + r">", content, re.S)
-                        return match.group(1).strip() if match else ""
-                    aid, summary, report = tag("task-id"), tag("summary"), tag("result")
-                    match = re.match(r'Agent "([^"]+)"', summary)
-                    if aid and (aid in hb_desc or match):
-                        add_agent_report(ts, report, aid, "", (match.group(1) if match else "") or
-                                         agent_desc.get(tag("tool-use-id")) or hb_desc.get(aid, ""), "notification")
             # user prompts arrive as a plain string, OR — when the message carries an
             # image/paste/slash-command — as a LIST of blocks (text + maybe image).
             # Skill/command expansions are separate user messages tagged isMeta; tool
@@ -2620,12 +2672,7 @@ def _transcript_pass(path):
                 elif bt == "tool_result":
                     rid = b.get("tool_use_id")
                     if o.get("type") == "user" and rid in agent_desc and isinstance(r_, dict) and r_.get("status") == "completed":
-                        blocks = r_.get("content")
-                        report = r_.get("handbackReport")
-                        if not isinstance(report, str) or not report.strip():
-                            report = "\n\n".join(x.get("text", "") for x in blocks
-                                                   if isinstance(x, dict) and x.get("type") == "text"
-                                                   and isinstance(x.get("text"), str)) if isinstance(blocks, list) else ""
+                        report = _agent_result_report(r_)
                         aid = r_.get("agentId") or ""
                         add_agent_report(ts, report, aid, r_.get("agentType"), agent_desc[rid] or hb_desc.get(aid, ""), "result")
                     if rid in use_t:                               # heartbeat: tool busy interval
