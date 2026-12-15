@@ -76,6 +76,68 @@ class Base(unittest.TestCase):
         return next(r for r in parse_agents(self.main)[0] if r["aid"] == aid)
 
 
+class TestNarrationHandbacks(Base):
+    @staticmethod
+    def handback(text, tid="handback"):
+        return _msg("2026-01-01T00:00:02Z", "", tool_use={
+            "type": "tool_use", "id": tid, "name": "SubagentHandback", "input": {"message": text}})
+
+    @staticmethod
+    def result(tid="handback", success=True):
+        return {"type": "user", "timestamp": "2026-01-01T00:00:03Z", "message": {
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": tid,
+                                          "content": [{"type": "text", "text": json.dumps({"success": success})}]}]}}
+
+    def test_grandchild_delivery_in_parent_agent_transcript(self):
+        origin = {"kind": "peer", "handback": True, "senderTaskId": "child", "name": "reviewer",
+                  "handbackReportText": "synthetic nested report"}
+        self.agent("parent", [{"type": "attachment", "timestamp": "2026-01-01T00:00:04Z",
+                               "attachment": {"type": "queued_command", "origin": origin}}], {"finished": True})
+        self.agent("child", [_msg("2026-01-01T00:00:02Z", "child work")], {"finished": True})
+        reports = [n for n in parse_session(self.main)["narrative"] if n.get("from_agent")]
+        self.assertEqual([(n["from_agent"]["aid"], n["text"]) for n in reports],
+                         [("child", "synthetic nested report")])
+        self.assertEqual(reports[0]["from_agent"]["name"], "reviewer")
+
+    def test_agent_file_success_fallback_and_parent_dedup(self):
+        origin = {"kind": "peer", "handback": True, "senderTaskId": "a", "handbackReportText": "delivered"}
+        _write(self.main, [{"type": "user", "origin": origin,
+                            "message": {"role": "user", "content": "notice"}}])
+        self.agent("a", [self.handback("delivered", "h1"), self.result("h1"),
+                         self.handback("fallback", "h2"), self.result("h2"),
+                         self.handback("rejected", "h3"), self.result("h3", False),
+                         self.handback("incomplete", "h4")], {"finished": True})
+        reports = [n["text"] for n in parse_session(self.main)["narrative"] if n.get("from_agent")]
+        self.assertEqual(sorted(reports), ["delivered", "fallback"])
+
+    def test_safety_wrapper_deduplicates_own_report(self):
+        text = "synthetic report <tag>"
+        wrapped = ("[harness: subagent output matched instruction-shaped pattern(s): test.]\n\n"
+                   "synthetic report <\\tag>")
+        origin = {"kind": "peer", "handback": True, "senderTaskId": "a", "handbackReportText": wrapped}
+        _write(self.main, [{"type": "user", "origin": origin,
+                            "message": {"role": "user", "content": "notice"}}])
+        self.agent("a", [self.handback(text), self.result()], {"finished": True})
+        reports = [n["text"] for n in parse_session(self.main)["narrative"] if n.get("from_agent")]
+        self.assertEqual(reports, [wrapped])
+
+    def test_nested_user_delivery_dedup(self):
+        origin = {"kind": "peer", "handback": True, "senderTaskId": "child", "name": "reviewer",
+                  "handbackReportText": "synthetic child report"}
+        self.agent("parent", [{"type": "user", "origin": origin, "message": {"role": "user", "content": "notice"}}],
+                   {"finished": True})
+        self.agent("child", [self.handback("synthetic child report"), self.result()], {"finished": True})
+        for _ in range(2):  # warm parse must not mutate cached reports
+            reports = [n for n in parse_session(self.main)["narrative"] if n.get("from_agent")]
+            self.assertEqual([(n["from_agent"]["aid"], n["text"]) for n in reports],
+                             [("child", "synthetic child report")])
+
+    def test_running_agent_file_success_waits_until_done(self):
+        self.agent("a", [self.handback("early"), self.result()])
+        reports = [n for n in parse_session(self.main)["narrative"] if n.get("from_agent")]
+        self.assertEqual(reports, [])
+
+
 class TestAgentMessages(Base):
     def test_finished_sidecar_final_report(self):
         self.agent("a", [_msg("2026-01-01T00:00:00Z", "last text")], {"finished": True})

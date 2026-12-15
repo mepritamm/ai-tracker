@@ -1572,7 +1572,7 @@ def _tool_label(name, inp):
     return _first_line(name + (" · " + detail if detail else ""), 160)
 
 
-def _agent_blocks(o):
+def _agent_blocks(o, tool_id=None):
     """Assistant blocks only: exclude prompts, tool results and request replays."""
     if not isinstance(o, dict) or o.get("type") != "assistant":
         return
@@ -1581,7 +1581,7 @@ def _agent_blocks(o):
     if not isinstance(content, list):
         return
     for block in content:
-        if not isinstance(block, dict):
+        if not isinstance(block, dict) or (tool_id is not None and block.get("id") != tool_id):
             continue
         kind, text = block.get("type"), block.get("text")
         if kind == "text" and isinstance(text, str) and text.strip() and not text.lstrip().startswith("<"):
@@ -1628,6 +1628,14 @@ def _agent_report(o):
         return (tag("task-id"), "", tag("tool-use-id"), tag("result"), "notification", ts,
                 match.group(1) if match else "")
     return None
+
+
+def _agent_report_key(aid, text):
+    # The harness may wrap (and neutralize tags in) the same delivered report.
+    prefix = "[harness: subagent output matched instruction-shaped pattern(s):"
+    if text.startswith(prefix) and "\n\n" in text:
+        text = text.split("\n\n", 1)[1].replace("<\\", "<")
+    return (aid, text.strip())
 
 
 def _agent_result_report(result):
@@ -1795,6 +1803,16 @@ def _cost_acc(cost_last):
     return acc
 
 
+def _agent_file_lines(fh):
+    """Yield seekable line offsets without caching transcript message bodies."""
+    while True:
+        offset = fh.tell()
+        line = fh.readline()
+        if not line:
+            return
+        yield offset, line
+
+
 def _agent_file_pass(af, mt):
     """One agent transcript -> a self-contained entry holding ONLY that file's data (never
     anything cross-file or time-derived), so it can be cached by (mtime, size, sidecar mtime)
@@ -1813,13 +1831,14 @@ def _agent_file_pass(af, mt):
     hbl = {"turns": [], "calls": [], "iv": {}, "labels": {}}
     files, prs, pst, spawned = {}, {}, {}, {}
     arts = {}
+    deliveries, handbacks, successful = [], {}, set()
     segs, seg_start, last_msg_ep = [], None, 0.0
     first_ts = stop_ts = None
     n_stop, stop_after, ctx_tok = 0, False, None
     bg = _bg_acc()
     try:
         with open(af, encoding="utf-8") as fh:
-            for line in fh:
+            for offset, line in _agent_file_lines(fh):
                 try:
                     o = json.loads(line)
                 except ValueError:
@@ -1827,6 +1846,8 @@ def _agent_file_pass(af, mt):
                 _bg_line(bg, line, o)       # this file's background shells / completions / stops
                 if not isinstance(o, dict) or o.get("type") in _BLOB_TYPES:
                     continue
+                if _agent_report(o):
+                    deliveries.append(offset)
                 for bt, kind, value in _agent_blocks(o):
                     if kind == "tool":
                         label = _tool_label(*value)
@@ -1879,6 +1900,11 @@ def _agent_file_pass(af, mt):
                         if b.get("type") == "tool_use":
                             tools += 1
                             nm = b.get("name")
+                            if o.get("type") == "assistant" and nm == "SubagentHandback" and b.get("id"):
+                                inp = b.get("input")
+                                text = inp.get("message") if isinstance(inp, dict) else None
+                                if isinstance(text, str) and text.strip():
+                                    handbacks[b["id"]] = offset
                             if nm in ("Agent", "Task") and b.get("id"):
                                 spawned[b["id"]] = aid        # a child's sidecar toolUseId points here
                             if nm == "Write" or nm in EDIT_TOOLS:   # agents write files too
@@ -1908,6 +1934,16 @@ def _agent_file_pass(af, mt):
                                     pst[str(pn)] = "merged"
                         elif b.get("type") == "tool_result":         # a `gh pr create` result carries the new URL
                             cc = b.get("content")
+                            if o.get("type") == "user" and b.get("tool_use_id") in handbacks and not b.get("is_error"):
+                                payload = cc if isinstance(cc, str) else "".join(
+                                    x.get("text", "") for x in cc if isinstance(x, dict) and isinstance(x.get("text"), str)
+                                ) if isinstance(cc, list) else ""
+                                try:
+                                    outcome = json.loads(payload)
+                                except (ValueError, TypeError):
+                                    outcome = None
+                                if isinstance(outcome, dict) and outcome.get("success") is True:
+                                    successful.add(b["tool_use_id"])
                             rtext = cc if isinstance(cc, str) else (json.dumps(cc) if cc else "")
                             if b.get("tool_use_id") in art_ids and not b.get("is_error"):
                                 collect_artifacts(arts, cc, last_ts)
@@ -1933,6 +1969,8 @@ def _agent_file_pass(af, mt):
         "segs": segs, "open_start": seg_start, "last_msg_ep": last_msg_ep,
         "n_stop": n_stop, "stop_after": stop_after, "stop_ts": stop_ts, "last_ts": last_ts,
         "finished": sc.get("finished") is True, "tuid": s_str("toolUseId"),
+        "path": af, "deliveries": deliveries,
+        "handbacks": [(handbacks[k], k) for k in handbacks if k in successful],
         "sdepth": sd if isinstance(sd, int) and not isinstance(sd, bool) and sd > 0 else 0,
         "row": {
             "id": aid[:10],      # short id (aid is the full id, for the detail endpoint)
@@ -1989,7 +2027,7 @@ def _agent_entry(af):
     return st.st_mtime, e
 
 
-def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None):
+def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, reports=None):
     """Parse background-agent transcripts: what each one is, doing, and whether it's live.
     Also harvests PRs the agents generated (a `gh pr create`/MCP in a subagent) + their state,
     so a PR opened by a background agent is attributed to the session — not lost with the subagent.
@@ -2105,6 +2143,35 @@ def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None):
                     "dur_s": int(round(dur)), "state": "waiting" if waiting else ("done" if done else "running"),
                     "waiting_on": list(open_by.get(aid, ())) if waiting else []})
         out.append(row)
+    if reports is not None:
+        rows = {row["aid"]: row for row in out}
+        nested, fallback = [], []
+        for e in entries:
+            row = rows[e["aid"]]
+            if not e["deliveries"] and (row["state"] != "done" or not e["handbacks"]):
+                continue
+            try:
+                with open(e["path"], encoding="utf-8") as fh:
+                    for offset in e["deliveries"]:
+                        fh.seek(offset)
+                        delivery = _agent_report(json.loads(fh.readline()))
+                        if not delivery:
+                            continue
+                        aid, name, tid, text, via, ts, desc = delivery
+                        child = rows.get(aid) if isinstance(aid, str) else None
+                        if isinstance(aid, str) and aid and (via != "notification" or child or desc):
+                            nested.append((ts, text, aid, name or (child or {}).get("type", ""),
+                                           desc or (child or {}).get("desc", ""), via))
+                    if row["state"] == "done":
+                        for offset, tid in e["handbacks"]:
+                            fh.seek(offset)
+                            for ts, kind, text in _agent_blocks(json.loads(fh.readline()), tool_id=tid):
+                                if kind == "handback":
+                                    fallback.append((ts, text, e["aid"], row["type"], row["desc"], "handback"))
+            except (OSError, ValueError):
+                continue
+        reports.extend(nested)
+        reports.extend(fallback)  # successful tool results only; parent copies take precedence
     for e in agent_prs.values():
         e["agent"] = True     # generated by a background agent — badge it in the panel
     out.sort(key=lambda a: (not a["running"], a["ts"] or ""), reverse=False)
@@ -2474,7 +2541,7 @@ def agent_detail(path, aid):
 # The names that cross the split (derived with an `ast` walk: free in the assembly half, bound in
 # the pass half; `todos` is bound in both, the pass value survives when neither branch rebinds it).
 _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_tok", "ctx_current", "fail_cmd", "files", "hb_calls",
-               "hb_desc", "hb_iv", "hb_turns", "meta", "mcp_seen", "n_search", "narrative", "parse_error",
+               "hb_desc", "hb_iv", "hb_turns", "meta", "mcp_seen", "n_search", "narrative", "parse_error", "report_seen",
                "pr_states", "prs", "reads", "requests", "t_first", "t_last", "task_defs",
                "task_order", "task_status", "task_times", "tests", "text_last", "todos", "tok_in",
                "tok_out")
@@ -2538,7 +2605,7 @@ def _transcript_pass(path):
             return
         text = text.strip()
         aid = aid if isinstance(aid, str) else ""
-        key = (aid, text)
+        key = _agent_report_key(aid, text)
         if key in report_seen:
             return
         report_seen.add(key)
@@ -2841,7 +2908,7 @@ def _transcript_pass(path):
 def parse_session(path):
     _p = file_pass("claude.transcript", path, _transcript_pass)
     (agents, arts, asks, cmds, commits, cost_state, cost_tok, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
-     meta, mcp_seen, n_search, narrative, parse_error, pr_states, prs, reads, requests, t_first, t_last,
+     meta, mcp_seen, n_search, narrative, parse_error, report_seen, pr_states, prs, reads, requests, t_first, t_last,
      task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out) = (
         _p[k] for k in _PASS_NAMES)
     sid = meta.get("sessionId") or os.path.basename(path)[:-6]
@@ -2892,7 +2959,23 @@ def parse_session(path):
     for t in bg_tasks:
         if t["running"] and t["agent"]:
             open_by.setdefault(t["agent"], []).append(t["id"])
-    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by, arts)
+    agent_reports = []
+    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by, arts, agent_reports)
+    # The parent pass is cached: merge into fresh collections and deduplicate by full text.
+    narrative = list(narrative)
+    seen = set(report_seen)
+    for ts, text, aid, name, desc, via in agent_reports:
+        if not isinstance(text, str) or not text.strip() or _HANDBACK_POINTER_RE.search(text):
+            continue
+        key = _agent_report_key(aid, text)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = {"t": ts, "text": text.strip()[:NARRATION_CAP],
+                 "from_agent": {"aid": aid, "name": name or "", "desc": desc or "", "via": via}}
+        ep = _ts_epoch(ts) if ts else 0
+        pos = next((i for i, n in enumerate(narrative) if ep and n.get("t") and _ts_epoch(n["t"]) > ep), len(narrative))
+        narrative.insert(pos, entry)
     for aid_, d_ in hb_desc.items():   # prefer the short Agent description over the prompt-prefix label
         if aid_ in hb_ag["labels"] and " ".join(d_.split()):
             hb_ag["labels"][aid_] = (" ".join(d_.split())[:60], hb_ag["labels"][aid_][1])

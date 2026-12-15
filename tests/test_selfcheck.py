@@ -554,6 +554,21 @@ def _run():
         assert all("from_agent" not in n for n in pa["narrative"])
     finally:
         os.unlink(agent_report_path)
+    with tempfile.TemporaryDirectory() as report_dir:
+        main = os.path.join(report_dir, "s.jsonl")
+        sub = os.path.join(report_dir, "s", "subagents")
+        os.makedirs(sub)
+        with open(main, "w") as f:
+            f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "go"}}) + "\n")
+        with open(os.path.join(sub, "agent-a.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "h",
+                "name": "SubagentHandback", "input": {"message": "selfcheck fallback report"}}]}}) + "\n")
+            f.write(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "h",
+                "content": [{"type": "text", "text": '{"success":true}'}]}]}}) + "\n")
+        with open(os.path.join(sub, "agent-a.meta.json"), "w") as f:
+            json.dump({"finished": True}, f)
+        assert any(n.get("from_agent", {}).get("aid") == "a" and n["text"] == "selfcheck fallback report"
+                   for n in parse_session(main)["narrative"])
     assert pa["cost"]["total_usd"] == 1.5 and pa["cost"]["basis"] == "Billed by Augment, USD", pa["cost"]   # billed $, not a recompute
     assert pa["artifacts"] == [], pa["artifacts"]                       # auggie: no artifacts, key still present
     assert pa and pa["counts"]["done"] == 1 and pa["counts"]["todos"] == 2, pa   # todos via rootTaskUuid
