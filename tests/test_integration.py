@@ -305,6 +305,27 @@ class TestServerEndToEnd(unittest.TestCase):
         c.close()
         return r.status, json.loads(resp)
 
+    def test_agent_report_session_agent_and_page(self):
+        from tests.test_narration import agent_report_rows
+        folder = os.path.join(config.PROJECTS, "project")
+        os.makedirs(os.path.join(folder, "sess", "subagents"))
+        with open(os.path.join(folder, "sess.jsonl"), "w") as f:
+            for row in agent_report_rows():
+                f.write(json.dumps(row) + "\n")
+        with open(os.path.join(folder, "sess", "subagents", "agent-a.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "SubagentHandback", "input": {"message": "alpha report"}}]}}) + "\n")
+        st, body = self._get('/api/session?id=sess')
+        self.assertEqual(st, 200)
+        self.assertTrue(any(x.get('from_agent', {}).get('aid') == 'a' for x in json.loads(body)['narrative']))
+        st, body = self._get('/api/agent?id=sess&agent=a')
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(body)['report'], 'alpha report')
+        st, body = self._get('/')
+        self.assertEqual(st, 200)
+        self.assertIn(b'cr-amap-now', body)
+        self.assertIn(b'crd-entry-agentmsg', body)
+        self.assertNotIn(b'.remote', body)
+
     def test_serves_page(self):
         st, body = self._get("/")
         self.assertEqual(st, 200)

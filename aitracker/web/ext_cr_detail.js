@@ -777,7 +777,7 @@
     });
     (session.narrative || []).forEach(function (n, i) { // newest-first in the dict; order fixed by sort below
       var t = parseT(n.t);
-      out.push({ kind: "narration", t: t == null ? 0 : t, text: n.text, key: "n" + i });
+      out.push({ kind: "narration", t: t == null ? 0 : t, text: n.text, from: n.from_agent || null, key: "n" + i });
     });
     (session.decisions || []).forEach(function (d, i) {
       var t = parseT(d.t);
@@ -3423,6 +3423,9 @@
         '<div class="crd-bubble crd-bubble-prompt">' + mdHtml(ctx, e.text) + "</div></div>";
     }
     if (e.kind === "narration") {
+      var agentClass = e.from ? ' crd-entry-agentmsg' : '';
+      var agentHead = e.from ? '<div class="crd-agentmsg-head">' + svgIcon(ctx, 'agent') + ' Message from ' +
+        esc(e.from.name || 'agent') + (e.from.desc ? ' · ' + mdHtmlSafe(e.from.desc) : '') + '</div>' : '';
       if (diagram) {
         // FIX 2 + mermaid vendoring: prose around the fence still renders as markdown;
         // the fence itself becomes the doc's diagram card. The card's own render slot
@@ -3441,9 +3444,9 @@
           return '<span class="cr-diagram-pill' + (n.active ? " is-active" : "") + '">' + esc(n.label) + "</span>";
         }).join("");
         var b64 = _mmdEncodeSrc(diagram.src || "");
-        return '<div class="crd-entry crd-entry-narration crd-entry-diagram"' + entryOpenAttrs(e) + '>' +
+        return '<div class="crd-entry crd-entry-narration crd-entry-diagram' + agentClass + '"' + entryOpenAttrs(e) + '>' +
           '<span class="crd-entry-ts mono">' + fmtClock(e.t) + "</span>" +
-          '<div class="crd-narration-body">' + pre +
+          '<div class="crd-narration-body">' + agentHead + pre +
           '<div class="cr-diagram-card crd-diagram-inline">' +
             '<div class="cr-diagram-render mmd-slot" data-mmd-src="' + b64 + '">' +
               '<div class="cr-diagram-row">' + pills + "</div>" +
@@ -3452,9 +3455,9 @@
               '<button class="crd-open-link crd-diagram-expand" data-act="narration-diagram" data-key="' + esc(e.key) + '">expand ›</button>' +
             "</div></div>" + suf + "</div></div>";
       }
-      return '<div class="crd-entry crd-entry-narration"' + entryOpenAttrs(e) + '>' +
+      return '<div class="crd-entry crd-entry-narration' + agentClass + '"' + entryOpenAttrs(e) + '>' +
         '<span class="crd-entry-ts mono">' + fmtClock(e.t) + "</span>" +
-        '<div class="crd-narration-text">' + mdHtml(ctx, e.text) + "</div></div>";
+        '<div class="crd-narration-text">' + agentHead + mdHtml(ctx, e.text) + "</div></div>";
     }
     if (e.kind === "ask") {
       var d = e.decision;
@@ -3752,7 +3755,7 @@
   function timelineEntryModalPayload(e) {
     var when = (typeof ago === "function" && e.t) ? ago(Math.max(0, (Date.now() - e.t) / 1000)) : fmtClock(e.t);
     if (e.kind === "prompt") return { title: "Prompt", when: when, text: e.text || "" };
-    if (e.kind === "narration") return { title: "Narration", when: when, text: e.text || "" };
+    if (e.kind === "narration") return { title: e.from ? "Message from " + (e.from.name || "agent") : "Narration", when: when, text: e.text || "" };
     if (e.kind === "ask") {
       var d = e.decision || {};
       var q0 = (d.questions && d.questions[0]) || { q: "", options: [] };

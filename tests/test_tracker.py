@@ -23,6 +23,22 @@ from aitracker.providers import claude as _claude, auggie as _auggie
 from tests.test_selfcheck import _run as _selfcheck_fn
 
 
+class TestAgentReportOverview(unittest.TestCase):
+    def test_agent_report_does_not_replace_session_headline_or_now(self):
+        own = {"t": "old", "text": "my own words"}
+        report = {"t": "new", "text": "agent report", "from_agent": {"aid": "a"}}
+        self.assertEqual(_overview.headline({"narrative": [report, own]}, "narration")["text"], "my own words")
+        d = {"counts": {"commits": 0, "tests": 0, "tests_failed": 0, "errors": 0, "todos": 0}, "meta": {}}
+        args = (d, [], [], [], [], [], [], [], [own, report], [], 999, None, None)
+        self.assertIn("my own words", _overview.build_overview(*args)["now"])
+
+    def test_running_agent_overview_uses_doing(self):
+        d = {"counts": {"commits": 0, "tests": 0, "tests_failed": 0, "errors": 0, "todos": 0}, "meta": {}}
+        args = (d, [], [], [], [], [], [], [], [],
+                [{"running": True, "doing": {"label": "Edit · a.py"}, "last": "old"}], 0, None, None)
+        self.assertIn("Edit · a.py", _overview.build_overview(*args)["now"])
+
+
 class _Shim:
     """Adapter so main's tracker.* test body runs against the aitracker package.
     Reads resolve across the modules; writes to the overridable path globals

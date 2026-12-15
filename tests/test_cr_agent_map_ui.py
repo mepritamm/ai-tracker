@@ -220,6 +220,20 @@ class TestAgentMapPure(unittest.TestCase):
             raise AssertionError("harness failed\n%s\n%s" % (out, err))
         cls.O = _parse(out)
 
+    def test_agent_message_model_and_now_line(self):
+        js = "var window = {};\n" + _fns("amapFmtK", "amapFmtDur", "amapNowLine", "agentPaneModel") + r'''
+var assert = require('assert');
+assert.deepStrictEqual(amapNowLine({state:'running',doing:{label:'Edit'}}), {label:'Edit',kind:'doing'});
+assert.deepStrictEqual(amapNowLine({state:'done',doing:{label:'Edit'},last:'done'}), {label:'done',kind:'last'});
+assert.strictEqual(amapNowLine({}).label, '');
+var p = agentPaneModel({state:'running',doing:{label:'Edit'}}, {report:'report',messages:[{text:'hi'}],activity:[{tool:'Bash'}],messages_total:60});
+assert.strictEqual(p.doing, 'Edit'); assert.strictEqual(p.report, 'report');
+assert.strictEqual(p.messages.length, 1); assert.strictEqual(p.activity.length, 1); assert.strictEqual(p.messagesTotal, 60);
+assert.strictEqual(agentPaneModel({}, {}).doing, '');
+'''
+        rc, out, err = _run_node(js)
+        self.assertEqual(rc, 0, err + out)
+
     def test_tree_shape(self):
         O = self.O
         self.assertEqual(O["roots"], ["a", "o", "c", "d"])      # orphan 'o' at root level
@@ -475,7 +489,7 @@ class TestAgentMapDialogBehaviour(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         js = _DOM_JS % _fns("h", "buildChrome", "emptyState", "amapFmtK", "amapFmtDur", "agentMapModel",
-                            "agentMapSubtitle", "amapFocusKey", "agentPaneModel", "paneNeedsFetch",
+                            "agentMapSubtitle", "amapFocusKey", "amapNowLine", "agentPaneModel", "paneNeedsFetch",
                             "renderAgentMap")
         rc, out, err = _run_node(js)
         if rc != 0:

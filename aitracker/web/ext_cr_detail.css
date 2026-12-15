@@ -1483,6 +1483,9 @@
    unbreakable tokens actually break once the box CAN shrink; prose still wraps
    at normal word boundaries first since that's preferred over an arbitrary
    mid-token break. */
+.cr .crd-entry-agentmsg { border-left: 2px solid var(--state-working, #1c9163); padding-left: 8px; }
+.cr .crd-agentmsg-head { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.cr .crd-agentmsg-head svg { width: calc(12px * var(--ico-scale, 1)); height: calc(12px * var(--ico-scale, 1)); }
 .cr .crd-narration-text {
   font-size: 13.5px;
   line-height: 1.6;

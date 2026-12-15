@@ -3628,6 +3628,13 @@
     return parts.join(' · ');
   }
 
+  function amapNowLine(node) {
+    node = node || {};
+    if ((node.state === 'running' || node.state === 'waiting') && node.doing && node.doing.label)
+      return { label: node.doing.label, kind: 'doing' };
+    return { label: node.last || '', kind: node.last ? 'last' : '' };
+  }
+
   function agentPaneModel(node, detail) {
     node = node || {};
     var facts = [];
@@ -3647,6 +3654,11 @@
       facts: facts,
       prompt: (detail && detail.task) || node.task || '',
       lastOutput: tail,
+      doing: (node.state === 'running' || node.state === 'waiting') && node.doing ? node.doing.label || '' : '',
+      report: (detail && detail.report) || '',
+      messages: (detail && detail.messages) || [],
+      activity: (detail && detail.activity) || [],
+      messagesTotal: (detail && detail.messages_total) || ((detail && detail.messages) || []).length,
       emptyText: (node.state === 'waiting' || (node.state !== 'running' && !(detail && detail.running))) ? 'No text output' : '(no output yet)',
       error: detail && detail.error ? String(detail.error) : '',
       loading: !detail,
@@ -3721,7 +3733,7 @@
 
     function paneKeyNow() {
       var n = sel ? byAid[sel] : null, c = sel ? cache[sel] : null;
-      return sel ? [sel, c ? c.seq : 0, n ? n.ts : '', n ? n.state : ''].join('|') : '';
+      return sel ? [sel, c ? c.seq : 0, n ? n.ts : '', n ? n.state : '', n && n.doing ? n.doing.label : ''].join('|') : '';
     }
 
     function selectNode(aid) {
@@ -3732,6 +3744,7 @@
     function nodeEl(n) {
       var run = n.state === 'running', wait = n.state === 'waiting';
       var key = n.aid || n.key;
+      var line = amapNowLine(n);
       var meta = [];
       if (n.dur_s != null) meta.push(amapFmtDur(n.dur_s));
       if (n.ctx_tok != null) meta.push(amapFmtK(n.ctx_tok) + ' tokens');
@@ -3741,7 +3754,10 @@
         onclick: function () { selectNode(key); },
       }, [
         h('span', { class: 'cr-amap-dot ' + (run ? 'is-running' : wait ? 'is-waiting' : 'is-done'), 'aria-hidden': 'true' }),
-        h('span', { class: 'cr-amap-desc' }, [n.desc || n.task || key]),
+        h('span', { class: 'cr-amap-copy' }, [
+          h('span', { class: 'cr-amap-desc' }, [n.desc || n.task || key]),
+          line.label ? h('span', { class: 'cr-amap-now', title: line.label }, [line.label]) : null,
+        ]),
         chip(n.model_label),
         h('span', { class: 'cr-amap-meta cr-mono' }, [meta.join(' · ')]),
       ]);
@@ -3837,14 +3853,53 @@
       paneEl.appendChild(h('dl', { class: 'cr-amap-facts' }, pm.facts.reduce(function (acc, kv) {
         acc.push(h('dt', {}, [kv[0]])); acc.push(h('dd', {}, [kv[1]])); return acc;
       }, [])));
-      if (pm.prompt) {
-        paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Prompt']));
-        paneEl.appendChild(h('pre', { class: 'cr-outputtext cr-amap-text' }, [pm.prompt]));
+      function markdown(text, cls) {
+        var el = h('div', { class: cls });
+        el.innerHTML = mdBlock(text);
+        return el;
       }
-      paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Last output']));
-      paneEl.appendChild(pm.error ? h('div', { class: 'cr-amap-hint', role: 'alert' }, ["Couldn't load: " + pm.error])
-        : pm.loading ? h('div', { class: 'cr-amap-hint' }, ['Loading…'])
-        : h('pre', { class: 'cr-outputtext cr-amap-text' }, [pm.lastOutput || pm.emptyText]));
+      if (pm.doing) {
+        paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Now']));
+        paneEl.appendChild(h('div', { class: 'cr-amap-act' }, [pm.doing]));
+      }
+      if (pm.error) paneEl.appendChild(h('div', { class: 'cr-amap-hint', role: 'alert' }, ["Couldn't load: " + pm.error]));
+      else if (pm.loading) paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, ['Loading…']));
+      else {
+        if (pm.report) {
+          paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Final report']));
+          paneEl.appendChild(markdown(pm.report, 'cr-amap-text'));
+        }
+        if (pm.messages.length) {
+          paneEl.appendChild(h('div', { class: 'cr-amap-label' }, [pm.messages.length < pm.messagesTotal
+            ? 'Messages · showing last ' + pm.messages.length + ' of ' + pm.messagesTotal : 'Messages · ' + pm.messagesTotal]));
+          var reportIndex = -1;
+          for (var i = pm.messages.length - 1; i >= 0; i--) {
+            if (pm.messages[i].text === pm.report && (pm.messages[i].kind === 'handback' || pm.messages[i].kind === 'text')) { reportIndex = i; break; }
+          }
+          pm.messages.forEach(function (msg, i) {
+            if (i === reportIndex) return;
+            var box = h('div', { class: 'cr-amap-msg' });
+            box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.kind === 'handback' ? 'report' : msg.kind === 'send' ? 'message' : 'text']));
+            if (msg.t) box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.t]));
+            box.appendChild(markdown(msg.text || '', 'cr-amap-text'));
+            paneEl.appendChild(box);
+          });
+        }
+        if (pm.activity.length) {
+          paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Recent activity']));
+          pm.activity.slice(-10).reverse().forEach(function (act) {
+            paneEl.appendChild(h('div', { class: 'cr-amap-act' }, [act.label || act.tool || '']));
+          });
+        }
+        if (!pm.report && !pm.messages.length && !pm.activity.length)
+          paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, [pm.emptyText]));
+      }
+      if (pm.prompt) {
+        var prompt = h('details', {});
+        prompt.appendChild(h('summary', { class: 'cr-amap-label' }, ['Prompt']));
+        prompt.appendChild(h('pre', { class: 'cr-outputtext cr-amap-text' }, [pm.prompt]));
+        paneEl.appendChild(prompt);
+      }
       pm.actions.forEach(function (act) {
         paneEl.appendChild(h('button', { class: 'cr-btn', type: 'button', 'data-act': act.id, onclick: function () {
           open('agent-transcript', { sessionId: sid, agentId: sel });
@@ -3950,6 +4005,7 @@
     notificationNudge: notificationNudge,
     showNudgeIfNeeded: showNudgeIfNeeded,
     providerNoteFor: providerNoteFor,
+    amapNowLine: amapNowLine,
     addHelpShortcuts: addHelpShortcuts,
     // Exposed so a role="dialog" surface built outside this module's own open()/close()
     // (currently: ext_cr_term.js's terminal overlay) can wire the SAME Tab-cycling focus

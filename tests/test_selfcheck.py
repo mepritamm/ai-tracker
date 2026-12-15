@@ -538,6 +538,17 @@ def _run():
         (2, 1, "step two", 1), al[0]  # s2 is in_progress at index 1, not 0 -- pins the index, not just the label
     assert al[0]["title"] == "List Home Dir", al                       # customTitle wins
     pa = parse_auggie("sess1")
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+        f.write(json.dumps({"type": "user", "isMeta": True,
+                            "origin": {"kind": "peer", "handback": True, "senderTaskId": "agent1",
+                                       "handbackReportText": "selfcheck agent report"},
+                            "message": {"role": "user", "content": "notice"}}) + "\n")
+        agent_report_path = f.name
+    try:
+        assert any(n.get("from_agent", {}).get("aid") == "agent1" for n in parse_session(agent_report_path)["narrative"])
+        assert all("from_agent" not in n for n in pa["narrative"])
+    finally:
+        os.unlink(agent_report_path)
     assert pa["cost"]["total_usd"] == 1.5 and pa["cost"]["basis"] == "Billed by Augment, USD", pa["cost"]   # billed $, not a recompute
     assert pa["artifacts"] == [], pa["artifacts"]                       # auggie: no artifacts, key still present
     assert pa and pa["counts"]["done"] == 1 and pa["counts"]["todos"] == 2, pa   # todos via rootTaskUuid

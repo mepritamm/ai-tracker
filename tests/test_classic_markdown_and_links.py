@@ -109,7 +109,7 @@ class TestClassicConsumersRouteThroughMarkdown(unittest.TestCase):
         # single-asterisk italics rule was corrupting exactly that, so this now
         # routes through mdSafe() (same escape/code/bold/links, no single-
         # asterisk italics), never plain md() and never plain esc().
-        self.assertIn('<div class=last>${mdSafe(a.last||"")}</div>', self.bundle)
+        self.assertIn('<div class=last>${mdSafe((a.running&&a.doing&&a.doing.label)||a.last||"")}</div>', self.bundle)
         self.assertNotIn('<div class=last>${esc(a.last||"")}</div>', self.bundle)
         self.assertNotIn('<div class=last>${md(a.last||"")}</div>', self.bundle)
 

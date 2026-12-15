@@ -4,6 +4,10 @@ from . import config
 from .util import _dur, _names, _first_line, _short_title, _window
 
 
+def _own(narr):
+    return [entry for entry in narr if not entry.get("from_agent")]
+
+
 def headline(d, mode):
     """The detail header's one line, per config HEADER_LINE. Server policy; the SPA only renders it.
     "summary" = a background job's own one-line status (detail, else needs, else result), falling
@@ -13,7 +17,7 @@ def headline(d, mode):
     if mode == "summary" and text:
         return {"mode": mode, "source": "job", "text": text, "band": j.get("band"), "label": j.get("label"),
                 "state": j.get("state") or None, "updated": j.get("updated") or None}
-    nar = d.get("narrative") or [{}]
+    nar = _own(d.get("narrative") or []) or [{}]
     n = nar[0].get("text") or d.get("message") or ""
     return {"mode": mode, "source": "narration" if n else "none", "text": n[:2000],
             "band": None, "label": None, "state": None, "updated": nar[0].get("t")}
@@ -55,9 +59,10 @@ def build_overview(d, todos, files, cmds, commits, tests, agents, requests,
     # what it's doing right now: running background agents win (the "shows idle"
     # bug was here), then in-progress task, then latest narration line
     running = [a for a in agents_bg if a["running"]]
+    narrative = _own(narrative)
     ip = next((t for t in todos if t.get("status") == "in_progress"), None)
     if running:
-        lead = running[0].get("last") or running[0].get("task") or ""
+        lead = (running[0].get("doing") or {}).get("label") or running[0].get("last") or running[0].get("task") or ""
         now = "⚙ %d background agent(s) working" % len(running)
         if lead:
             now += " — " + _first_line(lead, 140)

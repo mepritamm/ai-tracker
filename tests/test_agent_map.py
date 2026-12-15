@@ -76,6 +76,45 @@ class Base(unittest.TestCase):
         return next(r for r in parse_agents(self.main)[0] if r["aid"] == aid)
 
 
+class TestAgentMessages(Base):
+    def test_blob_prompt_is_not_last_and_not_a_tool(self):
+        prompt = {"type": "user", "message": {"role": "user", "content": "SECRET PROMPT"}}
+        replay = {"type": "api-request-blob", "message": {"role": "user", "content": [
+            {"type": "text", "text": "SECRET PROMPT"},
+            {"type": "tool_use", "name": "Bash", "input": {"command": "replay"}}]}}
+        bash = {"type": "tool_use", "name": "Bash", "input": {"description": "Run gate", "command": "make check"}}
+        handback = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "REPORT-MARKER\nmore"}}
+        self.agent("a", [prompt, replay, _msg("2026-01-01T00:00:00Z", "", tool_use=bash),
+                         _msg("2026-01-01T00:00:01Z", "", tool_use=handback)])
+        row = self.row("a")
+        self.assertEqual(row["last"], "REPORT-MARKER")
+        self.assertEqual(row["tools"], 2)
+        self.assertEqual(row["doing"], {"t": "2026-01-01T00:00:01Z", "kind": "handback", "label": "REPORT-MARKER"})
+        self.assertEqual(row["n_msgs"], 1)
+
+    def test_current_tool_label(self):
+        edit = {"type": "tool_use", "name": "Edit", "input": {"file_path": "a.py"}}
+        self.agent("a", [_msg("2026-01-01T00:00:00Z", "", tool_use=edit)])
+        self.assertEqual(self.row("a")["doing"]["label"], "Edit · a.py")
+        self.assertEqual(claude._tool_label("Bash", {"description": "Run gate", "command": "cmd"}), "Bash · Run gate")
+
+    def test_agent_detail_messages_report_activity(self):
+        prompt = {"type": "user", "message": {"role": "user", "content": "SECRET PROMPT"}}
+        replay = {"type": "api-request-blob", "message": {"role": "user", "content": [{"type": "text", "text": "SECRET PROMPT"}]}}
+        bash = {"type": "tool_use", "name": "Bash", "input": {"description": "Run gate"}}
+        report = {"type": "tool_use", "name": "SubagentHandback", "input": {"message": "final report"}}
+        self.agent("a", [prompt, replay, _msg("2026-01-01T00:00:00Z", "intro", tool_use=bash),
+                         _msg("2026-01-01T00:00:01Z", "", tool_use=report)])
+        d = agent_detail(self.main, "a")
+        self.assertNotIn("SECRET PROMPT", d["narration"])
+        self.assertEqual([x["kind"] for x in d["messages"]], ["text", "handback"])
+        self.assertEqual(d["report"], "final report")
+        self.assertEqual(d["activity"][0]["label"], "Bash · Run gate")
+        self.agent("b", [_msg("2026-01-01T00:00:00Z", "m%d" % i) for i in range(60)])
+        d = agent_detail(self.main, "b")
+        self.assertEqual((len(d["messages"]), d["messages_total"]), (50, 60))
+
+
 class TestTree(Base):
     def test_depth2_parent_even_when_parent_file_sorts_after_child(self):
         # child "aaa" is spawned by "zzz" (sorts later); "zzz" was spawned by "mmm"

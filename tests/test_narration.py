@@ -21,6 +21,65 @@ def _write(lines):
     return path
 
 
+def agent_report_rows():
+    def spawn(tid, desc):
+        return {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": tid,
+                "name": "Agent", "input": {"description": desc}}]}}
+    def peer(aid, report=None, body="", tid="t1"):
+        return {"type": "user", "isMeta": True, "origin": {"kind": "peer", "handback": True,
+                "senderTaskId": aid, "name": "general-purpose", "handbackToolUseId": tid,
+                "handbackReportText": report, "body": body}, "message": {"role": "user", "content": "peer notice"}}
+    def note(aid, desc, text):
+        return {"type": "user", "message": {"role": "user", "content":
+                '<task-notification><task-id>%s</task-id><summary>%s</summary><result>%s</result></task-notification>' % (aid, desc, text)}}
+    def result(aid, tid, text, handback=None):
+        return {"type": "user", "toolUseResult": {"status": "completed", "agentId": aid,
+                "agentType": "general-purpose", "handbackReport": handback,
+                "content": [{"type": "text", "text": text}]}, "message": {"role": "user", "content":
+                [{"type": "tool_result", "tool_use_id": tid, "content": text}]}}
+    pointer = 'This agent\'s report was delivered to you as a message from "a"'
+    return [
+        {"type": "user", "cwd": "/x", "message": {"role": "user", "content": "request"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "own reply"}]}},
+        spawn("t1", "first agent"), spawn("t2", "second agent"),
+        peer("a", "alpha report"), peer("b", body="[Subagent hand-back]\nbeta report"),
+        note("c", 'Agent "third agent" finished', "gamma report"),
+        note("c", 'Agent "third agent" finished', pointer), note("shell", "Shell finished", "shell output"),
+        result("d", "t2", "delta report"), result("e", "t2", pointer),
+        {"type": "queue-operation", "operation": "enqueue", "content": "alpha report"},
+        {"type": "api-request-blob", "origin": {"kind": "peer", "handback": True, "senderTaskId": "a", "handbackReportText": "alpha report"},
+         "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "SubagentHandback", "input": {"message": "alpha report"}}]}},
+    ]
+
+
+class TestAgentReports(unittest.TestCase):
+    def test_agent_reports_land_in_narration(self):
+        p = _write(agent_report_rows())
+        self.addCleanup(os.unlink, p)
+        d = parse_session(p)
+        reports = {n["text"]: n["from_agent"] for n in d["narrative"] if n.get("from_agent")}
+        self.assertEqual(set(reports), {"alpha report", "beta report", "gamma report", "delta report"})
+        self.assertEqual(reports["alpha report"], {"aid": "a", "name": "general-purpose", "desc": "first agent", "via": "handback"})
+        self.assertEqual(reports["beta report"]["via"], "handback")
+        self.assertEqual(reports["gamma report"]["desc"], "third agent")
+        self.assertEqual(reports["delta report"]["via"], "result")
+        self.assertEqual([r["text"] for r in d["requests"]], ["request"])
+        self.assertEqual(d["message"], "own reply")
+        from aitracker.registry import search_detail
+        self.assertEqual(search_detail(d, "gamma report")["total"], 1)
+
+    def test_agent_report_dedup_and_resumed_agent(self):
+        rows = agent_report_rows()[:4]
+        rows += [{"type": "user", "isMeta": True, "origin": {"kind": "peer", "handback": True,
+                   "senderTaskId": "a", "handbackReportText": text}, "message": {"role": "user", "content": "notice"}}
+                 for text in ("same report", "new report")]
+        rows += [{"type": "user", "toolUseResult": {"status": "completed", "agentId": "a", "handbackReport": "same report"},
+                  "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1"}]}}]
+        p = _write(rows)
+        self.addCleanup(os.unlink, p)
+        self.assertEqual([n["text"] for n in parse_session(p)["narrative"] if n.get("from_agent")], ["new report", "same report"])
+
+
 class TestNarrationExcludesInjectedContent(unittest.TestCase):
     def setUp(self):
         # a real user prompt (string), an injected skill block (user + list),

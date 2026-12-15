@@ -2277,7 +2277,7 @@ function render(d){
       // legitimately contain literal `*.py` globs / `*** ... ***` separator lines),
       // so it goes through mdSafe() (inline: `code`/**bold**/links, NO single-asterisk
       // italics -- see mdSafe()'s comment), not plain md() and not plain esc().
-      `<div class=last>${mdSafe(a.last||"")}</div>`+
+      `<div class=last>${mdSafe((a.running&&a.doing&&a.doing.label)||a.last||"")}</div>`+
       `<div class=ft><span>${a.tools} tools</span><span>·</span><span style=color:${a.running?'var(--amber)':'var(--dim)'}>${a.running?'running':'done'}</span>`+
       `${a.ts?"<span>·</span><span>"+ago(d.now-Date.parse(a.ts)/1000)+"</span>":""}</div></div>`;
     const run=[],done=[];
@@ -2379,7 +2379,7 @@ function render(d){
     return {items:narrState.items,total:narrState.total};
   };
   winList("narr", narrState.items, (x,i)=>
-    `<div class=narr onclick="openMsg(${i})" title="Read full message"><span class=t>${x.t?ago(d.now-Date.parse(x.t)/1000):""}</span><span class=x>${md(x.text)}</span><span class=chev>›</span></div>`,
+    `<div class=narr onclick="openMsg(${i})" title="Read full message"><span class=t>${x.t?ago(d.now-Date.parse(x.t)/1000):""}</span><span class=x>${x.from_agent?`<span class=agenttag>${ico('agent')} ${esc(x.from_agent.name||'agent')}</span> `:''}${md(x.text)}</span><span class=chev>›</span></div>`,
     "no narration yet", {total:narrState.total,more:moreNarr});
 
   // pull requests — clickable links to the PRs this session generated (server sends created-only)
@@ -2822,7 +2822,7 @@ function paintHeadline(d){
 // the server's headline -> band pill + inline-md text; no policy here (server owns mode/text/label).
 // inline=true (session rows): anchors unwrapped -- a row is one click/Enter target, no inner tab stops.
 function hlHtml(hl,inline){let t=md(hl.text||"");if(inline)t=t.replace(/<a href="[^"]*"[^>]*>([\s\S]*?)<\/a>(?:<button[^>]*\blnkcopy\b[^>]*>[^<]*<\/button>)?/g,"$1");return (hl.label?'<span class="hlband hl-'+esc(hl.band||"")+(hl.state==="failed"?" hl-failed":"")+'">'+esc(hl.label)+'</span> ':'')+t;}
-function openMsg(i){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); openText("Narration",tago(n.t),n.text);}
+function openMsg(i){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text);}
 // the Now banner → jump to the panel that reflects the CURRENT activity (server says which via
 // now_kind), flash it so you see WHERE it's happening, AND open that item's live dialog.
 function openNow(){
@@ -2901,7 +2901,7 @@ async function openAgent(i,quiet){
   $("msgmodal").style.display="flex";
   let d;try{d=await sessJSON(`/api/agent?id=${encodeURIComponent(cur)}&agent=${encodeURIComponent(a.aid||a.id)}`)}catch(e){d={}}
   if(d===STALE)return;
-  $("msgbody").innerHTML=(d.task?`<div class=cmdcode>${esc(d.task)}</div>`:"")+
+  $("msgbody").innerHTML=(d.report?`<div class=agenttag>Final report</div>${mdBlock(d.report)}`:"")+(d.task?`<div class=cmdcode>${esc(d.task)}</div>`:"")+
     `<div class="muted mono" style=margin-bottom:10px>${d.tools||0} tool calls · ${d.running?'running':'done'}</div>`+
     (d.narration?(looksLikeBlockMd(d.narration)?mdBlock(d.narration):md(d.narration)):"<div class=empty>no narration recorded</div>");
   upgradeMermaidIn($("msgbody"));

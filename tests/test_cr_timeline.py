@@ -613,6 +613,19 @@ class TestCRTimeline(unittest.TestCase):
 
     # -- defect 1: newest-first --------------------------------------------
 
+    def test_agent_report_timeline_render_and_modal(self):
+        script = _extract_script_content(_read_page())
+        check = r'''
+var assert = require('assert'), api = window.CR.detail._internal;
+var e = api.mergeTimeline({narrative:[{t:'2026-01-01T00:00:00Z',text:'agent report',from_agent:{name:'general-purpose',desc:'test'}}]})[0];
+assert.strictEqual(e.from.name, 'general-purpose');
+var html = api.entryHtml(e, {}, null, {});
+assert(html.includes('crd-entry-agentmsg')); assert(html.includes('Message from general-purpose'));
+assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general-purpose');
+'''
+        rc, out, err = _run_node('\n'.join([_JS_PREAMBLE, script, _JS_MID, check]))
+        self.assertEqual(rc, 0, err + out)
+
     def test_merge_timeline_is_newest_first(self):
         merged = self.OUT["merged"]
         times = [e["t"] for e in merged]
