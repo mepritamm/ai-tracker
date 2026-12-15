@@ -518,6 +518,8 @@
       }
       if (!w) return undefined;
       if (data.silent_gateway) return { resume_gateway_path: w.path };
+      var shown = chip && !chip.hidden && chip.offsetParent !== null && chip.dataset && chip.dataset.sessionId === sid ? chip.dataset.wrapperPath : '';
+      if (shown && shown !== w.path) force = true;
       if (!force && w.confidence === 'exact' && !w.error) return w.path;
       return new Promise(function (resolve) {
         var previous = document.activeElement, backdrop = el('div', 'mixresume-backdrop');

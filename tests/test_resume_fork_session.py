@@ -463,5 +463,48 @@ class _FakeHandler:
         self.calls.append((obj, code))
 
 
+class TestForkRetryKeepsResumePick(unittest.TestCase):
+    def test_fork_retry_keeps_resume_pick(self):
+        from tests.test_models import _Launch, MIX_TEXT, SID
+        from aitracker import models
+        fixture = _Launch(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        other = fixture.wrapper("claude-mine", MIX_TEXT.replace("claude-mix", "claude-mine").replace("4010", "4011"))
+        fixture.yaml("claude-mine")
+        os.makedirs(os.path.join(config.PROJECTS, "proj"), exist_ok=True)
+        with open(os.path.join(config.PROJECTS, "proj", SID + ".jsonl"), "w") as f:
+            f.write(json.dumps({"type": "api-request-route", "provider": "customEndpoint", "credential": "login"}) + "\n")
+        models.discover(refresh=True, wait=True)
+        with mock.patch.object(term_gate, "place", return_value={"shell": fixture._tmpdir}), \
+             mock.patch.object(term_vt, "_background_target", return_value=""):
+            (body, code), injected = fixture._open({"session": SID, "mode": "resume", "resume_wrapper": other,
+                                                    "prompt": "continue testing"})
+        self.assertEqual(code, 200, body)
+        self.assertIn("continue testing", injected.call_args.args[1])
+        pt = term_vt.PTYS["fo1"]
+        with mock.patch.object(term_vt, "_folder_retype", return_value=True) as retry, \
+             mock.patch.object(term_vt, "_feed_note"), \
+             mock.patch.object(term_vt.store, "capture_fork_snapshot", return_value={}), \
+             mock.patch.object(term_vt.store, "record_fork"):
+            term_vt._retry_with_fork(pt, SID, 80, 24)
+        argv = retry.call_args.args[2]
+        pos = argv.index("--resume")
+        self.assertEqual(argv[pos - 1:pos + 2], [other, "--resume", SID])
+        self.assertIn("--fork-session", argv)
+        self.assertNotIn("continue testing", argv)
+        pt.folder = False
+        with mock.patch.object(term_vt, "_fork_child", return_value=(4242, 99)) as fork, \
+             mock.patch.object(term_vt.threading, "Thread"), mock.patch.object(term_vt, "_feed_note"), \
+             mock.patch.object(term_vt.store, "capture_fork_snapshot", return_value={}), \
+             mock.patch.object(term_vt.store, "record_fork"):
+            term_vt._retry_with_fork(pt, SID, 80, 24)
+        argv = fork.call_args.args[1]
+        pos = argv.index("--resume")
+        self.assertEqual(argv[pos - 1:pos + 2], [other, "--resume", SID])
+        self.assertIn("--fork-session", argv)
+        self.assertNotIn("continue testing", argv)
+
+
 if __name__ == "__main__":
     unittest.main()

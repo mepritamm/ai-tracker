@@ -39,11 +39,25 @@ class TestWrapperResolver(_Resume):
         models.discover(refresh=True, wait=True)
         return other
 
-    def test_first_route_reads_first_allowlisted_line(self):
+    def test_first_route_reads_first_marker(self):
         self.route(SID)
         self.route(SID, "anthropic", "login")
         self.assertEqual(claude.first_route(self.transcript())["provider"], "customEndpoint")
         self.assertEqual(claude._tail_scan(self.transcript())["route"]["provider"], "anthropic")
+
+    def test_first_route_unknown_provider_is_not_skipped(self):
+        self.route(SID, "bedrock", "login")
+        self.assertIsNone(claude.first_route(self.transcript()))
+        self.route(SID, "customEndpoint", "login")
+        self.assertIsNone(claude.first_route(self.transcript()))
+        self.assertEqual(claude._tail_scan(self.transcript())["route"]["provider"], "customEndpoint")
+
+    def test_latest_invalid_route_clears_previous_route(self):
+        self.route(SID)
+        self.route(SID, "bedrock", "login")
+        tail = claude._tail_scan(self.transcript())
+        self.assertIsNone(tail["route"])
+        self.assertTrue(tail["route_latest_invalid"])
 
     def test_later_route_does_not_replace_launch_route(self):
         self.route(SID)
@@ -98,6 +112,39 @@ class TestWrapperResolver(_Resume):
             w = models.wrapper_for(SID)
         self.assertEqual((w["path"], w["confidence"]), (other, "exact"))
         self.assertIn("launch record", w["note"].lower())
+
+    def test_record_breaks_or_lib_tie(self):
+        configured = self.wrapper("claude-or", OR_TEXT)
+        original = self.wrapper("claude-or2", OR_TEXT)
+        config.OPENROUTER_LAUNCHER = configured
+        models.discover(refresh=True, wait=True)
+        self.route(SID, "customEndpoint", "token")
+        models.record_session(SID, original, {"main": "openai/gpt-4"})
+        argv = models.resume_plan(SID)[0]
+        self.assertEqual(resume_segment(argv), [original, "--resume", SID])
+        self.assertIn("OR_START_MODEL=openai/gpt-4", argv)
+
+    def test_record_never_crosses_route_class(self):
+        original = self.wrapper("claude-or2", OR_TEXT)
+        models.discover(refresh=True, wait=True)
+        self.route(SID)
+        models.record_session(SID, original, {"main": "openai/gpt-4"})
+        self.assertEqual(resume_segment(models.resume_plan(SID)[0]), [self.mix_path, "--resume", SID])
+
+    def test_record_beats_live_for_same_class(self):
+        other = self.two_mix()
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {"main": "or-high"})
+        with mock.patch.object(models, "_live_pick", return_value=next(w for w in models.discover() if w["path"] == other)):
+            self.assertEqual(resume_segment(models.resume_plan(SID)[0]), [self.mix_path, "--resume", SID])
+
+    def test_resume_choice_ignores_blocked_defaults(self):
+        self.route(SID)
+        with mock.patch.object(models, "blocked_defaults", return_value={"reviewer": "blocked"}):
+            self.assertEqual(resume_segment(models.resume_plan(SID, choice=self.mix_path)[0]),
+                             [self.mix_path, "--resume", SID])
+            with self.assertRaises(models.ModelError):
+                models.validate(self.mix_path, {})
 
     def test_record_roles_applied_only_on_matching_wrapper(self):
         other = self.two_mix()
@@ -369,6 +416,15 @@ class TestWrapperResolver(_Resume):
         self.assertIn(models.AUTO_MODE_ENV + "=claude-sonnet-5", argv)
         self.assertIn(gateway.ALLOW_BYPASS, argv)
 
+    def test_route_resume_honors_base_bypass_toggle(self):
+        self.route(SID)
+        with mock.patch.object(config, "BYPASS_PERMISSIONS", False):
+            argv = term_gate.resume_argv(SID)
+            self.assertNotIn(gateway.ALLOW_BYPASS, argv)
+            self.assertIn("--settings", argv)  # routed trust remains independent of bypass
+        with mock.patch.object(config, "BYPASS_PERMISSIONS", True):
+            self.assertIn(gateway.ALLOW_BYPASS, term_gate.resume_argv(SID))
+
     def test_resume_or_lib_byte_identical_to_today(self):
         p = self.wrapper("claude-or", OR_TEXT)
         config.OPENROUTER_LAUNCHER = p
@@ -387,6 +443,33 @@ class TestWrapperResolver(_Resume):
             term_gate.resume_argv(SID)
         self.assertIsNone(registry.resume_cmd(SID, "claude-opus-5-5"))
         self.assertEqual(registry.resume_cmd_or_plain(SID, "claude-opus-5-5"), "")
+
+    def test_upgrade_restart_keeps_live_resolved_wrapper(self):
+        from aitracker import agent_cli, term_vt
+        other = self.two_mix()
+        self.route(SID)
+        pt = term_vt.Pty(tid="fake", pid=1234, fd=9, cwd=self.tmp)
+        pt.session = SID
+        running = [{"id": SID, "pid": 1234, "host": "tui", "procStart": "start"}]
+        provider = mock.Mock()
+        provider.running_sessions.return_value = running
+        with mock.patch.dict(term_vt.PTYS, {"fake": pt}, clear=True), \
+             mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_provider", return_value=provider), \
+             mock.patch.object(term_vt, "_foreground_is_claude", return_value=True), \
+             mock.patch.object(term_vt, "_pty_session_ids", return_value=(SID,)), \
+             mock.patch.object(term_vt, "_background_target", return_value=""), \
+             mock.patch.object(term_vt, "_thin_client_short", return_value=""), \
+             mock.patch.object(term_gate, "allowed", return_value=True), \
+             mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), \
+             mock.patch.object(claude, "running_sessions", return_value=running), \
+             mock.patch.object(claude, "_ps_lstart", return_value="start"), \
+             mock.patch.object(models.update, "_run", return_value=(0, b'n127.0.0.1:50000->127.0.0.1:4011\n', b'')):
+            row = term_vt.upgrade_candidates()[0]
+        self.assertIn(other, row["command"][0])
+        with mock.patch.object(claude, "running_sessions", return_value=[]), \
+             mock.patch.object(term_vt, "call_route", return_value=(200, {"tty": "resumed"})) as call:
+            agent_cli._agent_resume({"items": []}, term_vt, row, False)
+        self.assertEqual(call.call_args.args[1]["resume_wrapper"], other)
 
     def test_every_resume_seam_uses_the_resolver(self):
         from aitracker import term_vt, term_launch
@@ -573,4 +656,9 @@ class TestWrapperRoute(_ServerCase):
             with self.subTest(file=name):
                 self.assertIn("resumeChoice", source)
                 self.assertIn("resume_wrapper", source)
+        with open(os.path.join(web, "ext_models.js"), encoding="utf8") as f:
+            source = f.read()
+        compare = source.index("shown !== w.path")
+        self.assertLess(compare, source.index("if (!force && w.confidence === 'exact'", compare))
+        self.assertIn("chip.dataset.sessionId === sid", source)
         self.assertIn(".wrapchip[hidden]{display:none!important}", page)

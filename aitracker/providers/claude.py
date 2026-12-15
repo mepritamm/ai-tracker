@@ -300,7 +300,7 @@ _PR_SCAN_BUDGET_SECS = 0.05
 _ROUTE_PROVIDERS = frozenset(("anthropic", "customEndpoint", "unrecorded"))
 _ROUTE_CREDS = frozenset(("login", "token", "unrecorded"))
 _ROUTE_HEAD_LIMIT = 1 << 20
-_ROUTE_HEAD = {}  # realpath -> (inode, size, scanned offset, first valid route, saw any route)
+_ROUTE_HEAD = {}  # realpath -> (inode, size, offset, route, seen, first_valid, found_object)
 _ROUTE_LOCK = threading.Lock()
 _MODEL_MEMO = {}
 _MODEL_LOCK = threading.Lock()
@@ -316,16 +316,16 @@ def _route_pair(obj):
 
 
 def _head_route(path):
-    """Return the first allowed route and whether any route marker was encountered in the bounded head."""
+    """Return the first route if allowlisted, plus whether a marker was seen in the bounded head."""
     try:
         st = os.stat(path)
         rp = os.path.realpath(path)
         with _ROUTE_LOCK:
             ent = _ROUTE_HEAD.get(rp)
             if not ent or ent[0] != st.st_ino or st.st_size < ent[1]:
-                ent = (st.st_ino, 0, 0, None, False, False)
-            inode, old_size, pos, route, seen, first_valid = ent
-            if route is None and pos < min(st.st_size, _ROUTE_HEAD_LIMIT):
+                ent = (st.st_ino, 0, 0, None, False, False, False)
+            inode, old_size, pos, route, seen, first_valid, found_object = ent
+            if not found_object and pos < min(st.st_size, _ROUTE_HEAD_LIMIT):
                 with open(path, "rb") as f:
                     f.seek(pos)
                     while f.tell() < min(st.st_size, _ROUTE_HEAD_LIMIT):
@@ -346,13 +346,12 @@ def _head_route(path):
                             pair = _route_pair(obj)
                             if not seen:
                                 first_valid = bool(pair)
-                            seen = True
-                            if pair:
-                                route = dict(pair, offset=start)
-                                break
+                            seen = found_object = True
+                            route = dict(pair, offset=start) if pair else None
+                            break
             if rp not in _ROUTE_HEAD and len(_ROUTE_HEAD) >= 1024:
                 _ROUTE_HEAD.pop(next(iter(_ROUTE_HEAD)))
-            _ROUTE_HEAD[rp] = (inode, st.st_size, pos, route, seen, first_valid)
+            _ROUTE_HEAD[rp] = (inode, st.st_size, pos, route, seen, first_valid, found_object)
             return (dict(route) if route else None), seen, first_valid
     except OSError:
         return None, False, False
@@ -533,8 +532,7 @@ def _tail_scan_raw(path, nbytes=96000):
                 route_seen = True
                 pair = _route_pair(o)
                 route_latest_invalid = pair is None
-                if pair:
-                    route = pair
+                route = pair
             ai = o.get("aiTitle", ai)
             custom = o.get("customTitle", custom)
             entry = o.get("entrypoint", entry)

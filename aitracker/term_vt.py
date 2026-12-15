@@ -1394,6 +1394,7 @@ class Pty:
         self.screen = screen
         self.cwd = cwd
         self.cmd = cmd
+        self.resume_base = None    # pre-prompt argv for the current resume's fork retry
         self.session = ""          # the session id this pty was opened against, or "" for a
                                     # session-less `cwd` open (see open_pty()'s "Two ways in").
                                     # Set once, right after construction, by open_pty() -- never
@@ -2726,7 +2727,7 @@ def _retry_with_fork(pt, sid, cols, rows):
     (`_folder_retype`), the same reader keeps reading, and everything else -- the pre-exec
     snapshot, `forked`, `record_fork`, the note, the `starting` clear -- is unchanged."""
     try:
-        argv = term_gate.resume_argv(sid)
+        argv = list(pt.resume_base) if pt.resume_base is not None else term_gate.resume_argv(sid)
     except gateway.GatewayError as e:     # the launcher setting was cleared mid-resume
         _feed_note(pt, "[ai-tracker] note: " + str(e))
         with pt.lock:
@@ -3431,24 +3432,35 @@ def _open_pty(handler, parsed, body, own, gates):
     forked = False
     login = ""          # set only for a Config login open (mode=new, Anthropic, prompt in LOGIN_ARGV)
     mix = None          # the model-picker launch this pane runs (resume of a recorded session; S4: a new launch)
+    resume_base = None
     if mode == "resume":
         try:   # [launcher, "--resume", sid] -- no proactive fork
             if "resume_wrapper" in body and not isinstance(body["resume_wrapper"], str):
                 raise models.ModelError("resume_wrapper must be a string")
             if "resume_gateway_path" in body and not isinstance(body["resume_gateway_path"], str):
                 raise models.ModelError("resume_gateway_path must be a string")
-            argv, info = term_gate.resume_plan(sid, choice=body.get("resume_wrapper"), gateway_path=body.get("resume_gateway_path"))
+            opts = {}
+            if "resume_wrapper" in body:
+                opts["choice"] = body["resume_wrapper"]
+            if "resume_gateway_path" in body:
+                opts["gateway_path"] = body["resume_gateway_path"]
+            argv = term_gate.resume_argv(sid, **opts) if opts else term_gate.resume_argv(sid)
         except gateway.GatewayError as e:     # nothing is spawned or claimed
             err = {"error": str(e), "openrouter_configured": False}
             if getattr(e, "recreate", ""):
                 err["recreate"] = e.recreate       # a missing picker wrapper: the SPA offers to rebuild it
             return handler._json(err, getattr(e, "status", 400))
+        # The resolved executable is directly before --resume, including env-prefixed launches.
+        resume_at = next((i for i, arg in enumerate(argv) if arg == "--resume"), 0)
+        path = argv[resume_at - 1] if resume_at else ""
+        entry = models.wrapper_entry(path) if path else None
+        resume_base = list(argv)
         argv = _with_prompt(argv, body.get("prompt"))     # agent upgrade resumes a busy session with its prompt
         forked = "--fork-session" in argv
         mix = models.pane_mix(sid)
-        if mix and (not info or mix["wrapper"] != info["path"]):
+        if mix and mix["wrapper"] != path:
             mix = None
-        g = models.spawn_gate(info["path"]) if info and info.get("kind") == "mix" else None
+        g = models.spawn_gate(path) if entry and entry.get("kind") == "mix" else None
         if g:
             gates.append(g)
     elif mode == "new":
@@ -3632,6 +3644,7 @@ def _open_pty(handler, parsed, body, own, gates):
             # mistake the shell's own startup job for this claim's.
             fp.fg = {"session": sid if mode == "resume" else "", "mode": mode,
                      "started": time.time(), "grants": {sid}, "mix": mix}   # the claimant: see _pty_owned
+            fp.resume_base = resume_base
             if run_dir:      # the worktree top; kept per session, NEVER cleared with `fg`
                 fp.run_dirs[sid if mode == "resume" else ""] = run_dir
             fp.fg_seen_child = False
@@ -3704,7 +3717,7 @@ def _open_pty(handler, parsed, body, own, gates):
     # ---- an unwatched pane showing ANOTHER background session's daemon client is taken over
     if mode == "resume" and busy_what and bg:
         cand = _swap_candidate(fp, sid, cwd)
-        reply = cand and _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=run_dir, mix=mix)
+        reply = cand and _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=run_dir, mix=mix, resume_base=resume_base)
         if reply:
             _mark_launched(gates)
             return handler._json(reply)
@@ -3716,6 +3729,8 @@ def _open_pty(handler, parsed, body, own, gates):
                                   "terminals": _live_list(orl)}, 429)
         _slots_add(1)     # held across the fork so a burst of overflows cannot overshoot the cap
     extra = {"no_recovery": True} if no_recovery else {}
+    if resume_base is not None:
+        extra["resume_base"] = resume_base
     handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix, gates=gates, **extra))
 
 
@@ -3725,7 +3740,7 @@ def _mark_launched(gates):
         g.launched = True
 
 
-def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False):
+def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False, resume_base=None):
     """Spawn a dedicated overflow pty running `argv` in `spawn_cwd` and register it. Returns the
     `(body, status)` for `_json`. `held`: the caller reserved one slot in `_SLOTS_RESERVED`; it is
     given back once the pty is in PTYS or the spawn failed (never under `_LOCK` while forking)."""
@@ -3738,6 +3753,7 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
         pt.mode = mode
         pt.forked = forked
         pt.mix = mix
+        pt.resume_base = resume_base
         _mark_launched(gates)
         _record_launch(mix, mode, spawn_cwd)
         pt.overflow = True
@@ -4072,7 +4088,7 @@ def call_route(fn, body):
     return h.reply
 
 
-def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None):
+def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None, resume_base=None):
     """Take `fp` over for `sid`: claim, SIGTERM the displaced client, type `argv` at the prompt it
     leaves. -> the open_pty response dict, or None (nothing typed; the caller opens a dedicated pty)."""
     old, pg, kind = cand["fg"], cand["pg"], cand["kind"]
@@ -4116,6 +4132,7 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None):
     if not ok:
         release(False)
         return None
+    fp.resume_base = resume_base
     starting = _start_backstop(fp, sid, forked, cols, rows)
     notice = None
     if cand["shown"] != sid:
@@ -4701,7 +4718,7 @@ def upgrade_candidates(light=False):
             cwd_to = "" if light else (term_gate.session_cwd(target, resume=True) if target else "")
             needs_slot = False if light else not any(q.folder and q.cwd == cwd_to and (q is p or (q.fg is None and _fg_pgid(q) == q.pid))
                                  for q in panes)
-            stoppable, reason, argv = True, "", None
+            stoppable, reason, argv, info = True, "", None, None
             if light:
                 stoppable = False
             elif not sid:
@@ -4712,7 +4729,7 @@ def upgrade_candidates(light=False):
                                             "bind without TRACKER_AUTH)")
             else:
                 try:
-                    argv = term_gate.resume_argv(target)
+                    argv, info = term_gate.resume_plan(target)
                 except gateway.GatewayError as err:
                     stoppable, reason = False, str(err)
                 if stoppable and not cwd_to:
@@ -4735,6 +4752,9 @@ def upgrade_candidates(light=False):
                          "folder": p.folder, "thin": thin, "daemon": daemon, "job_short": short,
                          "needs_slot": needs_slot, "stoppable": stoppable, "reason": reason,
                          "command": command})
+            if info and not info.get("error") and info.get("path"):
+                key = "resume_gateway_path" if info.get("silent_gateway") else "resume_wrapper"
+                rows[-1][key] = info["path"]
         groups = {}
         for r in rows:
             if r["target"]:

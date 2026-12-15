@@ -993,6 +993,9 @@ def _agent_clear_thin(tv, cand, kids=(), st=""):
 
 def _agent_resume(job, tv, cand, busy, reused=AGENT_RESUME_REUSED):
     body = {"session": cand["target"], "mode": "resume", "cols": cand["cols"], "rows": cand["rows"]}
+    for key in ("resume_wrapper", "resume_gateway_path"):
+        if key in cand:
+            body[key] = cand[key]
     if busy:
         body["prompt"] = AGENT_RESUME_PROMPT
     item = _agent_item(cand, "prompted" if busy else "unprompted")

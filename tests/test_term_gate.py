@@ -255,20 +255,26 @@ class TestResumeArgvSessionFlags(unittest.TestCase):
             self.assertEqual(term_gate.resume_argv("sid"), ["claude", "--resume", "sid", gateway.ALLOW_BYPASS])
 
     def test_resume_argv_openrouter_launcher_trust_unless_own_settings(self):
-        import os, tempfile
-        d = tempfile.mkdtemp()
-        lau = os.path.join(d, "or-launch")
-        with open(lau, "w") as f:
-            f.write("#!/bin/sh\nexec claude \"$@\"\n")
-        os.chmod(lau, 0o755)
-        with mock.patch.object(models, "resume_argv_for", return_value=None), \
-             mock.patch.object(term_gate, "_launcher_for", return_value=lau), \
-             mock.patch.object(gateway, "wrap_launcher", side_effect=lambda p: [p]):
-            self.assertEqual(term_gate.resume_argv("sid"),
-                             [lau, "--resume", "sid", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
+        import json, os, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            lau = os.path.join(d, "or-launch")
             with open(lau, "w") as f:
-                f.write("#!/bin/sh\nexec claude --settings x \"$@\"\n")
-            self.assertEqual(term_gate.resume_argv("sid"), [lau, "--resume", "sid", gateway.ALLOW_BYPASS])
+                f.write("#!/bin/sh\nexec claude \"$@\"\n")
+            os.chmod(lau, 0o755)
+            project = os.path.join(d, "projects", "p")
+            os.makedirs(project)
+            with open(os.path.join(project, "sid.jsonl"), "w") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"model": "openai/gpt-4"}}) + "\n")
+            with mock.patch.object(config, "PROJECTS", os.path.dirname(project)), \
+                 mock.patch.object(models, "mix_record", return_value=None), \
+                 mock.patch.object(models, "discover", return_value=[]), \
+                 mock.patch.object(gateway, "launcher", return_value=lau), \
+                 mock.patch.object(gateway, "wrap_launcher", side_effect=lambda p: [p]):
+                self.assertEqual(term_gate.resume_argv("sid"),
+                                 [lau, "--resume", "sid", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
+                with open(lau, "w") as f:
+                    f.write("#!/bin/sh\nexec claude --settings x \"$@\"\n")
+                self.assertEqual(term_gate.resume_argv("sid"), [lau, "--resume", "sid", gateway.ALLOW_BYPASS])
 
 
 if __name__ == "__main__":

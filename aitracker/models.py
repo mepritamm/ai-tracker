@@ -906,7 +906,11 @@ def wrapper_for(sid, model=None):
                 return _wrapper_info({}, source, "guess", "Pick a wrapper when you resume.",
                                      "no %s is installed" % ("LiteLLM wrapper" if cls == "mix" else "OpenRouter launcher"))
             entry, confidence = None, "inferred"
-            if cls == "or-lib":
+            if isinstance(recorded, str):
+                entry = next((w for w in cands if w["path"] == recorded), None)
+                if entry:
+                    source, confidence, note = "route", "exact", "Identified by the route and launch record."
+            if entry is None and cls == "or-lib":
                 entry = next((w for w in cands if w["path"] == gateway.or_launcher()[0]), None)
             if entry is None and len(cands) == 1:
                 entry = cands[0]
@@ -915,10 +919,6 @@ def wrapper_for(sid, model=None):
                     entry = _live_pick(cands, sid)
                     if entry:
                         source, confidence, note = "live", "exact", "Identified from the live loopback connection."
-                if not entry and isinstance(recorded, str):
-                    entry = next((w for w in cands if w["path"] == recorded), None)
-                    if entry:
-                        source, confidence, note = "route", "exact", "Identified by the LiteLLM route and launch record."
                 if not entry:
                     entry = _alias_pick(cands, path)
                     if entry:
@@ -997,7 +997,7 @@ def resume_plan(sid, model=None, choice=None, gateway_path=None):
     if choice is not None:
         if not isinstance(choice, str):
             raise ModelError("resume_wrapper must be a string")
-        entry, _ = validate(choice, {}, resume=True)
+        entry, _ = validate(choice, {}, check_defaults=False, resume=True)
         info = _wrapper_info(entry, "chosen", "exact", "Selected for this resume.")
     else:
         info = wrapper_for(sid, model)

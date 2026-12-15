@@ -124,10 +124,10 @@ class UpgradeCandidates(_Base):
     def cands_keep(self, thin=None):
         cwd_of = lambda sid, resume=False: self.cwd.get(sid, self._tmpdir)
 
-        def resume_argv(sid):
+        def resume_plan(sid):
             if self.argv_err:
                 raise gateway.GatewayError(self.argv_err)
-            return ["claude", "--resume", sid]
+            return ["claude", "--resume", sid], None
 
         prov = term_vt._provider()
         with mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_refresh_fg"), \
@@ -138,7 +138,7 @@ class UpgradeCandidates(_Base):
              mock.patch.object(prov, "running_sessions", return_value=self.runs), \
              mock.patch.object(term_gate, "session_cwd", side_effect=cwd_of), \
              mock.patch.object(term_gate, "allowed", side_effect=lambda: self.allowed), \
-             mock.patch.object(term_gate, "resume_argv", side_effect=resume_argv):
+             mock.patch.object(term_gate, "resume_plan", side_effect=resume_plan):
             return term_vt.upgrade_candidates()
 
     def test_labelled_pane_is_stoppable(self):
