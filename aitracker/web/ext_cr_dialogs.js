@@ -1856,7 +1856,7 @@
   // Settings > Server "OpenRouter API key": write-only. Status ("set"/"not set") comes from the config-only
   // ?peek=1 read (never a network call to openrouter.ai). The typed value is cleared from the input after every
   // save attempt that is not a 400, and is never filled from any response.
-  function openrouterKeyBlock() {
+  function openrouterKeyBlock(onSaved) {
     if (crReadOnly()) return null;
     var wrap = h('div', { class: 'cr-cfg-row cr-or-key-block' });
     var peek = null, msg = '', denied = false, editing = false, input = null;
@@ -1944,7 +1944,9 @@
         if (r.ok) {
           editing = false; msg = restart && r.body && (r.body.restarting || []).length ? 'Saved. Restarting: ' + r.body.restarting.join(', ') + '\u2026' : '';
           if (r.body && r.body.restart_error) msg = 'Saved. ' + r.body.restart_error + ' \u2014 press Restart proxy in Config \u2192 Models.';
-          if (input) input.value = ''; input = null; load(); return;
+          if (input) input.value = ''; input = null; load();
+          if (typeof onSaved === 'function') onSaved();
+          return;
         }
         if (input) input.value = '';
         if (r.status === 400) { msg = (r.body && r.body.error) || 'invalid key'; paint(); return; }
@@ -2026,6 +2028,7 @@
     // instead of the default Interface tab. Every other existing caller omits `section`
     // and gets the unchanged default.
     var active = (payload && payload.section) || 'Interface';
+    var wantModels = active === 'Models';   // Models is hidden until GET /api/config says a key is saved (fail closed)
     var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false;   // Config -> Models: the last GET /api/models body
     var orNote = null;   // the OpenRouter 'launcher not configured' note, toggled in place
     // Tunnel section's own state -- local to THIS renderConfig() call, so it starts fresh
@@ -2369,6 +2372,9 @@
           function (value, onCommit) {
             return segmented([['Terminal', 'Terminal'], ['iTerm', 'iTerm']], value || 'Terminal', onCommit);
           }));
+        // No OpenRouter key saved (server flag): the gateway choice and the OpenRouter launcher rows are hidden, and the
+        // server runs every new session on Anthropic whatever GATEWAY says.
+        if (orEnabled()) {
         body.appendChild(serverRow('Model gateway', 'GATEWAY',
           'Where new Claude sessions are sent: Anthropic directly, or OpenRouter via the OpenRouter launcher command. Resumed sessions always reopen on the gateway they ran on.',
           function (value, onCommit) {
@@ -2384,6 +2390,7 @@
         body.appendChild(serverRow('OpenRouter slot file', 'OPENROUTER_SLOTS_FILE',
           'Path to an env file with OR_MODEL_HIGH / OR_MODEL_MID / OR_MODEL_LOW lines; shows which model each /model slot maps to. Empty = no hints.',
           function (value, onCommit) { return textFieldCtl(value || '', function (v) { onCommit(String(v).trim()); }); }));
+        } else orNote = null;
         body.appendChild(serverRow('Command allowlist', 'TERM_ALLOW',
           'One argv prefix per line; replaces the default set outright. Leave empty to use the built-in default set.',
           function (value, onCommit) {
@@ -2422,7 +2429,9 @@
         if (loginEl) body.appendChild(loginEl);
         var augEl = auggieLoginBlock();
         if (augEl) body.appendChild(augEl);
-        var orKeyEl = openrouterKeyBlock();
+        var orKeyEl = openrouterKeyBlock(function () {     // saving/clearing the key shows/hides the Models tab live
+          fetchServerConfig(function (cfg) { if (!cfg) return; srv.cfg = cfg; buildNav(); renderSection(); });
+        });
         if (orKeyEl) body.appendChild(orKeyEl);
         var updEl = updateBlock();
         if (updEl) body.appendChild(updEl);
@@ -2600,11 +2609,20 @@
         });
       }
     }
-    sections.forEach(function (s) {
-      var btn = h('button', { class: 'cr-cfg-nav-btn' + (s === active ? ' is-active' : ''), type: 'button', text: s });
-      btn.addEventListener('click', function () { active = s; renderSection(); });
-      nav.appendChild(btn);
-    });
+    // Server-owned flag only (GET /api/config OPENROUTER_ENABLED): never re-derived from the key status here.
+    function orEnabled() { return !!(srv.cfg && srv.cfg.OPENROUTER_ENABLED === true); }
+    function buildNav() {
+      nav.innerHTML = '';
+      var visible = sections.filter(function (s) { return s !== 'Models' || orEnabled(); });
+      if (wantModels && orEnabled()) { active = 'Models'; wantModels = false; }
+      if (visible.indexOf(active) < 0) active = 'Interface';
+      visible.forEach(function (s) {
+        var btn = h('button', { class: 'cr-cfg-nav-btn' + (s === active ? ' is-active' : ''), type: 'button', text: s });
+        btn.addEventListener('click', function () { active = s; renderSection(); });
+        nav.appendChild(btn);
+      });
+    }
+    buildNav();
     renderSection();
 
     // The live read: merges GET /api/config's per-key {value, overridden, restart} onto
@@ -2616,6 +2634,7 @@
       if (!cfg) return;
       srv.cfg = cfg;
       srv.authSet = !!cfg.AUTH_SET;
+      buildNav();
       renderSection();
     });
     // Tunnel section's own live read -- see fetchTunnelPublic's comment for why this is

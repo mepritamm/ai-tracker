@@ -3447,7 +3447,7 @@ def _open_pty(handler, parsed, body, own, gates):
             gates.append(g)
     elif mode == "new":
         gw = body.get("gateway")   # optional per-open override of config.GATEWAY; other values ignored
-        gw_eff = gw if gw in (gateway.ANTHROPIC, gateway.OPENROUTER) else config.GATEWAY
+        gw_eff = gateway.new_session_gateway(gw if gw in (gateway.ANTHROPIC, gateway.OPENROUTER) else config.GATEWAY)
         lp = body.get("prompt")
         if isinstance(lp, str) and lp.strip() == AUGGIE_LOGIN_PROMPT:
             # Config's Auggie login: `auggie auth login --headless` from a fixed constant, on any gateway

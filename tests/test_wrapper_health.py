@@ -556,7 +556,7 @@ class TestKeyChangeRoute(_Create):
         config.MIX_ROLES = ""
         st, j = self.post({"key": "MIX_ROLES", "value": "cheap=moonshotai/kimi-k3"})
         self.assertEqual(st, 400, j)
-        self.assertIn("not in your key's model list", j["error"])
+        self.assertIn("removed from your OpenRouter key", j["error"])
         self.assertIn("Haiku-tier", j["error"])
         self.assertEqual(config.MIX_ROLES, "")
         config.MIX_ROLES = "reviewer=moonshotai/kimi-k3"                      # saved earlier, blocked since

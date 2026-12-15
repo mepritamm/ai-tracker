@@ -128,6 +128,23 @@ class KeyRouteTests(_ServerCase):
         self.assertEqual(st, 403)
         self.assertEqual(self.cfg_text(), before)
 
+    def test_openrouter_enabled_flag_and_no_key_models_route(self):
+        """Revision 3: GET /api/config carries the server's OPENROUTER_ENABLED (no key -> False, after a save -> True),
+        and GET /api/models with no key serves only plain claude, whatever the scan found."""
+        from aitracker import models
+        _st, raw = self.call("GET", "/api/config")
+        self.assertIs(json.loads(raw)["OPENROUTER_ENABLED"], False)
+        mix = {"path": "/x/claude-mix", "name": "claude-mix", "kind": "mix", "aliases": [], "pickable": ["main"]}
+        with mock.patch.object(models, "discover", return_value=[mix]):
+            st, raw = self.call("GET", "/api/models")
+        self.assertEqual(st, 200)
+        body = json.loads(raw)
+        self.assertEqual([w["path"] for w in body["wrappers"]], ["claude"])
+        self.assertIs(body["openrouter"]["enabled"], False)
+        self.assertEqual(self.post_key()[0], 200)
+        _st, raw = self.call("GET", "/api/config")
+        self.assertIs(json.loads(raw)["OPENROUTER_ENABLED"], True)
+
     def test_key_is_not_an_editable_setting(self):
         self.assertNotIn("OPENROUTER_API_KEY", config.EDITABLE)
         self.post_key()

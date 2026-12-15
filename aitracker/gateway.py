@@ -55,6 +55,18 @@ def _saved_or_key():
     return v if ok and v else ""
 
 
+def openrouter_enabled():
+    """THE no-key policy, one place: False (no OpenRouter key saved) hides every OpenRouter wrapper, id, mapping, the
+    Config -> Models tab and the Gateway = OpenRouter choice; new sessions then run on plain claude (Anthropic)."""
+    return bool(_saved_or_key())
+
+
+def new_session_gateway(gw):
+    """The gateway a NEW session actually uses: OpenRouter only while a key is saved, else Anthropic. Resumes keep
+    their own recorded gateway (term_gate) and never come through here."""
+    return OPENROUTER if gw == OPENROUTER and openrouter_enabled() else ANTHROPIC
+
+
 # One line: a newline in the command would make term_vt._inject_argv refuse every folder-shell launch.
 _OR_KEY_PROG = ("import json,sys;d=json.load(open(sys.argv[1]));k=d.get('OPENROUTER_API_KEY') if isinstance(d,dict) else None;"
                 "ok=isinstance(k,str) and k.startswith('sk-or-');ok and print(k,end='');sys.exit(0 if ok else 1)")

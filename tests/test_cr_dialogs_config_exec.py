@@ -60,7 +60,7 @@ global.fetch = (url, opt) => {
     if (b.key === 'OPENROUTER_LAUNCHER') launcher = b.value;
     return json({value: b.value});
   }
-  if (url === '/api/config') return json({OPENROUTER_CONFIGURED: launcher !== '',
+  if (url === '/api/config') return json({OPENROUTER_CONFIGURED: launcher !== '', OPENROUTER_ENABLED: true,
     OPENROUTER_LAUNCHER: {value: launcher}, OPENROUTER_SLOTS_FILE: {value: ''}});
   return json({});
 };
@@ -141,12 +141,62 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
 _TERM_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _TERM_TAIL
 
 
-def _run(harness=None):
+# Revision 3 (no OpenRouter key): the Models tab and the Gateway/OpenRouter-launcher rows follow the server's
+# OPENROUTER_ENABLED flag -- hidden until /api/config says a key is saved, and shown live after a key save.
+_NAV_TAIL = r"""
+let keySet = false, startModels = process.argv[3] === 'models';
+const posts = [];
+global.fetch = (url, opt) => {
+  const json = (body, ok=true) => Promise.resolve({ok, status: ok ? 200 : 400, json: () => Promise.resolve(body)});
+  if (url === '/api/tunnel') return json({on:false});
+  if (url === '/api/config' && opt && opt.method === 'POST') {
+    const b = JSON.parse(opt.body); posts.push(b.key);
+    if (b.key === 'OPENROUTER_API_KEY') keySet = !!b.value;
+    return json({value: b.value});
+  }
+  if (url === '/api/config') return json({OPENROUTER_ENABLED: keySet, OPENROUTER_CONFIGURED: true,
+    GATEWAY: {value: 'openrouter'}, OPENROUTER_LAUNCHER: {value: ''}, OPENROUTER_SLOTS_FILE: {value: ''}});
+  if (url.indexOf('/api/usage/openrouter') === 0) return json({key_set: keySet, file: 'cfg.json'});
+  if (url.indexOf('/api/models') === 0) return json({wrappers: [], roles: [], catalog: []});
+  return json({});
+};
+const tick = () => new Promise(r => setTimeout(r, 20));
+const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
+(async () => {
+  (0, eval)(SRC);
+  const root = new El('div');
+  window.CR.dialogs.mount(root, {icon: () => ''});
+  await tick();
+  window.CR.dialogs.open('config', {section: startModels ? 'Models' : 'Terminal'});
+  const nav = () => root.querySelectorAll('.cr-cfg-nav-btn').map(b => b.textContent);
+  const active = () => root.querySelectorAll('.cr-cfg-nav-btn').filter(b => b.classList.contains('is-active')).map(b => b.textContent)[0];
+  const click = (label) => root.querySelectorAll('.cr-cfg-nav-btn').filter(b => b.textContent === label)[0].fire('click');
+  const rows = () => root.querySelectorAll('.cr-cfg-row-name').map(n => n.textContent);
+  const out = {beforeConfig: nav()};
+  await tick(); await tick();
+  out.navNoKey = nav(); out.activeNoKey = active(); out.rowsNoKey = rows();
+  click('Server'); await tick();
+  const setBtn = root.querySelectorAll('button').filter(b => b.textContent === 'Set')[0];
+  setBtn.fire('click'); await tick();
+  root.querySelectorAll('input').filter(i => i.className.indexOf('cr-or-key-input') >= 0)[0].value = 'sk-or-v1-x';
+  root.querySelectorAll('button').filter(b => b.textContent === 'Save')[0].fire('click');
+  for (let i = 0; i < 6; i++) await tick();
+  out.navKey = nav();
+  click('Terminal'); await tick();
+  out.rowsKey = rows();
+  out.posts = posts;
+  console.log(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+_NAV_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _NAV_TAIL
+
+
+def _run(harness=None, *args):
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, "h.js")
         with open(p, "w", encoding="utf-8") as fh:
             fh.write(harness or _HARNESS)
-        proc = subprocess.run(["node", p, os.path.join(_WEB, "ext_cr_dialogs.js")],
+        proc = subprocess.run(["node", p, os.path.join(_WEB, "ext_cr_dialogs.js"), *args],
                               capture_output=True, text=True, timeout=30)
     if proc.returncode != 0:
         raise AssertionError("node exited %d\n%s\n%s" % (proc.returncode, proc.stdout, proc.stderr))
@@ -176,6 +226,27 @@ class ConfigTermThemeLivePreview(unittest.TestCase):
         self.assertEqual(r["rec"], ["app", "black", "app"], "failed save reverts to last-good value")
         self.assertEqual(r["active"], "Follow app theme", "control snaps back to last-good")
 
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class ConfigNoKeyHidesOpenRouter(unittest.TestCase):
+    def test_models_tab_and_gateway_follow_the_server_flag(self):
+        r = _run(_NAV_HARNESS)
+        self.assertNotIn("Models", r["beforeConfig"], "hidden until /api/config is known (fail closed)")
+        self.assertNotIn("Models", r["navNoKey"])
+        self.assertIn("Terminal", r["navNoKey"])
+        self.assertEqual(r["activeNoKey"], "Terminal")
+        has = lambda rows, name: any(x.startswith(name) for x in rows)
+        for row in ("Model gateway", "OpenRouter launcher", "OpenRouter slot file"):
+            self.assertFalse(has(r["rowsNoKey"], row), row)
+            self.assertTrue(has(r["rowsKey"], row), "shown once a key is saved: " + row)
+        self.assertTrue(has(r["rowsNoKey"], "Max terminals"))
+        self.assertIn("OPENROUTER_API_KEY", r["posts"])
+        self.assertIn("Models", r["navKey"], "a key save adds the tab without reopening Config")
+
+    def test_requested_models_section_lands_there_once_enabled(self):
+        r = _run(_NAV_HARNESS, "models")
+        self.assertEqual(r["activeNoKey"], "Interface", "Models asked for but hidden: Interface")
+        self.assertIn("Models", r["navKey"])
 
 if __name__ == "__main__":
     unittest.main()

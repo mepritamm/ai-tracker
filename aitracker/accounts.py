@@ -364,21 +364,39 @@ def _acct_family(model_id):
     return m.group(1) if m else None
 
 
+# The score chain, top-down (D1‴): a row is compared with the Claude anchors on the FIRST of these it has a value for
+# and that at least two classes carry -- never one index against another. (row key, basis, label shown to the user)
+_ACCT_METRICS = (("eng", "engineering", "Artificial Analysis Engineering Index"),
+                 ("intel", "intelligence", "Artificial Analysis Intelligence Index"),
+                 ("da_code", "design-arena", "Design Arena code ELO"))
+_ACCT_METRIC_KEYS = tuple(m[0] for m in _ACCT_METRICS)
+
+
 def _acct_orm_anchors(rows):
-    """{class: {id, intel, out_per_m}}: the listing's CURRENT Claude model of each class (the row the
-    `~anthropic/claude-<class>-latest` alias targets), else the highest-scored `anthropic/claude-<class>-*` row.
-    Read from the listing every time -- never a stored number."""
-    by_id = {r["id"]: r for r in rows}
-    out = {}
+    """{metric: {class: {id, value, out_per_m}}}: per metric, the CURRENT Claude model of each class (the row the
+    `~anthropic/claude-<class>-latest` alias targets) when it carries that metric, else the highest-valued non-alias
+    `anthropic/claude-<class>-*` row on THAT metric. Read from the rows every time -- never a stored number. The first
+    row of an id wins (the producer passes the public rows first, then the key's)."""
+    by_id = {}
+    for r in rows:
+        by_id.setdefault(r["id"], r)
+    out = {k: {} for k in _ACCT_METRIC_KEYS}
     for c in _ACCT_CLASSES:
         alias = by_id.get("~anthropic/claude-%s-latest" % c)
-        a = by_id.get(alias.get("alias_of")) if alias else None
-        if not a or a.get("intel") is None:
-            fam = [r for r in rows if r.get("intel") is not None and not r["id"].startswith("~") and _acct_family(r["id"]) == c]
-            a = max(fam, key=lambda r: (r["intel"], r["id"])) if fam else None
-        if a:
-            out[c] = {"id": a["id"], "intel": a["intel"], "out_per_m": a.get("out_per_m")}
+        a = by_id.get(alias.get("alias_of")) if alias and alias.get("alias_of") else None
+        for k in _ACCT_METRIC_KEYS:
+            pick = a if a and a.get(k) is not None else None
+            if pick is None:
+                fam = [r for r in rows if r.get(k) is not None and not r["id"].startswith("~") and _acct_family(r["id"]) == c]
+                pick = max(fam, key=lambda r: (r[k], r["id"])) if fam else None
+            if pick:
+                out[k][c] = {"id": pick["id"], "value": pick[k], "out_per_m": pick.get("out_per_m")}
     return out
+
+
+def _acct_has_anchors(anchors):
+    """True when at least one metric has anchors on two classes (the only way a non-Claude row can be tiered)."""
+    return any(len((anchors or {}).get(k) or {}) >= 2 for k in _ACCT_METRIC_KEYS)
 
 
 def _acct_log_gap(p, q):
@@ -386,50 +404,86 @@ def _acct_log_gap(p, q):
     return max(p, q) / min(p, q) if p and q and p > 0 and q > 0 else None
 
 
-def _acct_orm_classify(rows):
-    """Fill every row's (tier, basis) from OpenRouter's own signals and return the anchors. Order: an Anthropic class
-    id -> (class, family), as models.tier_of; no `tools` parameter -> (None, no-tools); fewer than 2 anchors -> (None,
-    no-anchors); an Intelligence Index -> the class whose anchor score is nearest (exact tie: nearest anchor price on
-    a log scale, then the lower class); else (None, unscored). Price never classifies on its own."""
-    anchors = _acct_orm_anchors(rows)
+def _acct_score_src(r, by_id):
+    """(the row whose scores rate `r`, via): `r` itself when it has any score, else the row its `~...-latest` alias
+    targets (one hop), else (None, "")."""
+    if any(r.get(k) is not None for k in _ACCT_METRIC_KEYS):
+        return r, ""
+    t = by_id.get(r.get("alias_of")) if r.get("alias_of") else None
+    if t is not None and any(t.get(k) is not None for k in _ACCT_METRIC_KEYS):
+        return t, "+alias"
+    return None, ""
+
+
+def _acct_score(r, by_id, anchors):
+    """(metric key, basis, value, class) for a scored row, or None: the FIRST metric of _ACCT_METRICS the score source
+    has AND at least two classes are anchored on; nearest anchor on that metric, exact tie -> nearest anchor price (log
+    ratio), still tied or unpriced -> the lower class. Price never classifies on its own."""
+    src, via = _acct_score_src(r, by_id)
+    if src is None:
+        return None
+    for k, basis, _label in _ACCT_METRICS:
+        v, an = src.get(k), anchors.get(k) or {}
+        if v is None or len(an) < 2:
+            continue
+        gaps = {c: abs(v - a["value"]) for c, a in an.items()}
+        best = min(gaps.values())
+        tied = [c for c in _ACCT_CLASSES if gaps.get(c) == best]          # top-down order
+        tier, price = tied[-1], ""                                         # still tied or unpriced: the lower class
+        if len(tied) > 1:
+            lg = {c: _acct_log_gap(r.get("out_per_m"), an[c].get("out_per_m")) for c in tied}
+            known = [g for g in lg.values() if g is not None]
+            if len(known) == len(tied) and known.count(min(known)) == 1:
+                tier, price = min(tied, key=lambda c: lg[c]), "+price"
+        return k, basis + via + price, v, tier
+    return None
+
+
+def _acct_orm_classify(rows, anchor_rows=None, by_id=None):
+    """Fill every row's (tier, basis, score) from OpenRouter's own signals and return the anchors. Order: an Anthropic
+    class id -> (class, family), as models.tier_of; no `tools` parameter -> (None, no-tools); a score on the chain
+    (_acct_score) -> that class; a score but no metric with two anchors -> (None, no-anchors); else (None, unscored).
+    Anchors come from `anchor_rows` (public rows then the key's) when given; `by_id` resolves alias targets."""
+    anchors = _acct_orm_anchors(anchor_rows if anchor_rows is not None else rows)
+    if by_id is None:
+        by_id = {r["id"]: r for r in rows}
     for r in rows:
+        r["score"] = None
         fam = _acct_family(r["id"])
         if fam:
             r["tier"], r["basis"] = fam, "family"
         elif "tools" not in (r.get("params") or ()):
             r["tier"], r["basis"] = None, "no-tools"
-        elif len(anchors) < 2:
-            r["tier"], r["basis"] = None, "no-anchors"
-        elif r.get("intel") is not None:
-            gaps = {c: abs(r["intel"] - a["intel"]) for c, a in anchors.items()}
-            best = min(gaps.values())
-            tied = [c for c in _ACCT_CLASSES if gaps.get(c) == best]          # top-down order
-            r["tier"], r["basis"] = tied[-1], "intelligence"                  # still tied or unpriced: the lower class
-            if len(tied) > 1:
-                lg = {c: _acct_log_gap(r.get("out_per_m"), anchors[c].get("out_per_m")) for c in tied}
-                known = [g for g in lg.values() if g is not None]
-                if len(known) == len(tied) and known.count(min(known)) == 1:
-                    r["tier"], r["basis"] = min(tied, key=lambda c: lg[c]), "intelligence+price"
         else:
-            r["tier"], r["basis"] = None, "unscored"
+            got = _acct_score(r, by_id, anchors)
+            if got:
+                _k, r["basis"], r["score"], r["tier"] = got
+            else:
+                r["tier"] = None
+                r["basis"] = "no-anchors" if _acct_score_src(r, by_id)[0] is not None else "unscored"
     return anchors
 
 
 def _acct_tier_rules(anchors=None):
-    """{tier: the rule text the hint shows}, composed from the listing's anchors (never typed twice)."""
+    """{tier: the rule text the hint shows}, composed from the anchors (never typed twice)."""
     anchors = anchors or {}
     out = {}
     for c, label, _role in _ACCT_TIERS[:-1]:
-        a, name = anchors.get(c), "Claude " + c.capitalize()
+        name = "Claude " + c.capitalize()
         head = "claude-%s-* and anthropic/claude-%s-* models" % (c, c)
-        if a and len(anchors) >= 2:
-            mid = ("other tool-calling models whose Artificial Analysis Intelligence Index in your OpenRouter listing is "
-                   "nearest %s's (%s, %g); models without an index are not tiered" % (name, a["id"], a["intel"]))
+        used = [(lab, (anchors.get(k) or {}).get(c)) for k, _b, lab in _ACCT_METRICS if len(anchors.get(k) or {}) >= 2]
+        used = ["%s (%s, %g)" % (lab, a["id"], a["value"]) for lab, a in used if a]
+        if used:
+            mid = ("other tool-calling models placed with the Claude class whose score is nearest on the same index: "
+                   "%s's %s; a ~…-latest alias takes its target's score; scores come from OpenRouter's public listing, "
+                   "joined onto the models your key lists; models with none of these are not tiered"
+                   % (name, ", else ".join(used)))
         else:
             mid = "no %s score in your OpenRouter listing yet, so no other model is tiered here" % name
         out[c] = "%s; %s; plus any model you mapped here" % (head, mid)
-    out["unclassified"] = ("OpenRouter lists no Artificial Analysis Intelligence Index (or no tool calling) for these: "
-                           "not tiered; shown under Supervisor and wherever you mapped them")
+    out["unclassified"] = ("OpenRouter lists no Artificial Analysis Engineering Index, Intelligence Index or Design Arena "
+                           "code ELO (or no tool calling) for these: not tiered; shown under Supervisor and wherever you "
+                           "mapped them")
     return out
 
 
@@ -445,6 +499,25 @@ def _acct_orm_int(v):
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
 
 
+def _acct_orm_index(v):
+    """An Artificial Analysis index: a finite number (not bool) in 0..100, else None (NaN/inf fail the range check)."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100 else None
+
+
+def _acct_orm_elo(bm):
+    """The Design Arena ELO of the `models`/`codecategories` entry of `benchmarks`, else None (at most 64 entries read;
+    a finite non-bool number with 0 < elo < 10000)."""
+    da = bm.get("design_arena") if isinstance(bm, dict) else None
+    if not isinstance(da, list):
+        return None
+    for e in da[:64]:
+        if isinstance(e, dict) and e.get("arena") == "models" and e.get("category") == "codecategories":
+            v = e.get("elo")
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 10000:
+                return float(v)
+    return None
+
+
 def _acct_orm_row(m):
     """One raw model object -> the trimmed row (S5 shape), or None when malformed. Never keeps descriptions."""
     if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"]:
@@ -456,9 +529,7 @@ def _acct_orm_row(m):
     pin, pout = _acct_orm_per_m(pr.get("prompt")), _acct_orm_per_m(pr.get("completion"))
     bm = m.get("benchmarks") if isinstance(m.get("benchmarks"), dict) else {}
     aa = bm.get("artificial_analysis") if isinstance(bm.get("artificial_analysis"), dict) else {}
-    intel = aa.get("intelligence_index")
-    intel = (float(intel) if isinstance(intel, (int, float)) and not isinstance(intel, bool)
-             and 0 <= intel <= 100 else None)                          # NaN/inf fail the range check
+    intel = _acct_orm_index(aa.get("intelligence_index"))
     at = m.get("alias_target") if isinstance(m.get("alias_target"), dict) else {}
     alias_of = at.get("slug") if isinstance(at.get("slug"), str) and config.MIX_ID_RE.match(at["slug"]) else None
     sp = m.get("supported_parameters")
@@ -467,7 +538,8 @@ def _acct_orm_row(m):
     mod = ar.get("modality") if isinstance(ar.get("modality"), str) else ""
     clean = lambda t, n: "".join(c for c in t if c.isprintable())[:n]
     return {"id": mid, "name": clean(name, 80), "tier": None, "basis": "",      # _acct_orm_classify fills both
-            "intel": intel, "alias_of": alias_of,
+            "eng": _acct_orm_index(aa.get("engineering_index")), "intel": intel, "da_code": _acct_orm_elo(bm),
+            "score": None, "alias_of": alias_of,
             "free": mid.endswith(":free") or (pout == 0 and pin in (0, None)),
             "id_ok": bool(config.MIX_ID_RE.match(mid)),
             "context": _acct_orm_int(m.get("context_length")), "max_output": _acct_orm_int(tp.get("max_completion_tokens")),
@@ -477,21 +549,162 @@ def _acct_orm_row(m):
 
 def _acct_orm_sort(rows):
     order = {t[0]: i for i, t in enumerate(_ACCT_TIERS)}
-    rows.sort(key=lambda r: (order[r["tier"] or "unclassified"], r["intel"] is None, -(r["intel"] or 0),
+    morder = {b: i for i, (_k, b, _l) in enumerate(_ACCT_METRICS)}
+    rows.sort(key=lambda r: (order[r["tier"] or "unclassified"], morder.get((r.get("basis") or "").split("+")[0], len(morder)),
+                             r.get("score") is None, -(r.get("score") or 0),
                              r["out_per_m"] is None, -(r["out_per_m"] or 0), r["id"]))
     return rows
 
 
+def _acct_age(seconds):
+    """'3 min' | '2 h' | '1 d': a server-side age for a label (the SPA never computes one)."""
+    s = max(0, int(seconds or 0))
+    if s < 3600:
+        return "%d min" % max(1, s // 60)
+    if s < 86400:
+        return "%d h" % (s // 3600)
+    return "%d d" % (s // 86400)
+
+
+def _acct_scores_label(meta):
+    if not meta or not meta.get("state"):
+        return ""
+    age = _acct_age(time.time() - meta["at"]) if meta.get("at") else ""
+    if meta["state"] == "ok":
+        return "Scores from OpenRouter's public listing (sent without your key), updated %s ago" % age
+    if meta.get("at"):
+        return "Scores from OpenRouter's public listing, %s old — last refresh failed: %s" % (age, meta.get("error") or "")
+    return "OpenRouter's public score listing couldn't be read (%s), so only Claude models are tiered" % (meta.get("error") or "")
+
+
 def _acct_orm_body(state, error="", rows=None, total=0, skipped=0, truncated=False, retry_in=0, key_set=True,
-                   anchors=None):
+                   anchors=None, scores=None):
     rules = _acct_tier_rules(anchors)
+    scores = dict(scores or {}, label=_acct_scores_label(scores))
     return {"key_set": key_set, "state": state, "error": error, "retry_in": retry_in,
             "host": urllib.parse.urlsplit(_ACCT_ORM_URL).hostname, "source": "models/user",
             "total": total, "skipped": skipped, "truncated": truncated,
             "tiers": [{"id": t, "label": lab, "role": role, "rule": rules[t]} for t, lab, role in _ACCT_TIERS],
             "anchors": anchors or {}, "models": rows or [],
+            "metrics": [{"key": k, "basis": b, "label": lab} for k, b, lab in _ACCT_METRICS], "scores": scores,
             "tiering": ("OpenRouter's listing for your key has no Claude scores, so no other model is tiered"
-                        if state == "ok" and len(anchors or {}) < 2 else "")}
+                        if state == "ok" and not _acct_has_anchors(anchors) else "")}
+
+
+# ---------------------------------------- OpenRouter PUBLIC score listing (keyless; scores only, joined onto key rows)
+# conventions rule 6, "OpenRouter public score listing": the global host (the only listing with OpenRouter's documented
+# `~anthropic/claude-<class>-latest` class map), NO Authorization header, run only by _acct_orm_producer.
+_ACCT_PUB_URL = "https://openrouter.ai/api/v1/models"
+_ACCT_PUB_PAGE = 1000
+_ACCT_PUB_PAGES = 2                    # hard cap: 2000 models
+_ACCT_PUB_MAX = 4 * 1024 * 1024        # bytes per page
+_ACCT_PUB_TIMEOUT = 20
+_ACCT_PUB_TTL = 3600.0
+_ACCT_PUB_LOCK = threading.Lock()
+_ACCT_PUB = {}
+
+
+def _acct_pub_reset():
+    with _ACCT_PUB_LOCK:
+        _ACCT_PUB.clear()
+        _ACCT_PUB.update(rows=None, ok_t=0.0, at=0, next_t=0.0, n=0, error="", state="")
+
+
+_acct_pub_reset()
+
+
+def _acct_pub_row(m):
+    """From one public model object keep ONLY {id, eng, intel, da_code, alias_of, out_per_m}; None when the id is bad or
+    nothing scores it (bounds memory: an unscored public row is useless). No name, description or other field."""
+    if not isinstance(m, dict) or not isinstance(m.get("id"), str) or not m["id"]:
+        return None
+    bm = m.get("benchmarks") if isinstance(m.get("benchmarks"), dict) else {}
+    aa = bm.get("artificial_analysis") if isinstance(bm.get("artificial_analysis"), dict) else {}
+    at = m.get("alias_target") if isinstance(m.get("alias_target"), dict) else {}
+    pr = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
+    r = {"id": m["id"][:200], "eng": _acct_orm_index(aa.get("engineering_index")),
+         "intel": _acct_orm_index(aa.get("intelligence_index")), "da_code": _acct_orm_elo(bm),
+         "alias_of": at.get("slug") if isinstance(at.get("slug"), str) and config.MIX_ID_RE.match(at["slug"]) else None,
+         "out_per_m": _acct_orm_per_m(pr.get("completion"))}
+    if r["eng"] is None and r["intel"] is None and r["da_code"] is None and r["alias_of"] is None:
+        return None
+    return r
+
+
+def _acct_pub_fetch():
+    """-> ({id: row}, "") or (None, error). Pages by a computed offset (links.next never followed), no key sent."""
+    out, n, pages, total = {}, 0, 0, 0
+    while True:
+        url = "%s?limit=%d&offset=%d" % (_ACCT_PUB_URL, _ACCT_PUB_PAGE, n)   # constant + ints only
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "ai-tracker"})
+        try:
+            resp = _acct_open().open(req, timeout=_ACCT_PUB_TIMEOUT)
+            try:
+                raw = resp.read(_ACCT_PUB_MAX + 1)
+            finally:
+                resp.close()
+        except urllib.error.HTTPError as e:
+            code = e.code
+            try:
+                e.close()
+            except Exception:
+                pass
+            return None, "OpenRouter's public listing returned HTTP %d" % code      # the body is never read
+        except Exception as e:
+            reason = getattr(e, "reason", None)
+            if isinstance(e, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
+                return None, "TLS certificate check failed \u2014 this Python has no CA bundle"
+            return None, "couldn't reach openrouter.ai"
+        if len(raw) > _ACCT_PUB_MAX:
+            return None, "OpenRouter public listing too large"
+        try:
+            d = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            d = None
+        data = d.get("data") if isinstance(d, dict) else None
+        if not isinstance(data, list):
+            return None, "unrecognised OpenRouter public listing"
+        pages += 1
+        tc = d.get("total_count")
+        total = tc if isinstance(tc, int) and not isinstance(tc, bool) and tc >= 0 else n + len(data)
+        for m in data:
+            r = _acct_pub_row(m)
+            if r is not None:
+                out.setdefault(r["id"], r)
+        n += len(data)
+        if len(data) < _ACCT_PUB_PAGE or n >= total or pages >= _ACCT_PUB_PAGES:
+            return out, ""
+
+
+def _acct_pub_scores(now):
+    """(rows_by_id or None, meta) -- ONLY from _acct_orm_producer (its _Bg thread, a key saved, its pages done). Fetches
+    when the stored scores are missing or older than _ACCT_PUB_TTL and no failure hold is running; a failure keeps the
+    last good scores and backs off 30 s doubling to 15 min on its own counter. meta = {state, at, error}."""
+    with _ACCT_PUB_LOCK:
+        due = (_ACCT_PUB["rows"] is None or now - _ACCT_PUB["ok_t"] >= _ACCT_PUB_TTL) and now >= _ACCT_PUB["next_t"]
+    if due:
+        rows, err = _acct_pub_fetch()
+        with _ACCT_PUB_LOCK:
+            if rows is not None:
+                _ACCT_PUB.update(rows=rows, ok_t=now, at=int(time.time()), n=0, error="", state="ok", next_t=0.0)
+            else:
+                _ACCT_PUB["n"] += 1
+                _ACCT_PUB.update(next_t=now + min(30.0 * 2 ** (_ACCT_PUB["n"] - 1), 900.0), error=err, state="error")
+    with _ACCT_PUB_LOCK:
+        return _ACCT_PUB["rows"], {"state": _ACCT_PUB["state"], "at": _ACCT_PUB["at"], "error": _ACCT_PUB["error"]}
+
+
+def _acct_join_scores(rows, pub):
+    """Fill each KEY row's missing scores/alias from the public row of the same id. Never adds a row."""
+    for r in rows:
+        p = pub.get(r["id"])
+        if not p:
+            continue
+        for k in _ACCT_METRIC_KEYS:
+            if r.get(k) is None:
+                r[k] = p.get(k)
+        if not r.get("alias_of"):
+            r["alias_of"] = p.get("alias_of")
 
 
 def _acct_orm_fail(error):
@@ -554,9 +767,14 @@ def _acct_orm_producer():
             break
     _ACCT_STATE["orm_n"] = 0
     truncated = raw_n < total and len(data) >= _ACCT_ORM_PAGE
-    anchors = _acct_orm_classify(rows)
+    pub, meta = _acct_pub_scores(_acct_now())     # keyless public scores; a failure never fails the key listing
+    if pub:
+        _acct_join_scores(rows, pub)
+    by_id = dict(pub or {})
+    by_id.update({r["id"]: r for r in rows})      # key rows win
+    anchors = _acct_orm_classify(rows, (list(pub.values()) + rows) if pub else rows, by_id)
     body = _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated,
-                          anchors=anchors)
+                          anchors=anchors, scores=meta)
     return body, True, 0.0
 
 
@@ -597,7 +815,7 @@ def openrouter_tiers():
 
 
 def openrouter_anchors():
-    """{class: {id, intel, out_per_m}} of the last successful cached listing (the hint text's source); never a socket."""
+    """{metric: {class: {id, value, out_per_m}}} of the last successful cached listing (the hint text's source); no socket."""
     with _ORM._lock:
         b = _ORM.body if _ORM.good else None
     if not isinstance(b, dict) or b.get("state") != "ok" or not isinstance(b.get("anchors"), dict):
@@ -614,6 +832,20 @@ def openrouter_listing_state():
     if running or not isinstance(b, dict):
         return "loading", ""
     return str(b.get("state") or "loading"), str(b.get("error") or "")
+
+
+def openrouter_listing_status():
+    """{known, state, error, at, stale} of the cached key listing in one locked read; no socket, never calls get()."""
+    with _ORM._lock:
+        b, good, running = _ORM.body, _ORM.good, _ORM.running
+    if good and isinstance(b, dict) and b.get("state") == "ok":
+        stale = bool(b.get("stale"))
+        return {"known": True, "state": "ok", "error": str(b.get("error") or "") if stale else "",
+                "at": int(b.get("at") or 0), "stale": stale}
+    if running or not isinstance(b, dict):
+        return {"known": False, "state": "loading", "error": "", "at": 0, "stale": False}
+    return {"known": False, "state": str(b.get("state") or "loading"), "error": str(b.get("error") or ""),
+            "at": int(b.get("at") or 0), "stale": False}
 
 
 def openrouter_prices():

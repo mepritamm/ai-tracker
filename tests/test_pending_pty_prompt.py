@@ -40,6 +40,10 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         self.spawned = []
         self._watched = threading.Event()
         self.addCleanup(self._restore)
+        # These cases run with an OpenRouter key saved (the gateway choice exists); the no-key case patches it False.
+        self.or_on = mock.patch.object(term_vt.gateway, "openrouter_enabled", return_value=True)
+        self.or_on.start()
+        self.addCleanup(self.or_on.stop)
 
     def _restore(self):
         config.TERMINAL, config.AUTH = self._t0, self._a0
@@ -158,6 +162,19 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         self.assertEqual(self.spawned, [])
         self.watch.assert_not_called()
 
+    def test_no_key_openrouter_gateway_runs_plain_claude(self):
+        """No OpenRouter key saved: a GATEWAY=openrouter default or an explicit gateway=openrouter open runs plain
+        claude (Anthropic), never the OpenRouter launcher -- the user's no-key decision."""
+        with mock.patch.object(term_vt.gateway, "openrouter_enabled", return_value=False):
+            for gw, default in (("openrouter", "anthropic"), (None, "openrouter")):
+                body = {"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "do it"}
+                if gw:
+                    body["gateway"] = gw
+                with mock.patch.object(config, "GATEWAY", default), \
+                        mock.patch.object(term_vt.gateway, "launcher", side_effect=lambda g: "claude" if g == "anthropic" else "/opt/or/claude-or"):
+                    (obj, code), inj = self._open(body, or_launcher="/opt/or/claude-or")
+                self.assertEqual(code, 200, obj)
+                self.assertEqual(inj.call_args[0][1], ["claude", "do it"])
 
     def test_console_login_prompt_spawns_console_argv(self):
         body = {"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "/login --console"}

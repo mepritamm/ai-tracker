@@ -247,6 +247,23 @@ resp = {state: "ok", host: "h", total: 1, tiering: "TIERING-SERVER", tiers: [{id
 """)
         self.assertEqual(out, {"note": True})
 
+    def test_detail_line_from_server_metrics_and_scores_label(self):                    # Revision 3
+        out = self.run_js(r"""
+resp = {state: "ok", host: "h", total: 1, tiers: [{id: "haiku", label: "Haiku-tier", rule: "u", role: "cheap"}],
+  metrics: [{key: "eng", basis: "engineering", label: "ENG-LABEL"}, {key: "da_code", basis: "design-arena", label: "Design Arena code ELO"}],
+  scores: {state: "ok", label: "SCORES-SERVER"},
+  models: [{id: "v/m", name: "M", tier: "haiku", basis: "design-arena", eng: null, da_code: 1352, intel: 40, id_ok: true,
+            context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+(async function () {
+  var ctx = mkctx({roles: [{id: "main", label: "S", tier: null}], modelsText: function () { return ""; }});
+  var w = EM.orListing({wrappers: []}, ctx); await flush();
+  var t = text(w);
+  console.log(JSON.stringify({da: t.indexOf("Design Arena code ELO 1352") >= 0, eng: t.indexOf("ENG-LABEL") >= 0,
+                              aa: t.indexOf("AA index") >= 0, scores: t.indexOf("SCORES-SERVER") >= 0}));
+})();
+""")
+        self.assertEqual(out, {"da": True, "eng": False, "aa": False, "scores": True})
+
     def test_f1_add_disabled_and_no_post_when_config_unknown(self):
         out = self.run_js(r"""
 (async function () {
@@ -567,9 +584,9 @@ det.open = true; det.fire("toggle");
     def test_h_picker_warms_the_listing_once_then_blocks_the_unlisted_id(self):       # review C-M2
         out = self.run_js(r"""
 var urls = [], step = 0;
-var COLD = {key_set: true, listing_known: false, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", roles: {}},
+var COLD = {openrouter: {enabled: true, known: false, label: "LOADING-FROM-SERVER"}, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", roles: {}},
   wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: ["v/ok", "v/bad"]}, blocked: []}]};
-var WARM = JSON.parse(JSON.stringify(COLD)); WARM.listing_known = true;
+var WARM = JSON.parse(JSON.stringify(COLD)); WARM.openrouter = {enabled: true, known: true, label: ""};
 WARM.wrappers[0].servable_by_role.reviewer = ["v/ok"]; WARM.wrappers[0].blocked = [{id: "v/bad", tier: "fable", reason: "not in your key's model list"}];
 WARM.wrappers[0].blocked_by_role = {reviewer: WARM.wrappers[0].blocked};
 global.fetch = function (u) {
@@ -583,13 +600,34 @@ det.open = true; det.fire("toggle");
   for (var i = 0; i < 6; i++) await flush();
   var opts = all(host, function (n) { return n.tag === "option"; });
   var bad = opts.filter(function (o) { return o.value === "v/bad"; })[0];
-  console.log(JSON.stringify({urls: urls, bad: bad ? [bad.disabled] : null, ok: opts.some(function (o) { return o.value === "v/ok" && !o.disabled; })}));
+  console.log(JSON.stringify({urls: urls, bad: bad ? [bad.disabled] : null, ok: opts.some(function (o) { return o.value === "v/ok" && !o.disabled; }),
+    text: host.textContent}));
 })();
 """)
         self.assertEqual(out["urls"].count("/api/models/openrouter"), 1)              # one warm-up fetch, never a loop
+        self.assertNotIn("Checking which models", out["text"])                       # no client-side literal: the server's label
+        self.assertNotIn("LOADING-FROM-SERVER", out["text"])                          # gone once the WARM body says known
         self.assertEqual(out["urls"].count("/api/models"), 2)                          # and exactly one reload after it
         self.assertEqual(out["bad"], [True])
         self.assertTrue(out["ok"])
+
+    def test_l_openrouter_label_is_rendered_from_the_server(self):                    # Revision 3
+        js = r"""
+var body = {openrouter: OR, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}],
+  defaults: {wrapper: "", roles: {}}, wrappers: [{path: "claude", name: "claude", pickable: ["reviewer"], servable_by_role: {reviewer: []}}]};
+var urls = [];
+global.fetch = function (u) { urls.push(u); return Promise.resolve({ok: true, json: function () { return Promise.resolve(u.indexOf("/api/models/openrouter") === 0 ? {state: "loading"} : body); }}); };
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  for (var i = 0; i < 4; i++) await flush();
+  console.log(JSON.stringify({label: text(host).indexOf("LABEL-FROM-SERVER") >= 0, warm: urls.indexOf("/api/models/openrouter") >= 0}));
+})();
+"""
+        on = self.run_js(js.replace("var body = {openrouter: OR", 'var body = {openrouter: {enabled: true, known: false, label: "LABEL-FROM-SERVER"}'))
+        self.assertEqual(on, {"label": True, "warm": True})
+        off = self.run_js(js.replace("var body = {openrouter: OR", 'var body = {openrouter: {enabled: false, known: false, label: ""}'))
+        self.assertEqual(off, {"label": False, "warm": False})                        # disabled: no warm-up fetch
 
     def test_i_poll_is_bounded_by_elapsed_time_not_forty_tries(self):                 # review C-m3
         out = self.run_js(r"""

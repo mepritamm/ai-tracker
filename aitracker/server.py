@@ -6,7 +6,7 @@ from . import tunnel                       # runtime tunnel switch -- see tunnel
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host
 from .page import build_page
-from .gateway import openrouter_configured, claude_auth_status
+from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
 from .registry import all_sessions, parse_any, search_all, search_session, drill, _attached_pty
 from .pending import start_worker, load_report, item_detail, run_async
@@ -582,6 +582,7 @@ class Handler(BaseHTTPRequestHandler):
             # never the value itself, same "set"/"not set" contract that row has always had.
             snap["AUTH_SET"] = bool(config.AUTH)
             snap["OPENROUTER_CONFIGURED"] = openrouter_configured()   # server-owned: the Config dialog never re-derives it
+            snap["OPENROUTER_ENABLED"] = openrouter_enabled()         # no key saved: Models tab + OpenRouter gateway hidden
             self._json(snap)
         elif p.path == "/api/tunnel":
             # Config dialog's Tunnel section, default read: URL (not sensitive) plus only

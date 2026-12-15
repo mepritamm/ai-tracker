@@ -6257,6 +6257,11 @@ class TestGatewayLaunch(_ResumeModeRoutes):
             f.write("#!/bin/sh\n")
         os.chmod(self.launcher, 0o755)
         config.GATEWAY, config.OPENROUTER_LAUNCHER, config.OPENROUTER_SLOTS_FILE = "anthropic", "", ""
+        # An OpenRouter key is saved here (the gateway choice exists); without one a new session runs on Anthropic
+        # (tests.test_pending_pty_prompt...test_no_key_openrouter_gateway_runs_plain_claude).
+        p = mock.patch.object(term_vt.gateway, "openrouter_enabled", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         config.GATEWAY, config.OPENROUTER_LAUNCHER, config.OPENROUTER_SLOTS_FILE = self._cfg0

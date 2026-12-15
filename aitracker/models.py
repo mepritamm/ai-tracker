@@ -41,6 +41,16 @@ ROLE_TIER = {"main": None, "opus": "opus", "implementer": "sonnet", "cheap": "ha
 TIER_LABEL = {"fable": "Fable-tier", "opus": "Opus-tier", "sonnet": "Sonnet-tier", "haiku": "Haiku-tier"}
 ROLE_DISPLAY = ("main", "opus", "implementer", "cheap", "reviewer")
 TIER_UNCLASSIFIED_IN_EVERY_TIER = False
+# D2‴: an OpenRouter id is offered only once the key's own /models/user listing has loaded and lists it. False
+# restores fail-open (unlisted ids offered while the listing is unknown) without touching the no-key hide or the
+# removed-model refusal. Tests of the older fail-open behaviour set it False.
+KEY_LISTING_REQUIRED = True
+REMOVED = "removed from your OpenRouter key"
+
+
+def _or_enabled():
+    """THE no-key policy seam (gateway.openrouter_enabled): False hides every OpenRouter wrapper, id and mapping."""
+    return gateway.openrouter_enabled()
 
 
 def role_label(role):
@@ -62,10 +72,12 @@ def tier_of(mid, or_tiers=None):
     return or_tiers.get(mid)
 
 
-def role_hint(role, anchors=None):
+def role_hint(role, anchors=None, enabled=True):
     plain = ", ".join(CLAUDE_ENV[role])
-    plugin = ", ".join(KIND_ENV["or-lib"][role])
     tier = ROLE_TIER[role]
+    if not enabled:                                  # no OpenRouter key: plain claude only, no OpenRouter rule
+        return "Sets %s (plain claude). %s." % (plain, "claude-%s-* models" % tier if tier else "Any Claude model")
+    plugin = ", ".join(KIND_ENV["or-lib"][role])
     rule = (accounts._acct_tier_rules(accounts.openrouter_anchors() if anchors is None else anchors).get(tier)
             if tier else "Any model, grouped by tier")
     return "Sets %s (plain claude and LiteLLM) · %s (OpenRouter-plugin). %s." % (plain, plugin, rule)
@@ -202,14 +214,16 @@ def catalog(wrappers=None):
     or_tiers = accounts.openrouter_tiers()
     for mid, e in seen.items():
         e["tier"] = tier_of(mid, or_tiers)
-        e["blocked"], e["blocked_reason"] = False, ""
+        e["blocked"], e["blocked_reason"], e["pending"] = False, "", False
         if e["provider"] != gateway.OPENROUTER:
             continue                                 # Anthropic ids are never blocked
         if known and mid not in listed:
-            e["blocked"], e["blocked_reason"] = True, "not in your key's model list (workspace guardrail)"
+            e["blocked"], e["blocked_reason"] = True, REMOVED + " (not in its model list)"
         elif mid in seen_blocked:
             e["blocked"] = True
             e["blocked_reason"] = "blocked by OpenRouter guardrail (seen %s)" % time.strftime("%H:%M", time.localtime(seen_blocked[mid]))
+        elif not known and KEY_LISTING_REQUIRED:
+            e["pending"] = True                      # not offered until the key's listing loads (D2‴)
     return list(seen.values())
 
 
@@ -224,6 +238,23 @@ def _listing():
     except Exception:
         return set(), False
     return set(ids), known
+
+
+def _alias_state(a, cmap):
+    """'ok' | 'blocked' | 'pending' for a wrapper alias: an Anthropic-routed alias is always ok; an OpenRouter one is
+    judged by its upstream's catalog entry (no upstream or none in the catalog: blocked once the listing is known, else
+    pending)."""
+    if a.get("provider", gateway.OPENROUTER) == gateway.ANTHROPIC:
+        return "ok"
+    up = a.get("upstream") or ""
+    c = cmap.get(up) if up else None
+    if not c:
+        if _listing()[1]:
+            return "blocked"
+        return "pending" if KEY_LISTING_REQUIRED else "ok"
+    if c.get("blocked"):
+        return "blocked"
+    return "pending" if c.get("pending") else "ok"
 
 
 def _or_alias_ids(wr, names_outside=()):
@@ -617,8 +648,8 @@ def _cached():
 # ---------------------------------------------------------------- launch
 def _serves(kind, names, mid, c):
     """Can a wrapper of `kind` (with proxy alias `names`) serve model id `mid` (catalog entry `c`)? ONE policy for
-    validate() and the picker's per-wrapper `servable` list. A blocked id is served by nobody."""
-    if c and c.get("blocked"):
+    validate() and the picker's per-wrapper `servable` list. A blocked or pending id is served by nobody."""
+    if c and (c.get("blocked") or c.get("pending")):
         return False
     if kind == "plain":
         return bool(c and c["provider"] == gateway.ANTHROPIC and mid.startswith("claude-"))
@@ -631,7 +662,8 @@ def _serves(kind, names, mid, c):
 
 def _servable(entry, cmap):
     names = [a["name"] for a in entry["aliases"]]
-    ids = [n for n in names if not (cmap.get(n) or {}).get("blocked")] if entry["kind"] == "mix" else []
+    ids = ([a["name"] for a in entry["aliases"] if not (cmap.get(a["name"]) or {}).get("blocked")
+            and _alias_state(a, cmap) == "ok"] if entry["kind"] == "mix" else [])
     return ids + [i for i, c in cmap.items() if i not in ids and _serves(entry["kind"], set(names), i, c)]
 
 
@@ -679,6 +711,8 @@ def validate(wrapper, roles):
         entry = wrapper_entry(wrapper)
         if entry is None:
             raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
+    if entry["kind"] != "plain" and not _or_enabled():
+        raise ModelError("OpenRouter is off — save your OpenRouter key in Config → Server to launch %s" % entry["name"])
     cat = {c["id"]: c for c in catalog(_cached())}
     names = {a["name"] for a in entry["aliases"]}
     mapping = None
@@ -695,12 +729,22 @@ def validate(wrapper, roles):
         c = cat.get(mid)
         if c and c.get("blocked"):
             raise ModelError("%s is blocked: %s" % (mid, c["blocked_reason"]))
+        alias = next((a for a in entry["aliases"] if a["name"] == mid), None)
+        st = _alias_state(alias, cat) if alias and entry["kind"] == "mix" else "ok"
+        if st == "blocked":
+            raise ModelError("%s routes to %s, which was %s" % (mid, alias.get("upstream") or "an unknown model", REMOVED))
+        if (c and c.get("pending")) or st == "pending":
+            if mapping is None:
+                mapping = current_mapping(_cached() + [entry])
+            if not _pinned(role, mid, mapping):  # a saved mapping still launches while the key's listing loads
+                raise ModelError("%s: your OpenRouter key's model list isn't loaded yet — open Config → Models or "
+                                 "try again in a moment" % mid)
+            c = dict(c, pending=False) if c else c
         ok = _serves(entry["kind"], names, mid, c)
         if not ok and entry["kind"] == "mix" and c and c["provider"] == gateway.OPENROUTER:
             raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
         if not ok:
             raise ModelError("%s is not available on %s" % (mid, entry["name"]))
-        alias = next((a for a in entry["aliases"] if a["name"] == mid), None)
         classified = mid if not alias or mid.startswith("claude-") else alias.get("upstream", "")
         reason = _tier_mismatch(role, tier_of(classified))
         if reason:
@@ -1458,6 +1502,8 @@ def sync_aliases(path):
     entry = wrapper_entry(path)
     if entry is None or entry["kind"] != "mix" or not entry["config_dir"]:
         raise ModelError("%s has no LiteLLM config the tracker can sync" % os.path.basename(path))
+    if KEY_LISTING_REQUIRED and not _listing()[1]:     # never shrink the fence to the unknown-listing catalog
+        raise ModelError("Your OpenRouter key's model list isn't loaded yet — the alias block is left as it is")
     yp = os.path.join(entry["config_dir"], "litellm.yaml")
     res = {"written": False}
     with _YAML_LOCK:
@@ -2127,6 +2173,9 @@ def _role_conflicts(wrappers, cmap):
             if not mid or role not in (w.get("pickable") or ()) or mid in sv:
                 continue                         # a saved default is the user's mapping: never a tier conflict
             c = cmap.get(mid)
+            if (c and c.get("pending")) or any(a["name"] == mid and _alias_state(a, cmap) == "pending"
+                                               for a in w.get("aliases") or ()):
+                continue                         # the key's listing isn't loaded yet: the saved default still launches
             reason = c["blocked_reason"] if c and c.get("blocked") else "not available on %s" % w.get("name", "")
             choices = (w.get("servable_by_role") or {}).get(role, [])
             rows.append({"role": role, "label": role_label(role), "id": mid, "reason": reason,
@@ -2136,11 +2185,28 @@ def _role_conflicts(wrappers, cmap):
     return out
 
 
+def _listing_label(enabled, st):
+    """The server's one line about the key's listing for the picker ("" when nothing needs saying)."""
+    if not enabled or (st["known"] and not st["stale"]):
+        return ""
+    if st["known"]:
+        return "Your OpenRouter key's model list is from %s ago \u2014 the last refresh failed (%s)" % (
+            accounts._acct_age(time.time() - st["at"]) if st["at"] else "a while", st["error"] or "error")
+    if st["state"] in ("error", "rejected"):
+        return ("Your OpenRouter key's model list couldn't be loaded (%s) \u2014 no OpenRouter model is offered until it "
+                "loads" % (st["error"] or st["state"]))
+    return "Loading your OpenRouter key's models\u2026"
+
+
 def api_models(refresh=False):
     """The GET /api/models body: roles, catalog, defaults, wrappers (PLAIN first), and what Create needs (uv, LiteLLM,
     the key source's presence). No secret and no wrapper source."""
+    en = _or_enabled()
+    st = accounts.openrouter_listing_status()
     wr = discover(refresh)
     cat = catalog(wr)
+    if not en:                                       # no OpenRouter key: plain claude and Anthropic ids only
+        wr, cat = [], [c for c in cat if c["provider"] == gateway.ANTHROPIC]
     cmap = {c["id"]: c for c in cat}
     ws, created = [], _created()
     auto = store._load_json(config.MIX_FILE, {}).get("auto_sync")
@@ -2159,10 +2225,29 @@ def api_models(refresh=False):
         pinned = {r: [m for m in by_role[r] if m in mapping[r]] for r in ROLE_IDS}
         return dict(entry, servable=sv, servable_tier=tiers, servable_by_role=by_role, pinned=pinned)
 
+    def alias_blocked(entry):
+        """{role: rows} of this mix wrapper's aliases whose OpenRouter upstream the key no longer lists (same role
+        filter as blocked_by_role: the upstream's tier, Supervisor all, plus roles the alias is mapped to)."""
+        out = {r: [] for r in ROLE_IDS}
+        if entry["kind"] != "mix":
+            return out
+        for a in entry.get("aliases") or ():
+            if _alias_state(a, cmap) != "blocked":
+                continue
+            up = a.get("upstream") or ""
+            row = {"id": a["name"], "reason": "routes to %s — %s" % (up or "an unknown model", REMOVED),
+                   "tier": tier_of(up, or_tiers) if up else None}
+            for r in ROLE_IDS:
+                if ROLE_TIER[r] is None or row["tier"] == ROLE_TIER[r] or a["name"] in mapping[r]:
+                    out[r].append(row)
+        return out
+
     for w in wr:
         w = with_tiers(dict(w, live_sessions=live_count(w["path"])))
         w["blocked"] = blocked if w["kind"] != "plain" else []
-        w["blocked_by_role"] = blocked_by_role if w["kind"] != "plain" else {r: [] for r in ROLE_IDS}
+        ab = alias_blocked(w)
+        w["blocked_by_role"] = ({r: blocked_by_role[r] + ab[r] for r in ROLE_IDS} if w["kind"] != "plain"
+                                else {r: [] for r in ROLE_IDS})
         w["proxy"] = proxy_status(w)
         w["auto_sync"] = auto.get(w["path"]) if w["kind"] == "mix" else None
         with _TEST_LOCK:
@@ -2174,14 +2259,21 @@ def api_models(refresh=False):
         ws.append(w)
     allw = [dict(with_tiers(plain_entry()), blocked_by_role={r: [] for r in ROLE_IDS})] + ws
     anchors = accounts.openrouter_anchors()
+    if en:
+        defaults = {"wrapper": default_wrapper(wr), "roles": role_defaults()}
+    else:
+        defaults = {"wrapper": PLAIN if default_wrapper([]) == PLAIN else "",
+                    "roles": {r: m for r, m in role_defaults().items() if gateway.gateway_of(m) == gateway.ANTHROPIC}}
     return {"roles": [{"id": i, "label": role_label(i), "env": CLAUDE_ENV[i][0],
-                       "tier": ROLE_TIER[i], "hint": role_hint(i, anchors)} for i in ROLE_DISPLAY],
+                       "tier": ROLE_TIER[i], "hint": role_hint(i, anchors, en)} for i in ROLE_DISPLAY],
             "tier_labels": dict(TIER_LABEL, unclassified=accounts._ACCT_TIERS[-1][1]),
-            "labels": {"mapped": "your mapping", "none_in_tier": "No model of this tier on this wrapper \u2014 see \u24d8"},
+            "labels": {"mapped": "your mapping", "none_in_tier": "No model of this tier on this wrapper \u2014 see \u24d8",
+                       "removed": REMOVED},
+            "openrouter": {"enabled": en, "known": st["known"], "label": _listing_label(en, st)},
             "blocked_by_role": blocked_by_role,
-            "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap),
-            "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
-            "wrappers": allw + _missing_wrappers([w["path"] for w in ws]),
+            "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap) if en else {},
+            "defaults": defaults,
+            "wrappers": allw + (_missing_wrappers([w["path"] for w in ws]) if en else []),
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
             "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key()),
             "key_set": bool(gateway._saved_or_key()), "listing_known": _listing()[1]}

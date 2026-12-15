@@ -131,7 +131,9 @@ class TestModelTiers(_Tiers):
         self.assertIn(PRO, ids(w["blocked_by_role"]["cheap"]))                      # its own tier
         self.assertIn(PRO, ids(w["blocked_by_role"]["main"]))                       # Supervisor: every blocked id
         self.assertNotIn(PRO, ids(w["blocked_by_role"]["opus"]))
-        self.assertEqual(data["blocked_by_role"]["reviewer"], w["blocked_by_role"]["reviewer"])
+        # the wrapper adds its own aliases whose upstream the key no longer lists (or-mid -> FLASH, mapped as reviewer)
+        self.assertEqual(data["blocked_by_role"]["reviewer"], [b for b in w["blocked_by_role"]["reviewer"] if not b["reason"].startswith("routes to")])
+        self.assertIn("or-mid", ids(w["blocked_by_role"]["reviewer"]))
         self.assertEqual(data["wrappers"][0]["blocked_by_role"]["reviewer"], [])    # plain claude: nothing blocked
         self.assertNotIn(PRO, w["servable_by_role"]["reviewer"])                    # blocked is never offered enabled
 
@@ -183,3 +185,202 @@ class TestTiersFromTheCachedListing(_Wrappers):
         hint = [r for r in data["roles"] if r["id"] == "implementer"][0]["hint"]
         self.assertIn("anthropic/claude-sonnet-5.5", hint)                         # the listing's sonnet anchor
         self.assertEqual({c["id"]: c["tier"] for c in data["catalog"]}["openai/gpt-6.1-terra"], "sonnet")
+
+
+# ------------------------------------------------------------------ D2''': key-only, live (Revision 3)
+import json, os, tempfile, unittest                                              # noqa: E402
+
+from aitracker import gateway                                                    # noqa: E402
+from tests.test_accounts_openrouter import KEY                                   # noqa: E402
+from tests.test_openrouter_models import RoutedOpener, raw_model, pub_model, public_body   # noqa: E402
+
+TERRA, ASTRA, LUNA_PRO = "openai/gpt-6.1-terra", "openai/gpt-6.3-astra", "openai/gpt-6-luna-pro"
+# The live key's shape (fix round 2026-12-15): 3 Claude 5.5 rows + 9 others, NO benchmarks in the key's own listing.
+KEY12 = [raw_model(m, None, p) for m, p in (
+    ("anthropic/claude-opus-5.5", 22.0), ("anthropic/claude-sonnet-5.5", 15.0), ("anthropic/claude-haiku-5.5", 5.0),
+    (ASTRA, 40.0), ("google/gemini-4-neon", 12.0), ("openai/gpt-6.2-sol", 14.0), (TERRA, 10.0),
+    ("deepseek/deepseek-v4-pro", 2.0), ("amazon/ergo-1.0", 3.0), ("openai/gpt-6-luna", 1.0), (LUNA_PRO, 4.0),
+    ("deepseek/deepseek-v4.1-flash", 0.5))]
+PUB_EXTRA = [pub_model(ASTRA, 68, 64, None, 40.0), pub_model("google/gemini-4-neon", 67, 62, None, 12.0),
+             pub_model("openai/gpt-6.2-sol", 61, 57, None, 14.0), pub_model(TERRA, 55, 51, None, 10.0),
+             pub_model("deepseek/deepseek-v4-pro", 29, 30, None, 2.0), pub_model("amazon/ergo-1.0", 43, 40, None, 3.0),
+             pub_model("openai/gpt-6-luna", 33, 31, None, 1.0), pub_model("x/public-only", 80, 70, None, 30.0)]
+LIVE_YAML = YAML_TEXT.replace("  - model_name: or-local", """  - model_name: or-terra
+    litellm_params:
+      model: anthropic/%s
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: %s
+    litellm_params:
+      model: anthropic/%s
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: or-astra
+    litellm_params:
+      model: anthropic/%s
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: or-bare
+    litellm_params:
+      model: anthropic/kimi-bare
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: or-local""" % (TERRA, TERRA, TERRA, ASTRA))
+
+
+class TestKeyListingRequiredDefault(unittest.TestCase):
+    def test_key_listing_required_by_default(self):
+        self.assertIs(models.KEY_LISTING_REQUIRED, True)
+
+
+class _KeyOnly(_Wrappers):
+    """Unmocked below the opener: a saved key, the real _or_enabled, the real cached listing (accounts._ORM)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg_file = os.path.join(self.tmp, "config.json")
+        self.save_key(KEY)
+        for p in (mock.patch.object(config, "CONFIG_FILE", self.cfg_file),
+                  mock.patch.object(models, "KEY_LISTING_REQUIRED", True),
+                  mock.patch.object(models, "_or_enabled", side_effect=gateway.openrouter_enabled),
+                  mock.patch.object(models, "on_listing")):                   # no auto-sync thread from _Bg's on_ok
+            p.start()
+            self.addCleanup(p.stop)
+        accounts.usage_invalidate("openrouter")
+        accounts._acct_pub_reset()
+        self.addCleanup(accounts.usage_invalidate, "openrouter")
+        self.addCleanup(accounts._acct_pub_reset)
+
+    def save_key(self, key):
+        with open(self.cfg_file, "w") as fh:
+            json.dump({"OPENROUTER_API_KEY": key} if key else {}, fh)
+
+    def listing(self, key_models, extra=PUB_EXTRA):
+        o = RoutedOpener([{"data": key_models, "total_count": len(key_models)}], [public_body(extra)])
+        with mock.patch.object(accounts, "_acct_open", return_value=o):
+            accounts._ORM._work(accounts._ORM._gen)
+        return o
+
+    def mix(self):
+        self.yaml("claude-mix", LIVE_YAML)
+        path = self.wrapper("claude-mix", MIX_TEXT)
+        entry = models.wrapper_entry(path)
+        models._SCAN["list"] = [entry]
+        return path, entry
+
+    def api(self, entry):
+        with mock.patch.object(models, "discover", return_value=[entry] if entry else []):
+            return models.api_models()
+
+    @staticmethod
+    def wr(data, path):
+        return [w for w in data["wrappers"] if w["path"] == path][0]
+
+    @staticmethod
+    def offered(data):
+        return {m for w in data["wrappers"] for ids in (w.get("servable_by_role") or {}).values() for m in ids}
+
+
+class TestKeyOnlyCatalog(_KeyOnly):
+    def test_end_to_end_key_plus_public_into_api_models(self):
+        path, entry = self.mix()
+        o = self.listing(KEY12)
+        self.assertEqual(len(o.pub_reqs), 1)
+        self.assertIsNone(o.pub_reqs[0][0].get_header("Authorization"))
+        data = self.api(entry)
+        w = self.wr(data, path)
+        self.assertIn("or-terra", w["servable_by_role"]["implementer"])               # terra eng 55 -> Sonnet-tier
+        self.assertIn("or-astra", w["servable_by_role"]["opus"])                      # astra eng 68 -> Opus-tier
+        self.assertNotIn("or-astra", w["servable_by_role"]["reviewer"])
+        tiers = {c["id"]: c["tier"] for c in data["catalog"]}
+        self.assertEqual((tiers[TERRA], tiers[ASTRA], tiers[LUNA_PRO]), ("sonnet", "opus", None))
+        self.assertNotIn("x/public-only", tiers)
+        self.assertNotIn("x/public-only", self.offered(data))
+        self.assertEqual(data["openrouter"], {"enabled": True, "known": True, "label": ""})
+        self.assertIn("or-bare", [b["id"] for b in w["blocked_by_role"]["main"]])     # an upstream the key can't list
+        self.assertTrue(all("/" not in m or m in {r["id"] for r in KEY12} for m in self.offered(data)))
+
+    def test_removed_from_key_disappears_and_is_labelled(self):
+        path, entry = self.mix()
+        config.MIX_ROLES = "implementer=" + TERRA
+        self.listing(KEY12)
+        w = self.wr(self.api(entry), path)
+        self.assertIn(TERRA, w["servable_by_role"]["implementer"])
+        self.assertIn("or-terra", w["servable_by_role"]["implementer"])
+        models.record_session("old", path, {"implementer": TERRA}, "")
+        self.listing([m for m in KEY12 if m["id"] != TERRA])                          # tomorrow: terra left the key
+        data = self.api(entry)
+        w = self.wr(data, path)
+        self.assertNotIn(TERRA, self.offered(data))
+        self.assertNotIn("or-terra", self.offered(data))
+        rows = {b["id"]: b["reason"] for b in w["blocked_by_role"]["implementer"]}
+        self.assertIn("removed from your OpenRouter key", rows[TERRA])
+        rows = {b["id"]: b["reason"] for b in w["blocked_by_role"]["main"]}           # Supervisor: every blocked row
+        self.assertIn("routes to %s — removed from your OpenRouter key" % TERRA, rows["or-terra"])
+        with self.assertRaisesRegex(models.ModelError, "is blocked: removed from your OpenRouter key"):
+            models.validate(path, {"implementer": TERRA})                          # pinned, but removed: refused
+        with self.assertRaisesRegex(models.ModelError, "routes to %s" % TERRA):
+            models.validate(path, {"opus": "or-terra"})
+        argv = models.resume_argv_for("old")                                      # resume is unchanged
+        self.assertEqual(argv[-3:], [path, "--resume", "old"])
+        self.assertTrue(any(TERRA in a for a in argv))
+
+    def test_never_loaded_offers_no_openrouter_ids(self):
+        path, entry = self.mix()
+        config.MIX_WRAPPER, config.MIX_MODELS = path, "x/other"
+        config.MIX_ROLES = "implementer=" + TERRA
+        data = self.api(entry)
+        offered = self.offered(data)
+        self.assertFalse([m for m in offered if "/" in m], offered)
+        self.assertFalse({"or-terra", "or-astra", "or-high", "or-bare"} & offered)   # or-bare: upstream in no catalog
+        self.assertIn("claude-opus-5-5", self.wr(data, path)["servable_by_role"]["opus"])   # Anthropic pass-through
+        self.assertEqual(data["openrouter"]["label"], "Loading your OpenRouter key's models…")
+        self.assertFalse(data["role_conflicts"])                                  # a pinned default is not a conflict
+        with self.assertRaisesRegex(models.ModelError, "isn't loaded yet"):
+            models.validate(path, {"main": "x/other"})
+        self.assertEqual(models.validate(path, {"implementer": TERRA})[1], {"implementer": TERRA})
+        self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}))
+
+    def test_first_failure_label_and_later_failure_keeps_last_good(self):
+        path, entry = self.mix()
+        with accounts._ORM._lock:
+            accounts._ORM.body, accounts._ORM.good, accounts._ORM.ran = accounts._acct_orm_body("error", "boom"), False, True
+        data = self.api(entry)
+        self.assertIn("couldn't be loaded (boom)", data["openrouter"]["label"])
+        self.assertFalse([m for m in self.offered(data) if "/" in m])
+        self.listing(KEY12)
+        with accounts._ORM._lock:
+            accounts._ORM.body = dict(accounts._ORM.body, stale=True, error="boom2")
+        data = self.api(entry)
+        self.assertIn("or-terra", self.offered(data))
+        self.assertRegex(data["openrouter"]["label"], r"from \d+ min ago — the last refresh failed \(boom2\)")
+
+    def test_no_key_hides_openrouter(self):
+        path, entry = self.mix()
+        self.save_key("")
+        config.MIX_WRAPPER = path
+        config.MIX_ROLES = "opus=claude-opus-5-5\nimplementer=" + TERRA
+        o = RoutedOpener([{"data": KEY12}], [public_body(PUB_EXTRA)])
+        with mock.patch.object(accounts, "_acct_open", return_value=o):
+            data = self.api(entry)
+        self.assertEqual((o.reqs, o.pub_reqs), ([], []))                          # no OpenRouter host is contacted
+        self.assertIs(data["openrouter"]["enabled"], False)
+        self.assertEqual([w["path"] for w in data["wrappers"]], ["claude"])
+        self.assertEqual({c["provider"] for c in data["catalog"]}, {"anthropic"})
+        self.assertEqual(data["defaults"], {"wrapper": "", "roles": {"opus": "claude-opus-5-5"}})
+        self.assertEqual((data["role_conflicts"], data["blocked_by_role"]["main"]), ({}, []))
+        self.assertFalse([r for r in data["roles"] if "OR_MODEL" in r["hint"] or "OpenRouter" in r["hint"]])
+        with self.assertRaisesRegex(models.ModelError, "save your OpenRouter key"):
+            models.validate(path, {})
+        self.assertEqual(models._default_launch(), (None, None))                   # never a mix wrapper ...
+        self.assertEqual(models.validate("claude", {"opus": "claude-opus-5-5"})[1], {"opus": "claude-opus-5-5"})  # plain works
+
+    def test_sync_refused_while_listing_unknown(self):
+        path, entry = self.mix()
+        yp = os.path.join(entry["config_dir"], "litellm.yaml")
+        with open(yp, "rb") as fh:
+            before = fh.read()
+        with self.assertRaisesRegex(models.ModelError, "isn't loaded yet"):
+            models.sync_aliases(path)
+        with open(yp, "rb") as fh:
+            self.assertEqual(fh.read(), before)

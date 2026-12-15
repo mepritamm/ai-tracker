@@ -25,6 +25,12 @@ class _Base(unittest.TestCase):
         config.MIX_WRAPPER = config.MIX_MODELS = config.MIX_ROLES = ""
         config.OPENROUTER_SLOTS_FILE = config.OPENROUTER_LAUNCHER = ""
         config.PROJECTS = os.path.join(self.tmp, "projects")
+        # Legacy fixtures keep the fail-open picker with OpenRouter on; the D2‴ tests (key-only offers, no-key hide)
+        # set both explicitly. test_key_listing_required_by_default pins the production default.
+        for p in (mock.patch.object(models, "_or_enabled", return_value=True),
+                  mock.patch.object(models, "KEY_LISTING_REQUIRED", False)):
+            p.start()
+            self.addCleanup(p.stop)
 
 
 class TestCore(_Base):

@@ -101,9 +101,10 @@
       inner.appendChild(row);
       inner.appendChild(el("div", "mixroles"));
       fillRoles(true);
-      if (d.key_set && !d.listing_known && !warmed) {       // the blocked set is unknown until the key's listing was read once
+      var o = d.openrouter || {};                          // server-owned: enabled/known/label, never re-derived here
+      if (o.label) inner.appendChild(el("div", "mixnote", o.label));
+      if (o.enabled && !o.known && !warmed) {             // no OpenRouter id is offered until the key's listing loads
         warmed = true;
-        inner.appendChild(el("div", "mixnote", "Checking which models your key allows\u2026"));
         fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
           if (j && j.state === "ok") load(build, true);
         }).catch(function () {});
@@ -358,7 +359,7 @@
         else st.textContent = (resp && resp.error) || "failed";
       });
     }
-    function modelRow(m, tier) {
+    function modelRow(m, tier, metrics) {
       var row = el("div", "mixorrow"), head = el("div", "mixrow");
       head.appendChild(el("code", "mixorid", m.id));
       if (m.name && m.name !== m.id) head.appendChild(el("span", "mixnote", m.name));
@@ -367,7 +368,7 @@
       if (bl) head.appendChild(el("span", "mixchip", "blocked: " + bl.blocked_reason));
       if (m.basis) head.appendChild(el("span", "mixchip", m.basis));
       row.appendChild(head);
-      row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + (m.intel != null ? " · AA index " + m.intel : "") + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
+      row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + (metrics || []).map(function (x) { return m[x.key] != null ? " · " + x.label + " " + m[x.key] : ""; }).join("") + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
       if (m.id_ok) {
         var act = el("div", "mixrow"), st = el("span", "mixnote");
         var mine = userIds().indexOf(m.id) >= 0, unk = cfgUnknown();
@@ -414,6 +415,7 @@
       if (j.stale) note("showing the last listing" + (j.error ? " — " + j.error : ""));
       note((j.host || "") + (j.total != null ? " · " + j.total + " models" : "") + (j.skipped ? " · " + j.skipped + " skipped" : "") + (j.truncated ? " · truncated" : ""));
       if (j.tiering) note(j.tiering);
+      if (j.scores && j.scores.label) note(j.scores.label);
       var q = filt.value.trim().toLowerCase(), any = false;
       (j.tiers || []).forEach(function (t) {
         var ms = (j.models || []).filter(function (m) { return (m.tier || "unclassified") === t.id && (!q || (m.id + " " + (m.name || "")).toLowerCase().indexOf(q) >= 0); });
@@ -423,7 +425,7 @@
         var summary = el("summary", null, t.label + " (" + ms.length + ")");
         g.appendChild(summary);
         if (t.rule) g.appendChild(hint(t.rule));
-        ms.forEach(function (m) { g.appendChild(modelRow(m, t)); });
+        ms.forEach(function (m) { g.appendChild(modelRow(m, t, j.metrics)); });
         listBox.appendChild(g);
       });
       if (!any) note(q ? "No model matches the filter." : "No models.");

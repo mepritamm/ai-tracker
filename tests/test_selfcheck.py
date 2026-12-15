@@ -1638,3 +1638,20 @@ class OpenRouterTierSelfcheck(unittest.TestCase):
         self.assertEqual((got["openai/gpt-6.1-terra"], got["x/astra"]), ("sonnet", None))
         from aitracker import models
         self.assertEqual(models.tier_of("claude-fable-5-2"), "fable")
+        # Revision 3: a KEY row with no benchmarks is scored from the keyless public listing (joined by id), on the
+        # engineering index first; a ~-latest alias takes its target's tier. The public-only row never joins the key's.
+        from aitracker.accounts import _acct_join_scores, _acct_pub_row
+        pub = {}
+        for c, eng, p in (("fable", 73, 50.0), ("opus", 65, 20.0), ("sonnet", 59, 15.0), ("haiku", 43, 5.0)):
+            for m in ({"id": "~anthropic/claude-%s-latest" % c, "alias_target": {"slug": "anthropic/claude-%s-y" % c}},
+                      {"id": "anthropic/claude-%s-y" % c, "benchmarks": {"artificial_analysis": {"engineering_index": eng}},
+                       "pricing": {"completion": str(p / 1e6)}}):
+                pub[m["id"]] = _acct_pub_row(m)
+        pub["openai/gpt-6.3-astra"] = _acct_pub_row({"id": "openai/gpt-6.3-astra", "benchmarks": {
+            "artificial_analysis": {"engineering_index": 68, "intelligence_index": 64}}})
+        keyrows = [row("openai/gpt-6.3-astra", None, 40.0), row("~openai/astra-latest", None, 40.0, "openai/gpt-6.3-astra")]
+        _acct_join_scores(keyrows, pub)
+        by_id = dict(pub, **{r["id"]: r for r in keyrows})
+        _acct_orm_classify(keyrows, list(pub.values()) + keyrows, by_id)
+        self.assertEqual([(r["id"], r["tier"]) for r in keyrows],
+                         [("openai/gpt-6.3-astra", "opus"), ("~openai/astra-latest", "opus")])

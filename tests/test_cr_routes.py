@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.parse
 
 import aitracker.config as config
@@ -778,6 +779,12 @@ class TestGatewayEndToEnd(_ServerCase):
         self.assertTrue(rows and all("gateway" in r and "model_label" in r for r in rows))
 
     def test_pty_and_external_open_report_unconfigured(self):
+        # With an OpenRouter key saved (the gateway choice exists); with none, new sessions run on Anthropic
+        # (tests.test_pending_pty_prompt...test_no_key_openrouter_gateway_runs_plain_claude).
+        from aitracker import gateway
+        p = mock.patch.object(gateway, "openrouter_enabled", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
         cwd = tempfile.mkdtemp()
         st, j = self._post("/api/term/pty", {"cwd": cwd, "mode": "new", "gateway": "openrouter"})
         if st == 403:
