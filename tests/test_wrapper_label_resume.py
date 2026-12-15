@@ -378,9 +378,11 @@ class TestWrapperResolver(_Resume):
             self.assertEqual(term_gate.resume_argv(SID), routed_resume(p))
 
     def test_resume_refuses_missing_never_plain(self):
+        self.two_mix()  # a remaining wrapper must not become a silent replacement
         self.route(SID)
         models.record_session(SID, self.mix_path, {})
         os.unlink(self.mix_path)
+        models.discover(refresh=True, wait=True)
         with self.assertRaises(models.ModelError):
             term_gate.resume_argv(SID)
         self.assertIsNone(registry.resume_cmd(SID, "claude-opus-5-5"))
