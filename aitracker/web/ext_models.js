@@ -74,7 +74,8 @@
             group.label = data.tier_labels[tier]; matching.forEach(function (m) { group.appendChild(mopt(m)); }); s.appendChild(group);
           });
         } else ids.forEach(function (m) { s.appendChild(mopt(m)); });
-        (can ? w.blocked || [] : []).filter(function (b) { return r.tier == null || b.tier === r.tier; }).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
+        if (can && r.tier != null && !ids.length && (data.labels || {}).none_in_tier) { var none = opt("", data.labels.none_in_tier); none.disabled = true; s.appendChild(none); }
+        (can ? (w.blocked_by_role || {})[r.id] || [] : []).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
         if (can && prefill && defs[r.id] && ids.indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
         s.disabled = !can;
         rsel[r.id] = s;
@@ -412,6 +413,7 @@
       }
       if (j.stale) note("showing the last listing" + (j.error ? " — " + j.error : ""));
       note((j.host || "") + (j.total != null ? " · " + j.total + " models" : "") + (j.skipped ? " · " + j.skipped + " skipped" : "") + (j.truncated ? " · truncated" : ""));
+      if (j.tiering) note(j.tiering);
       var q = filt.value.trim().toLowerCase(), any = false;
       (j.tiers || []).forEach(function (t) {
         var ms = (j.models || []).filter(function (m) { return (m.tier || "unclassified") === t.id && (!q || (m.id + " " + (m.name || "")).toLowerCase().indexOf(q) >= 0); });
@@ -490,7 +492,7 @@
     });
     var cur = ((d.defaults && d.defaults.roles) || {})[role.id];
     var ids = Object.keys(all).map(function (m) { return [m, mapped[m] && mark ? m + " \u2014 " + mark : m]; });
-    (d.catalog || []).forEach(function (c) { if (c.blocked && (role.tier == null || c.tier === role.tier)) { blk[c.id] = 1; ids.push([c.id, c.id + " \u2014 blocked: " + c.blocked_reason, true]); } });
+    ((d.blocked_by_role || {})[role.id] || []).forEach(function (b) { blk[b.id] = 1; ids.push([b.id, b.id + " \u2014 blocked: " + b.reason, true]); });
     if (cur && !all[cur] && !blk[cur]) ids.push([cur, cur + " (not served yet \u2014 Sync models)"]);
     return ids;
   }

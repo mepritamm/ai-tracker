@@ -110,6 +110,10 @@ class ListingTests(Base):
         self.assertEqual(got["anthropic/claude-opus-4.8"], ("opus", "family"))
         self.assertEqual(got["anthropic/claude-mythos-5.2"], (None, "unscored"))
         self.assertEqual(got["~anthropic/claude-sonnet-latest"], ("sonnet", "family"))
+        rows = fixture_rows()                                                       # family wins over the tools gate,
+        [r for r in rows if r["id"] == "anthropic/claude-opus-4.8"][0]["params"] = []  # as models.tier_of
+        accounts._acct_orm_classify(rows)
+        self.assertEqual([(r["tier"], r["basis"]) for r in rows if r["id"] == "anthropic/claude-opus-4.8"], [("opus", "family")])
 
     def test_exact_tie_breaks_on_price_then_lower_class(self):
         for price, want in ((40.0, ("fable", "intelligence+price")), (20.0, ("opus", "intelligence+price")),
@@ -250,6 +254,12 @@ class ListingTests(Base):
         self.assertIn("anthropic/claude-opus-5.5, 59", rules["opus"])
         self.assertIn("mapped", rules["opus"])
         self.assertIn("Intelligence Index", rules["unclassified"])
+
+    def test_tiering_note_when_listing_has_no_claude_scores(self):
+        self.assertIn("no Claude scores", accounts._acct_orm_body("ok", anchors={})["tiering"])
+        two = {"opus": {"id": "a", "intel": 59, "out_per_m": 1}, "sonnet": {"id": "b", "intel": 55, "out_per_m": 1}}
+        self.assertEqual(accounts._acct_orm_body("ok", anchors=two)["tiering"], "")
+        self.assertEqual(accounts._acct_orm_body("loading")["tiering"], "")       # only judged on a real listing
 
     def test_403_message_sanitised(self):
         self.opener(self._403("\x1b[31mbad\nline" + "A" * 500))

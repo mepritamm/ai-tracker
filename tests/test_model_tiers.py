@@ -83,8 +83,9 @@ class TestModelTiers(_Tiers):
         self.assertNotIn("or-high", by["opus"])
 
     def test_existing_mapping_with_mismatched_tier_stands(self):
-        """A saved default, the wrapper's own default and a past launch are the user's mapping: offered under that role
-        and never refused for their (capability) tier, while an unmapped cross-tier pick is still refused."""
+        """A saved default and the wrapper's own default are the user's mapping: offered under that role and never
+        refused for their (capability) tier, while an unmapped cross-tier pick is still refused. A past launch is
+        history: it pins nothing, but Resume still re-applies it."""
         path, entry = self.mix()
         config.MIX_WRAPPER = path
         config.MIX_ROLES = "reviewer=" + PRO                                         # a deepseek model as Fable-tier
@@ -102,14 +103,40 @@ class TestModelTiers(_Tiers):
             self.assertFalse([r for r in data["role_conflicts"].get(path, []) if r["role"] == "reviewer"])
             self.assertEqual(models._default_launch(), (path, {"reviewer": PRO}))
             self.assertEqual(models.blocked_new_roles("opus=" + PRO), [])                # a save is a mapping: not refused
-            with self.assertRaisesRegex(models.ModelError, "Opus-tier"):              # mapped as Fable-tier, not Opus-tier
+            with self.assertRaisesRegex(models.ModelError, "is not an Opus-tier model"):  # mapped as Fable-tier, not Opus-tier
                 models.validate(path, {"opus": PRO})
             with self.assertRaisesRegex(models.ModelError, "Opus-tier"):
                 models.validate(path, {"opus": "or-mid"})
-            models.record_session("pin-session", path, {"opus": "or-mid"}, "")       # a past launch pins it too
-            self.assertEqual(models.validate(path, {"opus": "or-mid"})[1], {"opus": "or-mid"})
+            models.record_session("old", path, {"opus": PRO}, "")                     # a past launch is history, not a mapping
             w = [x for x in self.api([entry])["wrappers"] if x["path"] == path][0]
-            self.assertIn("or-mid", w["servable_by_role"]["opus"])
+            self.assertNotIn(PRO, w["servable_by_role"]["opus"])
+            with self.assertRaisesRegex(models.ModelError, "Opus-tier"):
+                models.validate(path, {"opus": PRO})
+            argv = models.resume_argv_for("old")                                      # ... which Resume still re-applies
+            self.assertEqual(argv[-3:], [path, "--resume", "old"])
+            self.assertTrue(any(PRO in a for a in argv))
+
+    def test_blocked_by_role_follows_tier_and_mapping(self):
+        """Blocked ids per role are server policy: the role's tier plus any id mapped to that role (disabled in the UI)."""
+        path, entry = self.mix()
+        config.MIX_ROLES = "reviewer=" + PRO
+        with mock.patch.object(accounts, "openrouter_tiers", return_value={PRO: "haiku"}), \
+                mock.patch.object(models, "_listing", return_value=(set(), True)):   # known listing without PRO: blocked
+            data = self.api([entry])
+            with self.assertRaisesRegex(models.ModelError, "blocked"):             # validate's refusal unchanged
+                models.validate(path, {"reviewer": PRO})
+        w = [x for x in data["wrappers"] if x["path"] == path][0]
+        ids = lambda rows: [b["id"] for b in rows]
+        self.assertIn(PRO, ids(w["blocked_by_role"]["reviewer"]))                   # mapped there: shown (disabled)
+        self.assertIn(PRO, ids(w["blocked_by_role"]["cheap"]))                      # its own tier
+        self.assertIn(PRO, ids(w["blocked_by_role"]["main"]))                       # Supervisor: every blocked id
+        self.assertNotIn(PRO, ids(w["blocked_by_role"]["opus"]))
+        self.assertEqual(data["blocked_by_role"]["reviewer"], w["blocked_by_role"]["reviewer"])
+        self.assertEqual(data["wrappers"][0]["blocked_by_role"]["reviewer"], [])    # plain claude: nothing blocked
+        self.assertNotIn(PRO, w["servable_by_role"]["reviewer"])                    # blocked is never offered enabled
+
+    def test_empty_tier_label_is_served(self):
+        self.assertIn("No model of this tier", self.api([])["labels"]["none_in_tier"])
 
     def test_wrapper_own_defaults_are_read(self):
         _path, entry = self.mix()
@@ -117,3 +144,42 @@ class TestModelTiers(_Tiers):
                                                   "reviewer": "or-mid", "cheap": "or-low"})
         self.assertIsNone(models._role_default('X="$OTHER"\n# Y=a/b\n', "X"))
         self.assertEqual(models._role_default('export X=a/b\n', "X"), "a/b")
+        self.assertEqual(models._role_default(': "${X:=openai/x}"\n', "X"), "openai/x")
+        self.assertEqual(models._role_default('if true; then X=a/b; fi\n', "X"), "a/b")
+
+
+class TestTiersFromTheCachedListing(_Wrappers):
+    """Unmocked: the cached key listing (accounts._ORM) -> openrouter_tiers/anchors -> api_models()."""
+
+    def setUp(self):
+        super().setUp()
+        from tests.test_openrouter_models import fixture_rows
+        rows = fixture_rows()
+        anchors = accounts._acct_orm_classify(rows)
+        with accounts._ORM._lock:
+            saved = (accounts._ORM.body, accounts._ORM.good)
+            accounts._ORM.body, accounts._ORM.good = accounts._acct_orm_body("ok", rows=rows, anchors=anchors), True
+
+        def restore():
+            with accounts._ORM._lock:
+                accounts._ORM.body, accounts._ORM.good = saved
+        self.addCleanup(restore)
+
+    def test_alias_tiered_from_the_cached_listing(self):
+        self.yaml("claude-mix", YAML_TEXT.replace("  - model_name: or-local", """  - model_name: or-terra
+    litellm_params:
+      model: anthropic/openai/gpt-6.1-terra
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: or-local"""))
+        path = self.wrapper("claude-mix", MIX_TEXT)
+        entry = models.wrapper_entry(path)
+        models._SCAN["list"] = [entry]
+        with mock.patch.object(models, "discover", return_value=[entry]):
+            data = models.api_models()
+        w = [x for x in data["wrappers"] if x["path"] == path][0]
+        self.assertIn("or-terra", w["servable_by_role"]["implementer"])              # tiered sonnet by the listing
+        self.assertNotIn("or-terra", w["servable_by_role"]["opus"])
+        hint = [r for r in data["roles"] if r["id"] == "implementer"][0]["hint"]
+        self.assertIn("anthropic/claude-sonnet-5.5", hint)                         # the listing's sonnet anchor
+        self.assertEqual({c["id"]: c["tier"] for c in data["catalog"]}["openai/gpt-6.1-terra"], "sonnet")

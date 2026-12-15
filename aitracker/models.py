@@ -77,19 +77,24 @@ def _role_default(text, var):
     for line in text.splitlines():
         if line.lstrip().startswith("#"):
             continue
+        for m in re.finditer(r"\$\{%s:=([^}]*)\}" % re.escape(var), line):     # `: "${VAR:=id}"` assigns too
+            cand = m.group(1).strip('"\'')
+            if cand and ID_RE.match(cand):
+                found = cand
         for m in re.finditer(r'(?<![\w$])%s=(.*)' % re.escape(var), line):
             rest = m.group(1).strip().strip('"\'')
             d = re.match(r"\$\{%s:[-=]([^}]*)\}" % re.escape(var), rest)
-            cand = (d.group(1) if d else rest.split()[0] if rest.split() else "").strip('"\'')
+            cand = (d.group(1) if d else rest.split()[0] if rest.split() else "").strip('"\'').rstrip(";")
             if cand and ID_RE.match(cand):
                 found = cand
     return found
 
 
 def current_mapping(wrappers=None):
-    """{role: [ids]} the user has ALREADY mapped (saved picker defaults, every scanned wrapper's own defaults, the
-    roles of every recorded picker launch), in that order. These are authoritative: always offered under their role
-    and never rejected for their tier. An alias (`or-high`) is pinned as itself, not its upstream."""
+    """{role: [ids]} the user's CURRENT mapping (saved picker defaults, then every scanned wrapper's own defaults), in
+    that order. These are authoritative: always offered under their role and never rejected for their tier. An alias
+    (`or-high`) is pinned as itself, not its upstream. Past launches are history (resume re-applies them), not a
+    mapping."""
     out = {r: [] for r in ROLE_IDS}
 
     def add(role, mid):
@@ -100,14 +105,6 @@ def current_mapping(wrappers=None):
     for w in (_cached() if wrappers is None else wrappers):
         for role, mid in (w.get("role_defaults") or {}).items():
             add(role, mid)
-    try:
-        recs = _sessions()
-    except Exception:
-        recs = {}
-    for rec in recs.values():
-        roles = rec.get("roles") if isinstance(rec, dict) else None
-        for role, mid in (roles.items() if isinstance(roles, dict) else ()):
-            add(role, mid)
     return out
 
 
@@ -115,10 +112,14 @@ def _pinned(role, mid, mapping=None):
     return mid in (current_mapping() if mapping is None else mapping).get(role, ())
 
 
+def _a(word):
+    return ("an " if word[:1].lower() in "aeiou" else "a ") + word
+
+
 def _tier_mismatch(role, tier):
     wanted = ROLE_TIER.get(role)
     if wanted and tier and wanted != tier:
-        return "not a %s model (it is %s)" % (TIER_LABEL[wanted], TIER_LABEL[tier])
+        return "not %s model (it is %s)" % (_a(TIER_LABEL[wanted]), TIER_LABEL[tier])
     return ""
 
 
@@ -2147,6 +2148,9 @@ def api_models(refresh=False):
     blocked = [{"id": c["id"], "reason": c["blocked_reason"], "tier": c["tier"]} for c in cat if c.get("blocked")]
     or_tiers = accounts.openrouter_tiers()
     mapping = current_mapping(wr)
+    # Blocked ids per role (shown disabled with their reason): the role's tier, plus any id the user mapped to it.
+    blocked_by_role = {r: [b for b in blocked if ROLE_TIER[r] is None or b["tier"] == ROLE_TIER[r] or b["id"] in mapping[r]]
+                       for r in ROLE_IDS}
 
     def with_tiers(entry):
         sv = _servable(entry, cmap)
@@ -2158,6 +2162,7 @@ def api_models(refresh=False):
     for w in wr:
         w = with_tiers(dict(w, live_sessions=live_count(w["path"])))
         w["blocked"] = blocked if w["kind"] != "plain" else []
+        w["blocked_by_role"] = blocked_by_role if w["kind"] != "plain" else {r: [] for r in ROLE_IDS}
         w["proxy"] = proxy_status(w)
         w["auto_sync"] = auto.get(w["path"]) if w["kind"] == "mix" else None
         with _TEST_LOCK:
@@ -2167,12 +2172,13 @@ def api_models(refresh=False):
         if w.get("proxy_in_pane"):
             w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
         ws.append(w)
-    allw = [with_tiers(plain_entry())] + ws
+    allw = [dict(with_tiers(plain_entry()), blocked_by_role={r: [] for r in ROLE_IDS})] + ws
     anchors = accounts.openrouter_anchors()
     return {"roles": [{"id": i, "label": role_label(i), "env": CLAUDE_ENV[i][0],
                        "tier": ROLE_TIER[i], "hint": role_hint(i, anchors)} for i in ROLE_DISPLAY],
             "tier_labels": dict(TIER_LABEL, unclassified=accounts._ACCT_TIERS[-1][1]),
-            "labels": {"mapped": "your mapping"},
+            "labels": {"mapped": "your mapping", "none_in_tier": "No model of this tier on this wrapper \u2014 see \u24d8"},
+            "blocked_by_role": blocked_by_role,
             "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap),
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
             "wrappers": allw + _missing_wrappers([w["path"] for w in ws]),

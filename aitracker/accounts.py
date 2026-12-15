@@ -387,17 +387,17 @@ def _acct_log_gap(p, q):
 
 
 def _acct_orm_classify(rows):
-    """Fill every row's (tier, basis) from OpenRouter's own signals and return the anchors. Order: no `tools`
-    parameter -> (None, no-tools); an Anthropic class id -> (class, family); fewer than 2 anchors -> (None,
+    """Fill every row's (tier, basis) from OpenRouter's own signals and return the anchors. Order: an Anthropic class
+    id -> (class, family), as models.tier_of; no `tools` parameter -> (None, no-tools); fewer than 2 anchors -> (None,
     no-anchors); an Intelligence Index -> the class whose anchor score is nearest (exact tie: nearest anchor price on
     a log scale, then the lower class); else (None, unscored). Price never classifies on its own."""
     anchors = _acct_orm_anchors(rows)
     for r in rows:
         fam = _acct_family(r["id"])
-        if "tools" not in (r.get("params") or ()):
-            r["tier"], r["basis"] = None, "no-tools"
-        elif fam:
+        if fam:
             r["tier"], r["basis"] = fam, "family"
+        elif "tools" not in (r.get("params") or ()):
+            r["tier"], r["basis"] = None, "no-tools"
         elif len(anchors) < 2:
             r["tier"], r["basis"] = None, "no-anchors"
         elif r.get("intel") is not None:
@@ -489,7 +489,9 @@ def _acct_orm_body(state, error="", rows=None, total=0, skipped=0, truncated=Fal
             "host": urllib.parse.urlsplit(_ACCT_ORM_URL).hostname, "source": "models/user",
             "total": total, "skipped": skipped, "truncated": truncated,
             "tiers": [{"id": t, "label": lab, "role": role, "rule": rules[t]} for t, lab, role in _ACCT_TIERS],
-            "anchors": anchors or {}, "models": rows or []}
+            "anchors": anchors or {}, "models": rows or [],
+            "tiering": ("OpenRouter's listing for your key has no Claude scores, so no other model is tiered"
+                        if state == "ok" and len(anchors or {}) < 2 else "")}
 
 
 def _acct_orm_fail(error):
