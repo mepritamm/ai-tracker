@@ -496,6 +496,37 @@ class PublicScoreTests(_ListingBase):
         self.assertEqual({r["id"]: r["tier"] for r in b["models"]}, {"x/strong": "fable"})
         self.assertEqual(b["anchors"]["eng"]["fable"]["id"], "anthropic/claude-fable-5.2")
 
+    def test_route_returns_only_the_keys_ids(self):              # review A1: anchors stay in the cache, not the route
+        self.opener({"data": [raw_model("x/strong", None, 30.0)], "total_count": 1},
+                    pub=[public_body([pub_model("x/strong", 72, 60, None, 30.0)])])
+        b = self.get(True)
+        self.assertEqual([r["id"] for r in b["models"]], ["x/strong"])
+        self.assertNotIn("anchors", b)
+        self.assertNotIn("anthropic/claude-fable-5.2", json.dumps({k: v for k, v in b.items() if k != "tiers"}))
+        self.assertIn("anthropic/claude-fable-5.2", json.dumps(b["tiers"]))      # an anchor id only in rule text
+        self.assertEqual(accounts.openrouter_anchors()["eng"]["fable"]["id"], "anthropic/claude-fable-5.2")
+
+    def test_public_alias_is_not_returned_on_a_key_row(self):    # review A1 (secondary)
+        self.opener({"data": [raw_model("~x/foo-latest", None, 3.0)], "total_count": 1},
+                    pub=[public_body([pub_model("~x/foo-latest", alias="x/unlisted")])])
+        b = self.get(True)
+        self.assertEqual([(r["id"], r["alias_of"]) for r in b["models"]], [("~x/foo-latest", None)])
+        self.assertNotIn("x/unlisted", json.dumps(b))
+        self.assertNotIn("_alias_pub", json.dumps(b))
+
+    def test_scores_label_age_at_read_time(self):                # review A2: the server ages the label per read
+        self.opener({"data": KEY_LIKE, "total_count": len(KEY_LIKE)}, pub=[public_body()])
+        self.get(True)
+        with mock.patch.object(accounts.time, "time", return_value=accounts._ACCT_PUB["at"] + 7200):
+            b = accounts.openrouter_models(False)
+        self.assertIn("updated 2 h ago", b["scores"]["label"])
+
+    def test_no_public_read_after_the_key_was_cleared(self):     # review A3: never while no key is saved
+        o = self.opener({"data": KEY_LIKE, "total_count": len(KEY_LIKE)}, pub=[public_body()])
+        with mock.patch.object(accounts, "_acct_or_key", side_effect=[KEY, "", "", ""]):
+            self.produce()
+        self.assertEqual(len(o.pub_reqs), 0)
+
     def test_public_cadence_ttl(self):
         o = self.opener({"data": KEY_LIKE, "total_count": 2}, pub=[public_body()])
         self.produce()

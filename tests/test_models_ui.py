@@ -83,14 +83,14 @@ class TestPickerGet(unittest.TestCase):
     def test_open_untouched_picker_sends_displayed_default(self):
         out = self.run_stub({"wrappers": [{"path": "/b/w1", "name": "w1", "pickable": ["implementer"], "servable_by_role": {"implementer": ["m-1"]}}],
                              "roles": [{"id": "implementer", "label": "Sonnet-tier", "tier": "sonnet"}],
-                             "defaults": {"wrapper": "/b/w1", "roles": {"implementer": "m-1"}}})
+                             "defaults": {"wrapper": "/b/w1", "picker_wrapper": "/b/w1", "roles": {"implementer": "m-1"}}})
         self.assertIsNone(out["closed"])
         self.assertIsNone(out["collapsed"])
         self.assertEqual(out["untouched"], {"wrapper": "/b/w1", "roles": {"implementer": "m-1"}})
 
     def test_open_picker_on_plain_option_sends_explicit_opt_out(self):
         out = self.run_stub({"wrappers": [{"path": "/b/w1", "name": "w1", "pickable": [], "servable": []}], "roles": [],
-                             "defaults": {"wrapper": "", "roles": {}}})
+                             "defaults": {"wrapper": "", "picker_wrapper": "", "roles": {}}})
         self.assertEqual(out["untouched"], {"wrapper": "", "roles": {}})
 
     def test_scanning_true_then_false_ends_rendered_with_wrappers(self):
@@ -193,7 +193,7 @@ class TestOrListingBehaviour(unittest.TestCase):
     def test_tier_picker_options_and_hint_closed(self):
         out = self.run_js(r"""
 resp = {key_set: false, roles: [{id: 'opus', label: 'Opus-tier', tier: 'opus', hint: 'mapping'}],
- defaults: {wrapper: '/b/w', roles: {}}, tier_labels: {opus: 'Opus-tier'},
+ defaults: {wrapper: '/b/w', picker_wrapper: '/b/w', roles: {}}, tier_labels: {opus: 'Opus-tier'},
  wrappers: [{path: '/b/w', name: 'w', pickable: ['opus'], servable_by_role: {opus: ['claude-opus-5-5']}, servable_tier: {'claude-opus-5-5': 'opus'}, blocked: []}]};
 var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = true; det.fire('toggle');
 (async function () { await flush(); await flush(); var rows = all(host, function (n) { return n.className === 'mixroles'; })[0];
@@ -207,7 +207,7 @@ var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = tru
     def test_mapped_ids_are_marked_with_the_server_label(self):
         out = self.run_js(r"""
 resp = {key_set: false, labels: {mapped: 'MAPPED-BY-SERVER'}, tier_labels: {haiku: 'H', unclassified: 'U'},
- roles: [{id: 'reviewer', label: 'F', tier: 'fable', hint: 'h'}], defaults: {wrapper: '/b/w', roles: {}},
+ roles: [{id: 'reviewer', label: 'F', tier: 'fable', hint: 'h'}], defaults: {wrapper: '/b/w', picker_wrapper: '/b/w', roles: {}},
  wrappers: [{path: '/b/w', name: 'w', pickable: ['reviewer'], servable_by_role: {reviewer: ['d/pro', 'claude-fable-5-2']},
              pinned: {reviewer: ['d/pro']}, servable_tier: {'d/pro': 'haiku'}, blocked: []}]};
 var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = true; det.fire('toggle');
@@ -475,7 +475,7 @@ console.log(JSON.stringify({text: text(w)}));
 
     def test_e_blocked_ids_are_disabled_options_with_the_server_reason(self):
         out = self.run_js(r"""
-DATA = {roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", roles: {reviewer: "v/blocked"}},
+DATA = {roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", picker_wrapper: "/b/w1", roles: {reviewer: "v/blocked"}},
   wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: ["v/ok"]}, blocked: [{id: "v/blocked", tier: "fable", reason: "not in your key's model list"}],
   blocked_by_role: {reviewer: [{id: "v/blocked", tier: "fable", reason: "not in your key's model list"}]}}]};
 global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
@@ -495,7 +495,7 @@ det.open = true; det.fire("toggle");
 
     def test_f_replacement_dialog_save_posts_wrapper_then_roles_cancel_posts_nothing(self):
         out = self.run_js(r"""
-var d = {defaults: {wrapper: "/b/old", roles: {reviewer: "v/blocked", cheap: "v/keep"}}, role_conflicts: {
+var d = {defaults: {wrapper: "/b/old", picker_wrapper: "/b/old", roles: {reviewer: "v/blocked", cheap: "v/keep"}}, role_conflicts: {
   "/b/new": [{role: "reviewer", id: "v/blocked", reason: "not in your key's model list", choices: ["v/ok", "v/two"]}],
   "/b/old": [{role: "reviewer", id: "v/blocked", reason: "blocked", choices: ["v/ok"]}]}};
 var posted = [];
@@ -512,7 +512,7 @@ btn(d2, "Cancel")[0].fire("click");
 res.afterCancel = posted.length;
 var fx = EM.fixNotice(d, post, function () {});                      // the CURRENT default holds a blocked id
 res.fix = fx ? text(fx) : null;
-var none = EM.fixNotice({defaults: {wrapper: "/b/x"}, role_conflicts: {}}, post, function () {});
+var none = EM.fixNotice({defaults: {wrapper: "/b/x", picker_wrapper: "/b/x"}, role_conflicts: {}}, post, function () {});
 res.none = none;
 console.log(JSON.stringify(res));
 """)
@@ -545,7 +545,7 @@ console.log(JSON.stringify(o));
     def test_j_blocked_cross_tier_saved_default_is_disabled_from_the_server_list(self):   # review F3
         out = self.run_js(r"""
 var role = {id: "reviewer", label: "Fable-tier", tier: "fable"};
-DATA = {roles: [role], defaults: {wrapper: "/b/w1", roles: {reviewer: "d/pro"}},
+DATA = {roles: [role], defaults: {wrapper: "/b/w1", picker_wrapper: "/b/w1", roles: {reviewer: "d/pro"}},
   catalog: [{id: "d/pro", tier: "haiku", blocked: true, blocked_reason: "R-SERVER"}],
   blocked_by_role: {reviewer: [{id: "d/pro", tier: "haiku", reason: "R-SERVER"}]},
   wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: ["v/ok"]},
@@ -567,7 +567,7 @@ det.open = true; det.fire("toggle");
     def test_k_an_empty_pickable_tier_shows_the_server_label(self):                    # review F7
         out = self.run_js(r"""
 DATA = {labels: {none_in_tier: "NONE-SERVER"}, roles: [{id: "reviewer", label: "Fable-tier", tier: "fable"}, {id: "cheap", label: "H", tier: "haiku"}],
-  defaults: {wrapper: "/b/w1", roles: {}},
+  defaults: {wrapper: "/b/w1", picker_wrapper: "/b/w1", roles: {}},
   wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: [], cheap: []}}]};
 global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
 var host = mk("div"), m = EM.mount(host), det = host.children[0];
@@ -584,7 +584,7 @@ det.open = true; det.fire("toggle");
     def test_h_picker_warms_the_listing_once_then_blocks_the_unlisted_id(self):       # review C-M2
         out = self.run_js(r"""
 var urls = [], step = 0;
-var COLD = {openrouter: {enabled: true, known: false, label: "LOADING-FROM-SERVER"}, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", roles: {}},
+var COLD = {openrouter: {enabled: true, known: false, label: "LOADING-FROM-SERVER"}, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}], defaults: {wrapper: "/b/w1", picker_wrapper: "/b/w1", roles: {}},
   wrappers: [{path: "/b/w1", name: "w1", pickable: ["reviewer"], servable_by_role: {reviewer: ["v/ok", "v/bad"]}, blocked: []}]};
 var WARM = JSON.parse(JSON.stringify(COLD)); WARM.openrouter = {enabled: true, known: true, label: ""};
 WARM.wrappers[0].servable_by_role.reviewer = ["v/ok"]; WARM.wrappers[0].blocked = [{id: "v/bad", tier: "fable", reason: "not in your key's model list"}];
@@ -611,10 +611,54 @@ det.open = true; det.fire("toggle");
         self.assertEqual(out["bad"], [True])
         self.assertTrue(out["ok"])
 
+    def test_m_warmup_polls_until_listing_ok(self):                                  # R3 review B2
+        js = r"""
+var urls = [], warm = 0;
+var COLD = {openrouter: {enabled: true, known: false, label: "L"}, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}],
+  defaults: {wrapper: "", picker_wrapper: "claude", roles: {}}, wrappers: [{path: "claude", name: "claude", pickable: ["reviewer"], servable_by_role: {reviewer: []}}]};
+global.fetch = function (u) {
+  urls.push(u);
+  var body = u.indexOf("/api/models/openrouter") === 0 ? {state: SEQ[Math.min(warm++, SEQ.length - 1)]} : COLD;
+  return Promise.resolve({ok: true, json: function () { return Promise.resolve(body); }});
+};
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  for (var r = 0; r < 6; r++) { for (var i = 0; i < 4; i++) await flush(); runTimers(); }
+  for (var i = 0; i < 4; i++) await flush();
+  console.log(JSON.stringify({warm: urls.filter(function (u) { return u === "/api/models/openrouter"; }).length,
+    reload: urls.filter(function (u) { return u === "/api/models"; }).length}));
+})();
+"""
+        self.assertEqual(self.run_js("var SEQ = ['loading', 'loading', 'ok'];" + js), {"warm": 3, "reload": 2})
+        self.assertEqual(self.run_js("var SEQ = ['error'];" + js), {"warm": 1, "reload": 1})       # the label explains
+
+    def test_n_picker_starts_on_plain_and_marks_an_off_key_wrapper_default(self):    # R3 review B1
+        out = self.run_js(r"""
+var D = {roles: [{id: "implementer", label: "Sonnet-tier", tier: "sonnet"}],
+  defaults: {wrapper: "/b/mix", picker_wrapper: "claude", roles: {}},
+  wrappers: [{path: "claude", name: "claude", pickable: ["implementer"], servable_by_role: {implementer: ["claude-sonnet-5-5"]}},
+             {path: "/b/mix", name: "mix", pickable: ["implementer"], servable_by_role: {implementer: []},
+              default_blocked: {implementer: "OFF-KEY-FROM-SERVER"}}]};
+global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(D); }}); };
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  await flush(); await flush();
+  var sels = all(host, function (n) { return n.tag === "select"; });
+  var first = sels[0].value;
+  sels[0].value = "/b/mix"; sels[0].fire("change");
+  var role = all(host, function (n) { return n.tag === "select"; })[1];
+  console.log(JSON.stringify({first: first, label: role.children[0].textContent}));
+})();
+""")
+        self.assertEqual(out["first"], "claude")                                       # server's picker_wrapper
+        self.assertEqual(out["label"], "wrapper default \u2014 OFF-KEY-FROM-SERVER")
+
     def test_l_openrouter_label_is_rendered_from_the_server(self):                    # Revision 3
         js = r"""
 var body = {openrouter: OR, roles: [{id: "reviewer", label: "Reviewer", tier: "fable"}],
-  defaults: {wrapper: "", roles: {}}, wrappers: [{path: "claude", name: "claude", pickable: ["reviewer"], servable_by_role: {reviewer: []}}]};
+  defaults: {wrapper: "", picker_wrapper: "", roles: {}}, wrappers: [{path: "claude", name: "claude", pickable: ["reviewer"], servable_by_role: {reviewer: []}}]};
 var urls = [];
 global.fetch = function (u) { urls.push(u); return Promise.resolve({ok: true, json: function () { return Promise.resolve(u.indexOf("/api/models/openrouter") === 0 ? {state: "loading"} : body); }}); };
 var host = mk("div"), m = EM.mount(host), det = host.children[0];

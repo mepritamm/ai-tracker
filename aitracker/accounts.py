@@ -703,8 +703,8 @@ def _acct_join_scores(rows, pub):
         for k in _ACCT_METRIC_KEYS:
             if r.get(k) is None:
                 r[k] = p.get(k)
-        if not r.get("alias_of"):
-            r["alias_of"] = p.get("alias_of")
+        if not r.get("alias_of") and p.get("alias_of"):
+            r["alias_of"], r["_alias_pub"] = p["alias_of"], True    # classification only: never returned (rule 6)
 
 
 def _acct_orm_fail(error):
@@ -767,12 +767,16 @@ def _acct_orm_producer():
             break
     _ACCT_STATE["orm_n"] = 0
     truncated = raw_n < total and len(data) >= _ACCT_ORM_PAGE
-    pub, meta = _acct_pub_scores(_acct_now())     # keyless public scores; a failure never fails the key listing
+    # keyless public scores; a failure never fails the key listing. Re-check the key: never while no key is saved.
+    pub, meta = _acct_pub_scores(_acct_now()) if _acct_or_key() else (None, {})
     if pub:
         _acct_join_scores(rows, pub)
     by_id = dict(pub or {})
     by_id.update({r["id"]: r for r in rows})      # key rows win
     anchors = _acct_orm_classify(rows, (list(pub.values()) + rows) if pub else rows, by_id)
+    for r in rows:
+        if r.pop("_alias_pub", False):            # a public alias_target the key's own listing lacks
+            r["alias_of"] = None
     body = _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated,
                           anchors=anchors, scores=meta)
     return body, True, 0.0
@@ -789,9 +793,17 @@ _ORM = _Bg(3600, 30, _acct_orm_producer, _acct_orm_body("loading"), on_ok=_acct_
 
 
 def openrouter_models(fresh=False):
+    """The route body: only the key's own model ids (the public anchors stay in the cache for openrouter_anchors()),
+    and the scores label aged at READ time."""
     if not _acct_or_key():
-        return dict(_acct_orm_body("not_set", key_set=False), refreshing=False, stale=False, at=0)   # no network
-    return _ORM.get(fresh)
+        out = dict(_acct_orm_body("not_set", key_set=False), refreshing=False, stale=False, at=0)   # no network
+    else:
+        out = _ORM.get(fresh)                     # a fresh dict: the cached body is untouched
+    out.pop("anchors", None)
+    sc = out.get("scores")
+    if isinstance(sc, dict):
+        out["scores"] = dict(sc, label=_acct_scores_label(sc))
+    return out
 
 
 def openrouter_listed():

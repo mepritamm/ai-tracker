@@ -46,6 +46,8 @@ TIER_UNCLASSIFIED_IN_EVERY_TIER = False
 # removed-model refusal. Tests of the older fail-open behaviour set it False.
 KEY_LISTING_REQUIRED = True
 REMOVED = "removed from your OpenRouter key"
+DEFAULT_OFF_KEY = "wrapper default is not on your OpenRouter key \u2014 pick a model"
+LOADING = "your OpenRouter key's model list isn't loaded yet"
 
 
 def _or_enabled():
@@ -178,8 +180,8 @@ def blocked_new_roles(text):
         role, _eq, mid = l.partition("=")
         role, mid = role.strip(), mid.strip()
         c = cat.get(mid)
-        if role in ROLE_IDS and mid and c and c.get("blocked") and saved.get(role) != mid:
-            out.append((role, mid, c.get("blocked_reason") or "blocked"))
+        if role in ROLE_IDS and mid and c and (c.get("blocked") or c.get("pending")) and saved.get(role) != mid:
+            out.append((role, mid, c.get("blocked_reason") or (LOADING if c.get("pending") else "blocked")))
     return out
 
 
@@ -664,7 +666,31 @@ def _servable(entry, cmap):
     names = [a["name"] for a in entry["aliases"]]
     ids = ([a["name"] for a in entry["aliases"] if not (cmap.get(a["name"]) or {}).get("blocked")
             and _alias_state(a, cmap) == "ok"] if entry["kind"] == "mix" else [])
-    return ids + [i for i, c in cmap.items() if i not in ids and _serves(entry["kind"], set(names), i, c)]
+    # One of THIS wrapper's aliases is judged only by its alias state, never re-admitted as a catalog id.
+    bad = ({a["name"] for a in entry["aliases"] if _alias_state(a, cmap) != "ok"} if entry["kind"] == "mix" else set())
+    return ids + [i for i, c in cmap.items() if i not in ids and i not in bad and _serves(entry["kind"], set(names), i, c)]
+
+
+def blocked_defaults(entry, cmap):
+    """{role: label} of a mix wrapper's pickable roles whose OWN default (used when the role is left blank) routes to an
+    OpenRouter model the key no longer lists. A pending (listing not loaded) default is the current mapping: allowed."""
+    out = {}
+    if entry.get("kind") != "mix":
+        return out
+    aliases = {a["name"]: a for a in entry.get("aliases") or ()}
+    for role in entry.get("pickable") or ():
+        own = (entry.get("role_defaults") or {}).get(role)
+        if not own:
+            continue
+        a, c = aliases.get(own), cmap.get(own)
+        if a is not None:
+            off = _alias_state(a, cmap) == "blocked"
+            up = a.get("upstream") or "an unknown model"
+        else:
+            off, up = bool(c and c.get("blocked")), own
+        if off:
+            out[role] = "%s (%s \u2192 %s)" % (DEFAULT_OFF_KEY, own, up) if a is not None else "%s (%s)" % (DEFAULT_OFF_KEY, own)
+    return out
 
 
 def _servable_tiers(entry, cmap, or_tiers):
@@ -693,10 +719,11 @@ def _servable_by_role(entry, servable, tiers, pinned=None):
     return out
 
 
-def validate(wrapper, roles):
+def validate(wrapper, roles, check_defaults=True):
     """(entry, clean_roles) for a launch request, or ModelError(reason). The wrapper must be `claude` or a path the
     last scan returned, re-classified NOW (one stat+read; no directory walk on the launch path). Every role must be
-    pickable on that wrapper, match ID_RE and be servable by it; blank = the wrapper's own default."""
+    pickable on that wrapper, match ID_RE and be servable by it; blank = the wrapper's own default, refused (NEW launches
+    only; resume never comes here) when that default routes to a model the key no longer lists."""
     if not isinstance(wrapper, str):
         raise ModelError("a wrapper is required")
     if roles is None:
@@ -753,6 +780,10 @@ def validate(wrapper, roles):
             if not _pinned(role, mid, mapping):  # the user's existing mapping always stands
                 raise ModelError("%s is %s" % (mid, reason))
         clean[role] = mid
+    if check_defaults:
+        for role, label in blocked_defaults(entry, cat).items():
+            if role not in clean:
+                raise ModelError("%s: %s" % (role_label(role), label))
     return entry, clean
 
 
@@ -766,7 +797,7 @@ def _default_launch():
     for role, mid in role_defaults().items():
         if mid:
             try:
-                validate(wrapper, {role: mid})
+                validate(wrapper, {role: mid}, check_defaults=False)   # one role at a time: the rest are blank here
                 roles[role] = mid
             except ModelError:
                 pass
@@ -2223,7 +2254,8 @@ def api_models(refresh=False):
         tiers = _servable_tiers(entry, cmap, or_tiers)
         by_role = _servable_by_role(entry, sv, tiers, mapping)
         pinned = {r: [m for m in by_role[r] if m in mapping[r]] for r in ROLE_IDS}
-        return dict(entry, servable=sv, servable_tier=tiers, servable_by_role=by_role, pinned=pinned)
+        return dict(entry, servable=sv, servable_tier=tiers, servable_by_role=by_role, pinned=pinned,
+                    default_blocked=blocked_defaults(entry, cmap))
 
     def alias_blocked(entry):
         """{role: rows} of this mix wrapper's aliases whose OpenRouter upstream the key no longer lists (same role
@@ -2263,7 +2295,8 @@ def api_models(refresh=False):
         defaults = {"wrapper": default_wrapper(wr), "roles": role_defaults()}
     else:
         defaults = {"wrapper": PLAIN if default_wrapper([]) == PLAIN else "",
-                    "roles": {r: m for r, m in role_defaults().items() if gateway.gateway_of(m) == gateway.ANTHROPIC}}
+                    "roles": {r: m for r, m in role_defaults().items() if m in cmap}}   # Anthropic catalog only
+    defaults["picker_wrapper"] = PLAIN           # the New-session picker starts on plain claude (user decision, R3 B1)
     return {"roles": [{"id": i, "label": role_label(i), "env": CLAUDE_ENV[i][0],
                        "tier": ROLE_TIER[i], "hint": role_hint(i, anchors, en)} for i in ROLE_DISPLAY],
             "tier_labels": dict(TIER_LABEL, unclassified=accounts._ACCT_TIERS[-1][1]),

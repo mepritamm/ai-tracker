@@ -2160,7 +2160,7 @@
       body.appendChild(EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); }));
       sec('Defaults');
       body.appendChild(serverRow('Default wrapper', 'MIX_WRAPPER',
-        'Preselected in New Claude session → Models. Only wrappers the scan found can be chosen.',
+        'Used when New Claude session → Models is left closed (the open picker starts on plain claude). Only wrappers the scan found can be chosen.',
         function (value, onCommit) {
           var sel = opts(h('select', { class: 'cr-textfield' }), d.defaults && d.defaults.wrapper, 'plain claude (no wrapper)',
             (d.wrappers || []).filter(function (w) { return w.kind !== 'plain' && !w.missing; }).map(function (w) { return [w.path, w.label || w.name]; }));
@@ -2430,7 +2430,13 @@
         var augEl = auggieLoginBlock();
         if (augEl) body.appendChild(augEl);
         var orKeyEl = openrouterKeyBlock(function () {     // saving/clearing the key shows/hides the Models tab live
-          fetchServerConfig(function (cfg) { if (!cfg) return; srv.cfg = cfg; buildNav(); renderSection(); });
+          fetchServerConfig(function (cfg) {          // rebuild only the nav: re-rendering Server would wipe the save's status
+            if (!cfg) return;
+            srv.cfg = cfg;
+            var was = active;
+            buildNav();
+            if (active !== was) renderSection();
+          });
         });
         if (orKeyEl) body.appendChild(orKeyEl);
         var updEl = updateBlock();

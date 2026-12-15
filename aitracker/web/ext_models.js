@@ -61,7 +61,8 @@
       (data.roles || []).forEach(function (r) {
         var row = el("label", "mixrow"), s = el("select");
         var label = el("span", "mixrole", r.label || r.id); label.appendChild(hint(r.hint)); row.appendChild(label);
-        s.appendChild(opt("", "wrapper default"));
+        var offKey = w && (w.default_blocked || {})[r.id];      // server label: blank here would launch an off-key model
+        s.appendChild(opt("", offKey ? "wrapper default \u2014 " + offKey : "wrapper default"));
         var state = w ? (w.roles || {})[r.id] : null;
         var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
         var ids = can ? (w.servable_by_role || {})[r.id] || [] : [];
@@ -95,7 +96,7 @@
       wsel = el("select");
       wsel.appendChild(opt("", "plain claude (no wrapper)"));
       (d.wrappers || []).filter(function (w) { return !w.missing; }).forEach(function (w) { wsel.appendChild(opt(w.path, w.label || w.name)); });
-      wsel.value = (d.defaults && d.defaults.wrapper) || "";
+      wsel.value = (d.defaults && d.defaults.picker_wrapper) || "";     // server-provided: plain claude
       wsel.addEventListener("change", function () { fillRoles(true); });
       row.appendChild(wsel);
       inner.appendChild(row);
@@ -104,10 +105,16 @@
       var o = d.openrouter || {};                          // server-owned: enabled/known/label, never re-derived here
       if (o.label) inner.appendChild(el("div", "mixnote", o.label));
       if (o.enabled && !o.known && !warmed) {             // no OpenRouter id is offered until the key's listing loads
-        warmed = true;
-        fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
-          if (j && j.state === "ok") load(build, true);
-        }).catch(function () {});
+        warmed = true;                                    // one poll chain per dialog: every 1.5 s, <= 20 reads, while open
+        var warm = function (n) {
+          fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
+            if (j && j.state === "ok") { load(build, true); return; }
+            if (j && (j.state === "loading" || j.refreshing) && n < 20) {
+              setTimeout(function () { if (det.open && det.isConnected !== false) warm(n + 1); }, 1500);
+            }                                             // error / rejected / not_set: the server label explains
+          }).catch(function () {});
+        };
+        warm(1);
       }
     }
 

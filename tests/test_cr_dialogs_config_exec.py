@@ -189,6 +189,10 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
 })().catch(e => { console.error(e); process.exit(1); });
 """
 _NAV_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _NAV_TAIL
+_KEYSAVE_HARNESS = _NAV_HARNESS.replace("let keySet = false,", "let keySet = true,").replace(
+    "return json({value: b.value});", "return json({value: b.value, restart_error: 'RESTART-BOOM'});").replace(
+    "  out.navKey = nav();", "  out.navKey = nav(); out.serverText = root.textContent;").replace(
+    "b.textContent === 'Set'", "b.textContent === 'Replace'")
 
 
 def _run(harness=None, *args):
@@ -247,6 +251,11 @@ class ConfigNoKeyHidesOpenRouter(unittest.TestCase):
         r = _run(_NAV_HARNESS, "models")
         self.assertEqual(r["activeNoKey"], "Interface", "Models asked for but hidden: Interface")
         self.assertIn("Models", r["navKey"])
+
+    def test_key_save_keeps_restart_message(self):          # R3 review B5
+        r = _run(_KEYSAVE_HARNESS)
+        self.assertIn("Models", r["navKey"])
+        self.assertIn("RESTART-BOOM", r["serverText"], "the save's own restart status survives onSaved")
 
 if __name__ == "__main__":
     unittest.main()

@@ -359,7 +359,7 @@ class TestKeyOnlyCatalog(_KeyOnly):
         path, entry = self.mix()
         self.save_key("")
         config.MIX_WRAPPER = path
-        config.MIX_ROLES = "opus=claude-opus-5-5\nimplementer=" + TERRA
+        config.MIX_ROLES = "opus=claude-opus-5-5\nimplementer=" + TERRA + "\ncheap=or-high"   # or-high: a mix alias (B6)
         o = RoutedOpener([{"data": KEY12}], [public_body(PUB_EXTRA)])
         with mock.patch.object(accounts, "_acct_open", return_value=o):
             data = self.api(entry)
@@ -367,13 +367,68 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertIs(data["openrouter"]["enabled"], False)
         self.assertEqual([w["path"] for w in data["wrappers"]], ["claude"])
         self.assertEqual({c["provider"] for c in data["catalog"]}, {"anthropic"})
-        self.assertEqual(data["defaults"], {"wrapper": "", "roles": {"opus": "claude-opus-5-5"}})
+        self.assertEqual(data["defaults"], {"wrapper": "", "picker_wrapper": "claude", "roles": {"opus": "claude-opus-5-5"}})
         self.assertEqual((data["role_conflicts"], data["blocked_by_role"]["main"]), ({}, []))
         self.assertFalse([r for r in data["roles"] if "OR_MODEL" in r["hint"] or "OpenRouter" in r["hint"]])
         with self.assertRaisesRegex(models.ModelError, "save your OpenRouter key"):
             models.validate(path, {})
         self.assertEqual(models._default_launch(), (None, None))                   # never a mix wrapper ...
         self.assertEqual(models.validate("claude", {"opus": "claude-opus-5-5"})[1], {"opus": "claude-opus-5-5"})  # plain works
+
+    def test_blank_role_with_off_key_wrapper_default_is_refused(self):           # R3 review B1 (user decision)
+        path, entry = self.mix()                       # MIX_TEXT: Sonnet-tier defaults to or-high -> kimi-k3
+        config.MIX_WRAPPER = path
+        self.listing(KEY12)                            # kimi-k3 is not on the key
+        with self.assertRaisesRegex(models.ModelError, r"Sonnet-tier: wrapper default is not on your OpenRouter key "
+                                                       r"— pick a model \(or-high → moonshotai/kimi-k3\)"):
+            models.validate(path, {})
+        self.assertEqual(models.validate(path, {"implementer": "or-terra"})[1], {"implementer": "or-terra"})
+        data = self.api(entry)
+        w = self.wr(data, path)
+        self.assertEqual(set(w["default_blocked"]), {"implementer"})
+        self.assertIn("wrapper default is not on your OpenRouter key", w["default_blocked"]["implementer"])
+        self.assertEqual(self.wr(data, "claude")["default_blocked"], {})
+        self.assertEqual(data["defaults"]["picker_wrapper"], "claude")           # the picker starts on plain claude
+        self.assertEqual(data["defaults"]["wrapper"], path)                      # the saved default is unchanged
+        self.assertEqual(models._default_launch(), (None, None))                 # unusable default: today's launcher
+        config.MIX_ROLES = "implementer=" + TERRA
+        self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}))
+        models.record_session("old", path, {}, "")
+        self.assertEqual(models.resume_argv_for("old")[-3:], [path, "--resume", "old"])   # resume is unchanged
+
+    def test_pending_wrapper_default_still_launches(self):                       # R3 review B1: not loaded = allowed
+        path, entry = self.mix()
+        self.assertEqual(models.validate(path, {}), (models.wrapper_entry(path), {}))
+
+    def test_save_while_loading_refuses_new_ids_keeps_saved(self):               # R3 review B3
+        self.mix()
+        config.MIX_MODELS = "x/never-listed"
+        config.MIX_ROLES = "implementer=" + TERRA
+        self.assertEqual(models.blocked_new_roles("implementer=" + TERRA), [])
+        got = models.blocked_new_roles("implementer=x/never-listed")
+        self.assertEqual([(r, m) for r, m, _ in got], [("implementer", "x/never-listed")])
+        self.assertIn("isn't loaded yet", got[0][2])
+
+    def test_or_routed_builtin_name_follows_its_alias(self):                     # R3 review B4
+        yaml = LIVE_YAML.replace("""  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }""", """  - model_name: claude-opus-5-5
+    litellm_params:
+      model: anthropic/anthropic/claude-opus-5.9
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY""")
+        self.assertNotEqual(yaml, LIVE_YAML)
+        self.yaml("claude-mix", yaml)
+        path = self.wrapper("claude-mix", MIX_TEXT)
+        entry = models.wrapper_entry(path)
+        models._SCAN["list"] = [entry]
+        w = self.wr(self.api(entry), path)                       # listing unknown: the alias is pending, not offered
+        self.assertNotIn("claude-opus-5-5", w["servable_by_role"]["opus"])
+        self.listing(KEY12)
+        w = self.wr(self.api(entry), path)
+        self.assertNotIn("claude-opus-5-5", w["servable_by_role"]["opus"])
+        self.assertIn("claude-opus-5-5", [b["id"] for b in w["blocked_by_role"]["main"]])
+        with self.assertRaisesRegex(models.ModelError, "routes to anthropic/claude-opus-5.9"):
+            models.validate(path, {"opus": "claude-opus-5-5"})
 
     def test_sync_refused_while_listing_unknown(self):
         path, entry = self.mix()
