@@ -29,16 +29,21 @@
   }
 
   let lastD;                            // the latest render(d), so a 403 can redraw without the external item
-  async function openTerm(mode, extra) {
+  async function openTerm(mode, extra, picked) {
     if (!cur) return;
     const sidAtClick = cur;
     try {
-      const r = await post(Object.assign({ session: cur, mode: mode }, extra || {}));
+      if (mode === 'resume' && !picked && window.ExtModels) {
+        const p = await window.ExtModels.resumeChoice(sidAtClick, false);
+        if (p === null || cur !== sidAtClick) return;
+        extra = Object.assign({}, extra || {}, typeof p === 'string' ? { resume_wrapper: p } : (p || {}));
+      }
+      const r = await post(Object.assign({ session: sidAtClick, mode: mode }, extra || {}));
       const j = await r.json().catch(() => ({}));
       if (r.status === 409 && j.recreate) {   // E1: removed worktree -- one-click recreate (resolved lazily: ext_vt.js loads last)
         const ev = window.ExtVT;
         if (ev && ev.confirmRecreate) {
-          ev.confirmRecreate(j, (x) => openTerm(mode, x), () => cur === sidAtClick);
+          ev.confirmRecreate(j, (x) => openTerm(mode, Object.assign({}, extra || {}, x), true), () => cur === sidAtClick);
           return;
         }
       }
@@ -315,6 +320,8 @@
     var body = { cwd: path, cols: 100, rows: 30, mode: mode };
     if (prompt) body.prompt = prompt;   // optional first prompt for a `new` or `resume` session (ExtLaunch.openAt)
     if (opts && opts.session) body.session = opts.session;       // resume a specific session (pending work)
+    if (mode === 'resume' && opts && typeof opts.resume_wrapper === 'string') body.resume_wrapper = opts.resume_wrapper;
+    if (mode === 'resume' && opts && typeof opts.resume_gateway_path === 'string') body.resume_gateway_path = opts.resume_gateway_path;
     var mx = opts && opts.mix ? opts.mix() : null;     // the Models section, only once the user changed it
     if (mx) { body.wrapper = mx.wrapper; body.roles = mx.roles; }
     if (opts && opts.recreate) body.recreate = opts.recreate;    // token from a confirmed worktree recreate
@@ -437,6 +444,7 @@
     if (ext === null) termExtProbe().then(() => render(d));
     termSplitOn(split, {
       resume: () => window.ExtVT ? window.ExtVT.open(cur, "resume") : alert("in-browser terminal unavailable"),
+      resumeOn: () => window.ExtVT ? window.ExtVT.open(cur, "resume", true) : alert("in-browser terminal unavailable"),
       open: () => window.ExtVT ? window.ExtVT.open(cur, "cwd") : alert("in-browser terminal unavailable"),
       external: () => openTerm(resumable ? "resume" : "cwd"),
     });

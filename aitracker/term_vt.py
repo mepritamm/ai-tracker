@@ -3432,17 +3432,23 @@ def _open_pty(handler, parsed, body, own, gates):
     login = ""          # set only for a Config login open (mode=new, Anthropic, prompt in LOGIN_ARGV)
     mix = None          # the model-picker launch this pane runs (resume of a recorded session; S4: a new launch)
     if mode == "resume":
-        try:   # [launcher, "--resume", sid] -- no proactive fork; see term_gate.resume_argv's docstring
-            argv = term_gate.resume_argv(sid)
+        try:   # [launcher, "--resume", sid] -- no proactive fork
+            if "resume_wrapper" in body and not isinstance(body["resume_wrapper"], str):
+                raise models.ModelError("resume_wrapper must be a string")
+            if "resume_gateway_path" in body and not isinstance(body["resume_gateway_path"], str):
+                raise models.ModelError("resume_gateway_path must be a string")
+            argv, info = term_gate.resume_plan(sid, choice=body.get("resume_wrapper"), gateway_path=body.get("resume_gateway_path"))
         except gateway.GatewayError as e:     # nothing is spawned or claimed
             err = {"error": str(e), "openrouter_configured": False}
             if getattr(e, "recreate", ""):
                 err["recreate"] = e.recreate       # a missing picker wrapper: the SPA offers to rebuild it
-            return handler._json(err, 400)
+            return handler._json(err, getattr(e, "status", 400))
         argv = _with_prompt(argv, body.get("prompt"))     # agent upgrade resumes a busy session with its prompt
         forked = "--fork-session" in argv
-        mix = models.pane_mix(sid)                        # H2: the pane remembers its launch for /clear and forks
-        g = models.spawn_gate(mix["wrapper"]) if mix else None
+        mix = models.pane_mix(sid)
+        if mix and (not info or mix["wrapper"] != info["path"]):
+            mix = None
+        g = models.spawn_gate(info["path"]) if info and info.get("kind") == "mix" else None
         if g:
             gates.append(g)
     elif mode == "new":

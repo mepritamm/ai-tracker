@@ -322,6 +322,11 @@ class _Resume(_Wrappers):
         self.addCleanup(_claude._META_CACHE.clear)
         self.mix_path = self.wrapper("claude-mix", MIX_TEXT)
         self.yaml("claude-mix")
+        models.discover(refresh=True, wait=True)
+
+    def route(self, sid, provider="customEndpoint", credential="login"):
+        with open(os.path.join(config.PROJECTS, "proj", sid + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "api-request-route", "provider": provider, "credential": credential}) + "\n")
 
     def session(self, sid, *mods):
         with open(os.path.join(config.PROJECTS, "proj", sid + ".jsonl"), "w") as f:
@@ -334,12 +339,16 @@ class TestResume(_Resume):
     def test_sidecar_session_resumes_through_wrapper_with_roles(self):
         self.session(SID, "claude-opus-5-5")                       # today's rule: anthropic model -> plain claude
         models.record_session(SID, self.mix_path, {"implementer": "or-high", "reviewer": "or-mid"}, "/tmp")
+        self.assertEqual(term_gate.resume_argv(SID), ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
+        self.assertEqual(models.wrapper_for(SID)["confidence"], "guess")
+        self.route(SID)
         argv = term_gate.resume_argv(SID)
         self.assertEqual(argv, [models.ENV_BIN, "-u", "ANTHROPIC_MODEL", "-u", "ANTHROPIC_DEFAULT_OPUS_MODEL",
                                 "-u", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "-u", models.AUTO_MODE_ENV,
                                 "ANTHROPIC_DEFAULT_SONNET_MODEL=or-high",
                                 "ANTHROPIC_DEFAULT_FABLE_MODEL=or-mid", self.mix_path, "--resume", SID,
                                 gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
+        self.assertEqual(models.resume_plan(SID, choice="claude")[0], ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
 
     def test_no_sidecar_unchanged(self):
         self.session(SID, "claude-opus-5-5")
@@ -386,6 +395,7 @@ class TestResume(_Resume):
 
     def test_resume_cmd_text_and_tier3_script_use_the_seam(self):
         self.session(SID, "claude-opus-5-5")
+        self.route(SID)
         models.record_session(SID, self.mix_path, {"implementer": "or-high"}, "/tmp")
         cmd = registry.resume_cmd(SID, "claude-opus-5-5")
         self.assertTrue(cmd.startswith(models.ENV_BIN + " -u ANTHROPIC_MODEL"))
@@ -398,6 +408,7 @@ class TestResume(_Resume):
 
     def test_daemon_row_command_uses_sidecar(self):
         from aitracker import agent_cli as ac
+        self.route("dmn")
         models.record_session("dmn", self.mix_path, {"implementer": "or-high"}, "/tmp")
         run = {"id": "dmn", "pid": 5, "version": "2.1.300", "kind": "bg", "entrypoint": "cli", "job": "ab12",
                "host": "daemon", "state": "idle", "status_raw": "idle", "cwd": "/w", "title": "T", "model": "claude-opus-5-5"}
@@ -456,6 +467,7 @@ class TestPaneMix(_Resume):
             term_vt.remember_terminals(final=True)
         rec = models.mix_record(SID2)
         self.assertEqual((rec["wrapper"], rec["roles"], rec["parent"]), (self.mix_path, {"implementer": "or-high"}, SID))
+        self.route(SID2)
         self.assertEqual(term_gate.resume_argv(SID2)[-6:], [self.mix_path, "--resume", SID2, gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
 
     def test_daemon_target_not_inherited(self):

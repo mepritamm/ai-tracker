@@ -201,14 +201,15 @@ function termSplit(o){
     node.forEach(n=>b.appendChild(n));return b;
   };
   const iOpen=item("open",[txt("span","","Open terminal")]);
+  const iResumeOn=item("resumeOn",[txt("span","","Resume on…")]);
   const label=txt("span","tsplit-label","Resume externally");
   const hint=txt("span","tsplit-hint","⌥-click",true);
   const iExt=item("external",[label,txt("span","tsplit-arrow"," ↗",true),hint]);
-  iOpen.hidden=true;iExt.hidden=true;
-  list.appendChild(iOpen);list.appendChild(iExt);
+  iOpen.hidden=true;iResumeOn.hidden=true;iExt.hidden=true;
+  list.appendChild(iOpen);list.appendChild(iResumeOn);list.appendChild(iExt);
   split.appendChild(res);split.appendChild(open);split.appendChild(caret);split.appendChild(list);
-  split._ts={key:key,res:res,open:open,caret:caret,list:list,iOpen:iOpen,iExt:iExt,label:label,hint:hint,
-    items:[iOpen,iExt],titles:o.titles||{},on:false,h:null};
+  split._ts={key:key,res:res,open:open,caret:caret,list:list,iOpen:iOpen,iResumeOn:iResumeOn,iExt:iExt,label:label,hint:hint,
+    items:[iOpen,iResumeOn,iExt],titles:o.titles||{},on:false,h:null};
   caret.addEventListener("click",e=>{
     if(e&&e.preventDefault)e.preventDefault();
     if(_tsplitIsOpen(split))termSplitClose();else termSplitOpen(split,"first");
@@ -226,13 +227,13 @@ function termSplitSet(split,s){
   t.s={resumable:r,here:here,ext:ext};   // last state, so termExtDeny can re-sync without caller wiring
   t.hint.hidden=!here;   // no primary to ⌥-click in solo mode
   t.res.hidden=!(here&&r);t.open.hidden=!(here&&!r);
-  t.iOpen.hidden=!(here&&r);t.iExt.hidden=!ext;
+  t.iOpen.hidden=!(here&&r);t.iResumeOn.hidden=!(here&&r);t.iExt.hidden=!ext;
   t.label.textContent=r?"Resume externally":"Open externally";
   t.iExt.title=(r?"Resume via claude --resume":"Open a shell")+" in an external Terminal/iTerm window — this machine only";
   const sfx=ext?" — ⌥-click: "+(r?"resume":"open")+" externally":"";
   t.res.title=(t.titles.resume||"Resume")+sfx;
   t.open.title=(t.titles.open||"Open terminal")+sfx;
-  const anyItem=!t.iOpen.hidden||!t.iExt.hidden;
+  const anyItem=!t.iOpen.hidden||!t.iResumeOn.hidden||!t.iExt.hidden;
   const solo=!here;
   t.caret.hidden=!anyItem;
   const nm=solo?"External terminal options":"More "+(r?"Resume":"Open terminal")+" options";
@@ -257,7 +258,7 @@ function termSplitOn(split,h){
     if(e&&e.preventDefault)e.preventDefault();
     if(t.h[act])t.h[act](e);
   });
-  bind(t.res,false);bind(t.open,false);bind(t.iOpen,true);bind(t.iExt,true);
+  bind(t.res,false);bind(t.open,false);bind(t.iOpen,true);bind(t.iResumeOn,true);bind(t.iExt,true);
 }
 function termSplitOpen(split,where){
   const t=split&&split._ts; if(!t||t.caret.hidden)return;
@@ -2204,6 +2205,8 @@ function render(d){
   // live and idle — the same precedence the sidebar hourglass icon uses. A session blocked on the user
   // isn't idle, and calling it "idle 26m ago" is what hid that it needed an answer.
   $("htitle").textContent=title;
+  const w=m.wrapper, wrapchip=$("hwrap");
+  if(wrapchip){wrapchip.hidden=!w;if(w){wrapchip.textContent=w.name||"wrapper?";wrapchip.title=[w.path,w.note,w.error].filter(Boolean).join(" · ");wrapchip.className="wrapchip conf-"+w.confidence+(w.error?" err":"");wrapchip.dataset.sessionId=d.id||cur;wrapchip.dataset.wrapperPath=w.path||"";wrapchip.dataset.silentGateway=m.wrapper_silent_gateway?"1":"";}}
   $("activebadge").style.display="inline-flex";
   if(d.snapshot_age!=null){
     $("activebadge").innerHTML='<span class=dot></span>snapshot';
@@ -2699,10 +2702,12 @@ function openPendingList(p){
     body.appendChild(r);
   });
 }
-function pendingResume(r,say){
+async function pendingResume(r,say){
   const L=window.ExtLaunch;
   if(!L||typeof L.openAt!=="function"){say("Resume unavailable in this build — use Copy prompt");return;}
-  let pr; try{pr=r.session?L.openAt(r.cwd,"resume",r.prompt,{session:r.session,onResult:x=>{if(x&&x.ok===false&&!x.recreate)say("Resume failed: "+(x.error||"unknown error"));else if(x&&x.ok)say("");}}):L.openAt(r.cwd,"new",r.prompt);}catch(e){say("Resume failed: "+e);return;}
+  const p=r.session&&window.ExtModels?await window.ExtModels.resumeChoice(r.session,false):undefined;
+  if(p===null)return;
+  let pr; try{pr=r.session?L.openAt(r.cwd,"resume",r.prompt,Object.assign({session:r.session,onResult:x=>{if(x&&x.ok===false&&!x.recreate)say("Resume failed: "+(x.error||"unknown error"));else if(x&&x.ok)say("");}},typeof p==="string"?{resume_wrapper:p}:(p||{}))):L.openAt(r.cwd,"new",r.prompt);}catch(e){say("Resume failed: "+e);return;}
   Promise.resolve(pr).then(x=>{if(x&&x.recreate)say("Confirm recreating the worktree to resume");else if(x&&x.ok===false)say("Resume failed: "+(x.error||"unknown error"));else if(x&&x.attached)say("Session already open in a terminal — nothing was typed; use Copy prompt");}).catch(e=>say("Resume failed: "+e));
 }
 function pendingOpenSession(id){ closeMsg(); if(window.CR&&typeof window.CR.openSession==="function")window.CR.openSession(id); else pick(id); }

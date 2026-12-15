@@ -506,5 +506,57 @@
     return ids;
   }
 
-  window.ExtModels = { hint: hint, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
+  function resumeChoice(sid, force) {
+    return fetch('/api/session/wrapper?id=' + encodeURIComponent(sid)).then(function (r) {
+      if (!r.ok) return null;
+      return r.json();
+    }).catch(function () { return null; }).then(function (data) {
+      var w = data && data.wrapper;
+      var chip = document.getElementById && document.getElementById('hwrap');
+      if (chip && !chip.hidden && chip.offsetParent !== null && chip.dataset && chip.dataset.sessionId === sid && chip.dataset.silentGateway === '1') {
+        return { resume_gateway_path: chip.dataset.wrapperPath };
+      }
+      if (!w) return undefined;
+      if (data.silent_gateway) return { resume_gateway_path: w.path };
+      if (!force && w.confidence === 'exact' && !w.error) return w.path;
+      return new Promise(function (resolve) {
+        var previous = document.activeElement, backdrop = el('div', 'mixresume-backdrop');
+        var dialog = el('div', 'mixresume'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
+        dialog.setAttribute('aria-label', 'Resume on which wrapper?');
+        dialog.appendChild(el('h3', null, 'Resume on which wrapper?'));
+        dialog.appendChild(el('p', 'mixnote', w.note || ''));
+        if (w.error) dialog.appendChild(el('p', 'mixresume-error', w.error));
+        var select = el('select'); select.id = 'mixresumewrap';
+        var placeholder = opt('', '— pick a wrapper —'); placeholder.disabled = true; select.appendChild(placeholder);
+        (data.choices || []).forEach(function (c) {
+          var suffix = c.path === w.path && w.confidence !== 'exact' ? ' — ' + w.confidence : '';
+          select.appendChild(opt(c.path, (c.label || c.name) + suffix));
+        });
+        select.value = w.path || ''; dialog.appendChild(select);
+        var buttons = el('div', 'mixresume-actions');
+        if (data.recreate) {
+          var recreate = el('button', null, 'Recreate ' + (w.name || 'wrapper')); recreate.type = 'button';
+          recreate.onclick = function () { confirmRecreate({recreate: data.recreate, error: w.error}, function () { close(); resumeChoice(sid, true).then(resolve); }); };
+          buttons.appendChild(recreate);
+        }
+        var cancel = el('button', null, 'Cancel'), ok = el('button', null, 'Resume');
+        cancel.type = ok.type = 'button'; ok.disabled = !select.value;
+        select.onchange = function () { ok.disabled = !select.value; };
+        function close() { backdrop.remove(); document.removeEventListener('keydown', key, true); if (previous && previous.focus) previous.focus(); }
+        function finish(value) { close(); resolve(value); }
+        function key(e) {
+          if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); finish(null); }
+          if (e.key === 'Tab') {
+            var items = Array.from(dialog.querySelectorAll('select, button:not([disabled])'));
+            if (items.length && e.shiftKey && document.activeElement === items[0]) { e.preventDefault(); items[items.length - 1].focus(); }
+            else if (items.length && !e.shiftKey && document.activeElement === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
+          }
+        }
+        cancel.onclick = function () { finish(null); }; ok.onclick = function () { finish(select.value); };
+        document.addEventListener('keydown', key, true); buttons.appendChild(cancel); buttons.appendChild(ok); dialog.appendChild(buttons); backdrop.appendChild(dialog); document.body.appendChild(backdrop); select.focus();
+      });
+    });
+  }
+
+  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
 })();

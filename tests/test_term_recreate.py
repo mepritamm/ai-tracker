@@ -432,6 +432,7 @@ var __o = {};
     var posts = [];
     window.confirm = function () { return true; };
     window.fetch = function (url, init) {
+      if (url.indexOf('/api/session/wrapper?') === 0) return Promise.resolve({ok: true, json: function () { return Promise.resolve({wrapper: {path: 'claude', confidence: 'exact', error: ''}}); }});
       var b = JSON.parse(init.body); posts.push(b);
       var first = posts.length === 1;
       return Promise.resolve({ ok: !first, status: first ? 409 : 200,
@@ -487,8 +488,8 @@ class TestConfirmWiring(unittest.TestCase):
         self.assertEqual(self.O["afterClick"], [{"recreate": "TOK"}])
 
     def test_answer_session_409_retries_with_token(self):
-        self.assertEqual(self.O["posts"], [{"session": "cc1", "mode": "resume"},
-                                           {"session": "cc1", "mode": "resume", "recreate": "TOK"}])
+        self.assertEqual(self.O["posts"], [{"session": "cc1", "mode": "resume", "resume_wrapper": "claude"},
+                                           {"session": "cc1", "mode": "resume", "resume_wrapper": "claude", "recreate": "TOK"}])
 
     def test_extvt_resolved_lazily(self):
         # ext_vt.js is concatenated last: each caller must look window.ExtVT up inside the handler.

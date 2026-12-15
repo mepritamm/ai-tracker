@@ -297,6 +297,127 @@ _META_CACHE = {}
 _PR_SCAN_BUDGET_SECS = 0.05
 
 
+_ROUTE_PROVIDERS = frozenset(("anthropic", "customEndpoint", "unrecorded"))
+_ROUTE_CREDS = frozenset(("login", "token", "unrecorded"))
+_ROUTE_HEAD_LIMIT = 1 << 20
+_ROUTE_HEAD = {}  # realpath -> (inode, size, scanned offset, first valid route, saw any route)
+_ROUTE_LOCK = threading.Lock()
+_MODEL_MEMO = {}
+_MODEL_LOCK = threading.Lock()
+
+
+def _route_pair(obj):
+    if not isinstance(obj, dict) or obj.get("type") != "api-request-route":
+        return None
+    provider, credential = obj.get("provider"), obj.get("credential")
+    if not isinstance(provider, str) or not isinstance(credential, str) or provider not in _ROUTE_PROVIDERS or credential not in _ROUTE_CREDS:
+        return None
+    return {"provider": provider, "credential": credential}
+
+
+def _head_route(path):
+    """Return the first allowed route and whether any route marker was encountered in the bounded head."""
+    try:
+        st = os.stat(path)
+        rp = os.path.realpath(path)
+        with _ROUTE_LOCK:
+            ent = _ROUTE_HEAD.get(rp)
+            if not ent or ent[0] != st.st_ino or st.st_size < ent[1]:
+                ent = (st.st_ino, 0, 0, None, False, False)
+            inode, old_size, pos, route, seen, first_valid = ent
+            if route is None and pos < min(st.st_size, _ROUTE_HEAD_LIMIT):
+                with open(path, "rb") as f:
+                    f.seek(pos)
+                    while f.tell() < min(st.st_size, _ROUTE_HEAD_LIMIT):
+                        start = f.tell()
+                        line = f.readline(_ROUTE_HEAD_LIMIT - start)
+                        if not line.endswith(b"\n") and f.tell() < st.st_size:
+                            pos = start
+                            break
+                        pos = f.tell()
+                        if b'api-request-route' not in line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except (ValueError, UnicodeError):
+                            seen = True  # an unparseable route marker cannot establish route absence
+                            continue
+                        if isinstance(obj, dict) and obj.get("type") == "api-request-route":
+                            pair = _route_pair(obj)
+                            if not seen:
+                                first_valid = bool(pair)
+                            seen = True
+                            if pair:
+                                route = dict(pair, offset=start)
+                                break
+            if rp not in _ROUTE_HEAD and len(_ROUTE_HEAD) >= 1024:
+                _ROUTE_HEAD.pop(next(iter(_ROUTE_HEAD)))
+            _ROUTE_HEAD[rp] = (inode, st.st_size, pos, route, seen, first_valid)
+            return (dict(route) if route else None), seen, first_valid
+    except OSError:
+        return None, False, False
+
+
+def first_route(path):
+    return _head_route(path)[0]
+
+
+def route_absence_proven(path):
+    """Only claim absence when complete head lines overlap the tail and neither saw a route."""
+    try:
+        route, seen, _ = _head_route(path)
+        tail = _tail_scan(path)
+        st = os.stat(path)
+        with _ROUTE_LOCK:
+            ent = _ROUTE_HEAD.get(os.path.realpath(path))
+        if not ent or ent[0] != st.st_ino or ent[1] != st.st_size:
+            return False
+        end = ent[2]
+        covered = end == st.st_size or end > max(0, st.st_size - 96000)
+        return bool(covered and not route and not seen and not tail.get("route_seen"))
+    except OSError:
+        return False
+
+
+def session_models(path):
+    """Distinct request model names from the transcript and its subagents, capped at 64."""
+    paths = [path] + sorted(glob.glob(os.path.join(os.path.splitext(path)[0], "subagents", "*.jsonl")))
+    try:
+        sig = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in paths)
+    except OSError:
+        return set()
+    with _MODEL_LOCK:
+        ent = _MODEL_MEMO.get(path)
+        if ent and ent[0] == sig:
+            return set(ent[1])
+    found = set()
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                for line in f:
+                    if b'api-request' not in line:
+                        continue
+                    try:
+                        o = json.loads(line)
+                        params = o.get("params") if isinstance(o, dict) and o.get("type") == "api-request" else None
+                        model = params.get("model") if isinstance(params, dict) else None
+                        if isinstance(model, str) and model:
+                            found.add(model)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if len(found) >= 64:
+                        break
+        except OSError:
+            continue
+        if len(found) >= 64:
+            break
+    with _MODEL_LOCK:
+        if path not in _MODEL_MEMO and len(_MODEL_MEMO) >= 256:
+            _MODEL_MEMO.pop(next(iter(_MODEL_MEMO)))
+        _MODEL_MEMO[path] = (sig, frozenset(found))
+    return found
+
+
 _TAIL_MEMO = {}              # realpath -> (mtime_ns, size, nbytes, _tail_scan_raw result); one entry per file
 _TAIL_MEMO_LOCK = threading.Lock()
 _TAIL_MEMO_MAX = 256
@@ -390,6 +511,7 @@ def _tail_scan_raw(path, nbytes=96000):
     cwd = branch = ""     # latest cwd / gitBranch in this tail ("HEAD" = detached = no branch)
     cwd_hist = []         # every cwd seen, oldest first (deduped + reversed below)
     wt, wt_seen = None, False   # latest `worktree-state` worktreeSession; null clears it
+    route, route_seen, route_latest_invalid = None, False, False
     try:
         sz = os.path.getsize(path)
         with open(path, "rb") as fh:
@@ -404,7 +526,15 @@ def _tail_scan_raw(path, nbytes=96000):
             try:
                 o = json.loads(line)
             except ValueError:
+                if "api-request-route" in line:
+                    route_seen = route_latest_invalid = True
                 continue
+            if o.get("type") == "api-request-route":
+                route_seen = True
+                pair = _route_pair(o)
+                route_latest_invalid = pair is None
+                if pair:
+                    route = pair
             ai = o.get("aiTitle", ai)
             custom = o.get("customTitle", custom)
             entry = o.get("entrypoint", entry)
@@ -489,7 +619,8 @@ def _tail_scan_raw(path, nbytes=96000):
     return {"ai": ai, "custom": custom, "entry": entry, "waiting": waiting, "ended": ended,
             "last_text": last_text, "model": model, "fail_cmd": fail_cmd,
             "shells_running": shells_running, "last": last,
-            "cwd": cwd, "cwds": cwds[:16], "wt": wt, "wt_seen": wt_seen, "gitBranch": branch}
+            "cwd": cwd, "cwds": cwds[:16], "wt": wt, "wt_seen": wt_seen, "gitBranch": branch,
+            "route": route, "route_seen": route_seen, "route_latest_invalid": route_latest_invalid}
 
 
 def _tail_fields(path, nbytes=96000):
@@ -1092,7 +1223,7 @@ def running_sessions():
                     model = _session_meta(path).get("model") or ""
                 except Exception:
                     model = ""
-            out.append({"id": sid, "pid": pid, "version": d["version"] if isinstance(d["version"], str) else "",
+            out.append({"id": sid, "pid": pid, "procStart": " ".join(started.split()), "version": d["version"] if isinstance(d["version"], str) else "",
                         "kind": kind, "entrypoint": entry, "job": job, "host": host,
                         "state": session_state(sid, status), "status_raw": status,
                         "cwd": d["cwd"] if isinstance(d["cwd"], str) else "",

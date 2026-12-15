@@ -208,24 +208,22 @@ def _models():
         return None
 
 
-def resume_cmd(sid, model):
-    """`claude --resume <sid>` for a Claude session, through the OpenRouter launcher when its model ran there;
-    None when that launcher is not configured. A session launched through the model picker resumes through its
-    recorded wrapper + roles (models.resume_argv_for); an unusable wrapper is None as well."""
+def resume_cmd(sid, model, info=None):
+    """Show the same resolved wrapper that the resume path uses, or None when unavailable."""
     m = _models()
-    if m is not None:
-        try:
-            argv = m.resume_argv_for(sid)
-        except Exception:
-            return None
-        if argv:
-            return shlex.join(argv)
-    if gateway_of(model) == "openrouter":
-        lau, _err = or_launcher()
-        m = _models()
-        own = m.passes_own_settings(lau) if (m is not None and lau) else True
-        return shlex.join(add_session_flags(wrap_launcher(lau) + ["--resume", sid], True, own)) if lau else None
-    return _plain_resume(sid)
+    if m is None:
+        if gateway_of(model) == "openrouter":
+            lau, _err = or_launcher()
+            return shlex.join(add_session_flags(wrap_launcher(lau) + ["--resume", sid], True, True)) if lau else None
+        return _plain_resume(sid)
+    try:
+        if info is None:
+            argv, _ = m.resume_plan(sid, model=model)
+        else:
+            argv = m._resume_from_info(sid, info, m.mix_record(sid))
+        return shlex.join(argv)
+    except Exception:
+        return None
 
 
 def _plain_resume(sid):
@@ -239,9 +237,26 @@ def resume_cmd_or_plain(sid, model):
     if cmd:
         return cmd
     m = _models()
-    if m is not None and m.mix_record(sid) is not None:
+    if m is not None and m.wrapper_for(sid, model) is not None:
         return ""
     return _plain_resume(sid)
+
+
+def _mcp_route_safe(sid):
+    """Reject recorded custom-endpoint or malformed route evidence; missing routes alone are neutral."""
+    try:
+        c = __import__("%s.providers.claude" % __package__, fromlist=["claude"])
+        path = c.find_session(sid)
+        if not path:
+            return True
+        first, seen, first_valid = c._head_route(path)
+        tail = c._tail_scan(path)
+        if (seen and not first_valid) or tail.get("route_latest_invalid"):
+            return False
+        latest = tail.get("route")
+        return not any(r and r.get("provider") == "customEndpoint" for r in (first, latest))
+    except Exception:
+        return False
 
 
 def mcp_reload_hint(sid, meta):
@@ -253,7 +268,10 @@ def mcp_reload_hint(sid, meta):
     short = job_short(sid)
     worker = _live_workers().get(short) if short else None
     is_job = bool(worker and worker.get("sessionId") == sid)
-    allowed = is_job and not desktop and model is not None and not picker and meta.get("gateway") == "anthropic"
+    wrapper = meta.get("wrapper") or (model.wrapper_for(sid, meta.get("model")) if model else None)
+    wrapper_safe = wrapper is None or (not wrapper.get("error") and wrapper.get("kind") == "plain")
+    allowed = (is_job and not desktop and model is not None and not picker and
+               meta.get("gateway") == "anthropic" and wrapper_safe and _mcp_route_safe(sid))
     kind = "desktop" if desktop else "job" if is_job else "interactive"
     if desktop:
         commands = []
@@ -387,9 +405,14 @@ def parse_any(sid):
             meta["term_home"], meta["term_home_note"] = "", ""
         meta["model_update"] = None
         meta.update(model_meta(meta.get("model")))   # gateway/model_ladder/model_hints/model_slot
+        meta["wrapper"] = None
+        meta["wrapper_silent_gateway"] = False
         if p is not None and p.prefix == "":   # Claude sessions only (the unprefixed provider)
-            meta["resume_cmd"] = resume_cmd(sid, meta.get("model"))
             _m = _models()      # Claude-only: the picker has no Auggie role slots (a stated decision)
+            w = _m.wrapper_for(sid, meta.get("model")) if _m is not None else None
+            meta["wrapper"] = _m.public_wrapper(w) if _m is not None else None
+            meta["wrapper_silent_gateway"] = bool((w or {}).get("silent_gateway"))
+            meta["resume_cmd"] = resume_cmd(sid, meta.get("model"), info=w)
             meta["mix"] = _m.session_mix(sid) if _m is not None else None
             if isinstance(d.get("mcp"), dict):
                 try:

@@ -282,6 +282,7 @@
     bar.querySelector('[data-group="primary"]').appendChild(ts);
     termSplitOn(ts, {
       resume: function () { _openInline(st.sessionId, "resume"); },
+      resumeOn: function () { _openInline(st.sessionId, "resume", true); },
       open: function () { _openInline(st.sessionId, "cwd"); },
       external: function () { _openExternal(isClaudeId(st.sessionId) ? "resume" : "cwd"); },
     });
@@ -393,7 +394,7 @@
     _startPoll();
     var mode = opts.mode || "cwd";
     if (mode === "resume" || mode === "cwd") {
-      _openInline(sessionId, mode);
+      _openInline(sessionId, mode, !!opts.forceWrapper);
     }
     // Move focus into the dialog — first focusable control, else the shell itself (same
     // fallback dialogs.js's own open() uses; FOCUSABLE selector matches it verbatim).
@@ -477,6 +478,13 @@
                         // for whatever session/mode is open NOW — same idiom as pollGen above.
   function _openInline(sid, mode) {
     if (!sid) return;
+    var force = arguments[2], p = arguments[3];
+    if (mode === 'resume' && window.ExtModels && arguments.length < 4) {
+      window.ExtModels.resumeChoice(sid, !!force).then(function (choice) {
+        if (choice !== null && st.sessionId === sid && st.open) _openInline(sid, mode, force, choice);
+      });
+      return;
+    }
     // Destroy any previous inline engine BEFORE attaching a new one. Calling _openInline again
     // without going through close() first — e.g. "Open terminal here" then "Resume terminal
     // here" on the SAME overlay, both routed here directly by _onAction — used to leak the old
@@ -492,7 +500,10 @@
     el.newTab.disabled = true;
     // FIX 1: theme is applied via handle.setTheme() below once the handle resolves (onForked) —
     // mountInto() ignores an opts.theme key, so none is passed here.
-    var handle = _attachEngine(el.pane, { session: sid, mode: mode }, {});
+    var target = { session: sid, mode: mode };
+    if (typeof p === 'string') target.resume_wrapper = p;
+    else if (p && typeof p.resume_gateway_path === 'string') target.resume_gateway_path = p.resume_gateway_path;
+    var handle = _attachEngine(el.pane, target, {});
     if (handle) {
       st.engineHandle = handle;
       // Loading state: the placeholder stays up (whatever text onStatus reports) until onForked
@@ -559,17 +570,23 @@
   // ===== External terminal / External resume — POST /api/term/open, exactly ext_launch.js =====
   function _openExternal(mode, extra) {
     if (!st.sessionId) return;
-    var sidAtClick = st.sessionId;
-    var body = { session: st.sessionId, mode: mode };
+    var sidAtClick = st.sessionId, picked = arguments[2];
+    if (mode === 'resume' && !picked && window.ExtModels) {
+      window.ExtModels.resumeChoice(sidAtClick, false).then(function (p) {
+        if (p !== null && st.sessionId === sidAtClick) _openExternal(mode, Object.assign({}, extra || {}, typeof p === 'string' ? { resume_wrapper: p } : (p || {})), true);
+      });
+      return;
+    }
+    var body = { session: sidAtClick, mode: mode };
     if (extra) for (var k in extra) body[k] = extra[k];
     post("/api/term/open", body).then(j).then(function (res) {
       if (res.status === 409 && res.j && res.j.recreate && window.ExtVT && window.ExtVT.confirmRecreate) {   // E1 (lazy: ext_vt.js loads last)
-        window.ExtVT.confirmRecreate(res.j, function (x) { _openExternal(mode, x); },
+        window.ExtVT.confirmRecreate(res.j, function (x) { _openExternal(mode, Object.assign({}, extra || {}, x), true); },
           function () { return st.sessionId === sidAtClick; });
         return;
       }
       if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels &&   // resume whose picker wrapper is missing
-          window.ExtModels.confirmRecreate(res.j, function () { _openExternal(mode, extra); },
+          window.ExtModels.confirmRecreate(res.j, function () { _openExternal(mode, extra, true); },
             function () { return st.sessionId === sidAtClick; })) return;
       if (!res.ok || (res.j && res.j.error)) {
         if (res.status === 403) { termExtDeny(); _syncControlVisibility(); }

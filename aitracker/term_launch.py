@@ -225,9 +225,18 @@ def open_terminal(handler, parsed, body) -> None:
     # docstring for why this hands a COPY of a live agent's conversation rather than
     # attaching to it.
     try:
-        resume_argv = term_gate.resume_argv(sid) if mode == "resume" else None
+        if mode == "resume" and "resume_wrapper" in body and not isinstance(body["resume_wrapper"], str):
+            raise gateway.GatewayError("resume_wrapper must be a string")
+        if mode == "resume" and "resume_gateway_path" in body and not isinstance(body["resume_gateway_path"], str):
+            raise gateway.GatewayError("resume_gateway_path must be a string")
+        opts = {}
+        if mode == "resume" and "resume_wrapper" in body:
+            opts["choice"] = body["resume_wrapper"]
+        if mode == "resume" and "resume_gateway_path" in body:
+            opts["gateway_path"] = body["resume_gateway_path"]
+        resume_argv = term_gate.resume_argv(sid, **opts) if mode == "resume" else None
     except gateway.GatewayError as e:     # nothing is launched
-        handler._json({"error": str(e), "openrouter_configured": False}, 400)
+        handler._json({"error": str(e), "openrouter_configured": False}, getattr(e, "status", 400))
         return
     script = build_script(cwd, sid, mode, app, resume_argv, run_dir=run_dir)
     try:

@@ -28,6 +28,38 @@ class TestModelPickerPage(unittest.TestCase):
         self.assertNotRegex(src, r"claude-(opus|sonnet|haiku)|claude-mix|claude-or|or-high")
 
     @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_gateway_guess_skips_picker_even_when_forced(self):
+        script = r'''
+        global.window = {};
+        global.document = {createElement: function () { throw new Error('picker opened'); }};
+        global.fetch = function () { return Promise.resolve({ok: true, json: function () {
+          return Promise.resolve({silent_gateway: true, wrapper: {path: '/gateway', confidence: 'guess', error: ''}});
+        }}); };
+        eval(require('fs').readFileSync(process.argv[1], 'utf8'));
+        window.ExtModels.resumeChoice('session', true).then(function (v) {
+          if (!v || v.resume_gateway_path !== '/gateway') process.exit(2);
+        }).catch(function (e) { console.error(e); process.exit(1); });
+        '''
+        r = subprocess.run(["node", "-e", script, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_gateway_resume_sends_the_visible_chip_path(self):
+        script = r'''
+        global.window = {};
+        global.document = {getElementById: function () { return {hidden: false, offsetParent: {}, dataset: {sessionId: 'session', wrapperPath: '/shown', silentGateway: '1'}}; }};
+        global.fetch = function () { return Promise.resolve({ok: true, json: function () {
+          return Promise.resolve({silent_gateway: false, wrapper: {path: 'claude', confidence: 'exact', error: ''}});
+        }}); };
+        eval(require('fs').readFileSync(process.argv[1], 'utf8'));
+        window.ExtModels.resumeChoice('session', false).then(function (v) {
+          if (!v || v.resume_gateway_path !== '/shown') process.exit(2);
+        }).catch(function (e) { console.error(e); process.exit(1); });
+        '''
+        r = subprocess.run(["node", "-e", script, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
     def test_every_web_js_and_the_baked_script_parse(self):
         for n in sorted(os.listdir(_WEB)):
             if n.endswith(".js"):

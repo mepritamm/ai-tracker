@@ -24,3 +24,8 @@
 .mixchk.is-fail { color: var(--bad, #c0392b); }
 .mixdlg { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 100000; }
 .mixdlgbox { background: var(--panel, var(--bg, #fff)); color: inherit; border: 1px solid var(--line3); border-radius: 8px; padding: 14px; max-width: min(560px, 92vw); max-height: 80vh; overflow: auto; }
+.mixresume-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 100000; }
+.mixresume { background: var(--panel, var(--bg, #fff)); border: 1px solid var(--line3); border-radius: 8px; padding: 16px; max-width: min(560px, 92vw); }
+.mixresume select { max-width: 100%; }
+.mixresume-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.mixresume-error { color: var(--bad, #c0392b); }

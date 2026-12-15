@@ -703,7 +703,7 @@ def looks_like_missing_transcript(output) -> bool:
     return MISSING_TRANSCRIPT_MARKER in _normalize_output(output)
 
 
-def resume_argv(sid):
+def resume_argv(sid, choice=None, gateway_path=None):
     """The argv for `claude --resume <sid>`. Deliberately does NOT append
     `--fork-session` proactively any more -- both terminal tiers (term_vt.open_pty uses
     the list directly; term_launch.open_terminal passes it into build_script) call this
@@ -749,19 +749,26 @@ def resume_argv(sid):
     deliberate copy", this picks the copy -- and callers should say so where they surface
     the result (a fork was the trade-off, not a mistake).
 
-    GATEWAY: argv[0] follows the gateway the session LAST RAN ON (its latest recorded
-    model, via gateway.gateway_of), NOT the configured default `config.GATEWAY` -- a session
-    that ran through OpenRouter must resume via the configured OpenRouter launcher, and plain
-    `claude` would break it. Raises gateway.GatewayError when that launcher isn't usable (callers
-    report it; it never degrades to `claude`). A transcript lookup failure alone falls back to "claude"."""
-    from . import models           # a session launched through the model picker resumes with its recorded wrapper + roles
-    from . import gateway
-    mine = models.resume_argv_for(sid)
-    if mine:
-        return mine
-    lau = _launcher_for(sid)
-    routed = lau != "claude"
-    return gateway.add_session_flags(gateway.wrap_launcher(lau) + ["--resume", sid], routed, routed and models.passes_own_settings(lau))
+    The shared model resolver chooses the route-derived wrapper or the user's validated one-shot
+    choice. An unavailable wrapper raises GatewayError instead of falling back to plain Claude."""
+    return resume_plan(sid, choice=choice, gateway_path=gateway_path)[0]
+
+
+def resume_plan(sid, model=None, choice=None, gateway_path=None):
+    from . import models
+    return models.resume_plan(sid, model=model, choice=choice, gateway_path=gateway_path)
+
+
+def session_model(sid):
+    from .providers import claude as _claude
+    try:
+        path = _claude.find_session(sid)
+        model = (_claude._tail_scan(path).get("model") or "") if path else ""
+        if path and not model:
+            model = ((_claude.parse_session(path) or {}).get("meta") or {}).get("model") or ""
+        return model
+    except Exception:
+        return ""
 
 
 def _launcher_for(sid):
@@ -770,15 +777,7 @@ def _launcher_for(sid):
     propagates (the caller reports it) -- it must never degrade to plain `claude`, which would
     resume an OpenRouter session on Anthropic."""
     from . import gateway
-    try:
-        from .providers import claude as _claude
-        path = _claude.find_session(sid)
-        model = (_claude._tail_scan(path).get("model") or "") if path else ""
-        if path and not model:
-            model = ((_claude.parse_session(path) or {}).get("meta") or {}).get("model") or ""
-    except Exception:
-        return "claude"                    # lookup failure only; never reached for a gateway error
-    return gateway.launcher(gateway.gateway_of(model))   # may raise gateway.GatewayError
+    return gateway.launcher(gateway.gateway_of(session_model(sid)))
 
 
 _ATTACH_HINT_RE = re.compile(r"claude attach ([0-9a-fA-F]{4,})")

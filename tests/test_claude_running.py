@@ -157,11 +157,8 @@ class Descriptors(unittest.TestCase):
 
     def test_resume_cmd(self):
         self.assertEqual(registry.resume_cmd("abc-1", "claude-opus-4-1"), "claude --resume abc-1 " + gateway.ALLOW_BYPASS)
-        with mock.patch.object(registry, "gateway_of", return_value="openrouter"):
-            with mock.patch.object(registry, "or_launcher", return_value=("/opt/my launcher", None)):
-                self.assertEqual(registry.resume_cmd("X", "m"), "'/opt/my launcher' --resume X " + gateway.ALLOW_BYPASS)
-            with mock.patch.object(registry, "or_launcher", return_value=(None, "unset")):
-                self.assertIsNone(registry.resume_cmd("X", "m"))
+        # An unknown session has no route or record: the shared resolver falls back to plain.
+        self.assertEqual(registry.resume_cmd("X", "openai/model"), "claude --resume X " + gateway.ALLOW_BYPASS)
 
 
 if __name__ == "__main__":

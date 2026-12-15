@@ -6299,7 +6299,7 @@ class TestGatewayLaunch(_ResumeModeRoutes):
     def test_pty_resume_openrouter_unconfigured_is_400(self):
         spawned = []
         h = _FakeHandler()
-        with mock.patch.object(term_gate, "resume_argv", side_effect=gateway.GatewayError("not configured x")), \
+        with mock.patch.object(term_gate, "resume_plan", side_effect=gateway.GatewayError("not configured x")), \
              mock.patch.object(term_vt, "spawn", side_effect=lambda *a: spawned.append(a)):
             term_vt.open_pty(h, None, {"session": "or-sid", "mode": "resume"})
         obj, code = h.calls[-1]

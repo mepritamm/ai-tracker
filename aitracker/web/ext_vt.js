@@ -2936,6 +2936,7 @@
   // exact same check with its own small, self-contained inline copy instead of sharing this one --
   // a deliberate, documented exception to conventions rule 4, not an oversight.
   function openVT(sid, mode) {
+    var force = arguments[2];
     if (!sid) return;
     var mount = document.getElementById("ext_vt");
     if (!mount) return;
@@ -2966,6 +2967,12 @@
           var t = terms[i];
           if (t.session === sid && t.mode === mode) { peekTerm(t); return; }
           if (mode === "resume" && t.fg && t.fg.session === sid) { peekTerm(t); return; }
+        }
+        if (mode === 'resume' && window.ExtModels && window.ExtModels.resumeChoice) {
+          return window.ExtModels.resumeChoice(sid, !!force).then(function (p) {
+            if (gen !== openGen || p === null) return;
+            _openVTFresh(sid, mode, mount, gen, typeof p === 'string' ? { resume_wrapper: p } : (p || {}));
+          });
         }
         _openVTFresh(sid, mode, mount, gen);
       });
@@ -3078,11 +3085,11 @@
                 : "failed to start terminal")
             ) + "</div>";
             if (res.status === 409 && res.j && res.j.recreate) {
-              confirmRecreate(res.j, function (x) { _openVTFresh(sid, mode, mount, ++openGen, x); },
+              confirmRecreate(res.j, function (x) { _openVTFresh(sid, mode, mount, ++openGen, Object.assign({}, extra || {}, x)); },
                 function () { return gen === openGen; });
             }
             if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels) {   // model picker: its wrapper is missing
-              window.ExtModels.confirmRecreate(res.j, function () { _openVTFresh(sid, mode, mount, ++openGen); },
+              window.ExtModels.confirmRecreate(res.j, function () { _openVTFresh(sid, mode, mount, ++openGen, extra); },
                 function () { return gen === openGen; });
             }
             return;
@@ -3958,7 +3965,7 @@
             wrap.innerHTML = "";
             fetch("/api/term/pty", {
               method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(Object.assign({ session: sid, cols: m.cols, rows: m.rows, mode: mode }, extra || {}))
+              body: JSON.stringify(Object.assign({ session: sid, cols: m.cols, rows: m.rows, mode: mode }, mode === 'resume' && typeof target.resume_wrapper === 'string' ? { resume_wrapper: target.resume_wrapper } : {}, mode === 'resume' && typeof target.resume_gateway_path === 'string' ? { resume_gateway_path: target.resume_gateway_path } : {}, extra || {}))
             }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
               .then(function (res) {
                 if (res.j && res.j.tty) bindTty(res.j.tty, res.j.session || sid);   // the session the server says runs there

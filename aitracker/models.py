@@ -145,6 +145,10 @@ class ModelError(gateway.GatewayError):
         self.recreate = recreate
 
 
+class GatewayMismatch(ModelError):
+    status = 409
+
+
 # ---------------------------------------------------------------- catalog / defaults
 def _lines(text):
     return [l.strip() for l in (text or "").splitlines() if l.strip()]
@@ -375,14 +379,7 @@ def pane_mix(sid):
     return {"wrapper": r["wrapper"], "roles": dict(r["roles"]), "sid": sid}
 
 
-def resume_argv_for(sid):
-    """`[env ..., <wrapper>, --resume, sid]` for a session launched through the picker; None when it was not (the
-    caller keeps today's launcher choice). Re-applies the RECORDED ids (checked against ID_RE only: the catalog may
-    have moved on). Raises ModelError -- never degrades to plain claude -- for a corrupt record or an unusable wrapper;
-    `.recreate` carries the wrapper path the user can offer to rebuild."""
-    rec = mix_record(sid)
-    if rec is None:
-        return None
+def _rec_roles(rec):
     wrapper, roles = rec.get("wrapper"), rec.get("roles")
     if not isinstance(wrapper, str) or not isinstance(roles, dict):
         raise ModelError("the launch record for this session is corrupt")
@@ -391,15 +388,35 @@ def resume_argv_for(sid):
         if r not in ROLE_IDS or not isinstance(m, str) or not ID_RE.match(m):
             raise ModelError("the launch record for this session is corrupt")
         clean[r] = m
-    if wrapper == PLAIN:
-        return gateway.add_session_flags(env_prefix(clean, "plain", plain=True) + [PLAIN, "--resume", sid], False)
-    if _read_wrapper(wrapper) is None and not os.path.exists(wrapper):
+    return clean
+
+
+def _resume_argv(sid, entry, rec):
+    roles = _rec_roles(rec) if rec and rec.get("wrapper") == entry["path"] else {}
+    path, kind = entry["path"], entry["kind"]
+    if kind == "plain":
+        argv = (env_prefix(roles, "plain", plain=True) if roles else []) + [PLAIN, "--resume", sid]
+    elif kind == "or-lib" and path == gateway.or_launcher()[0] and not roles:
+        argv = gateway.wrap_launcher(path) + ["--resume", sid]
+    else:
+        argv = env_prefix(roles, kind, auto_model=_auto_model(entry)) + [path, "--resume", sid]
+    return gateway.add_session_flags(argv, kind != "plain", entry.get("own_settings", True))
+
+
+def resume_argv_for(sid):
+    """Resume a picker record with its saved roles, preserving the legacy direct-call contract."""
+    rec = mix_record(sid)
+    if rec is None:
+        return None
+    clean = _rec_roles(rec)
+    wrapper = rec["wrapper"]
+    if wrapper != PLAIN and _read_wrapper(wrapper) is None and not os.path.exists(wrapper):
         raise ModelError("wrapper %s is missing; Recreate it in Config → Models" % wrapper, recreate=wrapper)
     entry = wrapper_entry(wrapper)
     if entry is None:
         raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
-    return gateway.add_session_flags(env_prefix(clean, entry["kind"], auto_model=_auto_model(entry)) + [wrapper, "--resume", sid],
-                                     entry["kind"] != "plain", entry.get("own_settings", True))
+    argv = env_prefix(clean, entry["kind"], plain=wrapper == PLAIN, auto_model=_auto_model(entry)) + [wrapper, "--resume", sid]
+    return gateway.add_session_flags(argv, entry["kind"] != "plain", entry.get("own_settings", True))
 
 
 # ---------------------------------------------------------------- wrappers: scan and classify
@@ -719,11 +736,8 @@ def _servable_by_role(entry, servable, tiers, pinned=None):
     return out
 
 
-def validate(wrapper, roles, check_defaults=True):
-    """(entry, clean_roles) for a launch request, or ModelError(reason). The wrapper must be `claude` or a path the
-    last scan returned, re-classified NOW (one stat+read; no directory walk on the launch path). Every role must be
-    pickable on that wrapper, match ID_RE and be servable by it; blank = the wrapper's own default, refused (NEW launches
-    only; resume never comes here) when that default routes to a model the key no longer lists."""
+def validate(wrapper, roles, check_defaults=True, *, resume=False):
+    """Validate a scanned wrapper and roles; resume skips only the new-launch saved-key requirement."""
     if not isinstance(wrapper, str):
         raise ModelError("a wrapper is required")
     if roles is None:
@@ -738,7 +752,7 @@ def validate(wrapper, roles, check_defaults=True):
         entry = wrapper_entry(wrapper)
         if entry is None:
             raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
-    if entry["kind"] != "plain" and not _or_enabled():
+    if not resume and entry["kind"] != "plain" and not _or_enabled():
         raise ModelError("OpenRouter is off — save your OpenRouter key in Config → Server to launch %s" % entry["name"])
     cat = {c["id"]: c for c in catalog(_cached())}
     names = {a["name"] for a in entry["aliases"]}
@@ -785,6 +799,209 @@ def validate(wrapper, roles, check_defaults=True):
             if role not in clean:
                 raise ModelError("%s: %s" % (role_label(role), label))
     return entry, clean
+
+
+_LIVE_PORT_LOCK = threading.Lock()
+_LIVE_PORT_CACHE = {}  # (pid, verified process start) -> (last attempt, matched port or None)
+
+
+def _live_port(pid, proc_start):
+    """Read only an established loopback peer matching a scanned mix port."""
+    from .providers import claude
+    if type(pid) is not int or not proc_start:
+        return None
+    with _LIVE_PORT_LOCK:
+        ports = {w.get("port") for w in _cached() if w.get("kind") == "mix" and w.get("port")}
+        if not ports or claude._ps_lstart(pid) != proc_start:
+            return None
+        key, now = (pid, proc_start), time.monotonic()
+        old = _LIVE_PORT_CACHE.get(key)
+        if old and (old[1] is not None or now - old[0] < 30):
+            return old[1] if old[1] in ports else None
+        rc, out, _ = update._run(["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"], 3,
+                                 cwd=os.path.expanduser("~"))
+        port = None
+        if rc == 0:
+            for line in out.decode("utf-8", "replace").splitlines():
+                if not line.startswith("n") or "->" not in line:
+                    continue
+                peer = line.rsplit("->", 1)[-1]
+                m = re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]):(\d+)", peer)
+                if m and int(m.group(1)) in ports:
+                    port = int(m.group(1))
+                    break
+        _LIVE_PORT_CACHE[key] = (now, port)
+        return port
+
+
+def _route_class(route):
+    if not route:
+        return ""
+    provider, credential = route.get("provider"), route.get("credential")
+    if provider == "anthropic":
+        return "plain"
+    if provider == "customEndpoint" and credential == "login":
+        return "mix"
+    if provider == "customEndpoint" and credential == "token":
+        return "or-lib"
+    return ""
+
+
+def public_wrapper(info):
+    if not info:
+        return None
+    return {k: info.get(k, "") for k in ("name", "path", "kind", "source", "confidence", "note", "error")}
+
+
+def _wrapper_info(entry, source, confidence, note, error=""):
+    return {"name": entry.get("name", ""), "path": entry.get("path", ""), "kind": entry.get("kind", ""),
+            "source": source, "confidence": confidence, "note": note, "error": error}
+
+
+def _alias_pick(candidates, path):
+    from .providers import claude
+    names = claude.session_models(path) if path else set()
+    hits = [w for w in candidates if names.intersection(a.get("name") for a in w.get("aliases", []) if isinstance(a, dict))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _live_pick(candidates, sid):
+    from .providers import claude
+    for row in claude.running_sessions():
+        if row.get("id") == sid:
+            port = _live_port(row.get("pid"), row.get("procStart"))
+            hit = next((w for w in candidates if w.get("port") == port and port is not None), None)
+            if hit:
+                return hit
+    return None
+
+
+def wrapper_for(sid, model=None):
+    """Resolve the launch wrapper from bounded transcript evidence, without writing state."""
+    from .providers import claude
+    try:
+        path, rec = claude.find_session(sid), mix_record(sid)
+        if not path and rec is None:
+            return None
+        head, seen, first_valid = claude._head_route(path) if path else (None, False, False)
+        tail = claude._tail_scan(path) if path else {}
+        route = head if _route_class(head) else tail.get("route")
+        cls = _route_class(route)
+        source = "route" if route is head and head else "route-late" if route else "model"
+        recorded = rec.get("wrapper") if rec else None
+        if isinstance(recorded, str) and recorded != PLAIN and cls != "plain" and _read_wrapper(recorded) is None and not os.path.exists(recorded):
+            info = _wrapper_info({"name": os.path.basename(recorded), "path": recorded}, source, "exact",
+                                 "Launch wrapper is missing; pick another wrapper when resuming.",
+                                 "wrapper %s is missing; Recreate it in Config → Models or pick another wrapper" % os.path.basename(recorded))
+            info["recreate"] = recorded
+            return info
+        wrappers = discover()
+        cands = sorted((w for w in wrappers if w.get("kind") == cls), key=lambda w: (w.get("port") or 65536, w["path"]))
+        note = "Identified from the session route."
+        gateway_guess = False
+        if cls == "plain":
+            entry, confidence = plain_entry(), "exact"
+        elif cls in ("mix", "or-lib"):
+            if not cands:
+                return _wrapper_info({}, source, "guess", "Pick a wrapper when you resume.",
+                                     "no %s is installed" % ("LiteLLM wrapper" if cls == "mix" else "OpenRouter launcher"))
+            entry, confidence = None, "inferred"
+            if cls == "or-lib":
+                entry = next((w for w in cands if w["path"] == gateway.or_launcher()[0]), None)
+            if entry is None and len(cands) == 1:
+                entry = cands[0]
+            if entry is None and cls == "mix":
+                if route is head and first_valid:
+                    entry = _live_pick(cands, sid)
+                    if entry:
+                        source, confidence, note = "live", "exact", "Identified from the live loopback connection."
+                if not entry and isinstance(recorded, str):
+                    entry = next((w for w in cands if w["path"] == recorded), None)
+                    if entry:
+                        source, confidence, note = "route", "exact", "Identified by the LiteLLM route and launch record."
+                if not entry:
+                    entry = _alias_pick(cands, path)
+                    if entry:
+                        source, confidence, note = "alias", "inferred", "Inferred from a unique model alias."
+            if entry is None:
+                default = default_wrapper(wrappers)
+                entry = next((w for w in cands if w["path"] == default), None)
+                source = "default" if entry else "port-order"
+                entry, confidence = entry or cands[0], "guess"
+        else:
+            mixes = sorted((w for w in wrappers if w.get("kind") == "mix"), key=lambda w: (w.get("port") or 65536, w["path"]))
+            entry = _live_pick(mixes, sid) if mixes and path and claude.route_absence_proven(path) else None
+            if entry:
+                source, confidence, note = "live", "exact", "Identified from the live loopback connection."
+            else:
+                entry = _alias_pick(mixes, path)
+                if entry:
+                    source, confidence, note = "alias", "inferred", "Inferred from a unique model alias."
+                else:
+                    from . import term_gate
+                    try:
+                        launcher = gateway.launcher(gateway.gateway_of(model or term_gate.session_model(sid)))
+                    except gateway.GatewayError as exc:
+                        return _wrapper_info({}, "model", "guess", "Pick a wrapper when you resume.", str(exc))
+                    entry = plain_entry() if launcher == PLAIN else (wrapper_entry(launcher) or {"path": launcher, "name": os.path.basename(launcher), "kind": "or-lib"})
+                    gateway_guess = bool(launcher != PLAIN and path and claude.route_absence_proven(path))
+                    source, confidence, note = "model", "guess", "Guessed from the session's model."
+        if source == "route-late" and confidence == "exact":
+            confidence = "inferred"
+        latest = _route_class(tail.get("route"))
+        if head and _route_class(head) and latest and latest != _route_class(head):
+            note += " Last resumed on %s." % {"plain": "plain claude", "mix": "a LiteLLM wrapper", "or-lib": "an OpenRouter launcher"}[latest]
+        if isinstance(recorded, str) and recorded != entry.get("path"):
+            note += " Launch record names %s." % os.path.basename(recorded)
+        if confidence == "guess" and not gateway_guess:
+            note += " Pick the wrapper when you resume."
+        info = _wrapper_info(entry, source, confidence, note)
+        info["silent_gateway"] = gateway_guess
+        return info
+    except Exception:
+        return _wrapper_info({}, "model", "guess", "Pick a wrapper when you resume.", "Unable to determine the session wrapper")
+
+
+def _resume_from_info(sid, info, rec, gateway_path=None):
+    if gateway_path is not None:
+        if not isinstance(gateway_path, str):
+            raise ModelError("resume_gateway_path must be a string")
+        if not info or not info.get("silent_gateway"):
+            current = (info or {}).get("path") or "unavailable"
+            raise GatewayMismatch("The displayed gateway %s no longer matches the resolved wrapper %s" % (gateway_path, current))
+        current = gateway.launcher(gateway.OPENROUTER)
+        if current != gateway_path:
+            raise GatewayMismatch("The displayed gateway %s no longer matches the resolved launcher %s" % (gateway_path, current))
+        return gateway.add_session_flags(gateway.wrap_launcher(current) + ["--resume", sid], True, passes_own_settings(current))
+    if info is None:
+        return gateway.add_session_flags([PLAIN, "--resume", sid], False)
+    if info.get("error"):
+        raise ModelError(info["error"], recreate=info.get("recreate", ""))
+    path = info["path"]
+    if info.get("silent_gateway"):
+        launcher = gateway.launcher(gateway.OPENROUTER)
+        return gateway.add_session_flags(gateway.wrap_launcher(launcher) + ["--resume", sid], True, passes_own_settings(launcher))
+    if info.get("source") == "model" and path != PLAIN and not (rec and rec.get("wrapper") == path):
+        launcher = gateway.launcher(gateway.OPENROUTER)
+        if launcher != path:
+            raise ModelError("the configured OpenRouter launcher changed; resume again")
+        return gateway.add_session_flags(gateway.wrap_launcher(launcher) + ["--resume", sid], True, passes_own_settings(launcher))
+    entry = wrapper_entry(path)
+    if entry is None:
+        raise ModelError("%s is no longer a recognised Claude wrapper" % path)
+    return _resume_argv(sid, entry, rec)
+
+
+def resume_plan(sid, model=None, choice=None, gateway_path=None):
+    rec = mix_record(sid)
+    if choice is not None:
+        if not isinstance(choice, str):
+            raise ModelError("resume_wrapper must be a string")
+        entry, _ = validate(choice, {}, resume=True)
+        info = _wrapper_info(entry, "chosen", "exact", "Selected for this resume.")
+    else:
+        info = wrapper_for(sid, model)
+    return _resume_from_info(sid, info, rec, gateway_path=gateway_path), info
 
 
 def _default_launch():

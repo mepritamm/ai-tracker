@@ -1,11 +1,14 @@
 """agent_cli._agent_outside: show-only rows for sessions not running in a tracker terminal."""
+import json
+import os
+import shlex
+import tempfile
 import time
 import unittest
 from unittest import mock
 
 from aitracker import agent_cli as ac
-from aitracker import gateway
-from aitracker import registry
+from aitracker import config, gateway, models, registry
 from aitracker.providers import claude as _claude
 
 
@@ -31,11 +34,19 @@ class OutsideTests(unittest.TestCase):
         self.assertEqual(self._out([run("a", version="")])[0]["out_of_date_text"], "")
 
     def test_tui_openrouter_goes_through_launcher(self):
-        with mock.patch.object(registry, "gateway_of", return_value="openrouter"):
-            with mock.patch.object(registry, "or_launcher", return_value=("/opt/my launcher", None)):
+        with tempfile.TemporaryDirectory() as root:
+            os.mkdir(os.path.join(root, "project"))
+            with open(os.path.join(root, "project", "abc.jsonl"), "w") as f:
+                f.write(json.dumps({"type": "assistant", "message": {"model": "x/y", "content": []}}) + "\n")
+            path = os.path.join(root, "launcher")
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nexec claude \"$@\"\n")
+            os.chmod(path, 0o755)
+            with mock.patch.object(config, "PROJECTS", root), mock.patch.object(config, "OPENROUTER_LAUNCHER", path), mock.patch.object(models, "discover", return_value=[]):
                 r = self._out([run("abc", model="x/y")])[0]
-            self.assertEqual(r["command"], ["'/opt/my launcher' --resume abc " + gateway.ALLOW_BYPASS])
-            with mock.patch.object(registry, "or_launcher", return_value=(None, "unset")):
+                expected = gateway.add_session_flags(gateway.wrap_launcher(path) + ["--resume", "abc"], True, models.passes_own_settings(path))
+                self.assertEqual(r["command"], [shlex.join(expected)])
+                os.unlink(path)
                 self.assertEqual(self._out([run("abc", model="x/y")])[0]["command"], [])
 
     def test_daemon_row_two_commands(self):

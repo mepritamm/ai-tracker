@@ -111,7 +111,8 @@ document.addEventListener("keydown", function () { ov.push("overlay"); }, false)
 var eDown = key(t.caret, "ArrowDown");
 function key(el, k, init) { return dispatch(el, "keydown", Object.assign({key: k}, init || {})); }
 out.down = [isOpen(sp), document.activeElement === t.iOpen, eDown.defaultPrevented, eDown._stopped];
-key(t.iOpen, "ArrowDown"); out.next = document.activeElement === t.iExt;
+key(t.iOpen, "ArrowDown"); out.next = document.activeElement === t.iResumeOn;
+key(t.iResumeOn, "ArrowDown"); out.next = out.next && document.activeElement === t.iExt;
 key(t.iExt, "ArrowDown"); out.wrapDown = document.activeElement === t.iOpen;
 key(t.iOpen, "ArrowUp"); out.wrapUp = document.activeElement === t.iExt;
 key(t.iExt, "Home"); out.home = document.activeElement === t.iOpen;

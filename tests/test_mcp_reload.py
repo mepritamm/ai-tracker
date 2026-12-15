@@ -26,7 +26,8 @@ class TestMcpReload(unittest.TestCase):
         for p in (self.worker, self.short, self.mix):
             p.start()
             self.addCleanup(p.stop)
-        self.meta = {'gateway': 'anthropic', 'entrypoint': 'cli', 'resume_cmd': 'claude --resume ' + SID}
+        self.meta = {'gateway': 'anthropic', 'entrypoint': 'cli', 'resume_cmd': 'claude --resume ' + SID,
+                     'wrapper': {'kind': 'plain'}}
         agent_cli._MCP_RELOAD.clear()
 
     def detail(self):
@@ -46,6 +47,8 @@ class TestMcpReload(unittest.TestCase):
 
     def test_picker_openrouter_desktop_show_only(self):
         for patcher in (mock.patch.object(registry._models(), 'mix_record', return_value={'wrapper': 'x'}),
+                        mock.patch.dict(self.meta, wrapper={'kind': 'or-lib'}),
+                        mock.patch.dict(self.meta, wrapper={'kind': 'mix'}),
                         mock.patch.dict(self.meta, gateway='openrouter'),
                         mock.patch.dict(self.meta, gateway='unknown')):
             with patcher:

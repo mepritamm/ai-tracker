@@ -3,7 +3,7 @@ OpenRouter launch is a clear GatewayError, never a silent fallback to plain `cla
 import base64, glob, json, os, re, shutil, stat, tempfile, unittest
 from unittest import mock
 
-from aitracker import config, gateway
+from aitracker import config, gateway, models
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _ATTRS = ("GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "BYPASS_PERMISSIONS")
@@ -238,12 +238,13 @@ class TestResumeLauncher(_Transcripts):
         self._session("s-big", _OR_MODEL, pad=120000)
         self.assertEqual(term_gate.resume_argv("s-big")[0], self.launcher)
 
-    def test_resume_missing_session_or_lookup_error_is_claude(self):
+    def test_resume_missing_session_is_plain_but_lookup_failure_refuses(self):
         config.OPENROUTER_LAUNCHER = self.launcher
         self.assertEqual(term_gate.resume_argv("no-such-sid")[0], "claude")
         self._session("s-or", _OR_MODEL)
         with mock.patch.object(_claude, "_tail_scan", side_effect=RuntimeError("lookup failed")):
-            self.assertEqual(term_gate.resume_argv("s-or")[0], "claude")
+            with self.assertRaises(gateway.GatewayError):
+                term_gate.resume_argv("s-or")
 
 
 class TestResumeSeamErrors(_Transcripts):
@@ -258,7 +259,7 @@ class TestResumeSeamErrors(_Transcripts):
         self.assertEqual(term_gate.resume_argv("s-a"), ["claude", "--resume", "s-a", gateway.ALLOW_BYPASS])
 
 
-class TestResumeCmd(_Base):
+class TestResumeCmd(_Transcripts):
     class _Prov:
         def __init__(self, model, prefix=""):
             self._m, self.prefix = model, prefix
@@ -267,7 +268,9 @@ class TestResumeCmd(_Base):
             return {"id": sid, "meta": {"model": self._m}}
 
     def _meta(self, model, sid="zz-1", prefix=""):
-        with mock.patch.object(registry, "provider_for", lambda s: self._Prov(model, prefix)):
+        if not prefix:
+            self._session(sid, model)
+        with mock.patch.object(registry, "provider_for", lambda s: self._Prov(model, prefix)), mock.patch.object(models, "discover", return_value=[]), mock.patch.object(models, "mix_record", return_value=None):
             return registry.parse_any(sid)["meta"]
 
     def test_resume_cmd_bypass_off(self):
@@ -381,7 +384,8 @@ class TestSessionFlags(unittest.TestCase):
         from aitracker import registry, term_vt
         self.assertEqual(registry.resume_cmd("s1", "claude-opus-5-5"), "claude --resume s1 " + gateway.ALLOW_BYPASS)
         self.assertEqual(registry.resume_cmd_or_plain("s1", "claude-opus-5-5"), "claude --resume s1 " + gateway.ALLOW_BYPASS)
-        with mock.patch.object(registry, "gateway_of", return_value="openrouter"), \
+        with mock.patch.object(registry, "_models", return_value=None), \
+             mock.patch.object(registry, "gateway_of", return_value="openrouter"), \
              mock.patch.object(registry, "or_launcher", return_value=("/opt/my launcher", None)):
             self.assertEqual(registry.resume_cmd("X", "m"), "'/opt/my launcher' --resume X " + gateway.ALLOW_BYPASS)
         self.assertEqual(term_vt._daemon_commands("abcd", "sid")[0], "claude stop abcd")

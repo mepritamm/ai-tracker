@@ -375,6 +375,21 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertEqual(models._default_launch(), (None, None))                   # never a mix wrapper ...
         self.assertEqual(models.validate("claude", {"opus": "claude-opus-5-5"})[1], {"opus": "claude-opus-5-5"})  # plain works
 
+    def test_no_key_resume_pick_of_scanned_mix_is_accepted(self):
+        path, _ = self.mix()
+        self.save_key("")
+        argv, info = models.resume_plan("resume-no-key", choice=path)
+        self.assertEqual(info["path"], path)
+        pos = argv.index("--resume")
+        self.assertEqual(argv[pos - 1:pos + 2], [path, "--resume", "resume-no-key"])
+        self.assertIn(gateway.ALLOW_BYPASS, argv)
+
+    def test_no_key_new_launch_of_same_mix_is_rejected(self):
+        path, _ = self.mix()
+        self.save_key("")
+        with self.assertRaisesRegex(models.ModelError, "save your OpenRouter key"):
+            models.launch_argv({"wrapper": path, "roles": {}})
+
     def test_blank_role_with_off_key_wrapper_default_is_refused(self):           # R3 review B1 (user decision)
         path, entry = self.mix()                       # MIX_TEXT: Sonnet-tier defaults to or-high -> kimi-k3
         config.MIX_WRAPPER = path

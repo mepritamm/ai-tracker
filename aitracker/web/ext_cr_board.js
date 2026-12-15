@@ -2976,7 +2976,7 @@ window.CR = window.CR || {};
       termSplitSet(sp, { resumable: canResume, ext: ext === true });
       // Probe unresolved on first render: re-set the SAME node when it lands (no re-render needed).
       if (ext === null) termExtProbe().then(function () { termSplitSet(sp, { resumable: canResume, ext: termExtAllowed() === true }); });
-      termSplitOn(sp, { resume: emit('session:resume'), open: emit('terminal:open'), external: emit('session:openExternal') });
+      termSplitOn(sp, { resume: emit('session:resume'), resumeOn: function (e) { if (e && e.stopPropagation) e.stopPropagation(); ctx && ctx.emit && ctx.emit('session:resume', { id: s.id, forceWrapper: true }); }, open: emit('terminal:open'), external: emit('session:openExternal') });
       return sp;
     }
 

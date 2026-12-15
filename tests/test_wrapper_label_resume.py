@@ -1,0 +1,574 @@
+"""Route-derived wrapper identity and one-shot resume choices."""
+import json
+import os
+import shlex
+from unittest import mock
+
+from aitracker import config, gateway, models, registry, term_gate
+from aitracker.providers import claude
+from tests.test_models import _Resume, SID, MIX_TEXT, OR_TEXT, YAML_TEXT
+
+
+def routed_resume(path):
+    return gateway.add_session_flags(gateway.wrap_launcher(path) + ["--resume", SID], True, models.passes_own_settings(path))
+
+
+def resume_segment(argv):
+    pos = argv.index("--resume")
+    return argv[pos - 1:pos + 2]
+
+
+class TestWrapperResolver(_Resume):
+    def setUp(self):
+        super().setUp()
+        claude._ROUTE_HEAD.clear()
+        claude._TAIL_MEMO.clear()
+        claude._MODEL_MEMO.clear()
+        models._LIVE_PORT_CACHE.clear()
+        self.addCleanup(claude._ROUTE_HEAD.clear)
+        self.addCleanup(claude._TAIL_MEMO.clear)
+        self.addCleanup(claude._MODEL_MEMO.clear)
+        self.addCleanup(models._LIVE_PORT_CACHE.clear)
+
+    def transcript(self):
+        return os.path.join(config.PROJECTS, "proj", SID + ".jsonl")
+
+    def two_mix(self):
+        other = self.wrapper("claude-mine", MIX_TEXT.replace("claude-mix", "claude-mine").replace("4010", "4011"))
+        self.yaml("claude-mine", YAML_TEXT.replace("or-high", "unique-mine"))
+        models.discover(refresh=True, wait=True)
+        return other
+
+    def test_first_route_reads_first_allowlisted_line(self):
+        self.route(SID)
+        self.route(SID, "anthropic", "login")
+        self.assertEqual(claude.first_route(self.transcript())["provider"], "customEndpoint")
+        self.assertEqual(claude._tail_scan(self.transcript())["route"]["provider"], "anthropic")
+
+    def test_later_route_does_not_replace_launch_route(self):
+        self.route(SID)
+        self.route(SID, "anthropic", "login")
+        w = models.wrapper_for(SID)
+        self.assertEqual(w["path"], self.mix_path)
+        self.assertIn("last resumed on plain claude", w["note"].lower())
+
+    def test_route_credential_allowlist_drops_unknown_values(self):
+        self.route(SID, "customEndpoint", "sk-ant-TESTTOKEN")
+        self.assertIsNone(claude.first_route(self.transcript()))
+        self.assertNotIn("TESTTOKEN", json.dumps(models.wrapper_for(SID)))
+        self.assertNotIn("TESTTOKEN", json.dumps(registry.parse_any(SID)))
+
+    def test_first_route_head_cap_falls_back_to_tail(self):
+        with open(self.transcript(), "w") as f:
+            f.write(('x' * 120 + '\n') * 10000)
+        self.route(SID, "anthropic", "login")
+        self.assertIsNone(claude.first_route(self.transcript()))
+        self.assertEqual(models.wrapper_for(SID)["source"], "route-late")
+
+    def test_route_beats_conflicting_record(self):
+        self.route(SID, "anthropic", "login")
+        models.record_session(SID, self.mix_path, {"main": "or-high"})
+        w = models.wrapper_for(SID)
+        self.assertEqual((w["path"], w["confidence"]), ("claude", "exact"))
+        self.assertIn("launch record", w["note"].lower())
+        self.assertEqual(models.resume_plan(SID)[0], ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
+
+    def test_route_plain_beats_vendor_model(self):
+        self.route(SID, "anthropic", "login")
+        self.assertEqual(models.wrapper_for(SID, "openai/gpt-x")["path"], "claude")
+
+    def test_route_litellm_single_candidate(self):
+        self.route(SID)
+        w = models.wrapper_for(SID, "claude-opus-5-5")
+        self.assertEqual((w["path"], w["confidence"]), (self.mix_path, "inferred"))
+
+    def test_route_token_is_or_lib_without_any_assistant_turn(self):
+        p = self.wrapper("claude-or", OR_TEXT)
+        config.OPENROUTER_LAUNCHER = p
+        models.discover(refresh=True, wait=True)
+        self.route(SID, "customEndpoint", "token")
+        models.record_session(SID, self.mix_path, {"main": "or-high"})
+        self.assertEqual(models.wrapper_for(SID)["path"], p)
+
+    def test_record_breaks_litellm_tie_only(self):
+        other = self.two_mix()
+        self.route(SID)
+        models.record_session(SID, other, {"main": "unique-mine"})
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            w = models.wrapper_for(SID)
+        self.assertEqual((w["path"], w["confidence"]), (other, "exact"))
+        self.assertIn("launch record", w["note"].lower())
+
+    def test_record_roles_applied_only_on_matching_wrapper(self):
+        other = self.two_mix()
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {"main": "or-high"})
+        self.assertIn("ANTHROPIC_MODEL=or-high", models.resume_plan(SID, choice=self.mix_path)[0])
+        argv = models.resume_plan(SID, choice=other)[0]
+        self.assertFalse(any(v.startswith("ANTHROPIC_MODEL=") for v in argv))
+
+    def test_missing_launch_wrapper_refuses_with_recreate(self):
+        gone = os.path.join(self.bin, "claude-gone")
+        self.route(SID)
+        models.record_session(SID, gone, {})
+        self.assertTrue(models.wrapper_for(SID)["error"])
+        with self.assertRaises(models.ModelError) as cm:
+            models.resume_plan(SID)
+        self.assertEqual(cm.exception.recreate, gone)
+
+    def test_record_guard_ignored_on_plain_route(self):
+        self.route(SID, "anthropic", "login")
+        models.record_session(SID, os.path.join(self.bin, "gone"), {})
+        self.assertEqual(models.wrapper_for(SID)["path"], "claude")
+
+    def test_ambiguous_litellm_is_port_order_guess_not_error(self):
+        self.two_mix()
+        self.route(SID)
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            w = models.wrapper_for(SID)
+        self.assertEqual((w["path"], w["source"], w["confidence"], w["error"]), (self.mix_path, "port-order", "guess", ""))
+        self.assertEqual(resume_segment(models.resume_plan(SID)[0]), [self.mix_path, "--resume", SID])
+
+    def test_lsof_skipped_for_tail_only_route(self):
+        self.two_mix()
+        with open(self.transcript(), "w") as f:
+            f.write(('x' * 120 + '\n') * 10000)
+        self.route(SID)
+        with mock.patch.object(models, "_live_pick") as live:
+            models.wrapper_for(SID)
+            live.assert_not_called()
+
+    def test_unrecorded_head_uses_tail_without_lsof(self):
+        self.two_mix()
+        self.route(SID, "unrecorded", "unrecorded")
+        self.route(SID)
+        with mock.patch.object(models, "_live_pick") as live:
+            self.assertEqual(models.wrapper_for(SID)["kind"], "mix")
+            live.assert_not_called()
+
+    def test_malformed_route_marker_cannot_prove_absence(self):
+        with open(self.transcript(), "w") as f:
+            f.write('{"type":"api-request-route",BROKEN}\n')
+        with mock.patch.object(models, "_live_pick") as live:
+            models.wrapper_for(SID)
+            live.assert_not_called()
+
+    def test_lsof_skipped_for_unread_middle(self):
+        self.two_mix()
+        with open(self.transcript(), "w") as f:
+            f.write(('x' * 120 + '\n') * 10000)
+        with mock.patch.object(models, "_live_pick") as live:
+            models.wrapper_for(SID)
+            live.assert_not_called()
+
+    def test_lsof_allowed_for_head_litellm_route(self):
+        self.two_mix()
+        self.route(SID)
+        with mock.patch.object(models, "_live_pick", return_value=None) as live:
+            models.wrapper_for(SID)
+            live.assert_called_once()
+
+    def test_lsof_allowed_for_proven_absent_route(self):
+        self.session(SID, "claude-opus-5-5")
+        with mock.patch.object(models, "_live_pick", return_value=None) as live:
+            models.wrapper_for(SID)
+            live.assert_called_once()
+
+    def test_overlapping_head_and_tail_prove_route_absence(self):
+        with open(self.transcript(), "w") as f:
+            f.write(('x' * 120 + '\n') * 9000)
+        self.assertTrue(claude.route_absence_proven(self.transcript()))
+        with mock.patch.object(models, "_live_pick", return_value=None) as live:
+            models.wrapper_for(SID)
+            live.assert_called_once()
+
+    def test_litellm_live_port_picks_exact(self):
+        other = self.two_mix()
+        self.route(SID)
+        rows = [{"id": SID, "pid": 1234, "procStart": "start"}]
+        with mock.patch.object(claude, "running_sessions", return_value=rows), mock.patch.object(claude, "_ps_lstart", return_value="start"), mock.patch.object(models.update, "_run", return_value=(0, b'n127.0.0.1:50717->127.0.0.1:4011\n', b'')) as run:
+            w = models.wrapper_for(SID)
+        self.assertEqual((w["path"], w["source"], w["confidence"]), (other, "live", "exact"))
+        self.assertEqual(run.call_args.args[0], ["lsof", "-nP", "-a", "-p", "1234", "-iTCP", "-sTCP:ESTABLISHED", "-Fn"])
+
+    def test_lsof_miss_backoff_and_peer_validation(self):
+        self.two_mix()
+        with mock.patch.object(claude, "_ps_lstart", return_value="start"), mock.patch.object(models.update, "_run", return_value=(0, b'n127.0.0.1:5000->10.0.0.1:4010\n', b'')) as run:
+            self.assertIsNone(models._live_port(1234, "start"))
+            self.assertIsNone(models._live_port(1234, "start"))
+            self.assertEqual(run.call_count, 1)
+
+    def test_choice_plain_and_choice_equal_to_resolved_are_identical_argv(self):
+        self.route(SID)
+        self.assertEqual(models.resume_plan(SID, choice="claude")[0], ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
+        self.assertEqual(models.resume_plan(SID)[0], models.resume_plan(SID, choice=self.mix_path)[0])
+
+    def test_resume_choice_rejects_non_string_and_argv_text(self):
+        self.route(SID)
+        for choice in (123, ["claude"], "claude --dangerously-skip-permissions", "claude-mix"):
+            with self.subTest(choice=choice), self.assertRaises(models.ModelError):
+                models.resume_plan(SID, choice=choice)
+
+    def test_resume_choice_non_scanned_path_refused(self):
+        evil_dir = os.path.join(self.tmp, "evil")
+        os.makedirs(evil_dir)
+        evil = self.wrapper("claude-evil", MIX_TEXT, where=evil_dir)
+        with self.assertRaisesRegex(models.ModelError, "not found by the scan"):
+            models.resume_plan(SID, choice=evil)
+        from aitracker import term_vt, term_launch
+        from tests.test_folder_terminal import _FakeHandler
+        body = {"session": SID, "mode": "resume", "resume_wrapper": evil}
+        with mock.patch.object(term_gate, "guard", return_value=True), mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), mock.patch.object(term_gate, "place", return_value={"shell": self.tmp}), mock.patch.object(term_vt, "_background_target", return_value=""), mock.patch.object(term_launch, "_background_target", return_value=""), mock.patch.object(term_launch, "_local_caller", return_value=(True, "")), mock.patch.object(models, "spawn_gate") as gate, mock.patch.object(term_launch, "build_script") as script:
+            h = _FakeHandler()
+            term_vt.open_pty(h, None, body)
+            self.assertEqual(h.calls[-1][1], 400)
+            self.assertIn("not found by the scan", h.calls[-1][0]["error"])
+            gate.assert_not_called()
+            h = _FakeHandler()
+            term_launch.open_terminal(h, None, body)
+            self.assertEqual(h.calls[-1][1], 400)
+            script.assert_not_called()
+
+    def test_resolver_never_writes_mix_json(self):
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {"main": "or-high"})
+        with open(config.MIX_FILE, "rb") as f:
+            before = os.stat(config.MIX_FILE).st_mtime_ns, f.read()
+        models.wrapper_for(SID)
+        models.resume_plan(SID, choice="claude")
+        with open(config.MIX_FILE, "rb") as f:
+            after = os.stat(config.MIX_FILE).st_mtime_ns, f.read()
+        self.assertEqual(before, after)
+
+    def test_meta_wrapper_shape_claude(self):
+        self.session(SID, "claude-opus-5-5")
+        self.route(SID)
+        w = registry.parse_any(SID)["meta"]["wrapper"]
+        self.assertEqual(set(w), {"name", "path", "kind", "source", "confidence", "note", "error"})
+        self.assertEqual(w["path"], self.mix_path)
+
+    def test_label_and_resume_never_disagree(self):
+        self.session(SID, "claude-opus-5-5")
+        self.route(SID)
+        meta = registry.parse_any(SID)["meta"]
+        argv = term_gate.resume_argv(SID)
+        self.assertEqual(meta["wrapper"]["path"], resume_segment(argv)[0])
+        self.assertIn(gateway.ALLOW_BYPASS, argv)
+        self.assertEqual(shlex.split(meta["resume_cmd"]), argv)
+
+    def subagent_model(self, model):
+        d = os.path.join(os.path.splitext(self.transcript())[0], "subagents")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "agent-one.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "api-request", "params": {"model": model}}) + "\n")
+
+    def test_litellm_alias_then_default_then_port_order(self):
+        other = self.two_mix()
+        self.route(SID)
+        self.subagent_model("or-high")
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            self.assertEqual((models.wrapper_for(SID)["path"], models.wrapper_for(SID)["source"]), (self.mix_path, "alias"))
+            self.subagent_model("unknown")
+            config.MIX_WRAPPER = other
+            self.assertEqual((models.wrapper_for(SID)["path"], models.wrapper_for(SID)["source"]), (other, "default"))
+            config.MIX_WRAPPER = ""
+            self.assertEqual(models.wrapper_for(SID)["source"], "port-order")
+
+    def test_no_route_live_then_alias_then_model(self):
+        other = self.two_mix()
+        self.session(SID, "claude-opus-5-5")
+        with mock.patch.object(models, "_live_pick", return_value=models.wrapper_entry(other)):
+            self.assertEqual((models.wrapper_for(SID)["path"], models.wrapper_for(SID)["source"]), (other, "live"))
+        self.subagent_model("or-high")
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            self.assertEqual(models.wrapper_for(SID)["source"], "alias")
+            self.subagent_model("unknown")
+            self.assertEqual((models.wrapper_for(SID)["path"], models.wrapper_for(SID)["source"]), ("claude", "model"))
+
+    def test_lsof_trigger_exact(self):
+        self.route(SID)
+        with mock.patch.object(models, "_live_pick") as live:
+            models.wrapper_for(SID)
+            live.assert_not_called()
+        self.two_mix()
+        with mock.patch.object(models, "_live_pick", return_value=None) as live:
+            models.wrapper_for(SID)
+            live.assert_called_once()
+        with mock.patch.object(claude, "_ps_lstart", return_value="different"), mock.patch.object(models.update, "_run") as run:
+            self.assertIsNone(models._live_port(1234, "start"))
+            run.assert_not_called()
+        self.session(SID, "claude-opus-5-5")
+        claude._ROUTE_HEAD.clear()
+        with mock.patch.object(models, "discover", return_value=[]), mock.patch.object(models, "_live_pick") as live:
+            models.wrapper_for(SID)
+            live.assert_not_called()
+
+    def test_model_fallback_matches_todays_launcher(self):
+        self.session(SID, "claude-opus-5-5")
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            self.assertEqual(models.wrapper_for(SID)["path"], term_gate._launcher_for(SID))
+            self.assertEqual(models.wrapper_for(SID)["source"], "model")
+
+    def test_model_fallback_unscanned_gateway_matches_label_and_argv(self):
+        outside = os.path.join(self.tmp, "external")
+        os.makedirs(outside)
+        p = self.wrapper("gateway", "#!/bin/sh\nexec claude \"$@\"\n", where=outside)
+        config.OPENROUTER_LAUNCHER = p
+        self.session(SID, "openai/gpt-x")
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            w = models.wrapper_for(SID)
+            argv, _ = models.resume_plan(SID)
+            meta = registry.parse_any(SID)["meta"]
+        self.assertEqual((w["path"], w["confidence"]), (p, "guess"))
+        self.assertTrue(w["silent_gateway"])
+        self.assertEqual(argv, routed_resume(p))
+        self.assertEqual(meta["wrapper"]["path"], p)
+        self.assertEqual(shlex.split(meta["resume_cmd"]), argv)
+
+    def test_stale_gateway_path_refuses_before_launch(self):
+        from aitracker import term_vt, term_launch
+        from tests.test_folder_terminal import _FakeHandler
+        outside = os.path.join(self.tmp, "external")
+        os.makedirs(outside)
+        old = self.wrapper("old-gateway", "#!/bin/sh\nexec claude \"$@\"\n", where=outside)
+        new = self.wrapper("new-gateway", "#!/bin/sh\nexec claude \"$@\"\n", where=outside)
+        config.OPENROUTER_LAUNCHER = new
+        self.session(SID, "openai/gpt-x")
+        body = {"session": SID, "mode": "resume", "resume_gateway_path": old}
+        with mock.patch.object(models, "_live_pick", return_value=None), mock.patch.object(term_gate, "guard", return_value=True), mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), mock.patch.object(term_gate, "place", return_value={"shell": self.tmp}), mock.patch.object(term_vt, "_background_target", return_value=""), mock.patch.object(term_launch, "_background_target", return_value=""), mock.patch.object(term_launch, "_local_caller", return_value=(True, "")), mock.patch.object(term_vt, "spawn", side_effect=AssertionError("spawn attempted")) as spawn, mock.patch.object(term_launch, "build_script", side_effect=AssertionError("script attempted")) as script, mock.patch.object(term_launch.subprocess, "run", side_effect=AssertionError("launch attempted")) as launch:
+            for fn in (term_vt.open_pty, term_launch.open_terminal):
+                h = _FakeHandler()
+                fn(h, None, body)
+                self.assertEqual(h.calls[-1][1], 409)
+                self.assertIn(old, h.calls[-1][0]["error"])
+                self.assertIn(new, h.calls[-1][0]["error"])
+            spawn.assert_not_called()
+            script.assert_not_called()
+            launch.assert_not_called()
+            argv, _ = models.resume_plan(SID, gateway_path=new)
+            self.assertEqual(argv, routed_resume(new))
+
+    def test_model_fallback_missing_gateway_is_refused(self):
+        config.OPENROUTER_LAUNCHER = os.path.join(self.tmp, "missing")
+        self.session(SID, "openai/gpt-x")
+        with mock.patch.object(models, "_live_pick", return_value=None):
+            self.assertTrue(models.wrapper_for(SID)["error"])
+            with self.assertRaises(models.ModelError):
+                models.resume_plan(SID)
+
+    def test_resume_argv_mix_inferred_unsets_roles(self):
+        self.route(SID)
+        entry = models.wrapper_entry(self.mix_path)
+        expected = models.env_prefix({}, "mix", auto_model=models._auto_model(entry)) + [self.mix_path, "--resume", SID]
+        self.assertEqual(term_gate.resume_argv(SID), gateway.add_session_flags(expected, True, entry["own_settings"]))
+
+    def test_route_resume_keeps_base_auto_model_policy(self):
+        self.route(SID)
+        with mock.patch.object(models, "_auto_model", return_value="claude-sonnet-5"):
+            argv = term_gate.resume_argv(SID)
+        self.assertIn(models.AUTO_MODE_ENV + "=claude-sonnet-5", argv)
+        self.assertIn(gateway.ALLOW_BYPASS, argv)
+
+    def test_resume_or_lib_byte_identical_to_today(self):
+        p = self.wrapper("claude-or", OR_TEXT)
+        config.OPENROUTER_LAUNCHER = p
+        models.discover(refresh=True, wait=True)
+        self.route(SID, "customEndpoint", "token")
+        with mock.patch.object(gateway, "or_key_env", return_value=["-u", "OPENROUTER_API_KEY", "OR_KEY_CMD=fixture"]):
+            self.assertEqual(term_gate.resume_argv(SID), routed_resume(p))
+
+    def test_resume_refuses_missing_never_plain(self):
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {})
+        os.unlink(self.mix_path)
+        with self.assertRaises(models.ModelError):
+            term_gate.resume_argv(SID)
+        self.assertIsNone(registry.resume_cmd(SID, "claude-opus-5-5"))
+        self.assertEqual(registry.resume_cmd_or_plain(SID, "claude-opus-5-5"), "")
+
+    def test_every_resume_seam_uses_the_resolver(self):
+        from aitracker import term_vt, term_launch
+        from tests.test_folder_terminal import _FakeHandler
+        self.session(SID, "claude-opus-5-5")
+        self.route(SID)
+        argv = term_gate.resume_argv(SID)
+        self.assertIn(self.mix_path, argv)
+        self.assertIn(self.mix_path, registry.resume_cmd(SID, "claude-opus-5-5"))
+        self.assertIn(self.mix_path, term_vt._daemon_commands("abcd", SID)[1])
+        pt = term_vt.Pty(tid="fake", pid=1234, fd=9, cwd=self.tmp)
+        pt.session = SID
+        provider = mock.Mock()
+        provider.running_sessions.return_value = [{"id": SID, "pid": 1234, "host": "tui"}]
+        with mock.patch.dict(term_vt.PTYS, {"fake": pt}, clear=True), mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_provider", return_value=provider), mock.patch.object(term_vt, "_foreground_is_claude", return_value=True), mock.patch.object(term_vt, "_pty_session_ids", return_value=(SID,)), mock.patch.object(term_vt, "_background_target", return_value=""), mock.patch.object(term_vt, "_thin_client_short", return_value=""), mock.patch.object(term_gate, "allowed", return_value=True), mock.patch.object(term_gate, "session_cwd", return_value=self.tmp):
+            rows = term_vt.upgrade_candidates()
+        self.assertIn(self.mix_path, rows[0]["command"][0])
+        for choice in (None, "claude"):
+            h = _FakeHandler()
+            body = {"session": SID, "mode": "resume"}
+            if choice:
+                body["resume_wrapper"] = choice
+            with mock.patch.object(term_gate, "guard", return_value=True), mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), mock.patch.object(term_gate, "place", return_value={"shell": self.tmp}), mock.patch.object(term_launch, "_background_target", return_value=""), mock.patch.object(term_launch, "_local_caller", return_value=(True, "")), mock.patch.object(term_launch, "build_script", return_value="script") as script, mock.patch.object(term_launch.subprocess, "run"):
+                term_launch.open_terminal(h, None, body)
+            self.assertEqual(h.calls[-1][1], 200)
+            expected = choice or self.mix_path
+            self.assertIn(expected, script.call_args.args[4])
+
+    def test_daemon_row_uses_transcript_not_model_arg(self):
+        from aitracker import term_vt
+        p = self.wrapper("claude-or", OR_TEXT)
+        config.OPENROUTER_LAUNCHER = p
+        models.discover(refresh=True, wait=True)
+        self.route(SID, "customEndpoint", "token")
+        self.assertIn(p, term_vt._daemon_commands("abcd", SID)[1])
+
+    def test_mcp_reload_allowed_only_for_plain_non_record(self):
+        self.session(SID, "claude-opus-5-5")
+        self.route(SID, "anthropic", "login")
+        meta = {"entrypoint": "cli", "gateway": "anthropic", "model": "claude-opus-5-5", "resume_cmd": "claude --resume x"}
+        with mock.patch.object(registry, "job_short", return_value="abcd"), mock.patch.object(registry, "_live_workers", return_value={"abcd": {"sessionId": SID}}):
+            self.assertTrue(registry.mcp_reload_hint(SID, meta)["allowed"])
+            models.record_session(SID, "claude", {})
+            self.assertFalse(registry.mcp_reload_hint(SID, meta)["allowed"])
+
+    def test_mcp_first_plain_latest_custom_is_show_only(self):
+        self.session(SID, "claude-opus-5-5")
+        self.route(SID, "anthropic", "login")
+        self.route(SID, "customEndpoint", "login")
+        meta = {"entrypoint": "cli", "gateway": "anthropic", "model": "claude-opus-5-5", "resume_cmd": "claude --resume x"}
+        with mock.patch.object(registry, "job_short", return_value="abcd"), mock.patch.object(registry, "_live_workers", return_value={"abcd": {"sessionId": SID}}):
+            self.assertFalse(registry.mcp_reload_hint(SID, meta)["allowed"])
+
+    def test_mcp_unrecognized_latest_route_is_show_only(self):
+        self.session(SID, "claude-opus-5-5")
+        self.route(SID, "anthropic", "login")
+        self.route(SID, "customEndpoint", "unknown-credential")
+        meta = {"entrypoint": "cli", "gateway": "anthropic", "model": "claude-opus-5-5", "resume_cmd": "claude --resume x"}
+        with mock.patch.object(registry, "job_short", return_value="abcd"), mock.patch.object(registry, "_live_workers", return_value={"abcd": {"sessionId": SID}}):
+            self.assertFalse(registry.mcp_reload_hint(SID, meta)["allowed"])
+
+    def test_mcp_anthropic_model_alias_mix_is_show_only(self):
+        self.session(SID, "claude-opus-5-5")
+        self.subagent_model("or-high")
+        meta = {"entrypoint": "cli", "gateway": "anthropic", "model": "claude-opus-5-5", "resume_cmd": "claude --resume x"}
+        with mock.patch.object(models, "_live_pick", return_value=None), mock.patch.object(registry, "job_short", return_value="abcd"), mock.patch.object(registry, "_live_workers", return_value={"abcd": {"sessionId": SID}}):
+            self.assertEqual(models.wrapper_for(SID)["source"], "alias")
+            self.assertFalse(registry.mcp_reload_hint(SID, meta)["allowed"])
+
+    def test_mcp_base_plain_without_route_still_allowed(self):
+        self.session(SID, "claude-opus-5-5")
+        meta = {"entrypoint": "cli", "gateway": "anthropic", "model": "claude-opus-5-5", "resume_cmd": "claude --resume x"}
+        with mock.patch.object(models, "_live_pick", return_value=None), mock.patch.object(registry, "job_short", return_value="abcd"), mock.patch.object(registry, "_live_workers", return_value={"abcd": {"sessionId": SID}}):
+            self.assertTrue(registry.mcp_reload_hint(SID, meta)["allowed"])
+
+
+from tests.test_models import _Launch
+from tests.test_cr_routes import _ServerCase, _write_claude, _write_auggie
+
+
+class TestResumeChoiceTerminal(_Launch):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(config.PROJECTS, "proj"))
+        self.mine = self.wrapper("claude-mine", MIX_TEXT.replace("claude-mix", "claude-mine").replace("4010", "4011"))
+        self.yaml("claude-mine")
+        models.discover(refresh=True, wait=True)
+        path = os.path.join(config.PROJECTS, "proj", SID + ".jsonl")
+        with open(path, "w") as f:
+            f.write(json.dumps({"type": "api-request-route", "provider": "customEndpoint", "credential": "login"}) + "\n")
+        models.record_session(SID, self.mix_path, {"main": "or-high"})
+
+    def resume(self, **extra):
+        from aitracker import term_vt
+        with mock.patch.object(term_gate, "place", return_value={"shell": self._tmpdir}), mock.patch.object(term_vt, "_background_target", return_value=""):
+            return self._open(dict({"session": SID, "mode": "resume"}, **extra))
+
+    def test_resume_choice_overrides_once_and_writes_nothing(self):
+        from aitracker import term_vt
+        with open(config.MIX_FILE, "rb") as f:
+            before = os.stat(config.MIX_FILE).st_mtime_ns, f.read()
+        (body, code), injected = self.resume(resume_wrapper=self.mine)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(resume_segment(injected.call_args[0][1]), [self.mine, "--resume", SID])
+        self.assertIsNone(term_vt.PTYS["fo1"].fg["mix"])
+        with open(config.MIX_FILE, "rb") as f:
+            self.assertEqual(before, (os.stat(config.MIX_FILE).st_mtime_ns, f.read()))
+        (body, code), injected = self.resume()
+        self.assertEqual(code, 200, body)
+        self.assertEqual(resume_segment(injected.call_args[0][1]), [self.mix_path, "--resume", SID])
+        self.assertEqual(term_vt.PTYS["fo1"].fg["mix"]["wrapper"], self.mix_path)
+
+    def test_resume_route_rejects_non_string_and_argv_text(self):
+        for value in (None, 123, ["claude"], "claude --dangerously-skip-permissions", "claude-mix"):
+            with self.subTest(value=value):
+                (body, code), injected = self.resume(resume_wrapper=value)
+                self.assertEqual(code, 400, body)
+                injected.assert_not_called()
+
+    def test_resume_wrapper_ignored_outside_resume_mode(self):
+        (body, code), injected = self.new(resume_wrapper="not-a-wrapper")
+        self.assertEqual(code, 200, body)
+        self.assertNotIn("not-a-wrapper", injected.call_args[0][1])
+
+    def test_open_pty_resume_inferred_mix_takes_spawn_gate(self):
+        only = [w for w in models._cached() if w["path"] == self.mix_path]
+        with mock.patch.object(models, "mix_record", return_value=None), mock.patch.object(models, "discover", return_value=only), mock.patch.object(models, "spawn_gate", wraps=models.spawn_gate) as gate:
+            self.assertEqual(models.wrapper_for(SID)["confidence"], "inferred")
+            (body, code), _ = self.resume()
+        self.assertEqual(code, 200, body)
+        gate.assert_called_once_with(self.mix_path)
+
+
+class TestWrapperRoute(_ServerCase):
+    def test_meta_wrapper_null_for_auggie(self):
+        _write_auggie("au-1", "Auggie test")
+        status, data = self._get_json("/api/session?id=auggie:au-1")
+        self.assertEqual(status, 200)
+        self.assertIn("wrapper", data["meta"])
+        self.assertIsNone(data["meta"]["wrapper"])
+
+    def test_session_wrapper_route(self):
+        from aitracker import server
+        path = _write_claude(SID)
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "api-request-route", "provider": "anthropic", "credential": "login"}) + "\n")
+        status, result = self._get_json("/api/session/wrapper?id=" + SID)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["choices"][0]["path"], "claude")
+        self.assertEqual(result["wrapper"], self._get_json("/api/session?id=" + SID)[1]["meta"]["wrapper"])
+        self.assertNotIn("/api/session/wrapper", server._RO_GET_ALLOW)
+        self.assertIsNone(self._get_json("/api/session/wrapper?id=auggie:unknown")[1]["wrapper"])
+
+    def test_gateway_guess_signals_no_picker(self):
+        import tempfile
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = os.path.join(d.name, "gateway")
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\nexec claude \"$@\"\n")
+        os.chmod(p, 0o755)
+        path = _write_claude(SID)
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"model": "openai/gpt-x", "content": []}}) + "\n")
+        with mock.patch.object(config, "OPENROUTER_LAUNCHER", p), mock.patch.object(models, "discover", return_value=[]):
+            status, result = self._get_json("/api/session/wrapper?id=" + SID)
+            self.assertEqual(status, 200)
+            self.assertTrue(result["silent_gateway"])
+            self.assertEqual(result["wrapper"]["path"], p)
+            self.assertEqual(models.resume_plan(SID)[0], routed_resume(p))
+
+    def test_heading_wrapper_chip_and_resume_picker(self):
+        status, body = self._get("/")
+        self.assertEqual(status, 200)
+        page = body.decode("utf-8")
+        self.assertIn("id=hwrap", page)
+        self.assertIn("resumeChoice", page)
+        self.assertIn("mixresumewrap", page)
+        self.assertIn("resume_wrapper", page)
+        web = os.path.join(os.path.dirname(models.__file__), "web")
+        for name in ("app.js", "ext_vt.js", "ext_launch.js", "ext_cr_term.js", "ext_cr_boot.js"):
+            with open(os.path.join(web, name), encoding="utf8") as f:
+                source = f.read()
+            with self.subTest(file=name):
+                self.assertIn("resumeChoice", source)
+                self.assertIn("resume_wrapper", source)
+        self.assertIn(".wrapchip[hidden]{display:none!important}", page)

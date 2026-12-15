@@ -18,7 +18,7 @@ from aitracker.providers.claude import (
     parse_session, parse_agents, parse_shells, _match_content, _active_mtime,
     file_diffs, command_output, shell_output, agent_detail, _redirect_log,
     list_sessions, child_agent_sessions, _agent_group, _pick_parent, _mtime_and_bg, _tail_fields,
-    _is_bg_agent, _tail_scan)
+    _is_bg_agent, _tail_scan, first_route)
 from aitracker.providers.auggie import (
     list_auggie, parse_auggie, search_auggie, _AUGGIE_LIST_CACHE, _auggie_state, _auggie_fail_cmd)
 from aitracker.providers.augment_ext import AugmentVscodeProvider
@@ -68,12 +68,14 @@ def _run():
          "message": {}},
         {"type": "user", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "t1", "is_error": True, "content": "boom"}]}},
+        {"type": "api-request-route", "provider": "anthropic", "credential": "login"},
     ]
     with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
         f.write("garbage not json\n")  # must be skipped, not crash
         path = f.name
+    assert first_route(path)["provider"] == "anthropic"
     d = parse_session(path)
     # cost: the fixture's one usage block, priced at opus-5-5 list (100 in * $4 + 20 out * $20, per MTok)
     assert abs(d["cost"]["total_usd"] - 0.0008) < 1e-9 and d["cost"]["agents_usd"] is None, d["cost"]
@@ -1574,6 +1576,8 @@ def _run():
         assert _gw.model_meta("m/two")["model_slot"] == "haiku", "a unique match still names its slot"
 
         # F5: server-owned resume command string (unprefixed provider only; None when unconfigured)
+        _transcript("zz-or", "openai/gpt-6.1-sol")
+        _transcript("zz-an", "claude-opus-5-5")
         try:
             _reg.provider_for = lambda sid: _FakeProv("openai/gpt-6.1-sol")
             assert _reg.parse_any("zz-or")["meta"]["resume_cmd"] == shlex.join([_launch, "--resume", "zz-or", _gw.ALLOW_BYPASS, "--settings", _gw.auto_mode_settings()])

@@ -770,7 +770,7 @@ window.CR = window.CR || {};
   on('session:resume', function (payload) {
     var id = payload && payload.id;
     if (id && window.CR.term && typeof window.CR.term.open === 'function') {
-      window.CR.term.open(id, { mode: 'resume' });
+      window.CR.term.open(id, payload.forceWrapper ? { mode: 'resume', forceWrapper: true } : { mode: 'resume' });
     } else {
       emit('notify', { text: 'Terminal isn’t available right now.' });
     }
@@ -795,15 +795,18 @@ window.CR = window.CR || {};
     });
   }
 
-  on('session:openExternal', function (payload) {
+  on('session:openExternal', async function (payload) {
     var id = payload && payload.id;
     if (!id || typeof fetch !== 'function') return;
     var resumable = termResumable(id);
-    postTermOpen(id, resumable ? 'resume' : 'cwd').then(function (res) {
+    var p = resumable && window.ExtModels ? await window.ExtModels.resumeChoice(id, false) : undefined;
+    if (p === null) return;
+    var extra = typeof p === 'string' ? { resume_wrapper: p } : (p || {});
+    postTermOpen(id, resumable ? 'resume' : 'cwd', extra).then(function (res) {
       if (res.status === 403) termExtDeny();
       if (res.status === 409 && res.j && res.j.recreate && window.ExtVT && window.ExtVT.confirmRecreate) {   // E1 (lazy: ext_vt.js loads last)
         window.ExtVT.confirmRecreate(res.j, function (x) {
-          postTermOpen(id, resumable ? 'resume' : 'cwd', x).then(function (r2) {
+          postTermOpen(id, resumable ? 'resume' : 'cwd', Object.assign({}, extra, x)).then(function (r2) {
             if (r2.status === 403) termExtDeny();
             emit('notify', { text: (r2.ok && !(r2.j && r2.j.error)) ? 'Opened in an external window — this machine only.'
               : ((r2.j && r2.j.error) || 'Couldn’t open an external terminal.') });

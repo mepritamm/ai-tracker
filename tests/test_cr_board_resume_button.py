@@ -252,7 +252,7 @@ class TestResumeButtons(unittest.TestCase):
         self.assertTrue(b["title"].startswith("Resume this session to answer"))
         self.assertNotIn("⌥-click", b["title"])          # probe unresolved: external not offered yet
         self.assertEqual(pre["popup"], "menu")
-        self.assertEqual([i["act"] for i in pre["items"]], ["open"])
+        self.assertEqual([i["act"] for i in pre["items"]], ["open", "resumeOn"])
         self.assertEqual(self.O["heroSmall"], 0)
         self.assertEqual(self.O["probeFetches"], ["/api/term/open"])
 
@@ -260,8 +260,8 @@ class TestResumeButtons(unittest.TestCase):
         post = self.O["heroPost"]
         self.assertTrue(self.O["sameNode"])
         self.assertTrue(self.O["stillOpen"])
-        self.assertEqual([i["act"] for i in post["items"]], ["open", "external"])
-        self.assertIn("Resume externally", post["items"][1]["text"])
+        self.assertEqual([i["act"] for i in post["items"]], ["open", "resumeOn", "external"])
+        self.assertIn("Resume externally", post["items"][2]["text"])
         self.assertIn("⌥-click", self.O["heroPostTitle"])
         self.assertTrue(self.O["heroPostTitle"].startswith("Resume this session to answer"))
 

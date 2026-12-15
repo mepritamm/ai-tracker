@@ -112,11 +112,14 @@ class TestKeyCmd(_Create):
         mix = self.wrapper("claude-mix", MIX_TEXT)
         config.MIX_MODELS = "vendor/new-model"
         models.discover(refresh=True, wait=True)
+        os.makedirs(os.path.join(config.PROJECTS, "proj"))
         for path, roles in ((orw, {"main": "vendor/new-model", "implementer": "vendor/new-model"}),
                             (mix, {"main": "claude-opus-5-5", "implementer": "claude-sonnet-5-5"})):
             argv, sid, _m = models.launch_argv({"wrapper": path, "roles": roles})
             self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), argv, path)
             assert_env_options_first(self, argv, True)
+            with open(os.path.join(config.PROJECTS, "proj", sid + ".jsonl"), "w") as f:
+                f.write(json.dumps({"type": "api-request-route", "provider": "customEndpoint", "credential": "token" if path == orw else "login"}) + "\n")
             models.record_session(sid, path, roles)
             assert_env_options_first(self, models.resume_argv_for(sid), True)
             assert_env_options_first(self, term_gate.resume_argv(sid), True)
@@ -194,6 +197,9 @@ class TestKeyCmd(_Create):
     def test_gateway_launcher_argv_sites(self):
         from aitracker import registry
         lau = self.wrapper("claude-or-gw", OR_TEXT)
+        os.makedirs(os.path.join(config.PROJECTS, "proj"))
+        with open(os.path.join(config.PROJECTS, "proj", "sid-x.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"model": "vendor/some-model", "content": []}}) + "\n")
         with mock.patch.object(config, "OPENROUTER_LAUNCHER", lau):
             argv = gateway.launcher_argv(gateway.OPENROUTER)
             self.assertEqual(argv[0], models.ENV_BIN)
@@ -206,9 +212,7 @@ class TestKeyCmd(_Create):
             self.assertTrue(cmd.endswith(shlex.join([lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])))
             self.assertNotIn(SENTINEL, cmd)
             from aitracker import term_gate
-            with mock.patch.object(term_gate, "_launcher_for", return_value=lau), \
-                 mock.patch("aitracker.models.resume_argv_for", return_value=None):
-                a = term_gate.resume_argv("sid-x")
+            a = term_gate.resume_argv("sid-x")
             self.assertEqual(a[-6:], [lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
             self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), a)
 

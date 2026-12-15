@@ -160,6 +160,12 @@ class TestGetAllowList(_RO):
         st, _d, _h = self.get("/api/session?id=no-such-session")
         self.assertEqual(st, 404)
 
+    def test_wrapper_choices_refused_to_readonly_tunnel(self):
+        self.ro()
+        st, data, _h = self.get("/api/session/wrapper?id=unknown")
+        self.assertEqual(st, 403)
+        self.assertTrue(json.loads(data)["readonly"])
+
     def test_vendor_exact_paths_served_via_tunnel(self):
         self.ro()
         for name in ("xterm.js", "xterm.css", "addon-fit.js", "mermaid.min.js"):
