@@ -10,12 +10,51 @@ from tests.test_accounts_openrouter import Base, KEY, FakeOpener
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "openrouter_models_user.json")
 URL0 = "https://us.openrouter.ai/api/v1/models/user?limit=1000&offset=0"
-ROW_KEYS = {"id", "name", "tier", "basis", "free", "id_ok", "context", "max_output", "in_per_m", "out_per_m", "params", "modality"}
+ROW_KEYS = {"id", "name", "tier", "basis", "intel", "alias_of", "free", "id_ok", "context", "max_output", "in_per_m", "out_per_m", "params", "modality"}
 
 
 def fixture():
     with open(FIX) as fh:
         return json.load(fh)
+
+
+def raw_model(mid, intel, out_per_m, tools=True, alias=None):
+    m = {"id": mid, "pricing": {"prompt": "0", "completion": None if out_per_m is None else "%.10f" % (out_per_m / 1e6)},
+         "supported_parameters": ["tools", "tool_choice"] if tools else ["temperature"]}
+    if intel is not None:
+        m["benchmarks"] = {"artificial_analysis": {"intelligence_index": intel}}
+    if alias:
+        m["alias_target"] = {"slug": alias, "name": alias}
+    return m
+
+
+def raw_fixture(opus_alias="anthropic/claude-opus-5.5"):
+    """The live listing's shape (2026-12-15, reports/openrouter-tier-research.md): the four ~-latest aliases + targets."""
+    out = []
+    for c, target, intel, price in (("fable", "anthropic/claude-fable-5.2", 65, 50.0), ("opus", opus_alias, 59, 20.0),
+                                    ("sonnet", "anthropic/claude-sonnet-5.5", 55, 15.0), ("haiku", "anthropic/claude-haiku-5.5", 37, 5.0)):
+        out.append(raw_model("~anthropic/claude-%s-latest" % c, None, price, alias=target))
+        if target == "anthropic/claude-opus-5.5" or c != "opus":
+            out.append(raw_model(target, intel, price))
+    out += [raw_model("anthropic/claude-opus-5.5", 59, 20.0)] if opus_alias != "anthropic/claude-opus-5.5" else []
+    out += [raw_model("openai/gpt-6.1-terra", 51, 10.0), raw_model("deepseek/deepseek-v4.1-flash-1017", 32, 1.0),
+            raw_model("moonshotai/kimi-k3", 17, 2.0), raw_model("x/top", 70, 30.0), raw_model("x/astra", None, 40.0),
+            raw_model("x/notools", 60, 10.0, tools=False), raw_model("anthropic/claude-opus-4.8", None, 75.0),
+            raw_model("anthropic/claude-mythos-5.2", None, 60.0)]
+    return out
+
+
+def fixture_rows(opus_alias="anthropic/claude-opus-5.5"):
+    return [accounts._acct_orm_row(m) for m in raw_fixture(opus_alias)]
+
+
+def orow(mid, intel, out_per_m):
+    return accounts._acct_orm_row(raw_model(mid, intel, out_per_m))
+
+
+def classify_fixture(extra=None, alias="anthropic/claude-opus-5.5"):
+    rows = fixture_rows(alias) + ([extra] if extra else [])
+    return rows, accounts._acct_orm_classify(rows)
 
 
 def raw(i, price="0.000001"):
@@ -45,36 +84,68 @@ class ListingTests(Base):
         self.assertNotIn("description", json.dumps(b))
         self.assertNotIn("aa_index", json.dumps(b))
         self.assertEqual(b["host"], "us.openrouter.ai")
-        self.assertEqual([t["id"] for t in b["tiers"]], ["fable", "opus", "sonnet", "haiku"])
+        self.assertEqual([t["id"] for t in b["tiers"]], ["fable", "opus", "sonnet", "haiku", "unclassified"])
 
     def test_tier_rule_on_fixture(self):
         self.opener(fixture())
         b, _, _ = self.produce()
         got = {r["id"]: (r["tier"], r["basis"]) for r in b["models"]}
-        self.assertEqual(got, {"anthropic/claude-opus-5.5": ("opus", "name"), "anthropic/claude-sonnet-5.5": ("sonnet", "name"),
-                               "anthropic/claude-haiku-5.5": ("haiku", "name"), "amazon/ergo-1.0": ("haiku", "price")})
+        self.assertEqual(got, {"anthropic/claude-opus-5.5": ("opus", "family"), "anthropic/claude-sonnet-5.5": ("sonnet", "family"),
+                               "anthropic/claude-haiku-5.5": ("haiku", "family"), "amazon/ergo-1.0": (None, "no-anchors")})
         o = [r for r in b["models"] if r["tier"] == "opus"][0]
         self.assertEqual((o["out_per_m"], o["in_per_m"], o["context"], o["max_output"], o["id_ok"]), (22.0, 4.4, 1000000, 128000, True))
         self.assertIn("tools", o["params"])
 
     def test_tier_unit_cases(self):
-        t = accounts._acct_tier
-        self.assertEqual(t("a/b", 40.0), ("fable", "price"))
-        self.assertEqual(t("a/b", 39.99), ("opus", "price"))
-        self.assertEqual(t("v/fable-x", 1.0), ("fable", "name"))
-        self.assertEqual(t("x/claude-haiku-9", 30.0), ("haiku", "name"))
-        self.assertEqual(t("minimax/minimax-m2", 1.0), ("haiku", "price"))      # "minimax" is not "mini"
-        self.assertEqual(t("minimax/minimax-m2", 7.0), ("sonnet", "price"))
-        self.assertEqual((t("a/b", 6.0), t("a/b", 20.0), t("a/b", 5.99)),
-                         (("sonnet", "price"), ("opus", "price"), ("haiku", "price")))
-        self.assertEqual(t("a/b:free", 0.0), ("haiku", "free"))
-        self.assertEqual(t("a/b", 0.0), ("haiku", "free"))
-        self.assertEqual(t("a/b", None), ("haiku", "unpriced"))
-        self.assertEqual(t("openai/gpt-5-mini", 2.0), ("haiku", "name"))
+        rows, anchors = classify_fixture()
+        got = {r["id"]: (r["tier"], r["basis"]) for r in rows}
+        self.assertEqual({c: a["intel"] for c, a in anchors.items()}, {"fable": 65, "opus": 59, "sonnet": 55, "haiku": 37})
+        self.assertEqual(anchors["opus"]["id"], "anthropic/claude-opus-5.5")          # the alias's target, not the max
+        self.assertEqual(got["openai/gpt-6.1-terra"], ("sonnet", "intelligence"))
+        self.assertEqual(got["deepseek/deepseek-v4.1-flash-1017"], ("haiku", "intelligence"))
+        self.assertEqual(got["moonshotai/kimi-k3"], ("haiku", "intelligence"))
+        self.assertEqual(got["x/top"], ("fable", "intelligence"))
+        self.assertEqual(got["x/astra"], (None, "unscored"))                    # $40/M, no index: price never classifies
+        self.assertEqual(got["x/notools"], (None, "no-tools"))
+        self.assertEqual(got["anthropic/claude-opus-4.8"], ("opus", "family"))
+        self.assertEqual(got["anthropic/claude-mythos-5.2"], (None, "unscored"))
+        self.assertEqual(got["~anthropic/claude-sonnet-latest"], ("sonnet", "family"))
+
+    def test_exact_tie_breaks_on_price_then_lower_class(self):
+        for price, want in ((40.0, ("fable", "intelligence+price")), (20.0, ("opus", "intelligence+price")),
+                            (None, ("opus", "intelligence"))):
+            rows, _ = classify_fixture(orow("x/tie", 62, price))
+            self.assertEqual([(r["tier"], r["basis"]) for r in rows if r["id"] == "x/tie"], [want], price)
+
+    def test_anchors_come_from_the_listing(self):
+        base = {r["id"]: r for r in classify_fixture()[0]}
+        self.assertEqual(base["openai/gpt-6.1-terra"]["tier"], "sonnet")
+        rows, anchors = classify_fixture(orow("anthropic/claude-opus-9", 52, 20.0),       # opus alias now targets a 52
+                                         alias="anthropic/claude-opus-9")
+        self.assertEqual(anchors["opus"]["intel"], 52)
+        self.assertEqual({r["id"]: r["tier"] for r in rows}["openai/gpt-6.1-terra"], "opus")
+
+    def test_anchor_fallbacks(self):
+        rows = [r for r in fixture_rows() if not r["id"].startswith("~")]           # no alias rows: max of the family
+        anchors = accounts._acct_orm_classify(rows)
+        self.assertEqual({c: a["intel"] for c, a in anchors.items()}, {"fable": 65, "opus": 59, "sonnet": 55, "haiku": 37})
+        one = [orow("anthropic/claude-opus-5.5", 59, 20.0), orow("openai/gpt-6.1-terra", 51, 10.0), orow("x/astra", None, 40.0)]
+        self.assertEqual(len(accounts._acct_orm_classify(one)), 1)
+        self.assertEqual([(r["tier"], r["basis"]) for r in one[1:]], [(None, "no-anchors"), (None, "no-anchors")])
+
+    def test_row_keeps_intel_and_alias_slug(self):
+        r = accounts._acct_orm_row({"id": "~anthropic/claude-opus-latest", "alias_target": {"slug": "anthropic/claude-opus-5.5"},
+                                    "benchmarks": {"artificial_analysis": {"intelligence_index": 59, "engineering_index": 60}}})
+        self.assertEqual((r["intel"], r["alias_of"]), (59, "anthropic/claude-opus-5.5"))
+        for bad in ("59", True, float("nan"), 101, -1, None):
+            r = accounts._acct_orm_row({"id": "a/b", "benchmarks": {"artificial_analysis": {"intelligence_index": bad}}})
+            self.assertIsNone(r["intel"], bad)
+        for slug in ("bad slug!", 7, None):
+            self.assertIsNone(accounts._acct_orm_row({"id": "a/b", "alias_target": {"slug": slug}})["alias_of"], slug)
 
     def test_free_model_row(self):
         r = accounts._acct_orm_row({"id": "v/m:free", "pricing": {"prompt": "0", "completion": "0"}})
-        self.assertEqual((r["tier"], r["basis"], r["free"], r["name"]), ("haiku", "free", True, "v/m:free"))
+        self.assertEqual((r["tier"], r["free"], r["name"]), (None, True, "v/m:free"))   # tiered by the whole listing
         self.assertIsNone(accounts._acct_orm_row({"name": "no id"}))
         self.assertIsNone(accounts._acct_orm_row("x"))
 
@@ -158,20 +229,27 @@ class ListingTests(Base):
         self.assertEqual(o.reqs, [])
 
     def test_sorted_server_side(self):
-        mk = lambda i, p: {"id": i, "pricing": {"prompt": "0", "completion": p}}
-        self.opener({"data": [mk("a/x", "0.000001"), mk("a/opus-b", "0.00003"), mk("a/opus-a", "0.00003"),
-                              mk("a/sonnet-1", "0.000015"), mk("a/zz", "0.000002"), mk("a/nop", "bad"), mk("a/hh", "0.000003")],
-                      "total_count": 7})
+        self.opener({"data": raw_fixture() + [raw_model("a/zz", None, 9.0), raw_model("a/aa", None, 9.0),
+                                              raw_model("x/nt", 40, 1.0, tools=False)], "total_count": 99})
         b, _, _ = self.produce()
-        self.assertEqual([r["id"] for r in b["models"]],
-                         ["a/opus-a", "a/opus-b", "a/sonnet-1", "a/hh", "a/zz", "a/x", "a/nop"])
+        ids = [r["id"] for r in b["models"]]
+        tiers = [r["tier"] or "unclassified" for r in b["models"]]
+        order = [t["id"] for t in b["tiers"]]
+        self.assertEqual(tiers, sorted(tiers, key=order.index))                    # grouped top-down, unscored last
+        self.assertEqual(ids[-2:], ["a/aa", "a/zz"])                               # unscored, no price tie-break: id
+        self.assertLess(ids.index("x/top"), ids.index("anthropic/claude-fable-5.2"))  # highest index first in a group
+        self.assertEqual({c: a["intel"] for c, a in b["anchors"].items()}, {"fable": 65, "opus": 59, "sonnet": 55, "haiku": 37})
+        self.assertEqual(accounts.openrouter_tiers(), {})                          # not cached here: no socket, {}
 
-    def test_free_suffix_wins_over_unpriced_and_rule_text_lists_hints(self):
-        self.assertEqual(accounts._acct_tier("a/b:free", None), ("haiku", "free"))
-        self.assertEqual(accounts._acct_tier("a/b", None), ("haiku", "unpriced"))
-        rule = [t for t in accounts._acct_orm_body("loading")["tiers"] if t["id"] == "haiku"][0]["rule"]
-        for tok in ("flash", "haiku", "mini", "lite", "nano", "small", "tiny"):
-            self.assertIn(tok, rule)
+    def test_rule_text_comes_from_the_anchors(self):
+        rules = {t["id"]: t["rule"] for t in accounts._acct_orm_body("loading")["tiers"]}
+        self.assertIn("no Claude Opus score", rules["opus"])
+        self.assertNotRegex(" ".join(rules.values()), r"\$\d|completion|price")
+        anchors = accounts._acct_orm_classify(fixture_rows())
+        rules = accounts._acct_tier_rules(anchors)
+        self.assertIn("anthropic/claude-opus-5.5, 59", rules["opus"])
+        self.assertIn("mapped", rules["opus"])
+        self.assertIn("Intelligence Index", rules["unclassified"])
 
     def test_403_message_sanitised(self):
         self.opener(self._403("\x1b[31mbad\nline" + "A" * 500))

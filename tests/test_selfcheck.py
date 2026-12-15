@@ -1616,11 +1616,25 @@ def _run():
     print("selfcheck ok")
 
 
+_ANCH = (("fable", 65, 50.0), ("opus", 59, 20.0), ("sonnet", 55, 15.0), ("haiku", 37, 5.0))
+
+
 class OpenRouterTierSelfcheck(unittest.TestCase):
     def test_tier_policy(self):
-        from aitracker.accounts import _acct_tier
-        self.assertEqual(_acct_tier("anthropic/claude-haiku-4.5", 5.0), ("haiku", "name"))
-        self.assertEqual(_acct_tier("openai/gpt-5", 10.0), ("sonnet", "price"))
-        self.assertEqual(_acct_tier("x/premium-1", 45.0), ("fable", "price"))
+        from aitracker.accounts import _acct_orm_classify, _acct_orm_row
+
+        def row(mid, intel, price, alias=None):
+            m = {"id": mid, "supported_parameters": ["tools"], "pricing": {"completion": str(price / 1e6)}}
+            if intel is not None:
+                m["benchmarks"] = {"artificial_analysis": {"intelligence_index": intel}}
+            if alias:
+                m["alias_target"] = {"slug": alias}
+            return _acct_orm_row(m)
+        rows = [row("~anthropic/claude-%s-latest" % c, None, p, "anthropic/claude-%s-x" % c) for c, _i, p in _ANCH]
+        rows += [row("anthropic/claude-%s-x" % c, i, p) for c, i, p in _ANCH]
+        rows += [row("openai/gpt-6.1-terra", 51, 10.0), row("x/astra", None, 40.0)]
+        _acct_orm_classify(rows)
+        got = {r["id"]: r["tier"] for r in rows}            # capability from the listing; price alone never tiers
+        self.assertEqual((got["openai/gpt-6.1-terra"], got["x/astra"]), ("sonnet", None))
         from aitracker import models
         self.assertEqual(models.tier_of("claude-fable-5-2"), "fable")

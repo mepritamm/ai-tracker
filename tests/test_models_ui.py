@@ -204,6 +204,37 @@ var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = tru
         self.assertEqual(out, {"options": ["", "claude-opus-5-5"], "closed": True})
         self.assertIn("mixhint", page.build_page())
 
+    def test_mapped_ids_are_marked_with_the_server_label(self):
+        out = self.run_js(r"""
+resp = {key_set: false, labels: {mapped: 'MAPPED-BY-SERVER'}, tier_labels: {haiku: 'H', unclassified: 'U'},
+ roles: [{id: 'reviewer', label: 'F', tier: 'fable', hint: 'h'}], defaults: {wrapper: '/b/w', roles: {}},
+ wrappers: [{path: '/b/w', name: 'w', pickable: ['reviewer'], servable_by_role: {reviewer: ['d/pro', 'claude-fable-5-2']},
+             pinned: {reviewer: ['d/pro']}, servable_tier: {'d/pro': 'haiku'}, blocked: []}]};
+var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = true; det.fire('toggle');
+(async function () { await flush(); await flush();
+ var rows = all(host, function (n) { return n.className === 'mixroles'; })[0];
+ var opts = all(rows, function (n) { return n.tag === 'option'; });
+ var o = EM.roleDefaultOptions(resp, resp.roles[0]);
+ console.log(JSON.stringify({labels: opts.map(function (n) { return n.textContent; }), defaults: o})); })();
+""")
+        self.assertEqual(out["labels"], ["wrapper default", "d/pro — MAPPED-BY-SERVER", "claude-fable-5-2"])
+        self.assertEqual(out["defaults"], [["d/pro", "d/pro — MAPPED-BY-SERVER"], ["claude-fable-5-2", "claude-fable-5-2"]])
+
+    def test_unscored_listing_rows_render_in_the_server_group(self):
+        out = self.run_js(r"""
+resp = {state: "ok", host: "h", total: 1, tiers: [{id: "haiku", label: "Haiku-tier", rule: "r", role: "cheap"},
+  {id: "unclassified", label: "Not scored", rule: "u", role: ""}],
+  models: [{id: "v/m", name: "M", tier: null, basis: "unscored", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 40}]};
+(async function () {
+  var ctx = mkctx({roles: [{id: "main", label: "S", tier: null}, {id: "cheap", label: "H", tier: "haiku"}], modelsText: function () { return ""; }});
+  var w = EM.orListing({wrappers: []}, ctx); await flush();
+  var g = all(w, function (n) { return n.className === "mixorgroup"; });
+  var roles = all(w, function (n) { return n.tag === "option"; }).map(function (n) { return n.value; });
+  console.log(JSON.stringify({groups: g.map(function (n) { return n.children[0].textContent; }), roles: roles, chip: text(w).indexOf("unscored") >= 0}));
+})();
+""")
+        self.assertEqual(out, {"groups": ["Not scored (1)"], "roles": ["main"], "chip": True})
+
     def test_f1_add_disabled_and_no_post_when_config_unknown(self):
         out = self.run_js(r"""
 (async function () {

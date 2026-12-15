@@ -48,22 +48,71 @@ def role_label(role):
 
 
 def tier_of(mid, or_tiers=None):
+    """'fable'|'opus'|'sonnet'|'haiku'|None -- ONE policy for catalog, servable_by_role and validate. A Claude id
+    (claude-<class>-*, anthropic/claude-<class>-*) is its class; any other id takes the class the cached OpenRouter
+    key listing gave it (capability, accounts._acct_orm_classify); else None (not tiered). Never price, never a name
+    guess."""
     if not isinstance(mid, str):
         return None
-    family = util.model_version(mid)
-    if family:
+    family = util.model_version(mid) or (accounts._acct_family(mid),)
+    if family[0]:
         return family[0]
     if or_tiers is None:
         or_tiers = accounts.openrouter_tiers()
-    return or_tiers.get(mid) or accounts._acct_tier_hint(mid)
+    return or_tiers.get(mid)
 
 
-def role_hint(role):
+def role_hint(role, anchors=None):
     plain = ", ".join(CLAUDE_ENV[role])
     plugin = ", ".join(KIND_ENV["or-lib"][role])
     tier = ROLE_TIER[role]
-    rule = accounts._acct_tier_rules().get(tier) if tier else "Any model, grouped by tier"
+    rule = (accounts._acct_tier_rules(accounts.openrouter_anchors() if anchors is None else anchors).get(tier)
+            if tier else "Any model, grouped by tier")
     return "Sets %s (plain claude and LiteLLM) · %s (OpenRouter-plugin). %s." % (plain, plugin, rule)
+
+
+def _role_default(text, var):
+    """The wrapper's own default id for `var` (`VAR="${VAR:-id}"`, `${VAR:=id}` or a hard `VAR=id`), else None."""
+    found = None
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for m in re.finditer(r'(?<![\w$])%s=(.*)' % re.escape(var), line):
+            rest = m.group(1).strip().strip('"\'')
+            d = re.match(r"\$\{%s:[-=]([^}]*)\}" % re.escape(var), rest)
+            cand = (d.group(1) if d else rest.split()[0] if rest.split() else "").strip('"\'')
+            if cand and ID_RE.match(cand):
+                found = cand
+    return found
+
+
+def current_mapping(wrappers=None):
+    """{role: [ids]} the user has ALREADY mapped (saved picker defaults, every scanned wrapper's own defaults, the
+    roles of every recorded picker launch), in that order. These are authoritative: always offered under their role
+    and never rejected for their tier. An alias (`or-high`) is pinned as itself, not its upstream."""
+    out = {r: [] for r in ROLE_IDS}
+
+    def add(role, mid):
+        if role in out and isinstance(mid, str) and mid and ID_RE.match(mid) and mid not in out[role]:
+            out[role].append(mid)
+    for role, mid in role_defaults().items():
+        add(role, mid)
+    for w in (_cached() if wrappers is None else wrappers):
+        for role, mid in (w.get("role_defaults") or {}).items():
+            add(role, mid)
+    try:
+        recs = _sessions()
+    except Exception:
+        recs = {}
+    for rec in recs.values():
+        roles = rec.get("roles") if isinstance(rec, dict) else None
+        for role, mid in (roles.items() if isinstance(roles, dict) else ()):
+            add(role, mid)
+    return out
+
+
+def _pinned(role, mid, mapping=None):
+    return mid in (current_mapping() if mapping is None else mapping).get(role, ())
 
 
 def _tier_mismatch(role, tier):
@@ -110,22 +159,14 @@ def blocked_new_roles(text):
     """[(role, id, reason)] for ids in a MIX_ROLES save `text` that are blocked now AND differ from the saved value for that
     role (a default that became blocked after it was saved stays editable around). Grammar is config._v_mix_roles's job."""
     saved = role_defaults()
-    wrappers = _cached()
-    cat = {c["id"]: c for c in catalog(wrappers)}
-    selected = default_wrapper(wrappers)
-    entry = next((w for w in wrappers if w.get("path") == selected), None)
+    cat = {c["id"]: c for c in catalog(_cached())}
     out = []
-    for l in _lines(text):
+    for l in _lines(text):                       # a save IS the user mapping a model: never refused for its tier
         role, _eq, mid = l.partition("=")
         role, mid = role.strip(), mid.strip()
         c = cat.get(mid)
-        if role not in ROLE_IDS or not mid or saved.get(role) == mid:
-            continue
-        alias = next((a for a in (entry or {}).get("aliases", ()) if a.get("name") == mid), None)
-        classified = mid if not alias or mid.startswith("claude-") else alias.get("upstream", "")
-        reason = (c.get("blocked_reason") or "blocked") if c and c.get("blocked") else _tier_mismatch(role, tier_of(classified))
-        if reason:
-            out.append((role, mid, reason))
+        if role in ROLE_IDS and mid and c and c.get("blocked") and saved.get(role) != mid:
+            out.append((role, mid, c.get("blocked_reason") or "blocked"))
     return out
 
 
@@ -441,8 +482,14 @@ def classify(path, text):
         created = path in (d.get("created") or {}) if isinstance(d, dict) else False
     except Exception:
         created = False
+    own = {}                                                  # the wrapper's own default per role (current mapping)
+    for r in ROLE_IDS:
+        mid = next((d for d in (_role_default(text, v) for v in (KIND_ENV.get(kind) or CLAUDE_ENV)[r]) if d), None)
+        if mid:
+            own[r] = mid
     return {"path": path, "name": name, "kind": kind, "created": created, "uses_litellm": uses_litellm,
             "roles": roles, "pickable": pickable,
+            "role_defaults": own,
             "providers": {"mix": [gateway.ANTHROPIC, gateway.OPENROUTER], "or-lib": [gateway.OPENROUTER]}.get(kind, []),
             "config_dir": cdir, "aliases": _parse_aliases(os.path.join(cdir, "litellm.yaml")) if cdir else [],
             "port": int(pm.group(1)) if pm else None,
@@ -597,10 +644,20 @@ def _servable_tiers(entry, cmap, or_tiers):
     return out
 
 
-def _servable_by_role(entry, servable, tiers):
-    return {role: ([mid for mid in servable if ROLE_TIER[role] is None or tiers.get(mid) == ROLE_TIER[role]
-                    or (TIER_UNCLASSIFIED_IN_EVERY_TIER and tiers.get(mid) is None)]
-                   if role in entry.get("pickable", ()) else []) for role in ROLE_IDS}
+def _servable_by_role(entry, servable, tiers, pinned=None):
+    """{role: [ids]}: the ids this wrapper serves that the user already mapped to that role (first, in mapping order;
+    whatever their tier), then the ids of the role's tier. Supervisor: everything. A role the wrapper can't pick: []."""
+    pinned = pinned or {}
+    out = {}
+    for role in ROLE_IDS:
+        if role not in entry.get("pickable", ()):
+            out[role] = []
+            continue
+        mine = [mid for mid in pinned.get(role, ()) if mid in servable]
+        out[role] = mine + [mid for mid in servable if mid not in mine and (
+            ROLE_TIER[role] is None or tiers.get(mid) == ROLE_TIER[role]
+            or (TIER_UNCLASSIFIED_IN_EVERY_TIER and tiers.get(mid) is None))]
+    return out
 
 
 def validate(wrapper, roles):
@@ -623,6 +680,7 @@ def validate(wrapper, roles):
             raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
     cat = {c["id"]: c for c in catalog(_cached())}
     names = {a["name"] for a in entry["aliases"]}
+    mapping = None
     clean = {}
     for role, mid in roles.items():
         if role not in ROLE_IDS:
@@ -645,7 +703,10 @@ def validate(wrapper, roles):
         classified = mid if not alias or mid.startswith("claude-") else alias.get("upstream", "")
         reason = _tier_mismatch(role, tier_of(classified))
         if reason:
-            raise ModelError("%s is %s" % (mid, reason))
+            if mapping is None:                  # only computed on a mismatch: the common launch stays one read
+                mapping = current_mapping(_cached() + [entry])
+            if not _pinned(role, mid, mapping):  # the user's existing mapping always stands
+                raise ModelError("%s is %s" % (mid, reason))
         clean[role] = mid
     return entry, clean
 
@@ -2062,14 +2123,10 @@ def _role_conflicts(wrappers, cmap):
         sv = w.get("servable") or []
         rows = []
         for role, mid in role_defaults().items():
-            if not mid or role not in (w.get("pickable") or ()):
-                continue
+            if not mid or role not in (w.get("pickable") or ()) or mid in sv:
+                continue                         # a saved default is the user's mapping: never a tier conflict
             c = cmap.get(mid)
-            tier = (w.get("servable_tier") or {}).get(mid, (c or {}).get("tier"))
-            mismatch = _tier_mismatch(role, tier)
-            if mid in sv and not mismatch:
-                continue
-            reason = c["blocked_reason"] if c and c.get("blocked") else mismatch or "not available on %s" % w.get("name", "")
+            reason = c["blocked_reason"] if c and c.get("blocked") else "not available on %s" % w.get("name", "")
             choices = (w.get("servable_by_role") or {}).get(role, [])
             rows.append({"role": role, "label": role_label(role), "id": mid, "reason": reason,
                          "choices": [i for i in choices if not (cmap.get(i) or {}).get("blocked")]})
@@ -2089,11 +2146,14 @@ def api_models(refresh=False):
     auto = auto if isinstance(auto, dict) else {}
     blocked = [{"id": c["id"], "reason": c["blocked_reason"], "tier": c["tier"]} for c in cat if c.get("blocked")]
     or_tiers = accounts.openrouter_tiers()
+    mapping = current_mapping(wr)
 
     def with_tiers(entry):
         sv = _servable(entry, cmap)
         tiers = _servable_tiers(entry, cmap, or_tiers)
-        return dict(entry, servable=sv, servable_tier=tiers, servable_by_role=_servable_by_role(entry, sv, tiers))
+        by_role = _servable_by_role(entry, sv, tiers, mapping)
+        pinned = {r: [m for m in by_role[r] if m in mapping[r]] for r in ROLE_IDS}
+        return dict(entry, servable=sv, servable_tier=tiers, servable_by_role=by_role, pinned=pinned)
 
     for w in wr:
         w = with_tiers(dict(w, live_sessions=live_count(w["path"])))
@@ -2108,9 +2168,11 @@ def api_models(refresh=False):
             w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
         ws.append(w)
     allw = [with_tiers(plain_entry())] + ws
+    anchors = accounts.openrouter_anchors()
     return {"roles": [{"id": i, "label": role_label(i), "env": CLAUDE_ENV[i][0],
-                       "tier": ROLE_TIER[i], "hint": role_hint(i)} for i in ROLE_DISPLAY],
-            "tier_labels": dict(TIER_LABEL, unclassified="Unclassified"),
+                       "tier": ROLE_TIER[i], "hint": role_hint(i, anchors)} for i in ROLE_DISPLAY],
+            "tier_labels": dict(TIER_LABEL, unclassified=accounts._ACCT_TIERS[-1][1]),
+            "labels": {"mapped": "your mapping"},
             "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap),
             "defaults": {"wrapper": default_wrapper(wr), "roles": role_defaults()},
             "wrappers": allw + _missing_wrappers([w["path"] for w in ws]),

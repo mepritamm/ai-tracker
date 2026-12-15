@@ -65,13 +65,15 @@
         var state = w ? (w.roles || {})[r.id] : null;
         var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
         var ids = can ? (w.servable_by_role || {})[r.id] || [] : [];
+        var mapped = ((w && w.pinned) || {})[r.id] || [], mark = (data.labels || {}).mapped;   // the user's existing mapping (server-owned)
+        var mopt = function (m) { return opt(m, mapped.indexOf(m) >= 0 && mark ? m + " \u2014 " + mark : m); };
         if (r.tier == null) {
           Object.keys(data.tier_labels || {}).forEach(function (tier) {
             var group = el("optgroup"), matching = ids.filter(function (m) { return ((w.servable_tier || {})[m] || "unclassified") === tier; });
             if (!matching.length) return;
-            group.label = data.tier_labels[tier]; matching.forEach(function (m) { group.appendChild(opt(m, m)); }); s.appendChild(group);
+            group.label = data.tier_labels[tier]; matching.forEach(function (m) { group.appendChild(mopt(m)); }); s.appendChild(group);
           });
-        } else ids.forEach(function (m) { s.appendChild(opt(m, m)); });
+        } else ids.forEach(function (m) { s.appendChild(mopt(m)); });
         (can ? w.blocked || [] : []).filter(function (b) { return r.tier == null || b.tier === r.tier; }).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
         if (can && prefill && defs[r.id] && ids.indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
         s.disabled = !can;
@@ -362,9 +364,9 @@
       if (m.free) head.appendChild(el("span", "mixchip", "free"));
       var bl = (ctx.catalog || []).filter(function (c) { return c.id === m.id && c.blocked; })[0];
       if (bl) head.appendChild(el("span", "mixchip", "blocked: " + bl.blocked_reason));
-      if (m.basis && m.basis !== "price" && m.basis !== "free") head.appendChild(el("span", "mixchip", m.basis));
+      if (m.basis) head.appendChild(el("span", "mixchip", m.basis));
       row.appendChild(head);
-      row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
+      row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + (m.intel != null ? " · AA index " + m.intel : "") + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
       if (m.id_ok) {
         var act = el("div", "mixrow"), st = el("span", "mixnote");
         var mine = userIds().indexOf(m.id) >= 0, unk = cfgUnknown();
@@ -412,7 +414,7 @@
       note((j.host || "") + (j.total != null ? " · " + j.total + " models" : "") + (j.skipped ? " · " + j.skipped + " skipped" : "") + (j.truncated ? " · truncated" : ""));
       var q = filt.value.trim().toLowerCase(), any = false;
       (j.tiers || []).forEach(function (t) {
-        var ms = (j.models || []).filter(function (m) { return m.tier === t.id && (!q || (m.id + " " + (m.name || "")).toLowerCase().indexOf(q) >= 0); });
+        var ms = (j.models || []).filter(function (m) { return (m.tier || "unclassified") === t.id && (!q || (m.id + " " + (m.name || "")).toLowerCase().indexOf(q) >= 0); });
         if (!ms.length) return;
         any = true;
         var g = el("details", "mixorgroup"); g.open = true;
@@ -481,10 +483,13 @@
   // Role-defaults select options [value, label, disabled?]: servable ids, blocked ids (disabled, with the server's reason), and a
   // current default no wrapper serves yet. A blocked id is NEVER offered enabled (the server owns what is blocked).
   function roleDefaultOptions(d, role) {
-    var all = {}, blk = {};
-    (d.wrappers || []).forEach(function (w) { ((w.servable_by_role || {})[role.id] || []).forEach(function (m) { all[m] = 1; }); });
+    var all = {}, blk = {}, mapped = {}, mark = (d.labels || {}).mapped;
+    (d.wrappers || []).forEach(function (w) {
+      ((w.servable_by_role || {})[role.id] || []).forEach(function (m) { all[m] = 1; });
+      (((w.pinned || {})[role.id]) || []).forEach(function (m) { mapped[m] = 1; });
+    });
     var cur = ((d.defaults && d.defaults.roles) || {})[role.id];
-    var ids = Object.keys(all).map(function (m) { return [m, m]; });
+    var ids = Object.keys(all).map(function (m) { return [m, mapped[m] && mark ? m + " \u2014 " + mark : m]; });
     (d.catalog || []).forEach(function (c) { if (c.blocked && (role.tier == null || c.tier === role.tier)) { blk[c.id] = 1; ids.push([c.id, c.id + " \u2014 blocked: " + c.blocked_reason, true]); } });
     if (cur && !all[cur] && !blk[cur]) ids.push([cur, cur + " (not served yet \u2014 Sync models)"]);
     return ids;

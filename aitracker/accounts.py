@@ -346,48 +346,91 @@ _ACCT_ORM_URL = config.OPENROUTER_API + "/models/user"
 _ACCT_ORM_PAGE = 1000                  # documented max limit
 _ACCT_ORM_PAGES = 5                    # hard cap: 5000 models
 _ACCT_ORM_MAX = 4 * 1024 * 1024        # bytes per page
-_ACCT_TIERS = (("fable", "Fable-tier", "reviewer"),
+_ACCT_TIERS = (("fable", "Fable-tier", "reviewer"),       # (tier, label, suggested MIX role id); top-down
                ("opus", "Opus-tier", "opus"),
                ("sonnet", "Sonnet-tier", "implementer"),
-               ("haiku", "Haiku-tier", "cheap"))
-_ACCT_TIER_FABLE_MIN = 40.0
-_ACCT_TIER_OPUS_MIN = 20.0
-_ACCT_TIER_SONNET_MIN = 6.0
-_ACCT_TIER_HINTS = {"fable": "fable", "opus": "opus", "sonnet": "sonnet", "haiku": "haiku", "flash": "haiku", "lite": "haiku",
-                    "mini": "haiku", "nano": "haiku", "small": "haiku", "tiny": "haiku"}
+               ("haiku", "Haiku-tier", "cheap"),
+               ("unclassified", "Not scored by OpenRouter", ""))   # listing group for tier None; never a real tier
+_ACCT_CLASSES = tuple(t[0] for t in _ACCT_TIERS[:-1])
+# OpenRouter's Claude Code guide maps each Claude class to `~anthropic/claude-<class>-latest`; an
+# `anthropic/claude-<class>-*` id is that class. The ONLY documented class assignment (reports/openrouter-tier-research.md).
+_ACCT_FAMILY_RE = re.compile(r"^~?anthropic/claude-(%s)-" % "|".join(_ACCT_CLASSES))
 _ACCT_ORM_PARAMS = ("tools", "reasoning", "include_reasoning", "structured_outputs", "response_format", "tool_choice")
-def _acct_tier_hint(model_id):
-    base = str(model_id).split("/", 1)[-1].split(":", 1)[0].lower()
-    return next((_ACCT_TIER_HINTS[tok] for tok in re.split(r"[-._]", base) if tok in _ACCT_TIER_HINTS), None)
 
 
-def _acct_tier_rules():
-    return {"fable": "completion \u2265 $%g/M, or 'fable' in the name" % _ACCT_TIER_FABLE_MIN,
-            "opus": "$%g\u2013%g/M completion, or 'opus' in the name" % (_ACCT_TIER_OPUS_MIN, _ACCT_TIER_FABLE_MIN),
-            "sonnet": "$%g\u2013%g/M completion, or 'sonnet' in the name" % (_ACCT_TIER_SONNET_MIN, _ACCT_TIER_OPUS_MIN),
-            "haiku": "completion < $%g/M, free, unpriced, or %s in the name" % (
-                _ACCT_TIER_SONNET_MIN, "/".join(k for k, v in _ACCT_TIER_HINTS.items() if v == "haiku"))}
+def _acct_family(model_id):
+    """The Claude class of an `anthropic/claude-<class>-*` (or `~anthropic/claude-<class>-latest`) id, else None."""
+    m = _ACCT_FAMILY_RE.match(str(model_id).split(":", 1)[0].lower())
+    return m.group(1) if m else None
 
 
-def _acct_tier(model_id, price_out):
-    """Family token wins; otherwise classify by completion price (USD per million)."""
-    mid = str(model_id)
-    hint = _acct_tier_hint(mid)
-    if hint:
-        return hint, "name"
-    if mid.endswith(":free"):
-        return "haiku", "free"
-    if price_out is None or price_out < 0:
-        return "haiku", "unpriced"
-    if price_out == 0:
-        return "haiku", "free"
-    if price_out >= _ACCT_TIER_FABLE_MIN:
-        return "fable", "price"
-    if price_out >= _ACCT_TIER_OPUS_MIN:
-        return "opus", "price"
-    if price_out >= _ACCT_TIER_SONNET_MIN:
-        return "sonnet", "price"
-    return "haiku", "price"
+def _acct_orm_anchors(rows):
+    """{class: {id, intel, out_per_m}}: the listing's CURRENT Claude model of each class (the row the
+    `~anthropic/claude-<class>-latest` alias targets), else the highest-scored `anthropic/claude-<class>-*` row.
+    Read from the listing every time -- never a stored number."""
+    by_id = {r["id"]: r for r in rows}
+    out = {}
+    for c in _ACCT_CLASSES:
+        alias = by_id.get("~anthropic/claude-%s-latest" % c)
+        a = by_id.get(alias.get("alias_of")) if alias else None
+        if not a or a.get("intel") is None:
+            fam = [r for r in rows if r.get("intel") is not None and not r["id"].startswith("~") and _acct_family(r["id"]) == c]
+            a = max(fam, key=lambda r: (r["intel"], r["id"])) if fam else None
+        if a:
+            out[c] = {"id": a["id"], "intel": a["intel"], "out_per_m": a.get("out_per_m")}
+    return out
+
+
+def _acct_log_gap(p, q):
+    """Price distance on a log scale, as the ratio max/min (monotonic in |log p - log q|); None when unpriced."""
+    return max(p, q) / min(p, q) if p and q and p > 0 and q > 0 else None
+
+
+def _acct_orm_classify(rows):
+    """Fill every row's (tier, basis) from OpenRouter's own signals and return the anchors. Order: no `tools`
+    parameter -> (None, no-tools); an Anthropic class id -> (class, family); fewer than 2 anchors -> (None,
+    no-anchors); an Intelligence Index -> the class whose anchor score is nearest (exact tie: nearest anchor price on
+    a log scale, then the lower class); else (None, unscored). Price never classifies on its own."""
+    anchors = _acct_orm_anchors(rows)
+    for r in rows:
+        fam = _acct_family(r["id"])
+        if "tools" not in (r.get("params") or ()):
+            r["tier"], r["basis"] = None, "no-tools"
+        elif fam:
+            r["tier"], r["basis"] = fam, "family"
+        elif len(anchors) < 2:
+            r["tier"], r["basis"] = None, "no-anchors"
+        elif r.get("intel") is not None:
+            gaps = {c: abs(r["intel"] - a["intel"]) for c, a in anchors.items()}
+            best = min(gaps.values())
+            tied = [c for c in _ACCT_CLASSES if gaps.get(c) == best]          # top-down order
+            r["tier"], r["basis"] = tied[-1], "intelligence"                  # still tied or unpriced: the lower class
+            if len(tied) > 1:
+                lg = {c: _acct_log_gap(r.get("out_per_m"), anchors[c].get("out_per_m")) for c in tied}
+                known = [g for g in lg.values() if g is not None]
+                if len(known) == len(tied) and known.count(min(known)) == 1:
+                    r["tier"], r["basis"] = min(tied, key=lambda c: lg[c]), "intelligence+price"
+        else:
+            r["tier"], r["basis"] = None, "unscored"
+    return anchors
+
+
+def _acct_tier_rules(anchors=None):
+    """{tier: the rule text the hint shows}, composed from the listing's anchors (never typed twice)."""
+    anchors = anchors or {}
+    out = {}
+    for c, label, _role in _ACCT_TIERS[:-1]:
+        a, name = anchors.get(c), "Claude " + c.capitalize()
+        head = "claude-%s-* and anthropic/claude-%s-* models" % (c, c)
+        if a and len(anchors) >= 2:
+            mid = ("other tool-calling models whose Artificial Analysis Intelligence Index in your OpenRouter listing is "
+                   "nearest %s's (%s, %g); models without an index are not tiered" % (name, a["id"], a["intel"]))
+        else:
+            mid = "no %s score in your OpenRouter listing yet, so no other model is tiered here" % name
+        out[c] = "%s; %s; plus any model you mapped here" % (head, mid)
+    out["unclassified"] = ("OpenRouter lists no Artificial Analysis Intelligence Index (or no tool calling) for these: "
+                           "not tiered; shown under Supervisor and wherever you mapped them")
+    return out
 
 
 def _acct_orm_per_m(v):
@@ -411,13 +454,20 @@ def _acct_orm_row(m):
     tp = m.get("top_provider") if isinstance(m.get("top_provider"), dict) else {}
     ar = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
     pin, pout = _acct_orm_per_m(pr.get("prompt")), _acct_orm_per_m(pr.get("completion"))
-    tier, basis = _acct_tier(mid, pout)
+    bm = m.get("benchmarks") if isinstance(m.get("benchmarks"), dict) else {}
+    aa = bm.get("artificial_analysis") if isinstance(bm.get("artificial_analysis"), dict) else {}
+    intel = aa.get("intelligence_index")
+    intel = (float(intel) if isinstance(intel, (int, float)) and not isinstance(intel, bool)
+             and 0 <= intel <= 100 else None)                          # NaN/inf fail the range check
+    at = m.get("alias_target") if isinstance(m.get("alias_target"), dict) else {}
+    alias_of = at.get("slug") if isinstance(at.get("slug"), str) and config.MIX_ID_RE.match(at["slug"]) else None
     sp = m.get("supported_parameters")
     sp = sp if isinstance(sp, list) else []
     name = m.get("name") if isinstance(m.get("name"), str) else mid
     mod = ar.get("modality") if isinstance(ar.get("modality"), str) else ""
     clean = lambda t, n: "".join(c for c in t if c.isprintable())[:n]
-    return {"id": mid, "name": clean(name, 80), "tier": tier, "basis": basis,
+    return {"id": mid, "name": clean(name, 80), "tier": None, "basis": "",      # _acct_orm_classify fills both
+            "intel": intel, "alias_of": alias_of,
             "free": mid.endswith(":free") or (pout == 0 and pin in (0, None)),
             "id_ok": bool(config.MIX_ID_RE.match(mid)),
             "context": _acct_orm_int(m.get("context_length")), "max_output": _acct_orm_int(tp.get("max_completion_tokens")),
@@ -427,17 +477,19 @@ def _acct_orm_row(m):
 
 def _acct_orm_sort(rows):
     order = {t[0]: i for i, t in enumerate(_ACCT_TIERS)}
-    rows.sort(key=lambda r: (order[r["tier"]], r["out_per_m"] is None, -(r["out_per_m"] or 0), r["id"]))
+    rows.sort(key=lambda r: (order[r["tier"] or "unclassified"], r["intel"] is None, -(r["intel"] or 0),
+                             r["out_per_m"] is None, -(r["out_per_m"] or 0), r["id"]))
     return rows
 
 
-def _acct_orm_body(state, error="", rows=None, total=0, skipped=0, truncated=False, retry_in=0, key_set=True):
+def _acct_orm_body(state, error="", rows=None, total=0, skipped=0, truncated=False, retry_in=0, key_set=True,
+                   anchors=None):
+    rules = _acct_tier_rules(anchors)
     return {"key_set": key_set, "state": state, "error": error, "retry_in": retry_in,
             "host": urllib.parse.urlsplit(_ACCT_ORM_URL).hostname, "source": "models/user",
             "total": total, "skipped": skipped, "truncated": truncated,
-            "tiers": [{"id": t, "label": lab, "role": role, "rule": _acct_tier_rules()[t]}
-                      for t, lab, role in _ACCT_TIERS],
-            "models": rows or []}
+            "tiers": [{"id": t, "label": lab, "role": role, "rule": rules[t]} for t, lab, role in _ACCT_TIERS],
+            "anchors": anchors or {}, "models": rows or []}
 
 
 def _acct_orm_fail(error):
@@ -500,7 +552,9 @@ def _acct_orm_producer():
             break
     _ACCT_STATE["orm_n"] = 0
     truncated = raw_n < total and len(data) >= _ACCT_ORM_PAGE
-    body = _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated)
+    anchors = _acct_orm_classify(rows)
+    body = _acct_orm_body("ok", rows=_acct_orm_sort(rows), total=total, skipped=skipped, truncated=truncated,
+                          anchors=anchors)
     return body, True, 0.0
 
 
@@ -537,7 +591,16 @@ def openrouter_tiers():
     if not isinstance(b, dict) or b.get("state") != "ok":
         return {}
     return {r["id"]: r["tier"] for r in b.get("models") or ()
-            if isinstance(r, dict) and r.get("id") and r.get("tier") in {t[0] for t in _ACCT_TIERS}}
+            if isinstance(r, dict) and r.get("id") and r.get("tier") in _ACCT_CLASSES}
+
+
+def openrouter_anchors():
+    """{class: {id, intel, out_per_m}} of the last successful cached listing (the hint text's source); never a socket."""
+    with _ORM._lock:
+        b = _ORM.body if _ORM.good else None
+    if not isinstance(b, dict) or b.get("state") != "ok" or not isinstance(b.get("anchors"), dict):
+        return {}
+    return b["anchors"]
 
 
 def openrouter_listing_state():
