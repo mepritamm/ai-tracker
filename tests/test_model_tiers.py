@@ -113,7 +113,7 @@ class TestModelTiers(_Tiers):
             with self.assertRaisesRegex(models.ModelError, "Opus-tier"):
                 models.validate(path, {"opus": PRO})
             argv = models.resume_argv_for("old")                                      # ... which Resume still re-applies
-            self.assertEqual(argv[-3:], [path, "--resume", "old"])
+            self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--resume", "old"])
             self.assertTrue(any(PRO in a for a in argv))
 
     def test_blocked_by_role_follows_tier_and_mapping(self):
@@ -322,7 +322,7 @@ class TestKeyOnlyCatalog(_KeyOnly):
         with self.assertRaisesRegex(models.ModelError, "routes to %s" % TERRA):
             models.validate(path, {"opus": "or-terra"})
         argv = models.resume_argv_for("old")                                      # resume is unchanged
-        self.assertEqual(argv[-3:], [path, "--resume", "old"])
+        self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--resume", "old"])
         self.assertTrue(any(TERRA in a for a in argv))
 
     def test_never_loaded_offers_no_openrouter_ids(self):
@@ -394,7 +394,8 @@ class TestKeyOnlyCatalog(_KeyOnly):
         config.MIX_ROLES = "implementer=" + TERRA
         self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}))
         models.record_session("old", path, {}, "")
-        self.assertEqual(models.resume_argv_for("old")[-3:], [path, "--resume", "old"])   # resume is unchanged
+        argv = models.resume_argv_for("old")
+        self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--resume", "old"])   # resume still uses the wrapper
 
     def test_pending_wrapper_default_still_launches(self):                       # R3 review B1: not loaded = allowed
         path, entry = self.mix()

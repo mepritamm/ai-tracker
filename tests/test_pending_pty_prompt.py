@@ -174,7 +174,7 @@ class OpenPtyRoutePrompt(unittest.TestCase):
                         mock.patch.object(term_vt.gateway, "launcher", side_effect=lambda g: "claude" if g == "anthropic" else "/opt/or/claude-or"):
                     (obj, code), inj = self._open(body, or_launcher="/opt/or/claude-or")
                 self.assertEqual(code, 200, obj)
-                self.assertEqual(inj.call_args[0][1], ["claude", "do it"])
+                self.assertEqual(inj.call_args[0][1], ["claude", gateway.ALLOW_BYPASS, "do it"])
 
     def test_console_login_prompt_spawns_console_argv(self):
         body = {"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "/login --console"}
