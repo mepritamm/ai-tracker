@@ -988,6 +988,7 @@ def _run():
     # member on purpose (writing a password from a browser into a plaintext file is a
     # security regression, not a convenience -- see config.py's AUTH comment).
     assert "MAX_TERMS" in config.EDITABLE
+    assert "BYPASS_PERMISSIONS" in config.EDITABLE and config.resolve_bypass_permissions({"BYPASS_PERMISSIONS": False}) is False and config.resolve_bypass_permissions({"BYPASS_PERMISSIONS": "off"}) is True
     assert "TERM_IDLE_TTL_MIN" in config.EDITABLE and "TERM_IDLE_TTL_MIN" not in config.RESTART_REQUIRED
     _ttl_env0 = os.environ.get("TRACKER_TERM_IDLE_TTL_MIN")
     os.environ["TRACKER_TERM_IDLE_TTL_MIN"] = "10"

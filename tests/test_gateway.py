@@ -6,7 +6,7 @@ from unittest import mock
 from aitracker import config, gateway
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_ATTRS = ("GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE")
+_ATTRS = ("GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "BYPASS_PERMISSIONS")
 _ENV = ("OR_MODEL_HIGH", "OR_MODEL_MID", "OR_MODEL_LOW")
 
 
@@ -208,6 +208,16 @@ class _Transcripts(_Base):
 
 
 class TestResumeLauncher(_Transcripts):
+    def test_resume_argv_bypass_off(self):
+        old = config.BYPASS_PERMISSIONS
+        self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", old)
+        config.BYPASS_PERMISSIONS = False
+        config.OPENROUTER_LAUNCHER = self.launcher
+        self._session("s-a", _AN_MODEL)
+        self._session("s-or", _OR_MODEL)
+        self.assertEqual(term_gate.resume_argv("s-a"), ["claude", "--resume", "s-a"])
+        self.assertEqual(term_gate.resume_argv("s-or"), [self.launcher, "--resume", "s-or", "--settings", gateway.auto_mode_settings()])
+
     def test_resume_does_not_full_parse_when_tail_has_model(self):
         config.OPENROUTER_LAUNCHER = self.launcher
         self._session("s-or", _OR_MODEL)
@@ -260,6 +270,16 @@ class TestResumeCmd(_Base):
         with mock.patch.object(registry, "provider_for", lambda s: self._Prov(model, prefix)):
             return registry.parse_any(sid)["meta"]
 
+    def test_resume_cmd_bypass_off(self):
+        old = config.BYPASS_PERMISSIONS
+        self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", old)
+        config.BYPASS_PERMISSIONS = False
+        config.OPENROUTER_LAUNCHER = self._file("or-launch", "#!/bin/sh\n", 0o755)
+        self.assertEqual(self._meta(_AN_MODEL)["resume_cmd"], "claude --resume zz-1")
+        cmd = self._meta(_OR_MODEL)["resume_cmd"]
+        self.assertNotIn(gateway.ALLOW_BYPASS, cmd)
+        self.assertIn("--settings", cmd)
+
     def test_resume_cmd_follows_config(self):
         self.assertIsNone(self._meta(_OR_MODEL)["resume_cmd"])
         p = self._file("or launch", "#!/bin/sh\n", 0o755)
@@ -291,6 +311,27 @@ class TestSessionListModelLabel(_Transcripts):
 
 
 class TestSessionFlags(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", config.BYPASS_PERMISSIONS)
+
+    def test_bypass_default_on(self):
+        self.assertIs(config.resolve_bypass_permissions({}), True)
+        config.BYPASS_PERMISSIONS = True
+        self.assertEqual(gateway.session_flags(False), [gateway.ALLOW_BYPASS])
+
+    def test_bypass_off_drops_flag_plain(self):
+        config.BYPASS_PERMISSIONS = False
+        self.assertEqual(gateway.session_flags(False), [])
+
+    def test_bypass_off_strips_replayed_flag(self):
+        config.BYPASS_PERMISSIONS = False
+        self.assertEqual(gateway.add_session_flags(["x", gateway.ALLOW_BYPASS], False), ["x"])
+
+    def test_bypass_off_keeps_trust_settings(self):
+        config.BYPASS_PERMISSIONS = False
+        self.assertEqual(gateway.session_flags(True), ["--settings", gateway.auto_mode_settings()])
+        self.assertEqual(gateway.session_flags(True, own_settings=True), [])
+
     def test_session_flags_plain_is_allow_only(self):
         self.assertEqual(gateway.session_flags(False), [gateway.ALLOW_BYPASS])
 

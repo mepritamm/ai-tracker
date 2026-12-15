@@ -123,13 +123,16 @@ def auto_mode_settings():
 def session_flags(routed, own_settings=False):
     """Trailing claude flags for every interactive session the tracker opens or shows. `routed` = the launcher is a
     gateway wrapper (anything but plain claude). The trust --settings is skipped when the wrapper passes its own
-    --settings, because repeated --settings are last-wins (verified) and ours would drop the wrapper's."""
-    return [ALLOW_BYPASS] + (["--settings", auto_mode_settings()] if routed and not own_settings else [])
+    --settings, because repeated --settings are last-wins (verified) and ours would drop the wrapper's.
+    config.BYPASS_PERMISSIONS decides the bypass flag at call time, independently of trust settings."""
+    return ([ALLOW_BYPASS] if config.BYPASS_PERMISSIONS else []) + (["--settings", auto_mode_settings()] if routed and not own_settings else [])
 
 
 def add_session_flags(argv, routed, own_settings=False):
     """argv + session_flags, never duplicating a flag already present (a recorded or replayed argv)."""
     out, f = list(argv), session_flags(routed, own_settings)
+    if not config.BYPASS_PERMISSIONS:
+        out = [a for a in out if a != ALLOW_BYPASS]
     if ALLOW_BYPASS in f and ALLOW_BYPASS not in out:
         out.append(ALLOW_BYPASS)
     if "--settings" in f and "--settings" not in out:

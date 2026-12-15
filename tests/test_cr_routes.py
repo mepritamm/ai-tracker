@@ -41,7 +41,7 @@ _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "VSCODE_WS_ROOT", "CURSO
           "TOKEN_FILE", "CONFIG_FILE", "FORKS_FILE", "HIDDEN_FILE")
 
 _CFG_ATTRS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL", "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN",
-              "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "TERM_THEME")
+              "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "TERM_THEME", "BYPASS_PERMISSIONS")
 
 
 
@@ -220,6 +220,41 @@ class TestApiConfigWrite(_ServerCase):
     def setUp(self):
         super().setUp()
         os.environ.pop("TRACKER_MAX_TERMS", None)   # clean baseline for the precedence test
+
+    def test_bypass_permissions_round_trip_and_applies_live(self):
+        self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", config.BYPASS_PERMISSIONS)
+        st, j = self._post("/api/config", {"key": "BYPASS_PERMISSIONS", "value": False})
+        self.assertEqual(st, 200)
+        self.assertEqual(j, {"ok": True, "key": "BYPASS_PERMISSIONS", "value": False, "restart": False})
+        st, j = self._get_json("/api/config")
+        self.assertEqual(st, 200)
+        self.assertEqual(j["BYPASS_PERMISSIONS"], {"value": False, "overridden": True, "restart": False})
+        self.assertIs(config.BYPASS_PERMISSIONS, False)
+        self.assertEqual(gateway.session_flags(False), [])
+        st, _ = self._post("/api/config", {"key": "BYPASS_PERMISSIONS", "value": True})
+        self.assertEqual(st, 200)
+        self.assertEqual(gateway.session_flags(False), [gateway.ALLOW_BYPASS])
+
+    def test_bypass_permissions_rejects_junk(self):
+        for bad in ("no", 0, None):
+            st, result = self._post("/api/config", {"key": "BYPASS_PERMISSIONS", "value": bad})
+            self.assertEqual(st, 400)
+            self.assertEqual(result["error"], "invalid value for BYPASS_PERMISSIONS")
+        self.assertFalse(os.path.exists(config.CONFIG_FILE))
+
+    def test_bypass_permissions_refused_when_proxied(self):
+        for value in (False, True):
+            with self.subTest(value=value):
+                body = json.dumps({"key": "BYPASS_PERMISSIONS", "value": value})
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                try:
+                    c.request("POST", "/api/config", body=body, headers={"Content-Type": "application/json", "X-Forwarded-For": "1.2.3.4"})
+                    r = c.getresponse()
+                    self.assertEqual(r.status, 403)
+                    self.assertEqual(json.loads(r.read())["error"], "bypass permissions can only be changed from this machine")
+                finally:
+                    c.close()
+        self.assertFalse(os.path.exists(config.CONFIG_FILE))
 
     def test_valid_key_accepted_and_takes_effect_on_a_later_read(self):
         st, j = self._post("/api/config", {"key": "MAX_TERMS", "value": 5})

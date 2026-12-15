@@ -90,6 +90,13 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         self.assertEqual(self.watch.call_args[0], (pt,))
         return argv
 
+    def test_new_pane_bypass_off(self):
+        self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", config.BYPASS_PERMISSIONS)
+        config.BYPASS_PERMISSIONS = False
+        (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "do it"})
+        self.assertEqual(code, 200, obj)
+        self.assertEqual(inj.call_args[0][1], ["claude", "do it"])
+
     def test_new_mode_prompt_reaches_the_injected_argv(self):
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "do it"})
         self.assertEqual(code, 200, obj)

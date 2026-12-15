@@ -861,6 +861,7 @@
   var _ENVCHIP = {
     LIVE_WINDOW: null,   // never had an env var of its own — config.json > built-in default
     HEADER_LINE: null,   // ditto
+    BYPASS_PERMISSIONS: null,   // no env var -- config.json > built-in default
     TERM_THEME: null,    // no env var -- config.json > built-in default
     ICON_STYLE: null,    // ditto — no env var, config.json > built-in default
     ICON_SCALE: null,    // ditto — no env var, config.json > built-in default
@@ -2365,6 +2366,11 @@
           }));
         body.appendChild(serverRow('Terminal enabled', 'TERMINAL',
           'The kill-switch. ON means the tracker can start real shell processes on this machine, not just read logs — turn it OFF if you only want the read-only dashboard.',
+          function (value, onCommit) {
+            return toggleCtl(value !== false, onCommit);
+          }));
+        body.appendChild(serverRow('Offer bypass permissions', 'BYPASS_PERMISSIONS',
+          'ON: Claude sessions the tracker opens or resumes get --allow-dangerously-skip-permissions, so "bypass permissions" is one of the modes in Shift+Tab (a session never starts in it). OFF: sessions the tracker opens or resumes from now on do not offer it, and the copy-paste resume commands leave it out. Takes effect on the next launch or resume; a session already running keeps the modes it started with. Can be changed only from this machine.',
           function (value, onCommit) {
             return toggleCtl(value !== false, onCommit);
           }));

@@ -9,7 +9,7 @@ from aitracker import config, models
 
 class _Base(unittest.TestCase):
     _KEYS = ("MIX_FILE", "WRAPPER_BIN_DIR", "WRAPPER_CONFIG_ROOT", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES",
-             "OPENROUTER_SLOTS_FILE", "OPENROUTER_LAUNCHER", "PROJECTS")
+             "OPENROUTER_SLOTS_FILE", "OPENROUTER_LAUNCHER", "PROJECTS", "BYPASS_PERMISSIONS")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="models-test-")
@@ -731,6 +731,16 @@ class TestSessionFlags(_Resume):
         models.discover(refresh=True, wait=True)
         argv, sid, _m = models.launch_argv({"wrapper": self.mix_path, "roles": {"implementer": "or-high"}})
         return argv, sid
+
+    def test_launch_and_resume_bypass_off(self):
+        self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", config.BYPASS_PERMISSIONS)
+        config.BYPASS_PERMISSIONS = False
+        argv, sid, _ = models.launch_argv({"wrapper": "claude", "roles": {"main": "claude-sonnet-5-5"}})
+        self.assertEqual(argv[-2:], ["--session-id", sid])
+        argv, sid = self._mix_argv()
+        self.assertEqual(argv[argv.index(self.mix_path) + 1:], ["--session-id", sid, "--settings", gateway.auto_mode_settings()])
+        models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
+        self.assertEqual(models.resume_argv_for(SID)[-3:], ["claude", "--resume", SID])
 
     def test_launch_argv_plain_appends_allow_after_sid(self):
         argv, sid, _m = models.launch_argv({"wrapper": "claude", "roles": {"main": "claude-sonnet-5-5"}})

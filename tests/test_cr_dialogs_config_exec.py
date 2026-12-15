@@ -140,6 +140,37 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
 """
 _TERM_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _TERM_TAIL
 
+_BYPASS_TAIL = r"""
+const posts = [];
+global.fetch = (url, opt) => {
+  const json = body => Promise.resolve({ok: true, json: () => Promise.resolve(body)});
+  if (url === '/api/tunnel') return json({on:false});
+  if (url === '/api/config' && opt && opt.method === 'POST') {
+    const b = JSON.parse(opt.body); posts.push(b); return json({value: b.value});
+  }
+  if (url === '/api/config') return json({BYPASS_PERMISSIONS:{value:true}});
+  return json({});
+};
+const tick = () => new Promise(r => setTimeout(r, 20));
+const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
+(async () => {
+  (0, eval)(SRC);
+  const root = new El('div');
+  window.CR.dialogs.mount(root, {icon: () => ''});
+  await tick();
+  window.CR.dialogs.open('config', {section: 'Terminal'});
+  await tick();
+  const row = root.querySelectorAll('.cr-cfg-row').find(r => r.querySelector('.cr-cfg-row-name').textContent === 'Offer bypass permissions');
+  if (!row) {console.log(JSON.stringify({found:false})); return;}
+  const btn = row.querySelector('.cr-toggle');
+  const on = !!btn && btn.classList.contains('is-on');
+  if (btn) btn.fire('click');
+  await tick(); await tick();
+  console.log(JSON.stringify({found:true, on, posts}));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+_BYPASS_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _BYPASS_TAIL
+
 
 # Revision 3 (no OpenRouter key): the Models tab and the Gateway/OpenRouter-launcher rows follow the server's
 # OPENROUTER_ENABLED flag -- hidden until /api/config says a key is saved, and shown live after a key save.
@@ -256,6 +287,16 @@ class ConfigNoKeyHidesOpenRouter(unittest.TestCase):
         r = _run(_KEYSAVE_HARNESS)
         self.assertIn("Models", r["navKey"])
         self.assertIn("RESTART-BOOM", r["serverText"], "the save's own restart status survives onSaved")
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class ConfigBypassToggle(unittest.TestCase):
+    def test_row_renders_and_posts_false(self):
+        r = _run(_BYPASS_HARNESS)
+        self.assertTrue(r["found"])
+        self.assertTrue(r["on"])
+        self.assertEqual(r["posts"], [{"key": "BYPASS_PERMISSIONS", "value": False}])
+
 
 if __name__ == "__main__":
     unittest.main()
