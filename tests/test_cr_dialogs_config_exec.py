@@ -141,14 +141,16 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
 _TERM_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _TERM_TAIL
 
 _BYPASS_TAIL = r"""
-const posts = [];
+const posts = [], initial = process.argv[3] !== 'off', refused = process.argv[3] === 'refused';
 global.fetch = (url, opt) => {
-  const json = body => Promise.resolve({ok: true, json: () => Promise.resolve(body)});
+  const json = (body, ok=true) => Promise.resolve({ok, json: () => Promise.resolve(body)});
   if (url === '/api/tunnel') return json({on:false});
   if (url === '/api/config' && opt && opt.method === 'POST') {
-    const b = JSON.parse(opt.body); posts.push(b); return json({value: b.value});
+    const b = JSON.parse(opt.body); posts.push(b);
+    if (refused) return json({error: 'bypass permissions can only be changed from this machine'}, false);
+    return json({value: b.value});
   }
-  if (url === '/api/config') return json({BYPASS_PERMISSIONS:{value:true}});
+  if (url === '/api/config') return json({BYPASS_PERMISSIONS:{value:initial}});
   return json({});
 };
 const tick = () => new Promise(r => setTimeout(r, 20));
@@ -160,13 +162,14 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
   await tick();
   window.CR.dialogs.open('config', {section: 'Terminal'});
   await tick();
-  const row = root.querySelectorAll('.cr-cfg-row').find(r => r.querySelector('.cr-cfg-row-name').textContent === 'Offer bypass permissions');
-  if (!row) {console.log(JSON.stringify({found:false})); return;}
-  const btn = row.querySelector('.cr-toggle');
+  const row = () => root.querySelectorAll('.cr-cfg-row').find(r => r.querySelector('.cr-cfg-row-name').textContent === 'Offer bypass permissions');
+  if (!row()) {console.log(JSON.stringify({found:false})); return;}
+  const btn = row().querySelector('.cr-toggle');
   const on = !!btn && btn.classList.contains('is-on');
   if (btn) btn.fire('click');
   await tick(); await tick();
-  console.log(JSON.stringify({found:true, on, posts}));
+  console.log(JSON.stringify({found:true, on, posts, onAfter: row().querySelector('.cr-toggle').classList.contains('is-on'),
+    status: row().querySelector('.cr-cfg-status').textContent}));
 })().catch(e => { console.error(e); process.exit(1); });
 """
 _BYPASS_HARNESS = _HARNESS.split("// server state the stubbed fetch serves")[0] + _BYPASS_TAIL
@@ -296,6 +299,17 @@ class ConfigBypassToggle(unittest.TestCase):
         self.assertTrue(r["found"])
         self.assertTrue(r["on"])
         self.assertEqual(r["posts"], [{"key": "BYPASS_PERMISSIONS", "value": False}])
+
+    def test_row_renders_off_and_posts_true(self):
+        r = _run(_BYPASS_HARNESS, "off")
+        self.assertTrue(r["found"])
+        self.assertFalse(r["on"])
+        self.assertEqual(r["posts"], [{"key": "BYPASS_PERMISSIONS", "value": True}])
+
+    def test_refused_shows_reason(self):
+        r = _run(_BYPASS_HARNESS, "refused")
+        self.assertTrue(r["onAfter"], "rejected toggle snaps back to ON")
+        self.assertIn("only be changed from this machine", r["status"])
 
 
 if __name__ == "__main__":

@@ -2098,6 +2098,10 @@
       var meta = srv.cfg && srv.cfg[key];
       var value = meta ? meta.value : undefined;
       var status = statusBadge();
+      if (srv.lastFail && srv.lastFail.key === key) {
+        showStatus(status, false, srv.lastFail.msg);
+        srv.lastFail = null;
+      }
       var restart = (meta && meta.restart) || false;
       var ctl = ctlFn(value, function (newVal) {
         postConfigValue(key, newVal, function (ok, resp) {
@@ -2114,7 +2118,7 @@
               });
             }
           } else {
-            showStatus(status, false, (resp && resp.error) || 'request failed');
+            srv.lastFail = {key: key, msg: (resp && resp.error) || 'request failed'};
             if (typeof onFail === 'function') onFail();
             renderSection();   // snap every control in this section back to last-known-good
           }
