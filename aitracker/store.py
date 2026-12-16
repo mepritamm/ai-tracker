@@ -175,6 +175,137 @@ def save_notes(notes):
     _save_json(config.NOTES_FILE, notes)
 
 
+CLAIM_TTL = 120.0
+
+
+def _note_stack(d, sid):
+    stack = d.get(sid, [])
+    if not isinstance(stack, list):
+        stack = []
+    return [n if isinstance(n, dict) else {"text": n, "pushed": False} for n in stack]
+
+
+def _fresh_claim(note, now):
+    claimed = note.get("claimed_at")
+    return (bool(note.get("claim")) and isinstance(claimed, (int, float))
+            and not isinstance(claimed, bool) and claimed > now - CLAIM_TTL)
+
+
+def add_note(sid, text, pushed=False):
+    result = []
+    def mutate(d):
+        stack = _note_stack(d, sid)
+        stack.append({"text": text, "pushed": bool(pushed)})
+        d[sid] = stack
+        result.extend(stack)
+    _update_json(config.NOTES_FILE, mutate)
+    return result
+
+
+def _edit_note(sid, idx, want_text, want_pushed, delete):
+    result = [[], None]
+    def mutate(d):
+        stack = _note_stack(d, sid)
+        result[0] = stack
+        in_range = isinstance(idx, int) and 0 <= idx < len(stack)
+        if not in_range:
+            result[1] = "changed" if isinstance(want_text, str) else "range"
+            return False
+        note = stack[idx]
+        if ((isinstance(want_text, str) and note.get("text") != want_text) or
+                (isinstance(want_pushed, bool) and bool(note.get("pushed")) != want_pushed)):
+            result[1] = "changed"
+            return False
+        if delete:
+            stack.pop(idx)
+        else:
+            note["pushed"] = not note.get("pushed", False)
+            for key in ("claim", "claimed_at", "unconfirmed"):
+                note.pop(key, None)
+        if stack:
+            d[sid] = stack
+        else:
+            d.pop(sid, None)
+    _update_json(config.NOTES_FILE, mutate)
+    return tuple(result)
+
+
+def toggle_note_pushed(sid, idx, want_text=None, want_pushed=None):
+    return _edit_note(sid, idx, want_text, want_pushed, False)
+
+
+def delete_note(sid, idx, want_text=None, want_pushed=None):
+    return _edit_note(sid, idx, want_text, want_pushed, True)
+
+
+def claim_next_note(sid, token, now):
+    result = [None]
+    def mutate(d):
+        stack = _note_stack(d, sid)
+        for note in stack:
+            if note.get("pushed") and not _fresh_claim(note, now):
+                note["claim"], note["claimed_at"] = token, now
+                result[0] = note["text"]
+                d[sid] = stack
+                return
+        return False
+    _update_json(config.NOTES_FILE, mutate)
+    return result[0]
+
+
+def finish_claim(sid, token, delivered, now):
+    result = [False]
+    def mutate(d):
+        stack = _note_stack(d, sid)
+        for i, note in enumerate(stack):
+            if note.get("claim") == token:
+                if delivered:
+                    stack.pop(i)
+                else:
+                    note.pop("claim", None)
+                    note.pop("claimed_at", None)
+                    note["pushed"], note["unconfirmed"] = False, now
+                if stack:
+                    d[sid] = stack
+                else:
+                    d.pop(sid, None)
+                result[0] = True
+                return
+        return False
+    _update_json(config.NOTES_FILE, mutate)
+    return result[0]
+
+
+def release_claim(sid, token):
+    def mutate(d):
+        stack = _note_stack(d, sid)
+        for note in stack:
+            if note.get("claim") == token:
+                note.pop("claim", None)
+                note.pop("claimed_at", None)
+                d[sid] = stack
+                return
+        return False
+    _update_json(config.NOTES_FILE, mutate)
+
+
+def pop_next_note(sid, now):
+    result = [None]
+    def mutate(d):
+        stack = _note_stack(d, sid)
+        for i, note in enumerate(stack):
+            if note.get("pushed") and not _fresh_claim(note, now):
+                result[0] = stack.pop(i)["text"]
+                if stack:
+                    d[sid] = stack
+                else:
+                    d.pop(sid, None)
+                return
+        return False
+    _update_json(config.NOTES_FILE, mutate)
+    return result[0]
+
+
 def load_model_keep():
     """{session_id: model_id} -- the newest-per-family model id the user dismissed the
     model-update nudge for, per session (registry.parse_any()'s meta.model_update). Read
