@@ -685,7 +685,7 @@ class _FakeHandler:
         self.headers = _FakeHeaders(headers)
         self.calls = []
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, etag=False):
         self.calls.append((obj, code))
 
 

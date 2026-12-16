@@ -343,8 +343,17 @@ _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": 
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _json(self, obj, code=200, headers=None):
+    def _json(self, obj, code=200, headers=None, etag=False):
         body = json.dumps(obj).encode()
+        headers = dict(headers or {})
+        if etag and code == 200 and self.command == 'GET':
+            stable = {k: v for k, v in obj.items() if k != 'now'} if isinstance(obj, dict) else obj
+            digest = hashlib.blake2b(json.dumps(stable, sort_keys=True).encode(), digest_size=12).hexdigest()
+            tag = 'W/"%s"' % digest
+            headers['ETag'] = tag
+            headers.setdefault('X-Server-Now', str(obj.get('now', time.time()) if isinstance(obj, dict) else time.time()))
+            if self.headers.get('If-None-Match') == tag:
+                code, body = 304, b''
         try:
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
@@ -503,9 +512,9 @@ class Handler(BaseHTTPRequestHandler):
             ajh = agent_job_header()            # a background agent job (the alias proxy_cycle) the SPA may not have started
             if ajh:
                 headers["X-Agent-Job"] = ajh
-            self._json(all_sessions(include_hidden=False), headers=headers)
+            self._json(all_sessions(include_hidden=False), headers=headers, etag=True)
         elif p.path == "/api/flags":
-            self._json(load_flags())
+            self._json(load_flags(), etag=True)
         elif p.path in ("/api/pending", "/api/pending/item"):
             # worktree paths / diffs: this machine only (never in _RO_GET_ALLOW; tunnel callers are refused here too)
             ok, err = _local_caller(self)
@@ -698,7 +707,7 @@ class Handler(BaseHTTPRequestHandler):
                 data["narrative_total"] = len(full)
                 data["narrative"] = full[:NARR_PAGE]
             self._json(data if data else {"error": "session not found", "id": sid},
-                       200 if data else 404)
+                       200 if data else 404, etag=True)
         elif p.path == "/api/narration":
             # paginated tail of a session's narration (newest-first). Lets the
             # client load older entries on demand without capping history.

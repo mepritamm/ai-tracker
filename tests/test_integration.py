@@ -2362,6 +2362,7 @@ var SIDE_EXT = [];      // loadSide() fires this after renderSide(); empty here,
 function $(id){ return { innerHTML: '', textContent: '' }; }
 
 var __fetchCalls = [];
+function cachedJSON(url, options) { return fetch(url, options); }
 function fetch(url) {
   return new Promise(function (resolve, reject) {
     __fetchCalls.push({ url: url, resolve: resolve, reject: reject });

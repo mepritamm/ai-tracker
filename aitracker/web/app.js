@@ -1589,6 +1589,35 @@ uiState.subscribe(function(key,value){
 // boolean caps loadSide() at 1 in-flight request — no backoff needed, since 1 is already small
 // relative to the 6-socket budget and a plain guard recovers immediately once a call returns,
 // slow or not. sideBusy is cleared in `finally` so a rejected/erroring fetch can't wedge it stuck.
+// Keep response bodies only in page memory; HTTP caches still receive no-store.
+// Return a response-shaped object so pollers continue consuming fresh headers and errors.
+const _jsonCache=new Map(), _jsonLatest=new Map();
+let _jsonSerial=0;
+async function cachedJSON(url,options={}){
+  const previous=_jsonCache.get(url), serial=++_jsonSerial;
+  _jsonLatest.set(url,serial);
+  const headers=new Headers(options.headers||{});
+  if(previous)headers.set('If-None-Match',previous.etag);
+  try {
+    const res=await fetch(url,Object.assign({},options,{headers}));
+    if(res.status===304){
+      if(!previous)throw new Error('304 without cached body');
+      const data=JSON.parse(previous.body), now=res.headers.get('X-Server-Now');
+      if(data&&typeof data==='object'&&!Array.isArray(data)&&Object.prototype.hasOwnProperty.call(data,'now')&&now!==null) data.now=Number(now);
+      return {ok:true,status:200,headers:res.headers,json:async()=>data};
+    }
+    let data;
+    try { data=await res.json(); }
+    catch(e) { return {ok:res.ok,status:res.status,headers:res.headers,json:async()=>{throw e}}; }
+    const tag=res.headers.get('ETag');
+    if(res.ok&&tag&&_jsonLatest.get(url)===serial){
+      _jsonCache.delete(url); _jsonCache.set(url,{etag:tag,body:JSON.stringify(data)});
+      while(_jsonCache.size>50)_jsonCache.delete(_jsonCache.keys().next().value);
+    }
+    return {ok:res.ok,status:res.status,headers:res.headers,json:async()=>data};
+  } finally { if(_jsonLatest.get(url)===serial)_jsonLatest.delete(url); }
+}
+window.cachedJSON=cachedJSON;
 let sideBusy=false;
 let agentJobSeen=null;
 // /api/list's X-Agent-Job header ("<id>:<action>" while a background agent job runs, and for 60 s after): an alias
@@ -1609,7 +1638,7 @@ async function loadSide(){
   if(sideBusy)return;
   sideBusy=true;
   try{
-    const res=await fetch("/api/list");
+    const res=await cachedJSON("/api/list");
     const t=res.headers.get("X-Server-Now");   // the same clock /api/session's `now` uses
     if(t)listNow=+t;
     const tc=res.headers.get("X-Term-Count");   // absent -> no badge
@@ -1978,7 +2007,7 @@ async function poll(){
   const seq=++pollSeq, id=cur;
   let d;
   try{
-    const r=await fetch("/api/session?id="+encodeURIComponent(id),{signal:sessAbort.signal});
+    const r=await cachedJSON("/api/session?id="+encodeURIComponent(id),{signal:sessAbort.signal});
     d=await r.json().catch(()=>({error:"http "+r.status}));
     if(!r.ok&&!d.error) d.error="http "+r.status;
     if(r.status===404) d.gone=true; else if(r.status===401) d.authfail=true;
@@ -3180,7 +3209,7 @@ function copyNote(idx){
   toast("Note copied","");
 }
 let flags=[], flagRevealedFor=null;   // which session we've already auto-revealed the panel for
-async function loadFlags(){try{flags=await(await fetch("/api/flags")).json()}catch(e){return}renderFlags()}
+async function loadFlags(){try{flags=await(await cachedJSON("/api/flags")).json()}catch(e){return}renderFlags()}
 // one flag row — shared by the per-session panel and the cross-session list, so both
 // inherit resolve/reopen/delete instead of the list growing its own half-working copy.
 function flagRow(f,now,withWho){
