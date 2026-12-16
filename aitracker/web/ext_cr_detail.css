@@ -1154,14 +1154,17 @@
 .cr .crd-link-group {
   display: flex;
   justify-content: space-between;
-  text-transform: uppercase;
   font-size: 9.5px;
   font-weight: 600;
   letter-spacing: .05em;
   padding: 8px 0 4px;
   border-top: 1px solid var(--line-subtle);
 }
-.cr .crd-link-group:first-child { border-top: none; padding-top: 0; }
+.cr .crd-link-group:first-child, .cr .crd-groupbar + .crd-link-group { border-top: none; padding-top: 0; }
+.cr .crd-groupbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; color: var(--text-muted); font-size: 10.5px; }
+.cr .crd-groupbar button, .cr .crd-copy-evidence { border: 1px solid var(--line-subtle); background: var(--surface-raised); color: var(--text-secondary); font-size: 10.5px; border-radius: 999px; padding: 3px 8px; cursor: pointer; flex: 0 0 auto; }
+.cr .crd-groupbar button.is-active { background: var(--fill-action); color: var(--text-on-action); border-color: transparent; }
+.cr .crd-copy-evidence:disabled { opacity: .5; cursor: default; }
 .cr .crd-link-generated { color: var(--text-link); }
 .cr .crd-link-worked { color: var(--text-dusk); }
 .cr .crd-link-url {

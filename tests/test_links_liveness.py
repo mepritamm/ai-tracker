@@ -448,6 +448,14 @@ class TestMalformedFilePathDoesNotBreakTheRoute(unittest.TestCase):
         by_path = {f["path"]: f for f in d["files"]}
         self.assertTrue(by_path["sub/real.py"]["alive"])
         self.assertFalse(by_path["sub/ghost.py"]["alive"])
+        self.assertEqual(by_path["sub/real.py"]["rel"], "sub/real.py")
+        self.assertEqual(by_path["sub/real.py"]["absolute"], os.path.join(self.workdir, "sub", "real.py"))
+
+    def test_absolute_file_path_display_through_the_full_seam(self):
+        absolute = os.path.join(self.workdir, "real.py")
+        self._write_session("abssess", self.workdir, [{"file_path": absolute, "content": "x"}])
+        f = self.registry.parse_any("abssess")["files"][0]
+        self.assertEqual((f["rel"], f["dir"], f["ext"], f["absolute"]), ("real.py", "", "py", absolute))
 
 
 # --------------------------------------------------------------------------------

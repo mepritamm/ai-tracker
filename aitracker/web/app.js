@@ -2028,24 +2028,40 @@ function sessionLabel(id){const hit=sessions.find(s=>s.id===id);return hit?(hit.
 // counts WebFetch reads.
 function _dlParseT(iso){ if(!iso)return null; const ms=Date.parse(iso); return isNaN(ms)?null:ms; }
 const _dlURL_RE=/https?:\/\/[^\s<>"'()\[\]]+/g;
-function _dlHostOf(url){ const m=/^https?:\/\/([^\/]+)/.exec(url); return m?m[1]:""; }
+function _dlHostOf(url){ const m=/^https?:\/\/([^\/?#]+)/i.exec(url); return m?m[1].toLowerCase():""; }
 function _dlIsLocalHost(h){ return /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/.test(h); }
+function _dlKind(url, fromPr){
+  const host=_dlHostOf(url);
+  if(fromPr || /\/(pull|pull-requests|merge_requests)\/\d+/.test(url)) return "pr";
+  if(!host) return "file";
+  if(/(^|\.)atlassian\.net(?::\d+)?$/.test(host) && /\/(browse|jira)\//i.test(url)) return "jira";
+  if((/(^|\.)atlassian\.net(?::\d+)?$/.test(host) && /\/wiki(?:\/|$|[?#])/i.test(url)) || /confluence/i.test(host)) return "confluence";
+  if(/(^|\.)slack\.com(?::\d+)?$/.test(host)) return "slack";
+  if(/^github\.com(?::\d+)?$/.test(host)) return "github";
+  if(_dlIsLocalHost(host)) return "local";
+  return "web";
+}
 function deriveLinks(session){
-  const map={};
-  function add(url,group,verb,agent,t){
+  const map=Object.create(null);
+  function add(url,group,verb,agent,t,label,fromPr){
+    if(typeof url!=="string")return;
     url=url.replace(/[)\].,;'"]+$/,"");
     if(!url)return;
     const e=map[url];
-    if(!e){ map[url]={url,group,verb,agent:!!agent,count:1,t:t||0}; return; }
+    const host=_dlHostOf(url), kind=_dlKind(url,fromPr);
+    if(!e){ map[url]={url,group,verb,agent:!!agent,count:1,t:t||0,kind,host,
+      label:label || (host ? url.replace(/^https?:\/\//i,"").replace(/^www\./i,"").replace(/\/$/,"") : url)}; return; }
     e.count++;
+    if(fromPr)e.kind="pr";
+    if(label)e.label=label;
     if(group==="generated")e.group="generated"; // generated beats worked-on
     if(agent)e.agent=true;
     if(t&&t>e.t)e.t=t;
   }
   (session.prs||[]).forEach(p=>{
     const t=_dlParseT(p.t);
-    if(p.created) add(p.url,"generated",p.state==="merged"?"merged":(p.state==="closed"?"closed":"created"),p.agent,t);
-    else add(p.url,"worked","cited",p.agent,t);
+    if(p.created) add(p.url,"generated",p.state==="merged"?"merged":(p.state==="closed"?"closed":"created"),p.agent,t,null,true);
+    else add(p.url,"worked","cited",p.agent,t,null,true);
   });
   (session.files||[]).forEach(f=>{
     // f.alive is set by registry.parse_any()'s annotate_liveness() (util.py) --
@@ -2054,7 +2070,7 @@ function deriveLinks(session){
     // dead link is exactly the noise this panel should not surface. `alive` is
     // undefined for detail dicts built before this field existed -- treated as
     // alive so nothing regresses there.
-    if(f.created&&f.alive!==false) add(f.path,"generated","wrote",f.agent,_dlParseT(f.last));
+    if(f.created&&f.alive!==false) add(f.path,"generated","wrote",f.agent,_dlParseT(f.last),f.rel);
   });
   const texts=[];
   (session.narrative||[]).forEach(n=>texts.push([n.text,_dlParseT(n.t)]));

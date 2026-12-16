@@ -475,6 +475,11 @@ class TestDrillDownRoutes(_AuggieEnv):
         st, d = self._get("/api/session?id=auggie:s1")
         self.assertEqual(st, 200)
         self.assertTrue(d["files"], "files must not be empty for an Auggie session")
+        by_rel = {f["rel"]: f for f in d["files"]}
+        self.assertIn("rel/app.py", by_rel)
+        self.assertEqual(by_rel["rel/app.py"]["dir"], "rel")
+        self.assertTrue(by_rel["rel/app.py"]["absolute"].endswith("/rel/app.py"))
+        self.assertIn("/abs/new.py", by_rel)
         self.assertTrue(d["agents"])
         self.assertIn(False, [c["ok"] for c in d["commands"]])
 

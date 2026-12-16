@@ -790,7 +790,7 @@
     (session.files || []).forEach(function (f, i) {
       var t = parseT(f.last);
       out.push({ kind: "tool", t: t == null ? 0 : t, verb: f.created ? "Write" : "Edit",
-        target: f.path, count: f.ops ? (f.ops + (f.ops === 1 ? " op" : " ops")) : "",
+        target: f.rel || f.path, count: f.ops ? (f.ops + (f.ops === 1 ? " op" : " ops")) : "",
         agent: !!f.agent, key: "f" + i });
     });
     (session.reads || []).forEach(function (r, i) {
@@ -2045,6 +2045,20 @@
           input.value = "";
           break;
         }
+        case "group-by": {
+          var panel = t.getAttribute("data-panel"), mode = t.getAttribute("data-mode");
+          if (!Object.prototype.hasOwnProperty.call(GROUP_MODES, panel)) break;
+          mode = validGroupMode(panel, mode);
+          ui.groupBy = ui.groupBy || {};
+          ui.groupBy[panel] = mode;
+          try { localStorage.setItem("cr.groupBy." + panel, mode); } catch (e) {}
+          if (panel === "files") renderFiles(ui.panels.files, ui.lastSession, ui);
+          else renderLinks(ui.panels.links, ui.lastSession, ui);
+          break;
+        }
+        case "copy-evidence":
+          copyEvidenceClick(ev, t);
+          break;
         case "file-row":
           ctx.dialog("file-diff", { sessionId: sid, path: t.getAttribute("data-path") });
           break;
@@ -2334,11 +2348,11 @@
     renderDecisions(ui.panels.decisions, session, ui);
     renderPhoneAwaiting(node, session, ui);
     renderPRs(ui.panels.prs, session);
-    renderLinks(ui.panels.links, session);
+    renderLinks(ui.panels.links, session, ui);
     renderSummary(ui.panels.summary, ctx, session);
     renderPlan(ui.panels.plan, ctx, session);
 
-    renderFiles(ui.panels.files, session);
+    renderFiles(ui.panels.files, session, ui);
     renderCommands(ui.panels.commands, session);
     renderAgentsPanel(ui.panels.agents, ctx, ui, session);
     renderRunPanel(ui.panels.run, session);
@@ -2892,27 +2906,81 @@
     }).join(""));
   }
 
-  function renderLinks(wrap, session) {
-    var links = deriveLinks(session);
+  var GROUP_MODES = {
+    files: {
+      folder: { keyOf: function (f) { return f.dir == null ? null : f.dir; }, labelOf: function (k) { return k == null ? "links & other" : (k === "" ? "./" : k); } },
+      type: { keyOf: function (f) { return f.ext || ""; }, labelOf: function (k) { return k ? k.toUpperCase() : "no extension"; } },
+      who: { keyOf: function (f) { return f.agent ? "agent" : "main"; }, labelOf: whoLabel }
+    },
+    links: {
+      source: { keyOf: function (e) { return e.group; }, labelOf: function (k) { return k === "generated" ? "GENERATED HERE" : "WORKED ON"; } },
+      kind: { keyOf: function (e) { return e.kind || "web"; }, labelOf: function (k) { return ({pr:"PRS",jira:"JIRA",confluence:"CONFLUENCE",slack:"SLACK",github:"GITHUB",file:"LOCAL FILES",local:"LOCALHOST",web:"WEB"})[k] || "WEB"; } },
+      host: { keyOf: function (e) { return e.host || ""; }, labelOf: function (k) { return k || "local files"; } },
+      who: { keyOf: function (e) { return e.agent ? "agent" : "main"; }, labelOf: whoLabel }
+    }
+  };
+  function whoLabel(k) { return k === "agent" ? "background agents" : "main session"; }
+  function validGroupMode(panel, mode) {
+    var modes = GROUP_MODES[panel];
+    return modes && Object.prototype.hasOwnProperty.call(modes, mode) ? mode : (panel === "files" ? "folder" : "kind");
+  }
+  function groupMode(panel, ui) {
+    var mode = ui && ui.groupBy && ui.groupBy[panel];
+    if (!mode) { try { mode = localStorage.getItem("cr.groupBy." + panel); } catch (e) {} }
+    return validGroupMode(panel, mode);
+  }
+  function groupRows(rows, keyOf, labelOf) {
+    var groups = [], index = new Map();
+    rows.forEach(function (row) {
+      var key = keyOf(row), group = index.get(key);
+      if (!group) { group = {key:key, label:labelOf(key), rows:[]}; index.set(key, group); groups.push(group); }
+      group.rows.push(row);
+    });
+    return groups;
+  }
+  function groupedHtml(groups, rowHtml) {
+    return groups.map(function (g) {
+      return '<div class="crd-link-group"><span>' + esc(g.label) + '</span><span>' + g.rows.length + '</span></div>' + g.rows.map(rowHtml).join("");
+    }).join("");
+  }
+  function groupBarHtml(panel, modes, active) {
+    return '<div class="crd-groupbar"><span>group by</span>' + modes.map(function (mode) {
+      return '<button type="button" data-act="group-by" data-panel="' + esc(panel) + '" data-mode="' + esc(mode) + '" class="' + (mode === active ? 'is-active' : '') + '" aria-pressed="' + (mode === active) + '">' + esc(mode) + '</button>';
+    }).join("") + '</div>';
+  }
+  function copyButton(value, label) {
+    return '<button type="button" class="crd-copy-evidence" data-act="copy-evidence" data-copy="' + esc(value || "") + '" aria-label="' + label + '"' + (value ? '' : ' disabled') + '>copy</button>';
+  }
+  function copyEvidenceClick(event, button) {
+    event.stopPropagation();
+    copyEvidence(button);
+  }
+  function copyEvidence(button) {
+    var value = button.getAttribute("data-copy");
+    if (!value) return;
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("Clipboard unavailable");
+      navigator.clipboard.writeText(value).then(function () {
+        button.textContent = "copied";
+        setTimeout(function () { button.textContent = "copy"; }, 1500);
+      }).catch(function () { button.textContent = "failed"; setTimeout(function () { button.textContent = "copy"; }, 1500); });
+    } catch (e) { button.textContent = "failed"; setTimeout(function () { button.textContent = "copy"; }, 1500); }
+  }
+  function linksHtml(links, mode) {
+    mode = validGroupMode("links", mode);
+    var m = GROUP_MODES.links[mode];
+    var rows = (links.generated || []).concat(links.worked || []);
+    return groupedHtml(groupRows(rows, m.keyOf, m.labelOf), function (e) {
+      return '<div class="crd-link-row"><a href="' + esc(e.url) + '" title="' + esc(e.url) + '" target="_blank" rel="noopener" class="crd-link-url mono">' +
+        esc(e.label || e.url) + '</a>' + copyButton(e.url, "Copy URL") + (e.agent ? '<span class="crd-tag-agent">agent</span>' : "") +
+        '<span class="crd-link-verb">' + esc(e.verb) + '</span></div>';
+    }) + (mode === "source" ? '<div class="crd-link-footnote">Generated = the session created it. Worked on = it appeared in a tool result or the narration.</div>' : "");
+  }
+  function renderLinks(wrap, session, ui) {
+    var links = deriveLinks(session), mode = groupMode("links", ui);
     setPanelCount(wrap, links.total || "—");
     if (!links.total) { setPanelBody(wrap, emptyHtml("No links recorded yet", "Nothing generated or referenced yet. It will fill in as it works.")); return; }
-    function row(e) {
-      return '<div class="crd-link-row"><a href="' + esc(e.url) + '" target="_blank" rel="noopener" class="crd-link-url mono">' +
-        esc(e.url) + "</a>" + (e.agent ? '<span class="crd-tag-agent">agent</span>' : "") +
-        '<span class="crd-link-verb">' + esc(e.verb) + "</span></div>";
-    }
-    var html = "";
-    if (links.generated.length) {
-      html += '<div class="crd-link-group crd-link-generated"><span>GENERATED HERE</span><span>' +
-        links.generated.length + "</span></div>" + links.generated.map(row).join("");
-    }
-    if (links.worked.length) {
-      html += '<div class="crd-link-group crd-link-worked"><span>WORKED ON</span><span>' +
-        links.worked.length + " · referenced or fetched</span></div>" + links.worked.map(row).join("");
-    }
-    html += '<div class="crd-link-footnote">Generated = the session created it. Worked on = it ' +
-      "appeared in a tool result or the narration.</div>";
-    setPanelBody(wrap, html);
+    setPanelBody(wrap, groupBarHtml("links", Object.keys(GROUP_MODES.links), mode) + linksHtml(links, mode));
   }
 
   function renderSummary(wrap, ctx, session) {
@@ -2959,27 +3027,28 @@
 
   // ---- Evidence column panels ----
 
-  function renderFiles(wrap, session) {
-    var files = session.files || [];
+  function filesHtml(files, mode) {
+    mode = validGroupMode("files", mode);
+    var m = GROUP_MODES.files[mode];
+    return groupedHtml(groupRows(files, m.keyOf, m.labelOf), function (f) {
+      var path = f.path == null ? "" : String(f.path);
+      var rel = f.rel || path, label = rel;
+      var prefix = f.dir === "/" ? "/" : f.dir + "/";
+      if (mode === "folder" && f.dir && rel.indexOf(prefix) === 0) label = rel.slice(prefix.length);
+      var absolute = f.absolute || (typeof f.path === "string" && path.charAt(0) === "/" ? path : "");
+      return '<div class="crd-file-row' + (f.agent ? " crd-agent-row" : "") + '" data-act="file-row" data-path="' +
+        esc(path) + '"' + (f.alive === false ? ' style="opacity:.5" title="No longer on disk"' : "") + '>' +
+        '<span class="crd-file-path mono">' + esc(label) + '</span>' + copyButton(absolute, "Copy absolute path") +
+        (f.created ? '<span class="crd-file-created">+' + (f.ops || 1) + "</span>" : '<span class="crd-file-edited">−' + (f.ops || 1) + "</span>") +
+        (f.agent ? '<span class="crd-tag-agent">agent</span>' : "") +
+        (/\.md$/i.test(path) ? '<span class="crd-tag-md">md</span>' : "") + '</div>';
+    });
+  }
+  function renderFiles(wrap, session, ui) {
+    var files = session.files || [], mode = groupMode("files", ui);
     setPanelCount(wrap, files.length || "—");
     if (!files.length) { setPanelBody(wrap, emptyHtml("No files touched yet", "This session hasn't created or edited any. It will fill in as it works.")); return; }
-    var rows = files.map(function (f) {
-      var isMd = /\.md$/i.test(f.path || "");
-      // f.alive === false: the path no longer exists on disk (annotate_liveness(),
-      // util.py). The row still renders -- this IS the session's real history -- just
-      // dimmed, reusing the same `opacity: .5` "honestly not current" convention this
-      // stylesheet already uses for crd-btn:disabled, rather than inventing a new class.
-      var dead = f.alive === false;
-      return '<div class="crd-file-row' + (f.agent ? " crd-agent-row" : "") + '" data-act="file-row" data-path="' +
-        esc(f.path) + '"' + (dead ? ' style="opacity:.5" title="No longer on disk"' : "") + '>' +
-        '<span class="crd-file-path mono">' + esc(f.path) + "</span>" +
-        (f.created ? '<span class="crd-file-created">+' + (f.ops || 1) + "</span>" :
-          '<span class="crd-file-edited">−' + (f.ops || 1) + "</span>") +
-        (f.agent ? '<span class="crd-tag-agent">agent</span>' : "") +
-        (isMd ? '<span class="crd-tag-md">md</span>' : "") +
-        "</div>";
-    }).join("");
-    setPanelBody(wrap, rows + '<div class="crd-panel-footnote">click for the diff · context expands up/down</div>');
+    setPanelBody(wrap, groupBarHtml("files", Object.keys(GROUP_MODES.files), mode) + filesHtml(files, mode) + '<div class="crd-panel-footnote">click for the diff · context expands up/down</div>');
   }
 
   function renderCommands(wrap, session) {
@@ -3929,6 +3998,9 @@
     SPINE_SPANS: SPINE_SPANS,
     mergeTimeline: mergeTimeline,
     deriveLinks: deriveLinks,
+    GROUP_MODES: GROUP_MODES, groupRows: groupRows, groupedHtml: groupedHtml,
+    groupBarHtml: groupBarHtml, groupMode: groupMode, filesHtml: filesHtml, linksHtml: linksHtml,
+    renderFiles: renderFiles, renderLinks: renderLinks, copyEvidenceClick: copyEvidenceClick,
     stateOf: stateOf,
     detailIsWorking: detailIsWorking,
     renderLiveEntry: renderLiveEntry,

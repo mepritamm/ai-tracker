@@ -383,10 +383,32 @@ def _local_path(value, cwd=None):
     return value
 
 
+def display_path(path, cwd=None, home=None):
+    """Return display fields and the absolute copy path without filesystem I/O."""
+    local = _local_path(path, cwd)
+    if local is None:
+        return {"rel": path, "dir": None,
+                "ext": os.path.splitext(os.path.basename(path))[1][1:].lower()}
+    local = os.path.normpath(local)
+    # A relative cwd cannot make an absolute path without guessing the server cwd.
+    absolute = local if os.path.isabs(local) else None
+    cwd = os.path.normpath(cwd) if cwd and os.path.isabs(cwd) else None
+    home = os.path.normpath(home if home is not None else os.path.expanduser("~"))
+    if cwd and (local == cwd or local.startswith(cwd.rstrip(os.sep) + os.sep)):
+        rel = os.path.relpath(local, cwd)
+    elif os.path.isabs(home) and (local == home or local.startswith(home.rstrip(os.sep) + os.sep)):
+        rel = "~" + (local if home == os.sep else local[len(home):])
+    else:
+        rel = local
+    return {"rel": rel, "dir": os.path.dirname(rel),
+            "ext": os.path.splitext(os.path.basename(rel))[1][1:].lower(),
+            "absolute": absolute}
+
+
 def annotate_liveness(files, cwd=None):
     """Annotate one detail dict's `files` list ({path, ops, created, last, agent, ...})
     -- the same shape every provider (Claude, Auggie, the Augment ext bridge) builds --
-    with a boolean `alive` marker, and de-dupe by the path's normalized form. Does NOT
+    with a boolean `alive` marker and display fields, and de-dupe by the path's normalized form. Does NOT
     drop anything: a dead entry stays in the list with `alive: False` so the Files
     panel and `counts.created`/`counts.edited` keep reporting the session's true,
     complete history (a file created then later cleaned up is still a file the session
@@ -480,6 +502,9 @@ def annotate_liveness(files, cwd=None):
                 cur["created"] = True
             if f.get("agent"):
                 cur["agent"] = True
+    for entry in merged.values():
+        if isinstance(entry.get("path"), str):
+            entry.update(display_path(entry["path"], cwd))
     return [merged[k] for k in order]
 
 
