@@ -228,6 +228,8 @@ class TestRetryAndSwap(_Base):
         fp = self.folder_pty()
         old = {"session": "OLD", "mode": "resume", "started": 1, "grants": {"OLD"}}
         fp.fg = old
+        # Swap requires a verified identity for the displaced foreground process group.
+        fp.ident = {"pgid": 777, "state": "parked", "sid": "", "parked_sid": "OLD"}
         cand = {"fg": old, "pg": 777, "kind": "parked", "shown": "S"}
         typed = []
         with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=777), \

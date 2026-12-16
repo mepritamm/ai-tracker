@@ -748,7 +748,8 @@ function fakeNode(path) {
                  toggle: function (c, f) { var w = f === undefined ? !n._cls[c] : !!f; if (w) n._cls[c] = true; else delete n._cls[c]; return w; },
                  contains: function (c) { return !!n._cls[c]; } },
     setAttribute() {}, getAttribute() { return null; }, removeAttribute() {}, hasAttribute() { return false; },
-    appendChild(c) { return c; }, append() {}, remove() {}, insertBefore(c) { return c; }, removeChild(c) { return c; },
+    appendChild(c) { return c; }, append() {}, replaceChildren() { this.children = []; this.childNodes = []; this.textContent = ''; },
+    remove() {}, insertBefore(c) { return c; }, removeChild(c) { return c; },
     addEventListener() {}, removeEventListener() {}, focus() {}, click() {}, scrollIntoView() {},
     closest() { return null; }, getBoundingClientRect() { return { left: 0, top: 0, width: 0, height: 0 }; },
     querySelector(sel) { return memo[sel] || (memo[sel] = fakeNode(path + ">" + sel)); },
@@ -756,6 +757,7 @@ function fakeNode(path) {
   };
   return n;
 }
+stubEl.replaceChildren = function () { this.children = []; this.textContent = ''; };
 window.__docL = {};
 document.addEventListener = function (t, f) { (window.__docL[t] = window.__docL[t] || []).push(f); };
 var __origCE = document.createElement;

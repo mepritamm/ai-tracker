@@ -3993,7 +3993,7 @@ function __makeListResponse(spec) {
 }
 function fetch(url, opts) {
   __fetchCalls.push(url);
-  if (url === "/api/term/list") {
+  if (url === "/api/term/list" || url === "/api/term/list?fresh=1") {
     if (__listMode === "manual") {
       return new Promise(function (resolve, reject) { __listResolvers.push({ resolve: resolve, reject: reject }); });
     }
@@ -4092,7 +4092,7 @@ class TestOpenVTPeekBeforeSpawn(unittest.TestCase):
         `windowOpenCalls` drops to `[]` -- both assertions below flip red together."""
         script = self._script("""
 async function main() {
-  __listQueue = [{ terminals: [{ tty: "tty-42", session: "sess1", mode: "resume", forked: false }] }];
+  __listQueue = [{ terminals: [{ tty: "tty-42", session: "sess1", mode: "resume", forked: false, live_session: "sess1" }] }];
   openVT("sess1", "resume");
   await __flush();
   console.log(JSON.stringify({
@@ -4284,6 +4284,7 @@ main().catch(function (e) { console.error(e.stack || String(e)); process.exit(1)
 async function main() {
   __listQueue = [{ terminals: [
     { tty: "tty-folder", session: "", mode: "cwd", folder: true, cwd: "/x",
+      live_session: "sess1",
       fg: { session: "sess1", mode: "resume", started: 1 } }
   ] }];
   openVT("sess1", "resume");
@@ -4454,7 +4455,7 @@ var __ptyCalls = [];
 var __fetchCalls = [];
 function fetch(url, opts) {
   __fetchCalls.push(url);
-  if (url === "/api/term/list") {
+  if (url === "/api/term/list" || url === "/api/term/list?fresh=1") {
     return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve(__listResponse); } });
   }
   if (url === "/api/term/pty") {
@@ -4590,6 +4591,7 @@ main().catch(function (e) { console.error(e.stack || String(e)); process.exit(1)
 async function main() {
   __listResponse = { terminals: [
     { tty: "tty-folder", session: "", mode: "cwd", folder: true, cwd: "/x",
+      live_session: "sess1",
       fg: { session: "sess1", mode: "resume", started: 1 } }
   ] };
   var container = __makeEl("div");

@@ -1370,6 +1370,7 @@
             '<span class="crd-metaline mono"></span>' +
             '<span class="cr-model-chip" hidden></span>' +
             '<span class="crd-pill crd-pill-state"></span>' +
+            '<span class="wrapchip" data-wrap-head="1" hidden></span>' +
             '<span class="crd-mcp-slot"></span>' +
             // GAP CLOSE (owner ask: "make the N AGENTS RUNNING tab clickable ...
             // track the agent live from the session header itself"): this used to
@@ -1424,6 +1425,7 @@
           // hidden by default; paintTitleNote() below fills/reveals it on every
           // render pass, same convention as .crd-goalline just above.
           '<div class="crd-titlenote" hidden></div>' +
+          '<div class="crd-job-gateway" hidden></div>' +
           // Row 3 — stat chips (doc 03 Row 3 / doc 04 capability #21). PERMANENT
           // — no preference, no `hidden` gate; renderStatChips() fills it on
           // every render pass. Hidden on phone via CSS only (doc's phone layout
@@ -2454,6 +2456,7 @@
   function renderHeader(node, ctx, session, nowSec) {
     renderMcpNotice(node, session);
     var meta = session.meta || {};
+    if (window.paintWrapperChip) window.paintWrapperChip(qs(node, '[data-wrap-head]'), meta.wrapper, session.id || meta.sessionId, meta.wrapper_silent_gateway);
     qs(node, ".crd-src").textContent = sourceLabel(meta);
 
     var proj = basename(meta.cwd || "");
@@ -2556,6 +2559,7 @@
     qs(node, ".crd-goal").textContent = sessionName;
     paintGoalLine(node, session);
     paintTitleNote(node, session);
+    paintJobGateway(qs(node, ".crd-job-gateway"), meta.job_gateway);
     qs(node, ".crd-rename .crd-ico").innerHTML = svgIcon(ctx, "edit");
     var mapIco = qs(node, ".crd-mapbtn .crd-ico");
     if (mapIco) mapIco.innerHTML = svgIcon(ctx, "agent");

@@ -177,7 +177,8 @@ class TestMcpReload(unittest.TestCase):
                  mock.patch.object(term_gate, 'place', return_value={'shell': '/'}), \
                  mock.patch.object(term_gate, 'resume_argv', return_value=['claude', '--resume', SID]), \
                  mock.patch.object(term_vt, 'resolve_spawned'), \
-                 mock.patch.object(term_vt, '_background_target', return_value=SID) as background, \
+                 mock.patch.object(term_vt, '_resume_target', return_value={
+                     'action': 'resume', 'sid': SID, 'short': '', 'why': 'direct'}) as background, \
                  mock.patch.object(term_vt.models, 'pane_mix', return_value=None), \
                  mock.patch.object(term_vt, '_folder_pty', return_value=fp), \
                  mock.patch.object(term_vt, '_session_pty', return_value=None), \

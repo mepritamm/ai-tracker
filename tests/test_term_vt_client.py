@@ -2575,12 +2575,12 @@ class TestTerminalManagerPanel(unittest.TestCase):
         both ride along so the peeked terminal gets its full context bar, not a degraded one."""
         peek = _body_until(self.js, "function peekTerm(", ["function closeTty("])
         self.assertIn('"?tty=" + encodeURIComponent(t.tty)', peek)
-        self.assertIn('"&sid=" + encodeURIComponent((t.fg && t.fg.session) || t.session || "")', peek)
+        self.assertIn('"&sid=" + encodeURIComponent(verifiedSid || (t.fg && t.fg.session) || t.session || "")', peek)
         self.assertIn('"&mode=" + encodeURIComponent(t.mode || "")', peek)
         # The query-string builder moved into peekUrl() (still inside this slice) so the Control
         # Room can CALL it instead of retyping the params -- the drift this test's own sid/mode
         # assertions above exist to catch. peekTerm() still opens exactly one new tab with it.
-        self.assertIn('window.open(peekUrl(t), "_blank")', peek)
+        self.assertIn('window.open(peekUrl(t, verifiedSid), "_blank")', peek)
         # Blocked-popup handling is pinned on BEHAVIOUR, not on where the message text lives:
         # peekTerm() must route a null window.open() through the shared, non-blocking notice
         # helper -- never a blocking native alert() -- and that helper is separately checked (below,
@@ -2994,7 +2994,7 @@ class TestRowActionsAddressThePaneByWhatRunsInIt(unittest.TestCase):
 
     def test_picking_the_running_session_binds_the_pane_to_it(self):
         src = _read("ext_vt.js")
-        i = src.index('if (mode === "resume" && t.fg && t.fg.session === sid) {\n')   # mountInto's find-existing (openVT's peeks in a new tab instead)
+        i = src.index('if (mode === "resume" && t.live_session === sid && !t.forked) {\n')   # mountInto binds only a server-verified identity
         block = src[i:i + 400]
         self.assertIn("bindTty(t.tty, sid);", block)
         self.assertLess(block.index("bindTty(t.tty, sid);"), block.index("return t;"))

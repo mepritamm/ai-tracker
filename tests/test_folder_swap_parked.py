@@ -39,34 +39,37 @@ class _Parked(_SwapBase):
 
 
 class TestParkedSwap(_Parked):
-    def test_parked_pane_swaps_and_banner_names_the_job(self):
+    def test_verified_parked_pane_swaps_and_banner_names_job(self):
         obj = self.open(B)
-        self.assertEqual(obj["tty"], "folder-1")
+        self.assertEqual(obj['tty'], 'folder-1')
         self.assertEqual(self.killed, [(CLIENT, signal.SIGTERM)])
+        self.assertIn(b'claude attach ' + B[:8].encode(), b''.join(self.typed))
+        self.assertIn(JOB[:8], obj['notice'])
         self.assertFalse(self.spawn.called)
-        self.assertIn(b"claude --resume " + B.encode(), b"".join(self.typed))
-        self.assertIn(JOB[:8], obj["notice"])
-        self.assertEqual(self.fp.fg["session"], B)
+
+    def test_parked_identity_mismatch_is_never_signalled(self):
+        with mock.patch.object(claude_provider, 'live_identities', return_value=(
+                [{'pid': CLIENT, 'pgid': CLIENT, 'tty': 'tty-test', 'sid': B, 'parked': True}],
+                {SHELL: 'tty-test'})):
+            obj = self.open('dddddddd-1111-2222-3333-444444444444')
+        self.assertEqual(obj['tty'], 'overflow-1')
+        self.assertEqual(self.killed, [])
 
     def test_parked_pane_resets_itself_so_no_mode_reset_is_fed(self):
         self.open(B)
         self.assertNotIn("tee", self.events, "a parked TUI exits gracefully; only a thin client needs the reset")
 
-    def test_opening_the_job_itself_has_no_banner(self):
+    def test_opening_parked_job_takes_over_instead_of_reusing_client(self):
         obj = self.open(JOB)
         self.assertEqual(obj["tty"], "folder-1")
-        self.assertEqual(len(self.killed), 1)
-        self.assertIsNone(obj["notice"], "the displaced job IS the target: nothing to announce")
+        self.assertEqual(self.killed, [(CLIENT, signal.SIGTERM)])
+        self.assertIn(b'claude attach ' + JOB[:8].encode(), b''.join(self.typed))
 
-    def test_parked_exit_takes_longer_than_the_thin_wait(self):
-        """A graceful exit (SessionEnd hooks) that outlasts THIN_DETACH_WAIT must still be waited for."""
-        def killpg(pg, sig):
-            self.killed.append((pg, sig))
-            threading.Timer(0.8, lambda: self.state.update(pg=SHELL)).start()
-        with mock.patch.object(term_vt.os, "killpg", killpg):
+    def test_slow_parked_exit_is_never_force_killed(self):
+        with mock.patch.object(term_vt.os, "killpg") as killpg:
             obj = self.open(B)
-        self.assertEqual(obj["tty"], "folder-1")
-        self.assertFalse(self.spawn.called)
+        self.assertEqual(obj["tty"], "overflow-1")
+        killpg.assert_called_once_with(CLIENT, signal.SIGTERM)
 
     def test_parked_pane_with_unseen_work_children_is_left_alone(self):
         self.children = [4242]
@@ -75,24 +78,16 @@ class TestParkedSwap(_Parked):
         self.assertTrue(self.spawn.called)
         self.assertEqual(obj["tty"], "overflow-1")
 
-    def test_transient_hook_children_are_waited_out(self):
-        """iTerm `it2` hooks show as children for a second or two after a park: sample until clean."""
-        calls = []
-
-        def work(pid, strict=False):
-            calls.append(1)
-            return [4242] if len(calls) < 3 else []
-        with mock.patch.object(term_vt, "_claude_work_children", work):
+    def test_transient_hook_children_allow_takeover_after_settling(self):
+        with mock.patch.object(term_vt, "_claude_work_children", side_effect=[[4242], []]) as work:
             obj = self.open(B)
         self.assertEqual(obj["tty"], "folder-1")
-        self.assertGreaterEqual(len(calls), 3)
-        self.assertEqual(len(self.killed), 1)
+        self.assertEqual(self.killed, [(CLIENT, signal.SIGTERM)])
+        self.assertEqual(work.call_count, 2)
 
-    def test_persistent_work_children_wait_out_the_settle_window_then_refuse(self):
-        t0 = time.time()
+    def test_persistent_work_children_leave_parked_pane_untouched(self):
         self.children = [4242]
         obj = self.open(B)
-        self.assertGreaterEqual(time.time() - t0, 0.45, "sampled for the whole settle window")
         self.assertEqual(self.killed, [])
         self.assertEqual(obj["tty"], "overflow-1")
 

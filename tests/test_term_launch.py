@@ -482,7 +482,9 @@ class TestExternalResumeFollowsTheLiveJob(_TerminalEnabled):
         cwds = {self.O: "/tmp/o-folder", self.J: "/tmp/j-folder"}
         with mock.patch.object(term_gate, "session_cwd", lambda s, resume=False: cwds.get(s, "")), \
              mock.patch.object(term_launch, "_is_claude", return_value=True), \
-             mock.patch.object(term_launch, "_background_target", background), \
+             mock.patch("aitracker.term_vt._resume_target", side_effect=lambda s: (
+                 {"action": "attach", "sid": self.J, "short": "abcdef12", "why": "live-job"}
+                 if background(s) else {"action": "resume", "sid": s, "short": "", "why": "direct"})), \
              mock.patch.object(term_launch.subprocess, "run") as run:
             h = _FakeHandler()
             term_launch.open_terminal(h, None, {"session": self.O, "mode": "resume"})
@@ -491,8 +493,9 @@ class TestExternalResumeFollowsTheLiveJob(_TerminalEnabled):
     def test_old_row_builds_resume_of_the_live_job_in_the_jobs_folder(self):
         call, script = self._run(lambda s: self.J)
         self.assertEqual(call, ({"ok": True}, 200))
-        self.assertIn("claude --resume " + self.J, script)
+        self.assertIn("claude attach abcdef12", script)
         self.assertNotIn("--resume " + self.O, script)
+        self.assertNotIn("--fork-session", script)
         self.assertIn("/tmp/j-folder", script)
 
     def test_dead_job_keeps_resume_of_the_original(self):

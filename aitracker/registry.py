@@ -1,8 +1,9 @@
+import os
 import shlex
 from . import config
 import time
 
-from .providers.claude import ClaudeProvider, job_short, _live_workers
+from .providers.claude import ClaudeProvider, job_short, job_settings_path, _live_workers
 from .providers.auggie import AuggieProvider
 from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
@@ -22,6 +23,11 @@ def all_sessions(include_hidden=True):
     """Every available provider's sessions, pinned first then newest-first.
     include_hidden=False drops ids the user removed (only /api/list asks for that)."""
     out = []
+    _m = _models()
+    try:
+        recs = _m._sessions() if _m is not None else {}
+    except Exception:
+        recs = {}
     for p in PROVIDERS:
         try:
             if p.available():
@@ -30,6 +36,9 @@ def all_sessions(include_hidden=True):
                     # Native resume (POST /api/term/open mode=resume) exists only for Claude
                     # (the unprefixed provider); set at the seam so every row carries it.
                     r["resumable"] = not p.prefix
+                    r["wrapper"] = (_m.wrapper_label(r.get("id", ""), r.get("model"), r.get("mtime", 0),
+                                                   recs.get(r.get("id", "")))
+                                    if _m is not None and not p.prefix else None)
                 out += rows
         except Exception:
             pass  # one broken provider must not sink the whole list
@@ -94,6 +103,7 @@ def all_sessions(include_hidden=True):
     mode = config.HEADER_LINE
     for s in out:
         sid = s.get("id", "")
+        s.setdefault("wrapper", None)
         s["pinned"] = sid in pins
         s["gateway"] = gateway_of(s.get("model"))
         s["model_label"] = model_label(s.get("model"))
@@ -407,13 +417,30 @@ def parse_any(sid):
         meta["model_update"] = None
         meta.update(model_meta(meta.get("model")))   # gateway/model_ladder/model_hints/model_slot
         meta["wrapper"] = None
+        meta["job_gateway"] = None
         meta["wrapper_silent_gateway"] = False
         if p is not None and p.prefix == "":   # Claude sessions only (the unprefixed provider)
             _m = _models()      # Claude-only: the picker has no Auggie role slots (a stated decision)
             w = _m.wrapper_for(sid, meta.get("model")) if _m is not None else None
             meta["wrapper"] = _m.public_wrapper(w) if _m is not None else None
+            if _m is not None:
+                _m.remember_wrapper(sid, meta["wrapper"])
             meta["wrapper_silent_gateway"] = bool((w or {}).get("silent_gateway"))
             meta["resume_cmd"] = resume_cmd(sid, meta.get("model"), info=w)
+            job = d.get("job") or {}
+            short = job_short(sid) if job else ""
+            if short and job.get("state") in ("stopped", "failed") and _m is not None:
+                settings_path = job_settings_path(short)
+                entry = _m.wrapper_for_settings_path(settings_path)
+                if entry:
+                    command = _m.respawn_cmd(entry, short, meta.get("cwd") or "")
+                    meta["job_gateway"] = {"wrapper": entry.get("name") or os.path.basename(entry["path"]),
+                                           "commands": ([command] if command else []) + ["claude rm " + short]}
+                elif not settings_path and job.get("state") == "failed" and (job.get("detail") or "").startswith("No LLM gateway"):
+                    name = (meta["wrapper"] or {}).get("name")
+                    if name:
+                        meta["job_gateway"] = {"resume_on": name, "commands": ["claude rm " + short],
+                                               "note": "Its background run failed before background gateways were fixed; Resume continues the conversation on " + name + "."}
             meta["mix"] = _m.session_mix(sid) if _m is not None else None
             if isinstance(d.get("mcp"), dict):
                 try:

@@ -1371,6 +1371,7 @@ def _run():
     try:
         pt = term_vt.Pty(tid="fake-term-1")
         pt.session = "s_done"
+        pt.exact_sid = "s_done"  # tracker-issued session identity
         pt.mode = "resume"   # _attached_pty = the pty RUNNING the session (a dedicated resume pty)
         pt.done = False
         term_vt.PTYS[pt.id] = pt
@@ -1387,6 +1388,7 @@ def _run():
         # a live pty against a DIFFERENT session must not leak onto this one (both providers)
         pt2 = term_vt.Pty(tid="fake-term-2")
         pt2.session = "auggie:sess1"
+        pt2.exact_sid = "auggie:sess1"
         pt2.mode = "resume"   # _attached_pty = the pty RUNNING the session (a dedicated resume pty)
         pt2.done = False
         term_vt.PTYS[pt2.id] = pt2

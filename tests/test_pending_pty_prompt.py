@@ -3,6 +3,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest import mock
 
 from aitracker import config, gateway, term_gate, term_vt
@@ -90,18 +91,28 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         self.assertEqual(self.watch.call_args[0], (pt,))
         return argv
 
+    def _assert_new_argv(self, inj, launcher, tail):
+        argv = inj.call_args[0][1]
+        self.assertEqual(argv[:2], [launcher, "--session-id"])
+        sid = argv[2]
+        self.assertEqual(str(uuid.UUID(sid, version=4)), sid)
+        self.assertEqual(argv[3:], tail)
+        claim = term_vt.PTYS["fo1"].fg
+        self.assertEqual(claim["session"], sid)
+        self.assertEqual(claim["exact"], sid)
+
     def test_new_pane_bypass_off(self):
         self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", config.BYPASS_PERMISSIONS)
         config.BYPASS_PERMISSIONS = False
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "do it"})
         self.assertEqual(code, 200, obj)
-        self.assertEqual(inj.call_args[0][1], ["claude", "do it"])
+        self._assert_new_argv(inj, "claude", ["do it"])
 
     def test_new_mode_prompt_reaches_the_injected_argv(self):
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "do it"})
         self.assertEqual(code, 200, obj)
         inj.assert_called_once()
-        self.assertEqual(inj.call_args[0][1], ["claude", gateway.ALLOW_BYPASS, "do it"])
+        self._assert_new_argv(inj, "claude", [gateway.ALLOW_BYPASS, "do it"])
 
     def test_open_pty_new_flag_precedes_prompt(self):
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "hi"})
@@ -133,10 +144,10 @@ class OpenPtyRoutePrompt(unittest.TestCase):
             self.assertNotIn("--settings", self.spawned[0])
             term_vt.PTYS.pop("dd1", None)
 
-    def test_new_mode_without_prompt_is_a_bare_launcher(self):
+    def test_new_mode_without_prompt_gets_exact_identity(self):
         (obj, code), inj = self._open({"session": "", "mode": "new", "cwd": self._tmpdir})
         self.assertEqual(code, 200, obj)
-        self.assertEqual(inj.call_args[0][1], ["claude", gateway.ALLOW_BYPASS])
+        self._assert_new_argv(inj, "claude", [gateway.ALLOW_BYPASS])
 
     def test_login_prompt_pin_anthropic_launcher(self):
         # A login open is a dedicated pty on a server-chosen session id; nothing is typed into the folder shell.
@@ -165,7 +176,7 @@ class OpenPtyRoutePrompt(unittest.TestCase):
         body = {"session": "", "mode": "new", "cwd": self._tmpdir, "gateway": "openrouter", "prompt": "/login"}
         (obj, code), inj = self._open(body, or_launcher="/opt/or/claude-or")
         self.assertEqual(code, 200, obj)
-        self.assertEqual(inj.call_args[0][1], ["/opt/or/claude-or", gateway.ALLOW_BYPASS, "/login"])
+        self._assert_new_argv(inj, "/opt/or/claude-or", [gateway.ALLOW_BYPASS, "/login"])
         self.assertEqual(self.spawned, [])
         self.watch.assert_not_called()
 
@@ -181,7 +192,7 @@ class OpenPtyRoutePrompt(unittest.TestCase):
                         mock.patch.object(term_vt.gateway, "launcher", side_effect=lambda g: "claude" if g == "anthropic" else "/opt/or/claude-or"):
                     (obj, code), inj = self._open(body, or_launcher="/opt/or/claude-or")
                 self.assertEqual(code, 200, obj)
-                self.assertEqual(inj.call_args[0][1], ["claude", gateway.ALLOW_BYPASS, "do it"])
+                self._assert_new_argv(inj, "claude", [gateway.ALLOW_BYPASS, "do it"])
 
     def test_console_login_prompt_spawns_console_argv(self):
         body = {"session": "", "mode": "new", "cwd": self._tmpdir, "prompt": "/login --console"}

@@ -87,10 +87,11 @@ class ResumePromptArgv(_Base):
     def test_nf1_pane_already_running_the_session_is_attached(self):
         pt = term_vt.Pty(tid="fo1", pid=42424, fd=99, cwd=self._tmpdir)
         pt.folder, pt.shell_cmd, pt.startup_done = True, "sh", True
-        pt.fg = {"session": "S", "mode": "resume", "started": time.time(), "grants": {"S"}}
+        pt.fg = {"session": "S", "exact": "S", "mode": "resume", "started": time.time(), "grants": {"S"}}
         term_vt.PTYS["fo1"] = pt
         h = tft._FakeHandler()
         with mock.patch.object(term_vt, "_refresh_fg"), \
+             mock.patch.object(term_vt, "_refresh_identity"), \
              mock.patch.object(term_gate, "session_cwd", return_value=self._tmpdir):
             term_vt.open_pty(h, None, {"session": "S", "mode": "resume", "cols": 80, "rows": 24})
         obj, code = h.calls[-1]

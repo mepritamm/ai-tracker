@@ -6,7 +6,7 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
-import hashlib, hmac, http.client, json, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
+import collections, hashlib, hmac, http.client, json, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
 
 from . import accounts, config, gateway, store, update, util
 
@@ -391,6 +391,16 @@ def _rec_roles(rec):
     return clean
 
 
+def _settings_args(entry):
+    own = entry.get("own_settings", True)
+    if entry.get("kind") != "mix" or own:
+        return own, None
+    settings = gateway_settings_path(entry)
+    if settings is None and entry.get("bg_parity") == "wrapper":
+        return True, None  # let the wrapper add its own gateway settings
+    return False, settings
+
+
 def _resume_argv(sid, entry, rec):
     roles = _rec_roles(rec) if rec and rec.get("wrapper") == entry["path"] else {}
     path, kind = entry["path"], entry["kind"]
@@ -400,7 +410,8 @@ def _resume_argv(sid, entry, rec):
         argv = gateway.wrap_launcher(path) + ["--resume", sid]
     else:
         argv = env_prefix(roles, kind, auto_model=_auto_model(entry)) + [path, "--resume", sid]
-    return gateway.add_session_flags(argv, kind != "plain", entry.get("own_settings", True))
+    own, settings = _settings_args(entry)
+    return gateway.add_session_flags(argv, kind != "plain", own, settings=settings)
 
 
 def resume_argv_for(sid):
@@ -416,24 +427,27 @@ def resume_argv_for(sid):
     if entry is None:
         raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
     argv = env_prefix(clean, entry["kind"], plain=wrapper == PLAIN, auto_model=_auto_model(entry)) + [wrapper, "--resume", sid]
-    return gateway.add_session_flags(argv, entry["kind"] != "plain", entry.get("own_settings", True))
+    own, settings = _settings_args(entry)
+    return gateway.add_session_flags(argv, entry["kind"] != "plain", own, settings=settings)
 
 
 # ---------------------------------------------------------------- wrappers: scan and classify
 SCAN_TTL, SCAN_MAX_FILES, WRAPPER_MAX_BYTES = 60, 4000, 64 * 1024
 _SKIP_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/System", "/usr/libexec")
-_EXEC_RE = re.compile(r'(\bexec\b[^\n]*\bclaude\b|\bclaude\s+"\$@"|"?\$\{?claude_bin\b)')
+_EXEC_RE = re.compile(r'(\bexec\b[^\n]*\bclaude\b|\bclaude\s+(?:"\$@"|--settings(?:\s|=)|\$\{GWARGS\[@\])|"?\$\{?claude_bin\b)')
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+$")           # `=`/whitespace in a path would break `env` (L1)
 _CFG_DIR_RE = re.compile(r'\$\{?HOME\}?/\.config/([A-Za-z0-9._-]+)')
 _OWN_SETTINGS_RE = re.compile(r"""(^|[\s("'])--settings\b""", re.M)
+GATEWAY_SENTINEL = "gateway-settings-if-absent"
+_BETAS_RE = re.compile(r'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS="\$\{CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS:-([01])\}"')
 _PORT_RE = re.compile(r'PORT="?\$\{[A-Z_]+:-(\d{2,5})\}"?')
-_SCAN = {"at": 0.0, "list": [], "thread": None}
+_SCAN = {"at": 0.0, "list": [], "thread": None, "sig": None}
 _SCAN_LOCK = threading.Lock()
 
 
 def _reset_scan():
     with _SCAN_LOCK:
-        _SCAN.update(at=0.0, list=[], thread=None)
+        _SCAN.update(at=0.0, list=[], thread=None, sig=None)
 
 
 def plain_entry():
@@ -538,6 +552,7 @@ def classify(path, text):
         mid = next((d for d in (_role_default(text, v) for v in (KIND_ENV.get(kind) or CLAUDE_ENV)[r]) if d), None)
         if mid:
             own[r] = mid
+    betas = _BETAS_RE.search(text)
     return {"path": path, "name": name, "kind": kind, "created": created, "uses_litellm": uses_litellm,
             "roles": roles, "pickable": pickable,
             "role_defaults": own,
@@ -545,7 +560,9 @@ def classify(path, text):
             "config_dir": cdir, "aliases": _parse_aliases(os.path.join(cdir, "litellm.yaml")) if cdir else [],
             "port": int(pm.group(1)) if pm else None,
             "proxy_in_pane": uses_litellm and "nohup" in text and "setsid" not in text and "set -m" not in text,
-            "own_settings": bool(_OWN_SETTINGS_RE.search(text))}
+            "own_settings": bool(_OWN_SETTINGS_RE.search(text)) and GATEWAY_SENTINEL not in text,
+            "betas_default": betas.group(1) if betas else None,
+            "bg_parity": ("wrapper" if GATEWAY_SENTINEL in text else "tracker") if kind == "mix" else None}
 
 
 def _read_wrapper(path):
@@ -567,7 +584,7 @@ def passes_own_settings(path):
     """True when the wrapper script passes its own `--settings` to claude (a tracker --settings would replace it,
     last wins). True also when unreadable: never risk dropping a wrapper's settings."""
     text = _read_wrapper(path) if isinstance(path, str) and path else None
-    return True if text is None else bool(_OWN_SETTINGS_RE.search(text))
+    return True if text is None else bool(_OWN_SETTINGS_RE.search(text)) and GATEWAY_SENTINEL not in text
 
 
 def wrapper_entry(path):
@@ -623,8 +640,12 @@ def _scan_job():
         res = _scan()
     except Exception:
         pass
+    sig = hashlib.sha1(json.dumps(sorted(
+        (w["path"], w.get("kind"), w.get("port"),
+         sorted(a.get("name", "") for a in w.get("aliases", []) if isinstance(a, dict)))
+        for w in res)).encode()).hexdigest()
     with _SCAN_LOCK:
-        _SCAN.update(at=time.time(), list=res)
+        _SCAN.update(at=time.time(), list=res, sig=sig)
 
 
 def discover(refresh=False, wait=False):
@@ -962,6 +983,121 @@ def wrapper_for(sid, model=None):
         return _wrapper_info({}, "model", "guess", "Pick a wrapper when you resume.", "Unable to determine the session wrapper")
 
 
+# List labels are resolved off the request thread. Detail remains authoritative for resume.
+WL_MAX, WL_BATCH, WL_RETRY_S, WL_SEED_S = 1024, 32, 60, 30
+_WL = collections.OrderedDict()       # sid -> resolved public value and its inputs
+_WL_Q = collections.OrderedDict()     # sid -> (model, input key)
+_WL_ACTIVE = {}                       # sid -> (input key, unique worker token)
+_WL_LOCK = threading.Lock()
+_WL_THREAD = {"t": None}
+
+
+def _wl_key(mtime, model, rec):
+    return (int(mtime or 0), model or "", json.dumps(rec, sort_keys=True) if rec else "",
+            _SCAN.get("sig"), config.MIX_WRAPPER or "", config.OPENROUTER_LAUNCHER or "")
+
+
+def _wl_start_locked():
+    if _WL_THREAD["t"] is None:
+        thread = threading.Thread(target=_wl_worker, name="wrapper-label", daemon=True)
+        _WL_THREAD["t"] = thread
+        try:
+            thread.start()
+        except Exception:
+            _WL_THREAD["t"] = None
+            raise
+
+
+def wrapper_label(sid, model, mtime, rec):
+    """Return a resolved public label without resolving or reading files on the list thread."""
+    try:
+        if not sid:
+            return None
+        key, now = _wl_key(mtime, model, rec), time.time()
+        with _WL_LOCK:
+            entry = _WL.get(sid)
+            if entry:
+                _WL.move_to_end(sid)
+                if entry["key"] is None and now - entry["at"] <= WL_SEED_S:
+                    entry["key"] = key
+                if entry["key"] == key and now < entry["until"]:
+                    _WL_Q.pop(sid, None)
+                    if _WL_ACTIVE.get(sid, (key,))[0] != key:
+                        _WL_ACTIVE.pop(sid, None)
+                    return entry["pub"]
+            if _WL_ACTIVE.get(sid, (None,))[0] == key:
+                _WL_Q.pop(sid, None)  # the caller returned to the in-flight input
+            else:
+                _WL_Q[sid] = (model, key)
+                _WL_Q.move_to_end(sid)
+                while len(_WL_Q) > WL_MAX:
+                    _WL_Q.popitem(last=False)
+            if _WL_Q:
+                _wl_start_locked()
+            return entry["pub"] if entry else None
+    except Exception:
+        return None
+
+
+def remember_wrapper(sid, pub):
+    """Seed a fresh detail result, so the next list can adopt it without another resolve."""
+    if not sid:
+        return
+    try:
+        now = time.time()
+        pub = public_wrapper(pub)
+        until = float("inf") if pub is None or pub.get("confidence") == "exact" else now + WL_RETRY_S
+        with _WL_LOCK:
+            _WL_ACTIVE.pop(sid, None)  # an older in-flight result cannot overwrite the seed
+            _WL_Q.pop(sid, None)
+            _WL[sid] = {"key": None, "pub": pub, "until": until, "at": now}
+            _WL.move_to_end(sid)
+            while len(_WL) > WL_MAX:
+                _WL.popitem(last=False)
+    except Exception:
+        pass
+
+
+def _wl_worker():
+    while True:
+        with _WL_LOCK:
+            if not _WL_Q:
+                _WL_THREAD["t"] = None
+                return
+            batch = []
+            for _ in range(min(WL_BATCH, len(_WL_Q))):
+                sid, (model, key) = _WL_Q.popitem(last=False)
+                token = object()
+                _WL_ACTIVE[sid] = (key, token)
+                batch.append((sid, model, key, token))
+        for sid, model, key, token in batch:
+            try:
+                pub = public_wrapper(wrapper_for(sid, model))
+                now = time.time()
+                until = float("inf") if pub is None or pub.get("confidence") == "exact" else now + WL_RETRY_S
+                with _WL_LOCK:
+                    if _WL_ACTIVE.get(sid) == (key, token):
+                        _WL_ACTIVE.pop(sid, None)
+                        if sid not in _WL_Q:
+                            _WL[sid] = {"key": key, "pub": pub, "until": until, "at": now}
+                            _WL.move_to_end(sid)
+                            while len(_WL) > WL_MAX:
+                                _WL.popitem(last=False)
+            except Exception:
+                with _WL_LOCK:
+                    if _WL_ACTIVE.get(sid) == (key, token):
+                        _WL_ACTIVE.pop(sid, None)
+
+
+def _wl_drain():
+    """Test hook: finish any worker, then resolve any remaining queued labels synchronously."""
+    with _WL_LOCK:
+        thread = _WL_THREAD["t"]
+    if thread and thread is not threading.current_thread():
+        thread.join()
+    _wl_worker()
+
+
 def _resume_from_info(sid, info, rec, gateway_path=None):
     if gateway_path is not None:
         if not isinstance(gateway_path, str):
@@ -1042,9 +1178,10 @@ def launch_argv(body):
         raise ModelError("a wrapper is required to pick roles")
     entry, clean = validate(wrapper, roles)
     sid = str(uuid.uuid4())
+    own, settings = _settings_args(entry)
     argv = gateway.add_session_flags(
         env_prefix(clean, entry["kind"], plain=entry["kind"] == "plain", auto_model=_auto_model(entry)) + [entry["path"], "--session-id", sid],
-        entry["kind"] != "plain", entry.get("own_settings", True))
+        entry["kind"] != "plain", own, settings=settings)
     return argv, sid, {"wrapper": entry["path"], "roles": clean, "sid": sid}
 
 
@@ -1247,6 +1384,118 @@ def _read_master(config_dir):
             return f.read().strip()
     except OSError:
         return ""
+
+
+# These files hold a copy of the proxy master key. Only the path is ever returned or passed in argv.
+_GATEWAY_LOCK = threading.Lock()
+_GATEWAY_MEMO = {}
+
+
+def gateway_settings_file(entry):
+    """The stable per-wrapper settings path; computing it does not read or write a file."""
+    path = entry.get("path")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    digest = hashlib.sha256(os.path.abspath(path).encode()).hexdigest()[:8]
+    return os.path.join(config.GATEWAY_SETTINGS_DIR, os.path.basename(path) + "-" + digest + ".json")
+
+
+def _gateway_stat(path):
+    try:
+        st = os.lstat(path)
+        return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode)
+    except OSError:
+        return None
+
+
+def gateway_settings_path(entry):
+    """Create or refresh the private settings file for a mix wrapper; fall back to inline trust on failure."""
+    if entry.get("kind") != "mix" or not entry.get("config_dir"):
+        return None
+    port = entry.get("port")
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        return None
+    dest = gateway_settings_file(entry)
+    if not dest:
+        return None
+    directory = config.GATEWAY_SETTINGS_DIR
+    tmp = None
+    with _GATEWAY_LOCK:
+        try:
+            master_path = os.path.join(entry["config_dir"], "master.key")
+            inputs = (entry["path"], entry["config_dir"], port, entry.get("betas_default"),
+                      _gateway_stat(master_path), config.AUTO_MODE_TRUST_FILE, _gateway_stat(config.AUTO_MODE_TRUST_FILE))
+            directory_stat = _gateway_stat(directory)
+            target_stat = _gateway_stat(dest)
+            if (directory_stat and stat.S_ISDIR(directory_stat[-1])
+                    and stat.S_IMODE(directory_stat[-1]) == 0o700 and target_stat
+                    and stat.S_ISREG(target_stat[-1]) and stat.S_IMODE(target_stat[-1]) == 0o600
+                    and _GATEWAY_MEMO.get(dest) == (inputs, target_stat)):
+                return dest
+            master = _read_master(entry["config_dir"])
+            if not master:
+                return None
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            ds = os.lstat(directory)
+            if not stat.S_ISDIR(ds.st_mode) or stat.S_ISLNK(ds.st_mode):
+                return None
+            if stat.S_IMODE(ds.st_mode) != 0o700:
+                os.chmod(directory, 0o700)
+            target_stat = _gateway_stat(dest)
+            if target_stat and not stat.S_ISREG(target_stat[-1]):
+                return None
+            settings = gateway.auto_mode_dict()
+            settings["env"] = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:%d" % port,
+                               "ANTHROPIC_CUSTOM_HEADERS": "x-litellm-api-key: Bearer " + master}
+            if entry.get("betas_default") in ("0", "1"):
+                settings["env"]["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] = entry["betas_default"]
+            data = json.dumps(settings, separators=(",", ":")).encode("utf-8")
+            if target_stat and stat.S_IMODE(target_stat[-1]) == 0o600:
+                fd = os.open(dest, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(fd, "rb") as f:
+                    if f.read(len(data) + 1) == data:
+                        _GATEWAY_MEMO[dest] = (inputs, _gateway_stat(dest))
+                        return dest
+            tmp = os.path.join(directory, "." + os.path.basename(dest) + "." + uuid.uuid4().hex)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(data)
+            if os.path.islink(dest):
+                return None
+            os.replace(tmp, dest)
+            tmp = None
+            _GATEWAY_MEMO[dest] = (inputs, _gateway_stat(dest))
+            return dest
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+
+def wrapper_for_settings_path(path):
+    """Match only paths belonging to scanned wrappers, without opening either settings file."""
+    if not isinstance(path, str):
+        return None
+    for entry in discover():
+        if entry.get("kind") != "mix":
+            continue
+        cfg = entry.get("config_dir")
+        if path == gateway_settings_file(entry) or (cfg and path == os.path.join(cfg, "gateway-settings.json")):
+            return entry
+    return None
+
+
+def respawn_cmd(entry, short, cwd):
+    """A copyable wrapper respawn command, only for a validated job directory name."""
+    if (not isinstance(short, str) or not re.fullmatch(r"[0-9a-f]{4,64}", short)
+            or not isinstance(cwd, str) or not os.path.isabs(cwd)):
+        return ""
+    return "cd " + shlex.quote(cwd) + " && " + shlex.join(env_prefix({}, entry["kind"]) + [entry["path"], "respawn", short])
 
 
 def _proxy_call(port, method, path, master, body=None, timeout=TEST_ID_S):
@@ -1816,8 +2065,19 @@ def sync_aliases(path):
 NAME_RE = re.compile(r"^claude-[a-z0-9-]{1,32}$")
 LITELLM_SPEC = "litellm[proxy]==1.110.2"
 PORT_LO, PORT_HI = 4010, 4099
-TEMPLATE_VERSION = 2
+TEMPLATE_VERSION = 3
 CONFIRM_TTL = 600
+
+GATEWAY_SNIPPET = r'''# Background parity: daemon workers don't inherit this script's env, so hand them the gateway through a
+# session --settings FILE (argv and ~/.claude/jobs keep only its path). Skipped when the caller passes its own
+# --settings (ai-tracker passes a superset file).   # gateway-settings-if-absent
+GW="$D/gateway-settings.json"; GWARGS=(); gw=1
+for a in "$@"; do case "$a" in --settings|--settings=*) gw=0; break;; esac; done
+if [ "$gw" = 1 ]; then
+  ( umask 077; printf '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:%s","ANTHROPIC_CUSTOM_HEADERS":"x-litellm-api-key: Bearer %s","CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS":"%s"}}\n' \
+      "$PORT" "$(cat "$D/master.key")" "${CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS:-1}" >"$GW.$$" && mv -f "$GW.$$" "$GW" ) && GWARGS=(--settings "$GW") || rm -f "$GW.$$" || :
+fi'''
+GATEWAY_SNIPPET_FOR_USER = GATEWAY_SNIPPET + '\n\nand change the last line from `claude "$@"` to `claude ${GWARGS[@]+"${GWARGS[@]}"} "$@"`.'
 
 # The wrapper the tracker writes. Differences from a hand-made claude-mix, all deliberate: (H1) the proxy is started in
 # its own process group (bash `set -m` in a subshell that exits; parent launchd; nohup), so it is neither in the pane's process group nor a child of Claude (which
@@ -1825,7 +2085,7 @@ CONFIRM_TTL = 600
 # proxy; (A5, template 2) the OpenRouter key is read by running ${OR_KEY_CMD:-<the tracker's key command>}: a fixed
 # command that prints the key saved in the tracker's config.json -- the file holds that command (a path), never the key.
 WRAPPER_TEMPLATE = r"""#!/usr/bin/env bash
-# @NAME@ -- managed by ai-tracker (wrapper template 2). One Claude Code session: subscription Claude models plus
+# @NAME@ -- managed by ai-tracker (wrapper template 3). One Claude Code session: subscription Claude models plus
 # OpenRouter models through a local LiteLLM proxy. The proxy starts detached from the terminal, so closing a pane never
 # stops it for the other sessions, and only one launcher starts it at a time. The OpenRouter key comes from
 # $OR_KEY_CMD (the tracker sets it) or, from a plain shell, the tracker's saved key; save one in Config > Server.
@@ -1885,12 +2145,13 @@ fi
 release
 # LiteLLM requires a master key; Claude Code sends it in x-litellm-api-key (its own OAuth token stays in Authorization).
 export ANTHROPIC_CUSTOM_HEADERS="x-litellm-api-key: Bearer $(cat "$D/master.key")"
+@GATEWAY_SNIPPET@
 # Role -> tier defaults (caller env wins): main model only; the tiers stay on Claude unless the tracker's picker sets them.
 exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENROUTER_API_KEY -u CLAUDE_CODE_SUBAGENT_MODEL \
   ANTHROPIC_BASE_URL="http://127.0.0.1:$PORT" \
   CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS="${CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS:-1}" \
   ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5-5}" \
-  claude "$@"
+  claude ${GWARGS[@]+"${GWARGS[@]}"} "$@"
 """
 YAML_TEMPLATE = r"""# @NAME@ LiteLLM config (ai-tracker wrapper template 2). No secrets here: the OpenRouter key comes from env OPENROUTER_API_KEY at proxy start.
 model_list:
@@ -2036,7 +2297,7 @@ def _free_port():
 
 
 def _render_wrapper(name, port, keycmd):
-    return WRAPPER_TEMPLATE.replace("@KEYCMD@", shlex.quote(keycmd)).replace("@NAME@", name).replace("@PORT@", str(port))
+    return WRAPPER_TEMPLATE.replace("@KEYCMD@", shlex.quote(keycmd)).replace("@NAME@", name).replace("@PORT@", str(port)).replace("@GATEWAY_SNIPPET@", GATEWAY_SNIPPET)
 
 
 def _write_files(name, port, missing_ok):
@@ -2498,6 +2759,8 @@ def api_models(refresh=False):
         w["blocked_by_role"] = ({r: blocked_by_role[r] + ab[r] for r in ROLE_IDS} if w["kind"] != "plain"
                                 else {r: [] for r in ROLE_IDS})
         w["proxy"] = proxy_status(w)
+        if w.get("bg_parity") == "tracker" and not w.get("created"):
+            w["bg_parity_snippet"] = GATEWAY_SNIPPET_FOR_USER
         w["auto_sync"] = auto.get(w["path"]) if w["kind"] == "mix" else None
         with _TEST_LOCK:
             w["test"] = dict(_TEST[w["path"]]) if w["path"] in _TEST else None

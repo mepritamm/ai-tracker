@@ -776,7 +776,7 @@ class TestForegroundIsClaude(unittest.TestCase):
 
     def test_false_when_ps_reports_a_different_command(self):
         with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=4242), \
-             mock.patch.object(term_vt.subprocess, "run", return_value=_FakePs(0, "bash\n")):
+             mock.patch.object(term_vt.subprocess, "run", side_effect=[_FakePs(0, "bash\n"), _FakePs(1, "")]):
             self.assertFalse(term_vt._foreground_is_claude(7))
 
     def test_false_when_tcgetpgrp_raises(self):
@@ -870,20 +870,22 @@ class TestForegroundIsClaudeCache(unittest.TestCase):
         """The most important case: the user quits Claude, the pty's foreground pgid changes to
         the shell's, and the answer must flip to False on the VERY NEXT poll -- driven by
         tcgetpgrp (which runs unconditionally on every call), not delayed by the cache TTL."""
-        ps = mock.Mock(side_effect=[_FakePs(0, "claude\n"), _FakePs(0, "zsh\n")])
+        ps = mock.Mock(side_effect=[_FakePs(0, "claude\n"), _FakePs(0, "zsh\n"), _FakePs(1, "")])
         pgids = iter([6001, 6002])
         with mock.patch.object(term_vt.os, "tcgetpgrp", side_effect=lambda fd: next(pgids)), \
              mock.patch.object(term_vt.subprocess, "run", ps):
             self.assertTrue(term_vt._foreground_is_claude(7))   # claude in the foreground
             self.assertFalse(term_vt._foreground_is_claude(7))  # quit -> shell resumes, same poll
-        self.assertEqual(ps.call_count, 2, "the pgid change must not be served from cache")
+        self.assertEqual(ps.call_count, 3, "the new shell pgid requires ps and pgrep")
 
     def test_cache_cannot_grow_unbounded(self):
-        with mock.patch.object(term_vt.subprocess, "run", return_value=_FakePs(0, "bash\n")):
+        def probe(argv, **kwargs):
+            return _FakePs(1, "") if argv[0] == "pgrep" else _FakePs(0, "bash\n")
+        with mock.patch.object(term_vt.subprocess, "run", side_effect=probe):
             for pgid in range(7000, 7000 + term_vt.FG_CACHE_MAX + 50):
                 with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=pgid):
                     term_vt._foreground_is_claude(7)
-        self.assertLessEqual(len(term_vt._FG_CACHE), term_vt.FG_CACHE_MAX)
+        self.assertEqual(len(term_vt._FG_CACHE), term_vt.FG_CACHE_MAX)
 
 
 class TestSpawnAndScreen(unittest.TestCase):
@@ -1381,14 +1383,18 @@ class TestRoutes(unittest.TestCase):
         pt.session, pt.mode = "s1", "resume"
         term_vt.PTYS["p1"] = pt
         h = _FakeHandler()
-        term_vt.term_list(h, _Q(""))
+        # Force an identity refresh even when a preceding test hit the shared poll throttle.
+        with mock.patch.object(term_vt, "_IDENTITY_LAST", 0):
+            term_vt.term_list(h, _Q(""))
         obj, code = h.calls[-1]
         self.assertEqual(code, 200)
         self.assertEqual(len(obj["terminals"]), 1)
         row = obj["terminals"][0]
         self.assertEqual(set(row.keys()),
                          {"tty", "cmd", "cwd", "shell_cwd", "started", "session", "mode", "suffix", "forked",
-                          "folder", "overflow", "fg", "title", "idle_s", "viewers", "last_hold"})
+                          "folder", "overflow", "fg", "title", "idle_s", "idle_note", "viewers", "last_hold", "live_session", "identity"})
+        self.assertEqual(row["live_session"], "")
+        self.assertEqual(row["identity"], "unverified")
         self.assertEqual(row["last_hold"], "")
         self.assertEqual(row["viewers"], 0)
         self.assertIsInstance(row["idle_s"], int)
@@ -2457,7 +2463,8 @@ class TestIdleTimeout(unittest.TestCase):
     @mock.patch.object(term_vt, "_foreground_is_claude", return_value=True)
     def test_claude_with_background_work_is_not_reaped(self, _fg):
         config.TERM_IDLE_TTL_MIN = 0.05           # 3s
-        with mock.patch.object(term_vt, "_claude_work_children", return_value=[99999],
+        with mock.patch.object(term_vt, "_fg_claude_pid", return_value=123), \
+             mock.patch.object(term_vt, "_claude_work_children", return_value=[99999],
                                create=True):
             pt = self._claude(body=False)
             try:
@@ -2482,7 +2489,8 @@ class TestIdleTimeout(unittest.TestCase):
     def test_busy_probe_runs_once_per_ttl_not_every_second(self, _fg):
         config.TERM_IDLE_TTL_MIN = 0.05           # 3s
         calls = []
-        with mock.patch.object(term_vt, "_claude_work_children",
+        with mock.patch.object(term_vt, "_fg_claude_pid", return_value=123), \
+             mock.patch.object(term_vt, "_claude_work_children",
                                side_effect=lambda pid: calls.append(pid) or [1], create=True):
             pt = self._claude(body=False)
             try:
@@ -2573,7 +2581,8 @@ class TestIdleTimeout(unittest.TestCase):
     def test_work_in_a_dialog_keeps_labelled_pane(self, _fg, _loc):
         """U8: no band, but the pane is labelled with a session: _claude_busy must still probe."""
         config.TERM_IDLE_TTL_MIN = 0.05
-        with mock.patch.object(term_vt, "_claude_work_children", return_value=[1]):
+        with mock.patch.object(term_vt, "_fg_claude_pid", return_value=123), \
+             mock.patch.object(term_vt, "_claude_work_children", return_value=[1]):
             pt = term_vt.spawn(os.getcwd(), [sys.executable, "-c", _NO_BAND_STATIC_CHILD], 80, 24)
             pt.mode, pt.session = "resume", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
             try:

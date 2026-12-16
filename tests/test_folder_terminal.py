@@ -1008,7 +1008,8 @@ class TestFolderOwnership(unittest.TestCase):
              mock.patch.object(term_vt, "_fg_pgid", side_effect=lambda p: p.pid), \
              mock.patch.object(term_vt, "_inject_argv", return_value=(True, "")), \
              mock.patch.object(term_vt, "_start_backstop", return_value=False), \
-             mock.patch.object(term_vt, "resolve_spawned"):
+             mock.patch.object(term_vt, "resolve_spawned"), \
+             mock.patch.object(term_vt, "_refresh_identity"):
             term_vt.open_pty(h, None, dict(body, cols=80, rows=24))
         return h.calls[-1]
 
@@ -1022,11 +1023,12 @@ class TestFolderOwnership(unittest.TestCase):
         pt = self._idle_folder()
         obj, code = self._open({"session": "", "mode": "new", "cwd": self._tmpdir})
         self.assertEqual(code, 200, obj)
-        self.assertEqual(pt.fg["grants"], {""})
+        self.assertEqual(pt.fg["grants"], {"", pt.fg["exact"]})
+        self.assertTrue(pt.fg["exact"])
 
     def test_peek_adds_the_peeking_session_to_fg_grants(self):
         pt = self._idle_folder()
-        pt.fg = {"session": "R", "mode": "resume", "started": time.time(), "grants": {"X"}}
+        pt.fg = {"session": "R", "exact": "R", "mode": "resume", "started": time.time(), "grants": {"X"}}
         pt.fg_pending = True
         with mock.patch.object(term_vt, "_session_pty", return_value=None):
             obj, code = self._open({"session": "R", "mode": "resume"})
@@ -1069,7 +1071,7 @@ class TestAttachedPtyForeground(unittest.TestCase):
         from aitracker import registry
         pt = term_vt.Pty(tid="af1", pid=42424, fd=99)
         pt.folder, pt.session = True, "A"
-        pt.fg, pt.fg_pending = {"session": "B", "mode": "resume"}, True
+        pt.fg, pt.fg_pending = {"session": "B", "exact": "B", "started": time.time(), "mode": "resume"}, True
         term_vt.PTYS["af1"] = pt
         with mock.patch.object(term_vt, "_foreground_is_claude", return_value=True):
             self.assertIs(registry._attached_pty("B"), pt)
@@ -1080,7 +1082,7 @@ class TestAttachedPtyForeground(unittest.TestCase):
         from aitracker import registry
         pt = term_vt.Pty(tid="af3", pid=42424, fd=99)
         pt.folder, pt.session, pt.forked = True, "A", True
-        pt.fg, pt.fg_pending = {"session": "A", "mode": "resume"}, True
+        pt.fg, pt.fg_pending = {"session": "A", "exact": "A", "started": time.time(), "mode": "resume"}, True
         term_vt.PTYS["af3"] = pt
         with mock.patch.object(term_vt, "_foreground_is_claude", return_value=True):
             self.assertIs(registry._attached_pty("A"), pt)
@@ -1182,6 +1184,9 @@ class TestFreshFolderShellQueuesInsteadOfOverflow(unittest.TestCase):
             "backstop": mock.patch.object(term_vt, "_start_backstop", return_value=True),
             "note": mock.patch.object(term_vt, "_feed_note"),
             "resolve": mock.patch.object(term_vt, "resolve_spawned"),
+            "resume_target": mock.patch.object(term_vt, "_resume_target", side_effect=lambda sid: {
+                "action": "resume", "sid": sid, "short": "", "why": "direct"}),
+            "identity": mock.patch.object(term_vt, "_refresh_identity"),
         }
         if startup_wait is not None:
             patches["wait"] = mock.patch.object(term_vt, "FOLDER_STARTUP_WAIT", startup_wait)
@@ -1425,6 +1430,9 @@ class TestSessionPtyIgnoresStaleFolderFg(_OpenFixtureBase):
                                side_effect=lambda pt, d: typed.append(d) or True), \
              mock.patch.object(term_vt, "_start_backstop", return_value=True), \
              mock.patch.object(term_vt, "INJECT_KEY_GAP", 0), \
+             mock.patch("aitracker.providers.claude.live_identities", return_value=(
+                 ([{"sid": "S1", "pgid": tcgetpgrp, "tty": "ttys1", "parked": False}]
+                  if tcgetpgrp != fixture.pid else []), {fixture.pid: "ttys1"})), \
              mock.patch.object(term_vt.os, "tcgetpgrp", return_value=tcgetpgrp):
             h = _FakeHandler()
             term_vt.open_pty(h, None, {"session": "S1", "mode": "resume", "cols": 80, "rows": 24})
@@ -1450,7 +1458,7 @@ class TestSessionPtyIgnoresStaleFolderFg(_OpenFixtureBase):
 
     def test_pending_claim_still_attaches(self):
         fp = self._fixture("/tmp/stale-pending", 42440)
-        claim = {"session": "S1", "mode": "resume", "started": time.time() - 3600}
+        claim = {"session": "S1", "exact": "S1", "mode": "resume", "started": time.time()}
         fp.fg, fp.fg_pending = claim, True
         obj, typed, spawn_mock = self._run("/tmp/stale-pending", fp, 42440)
         self.assertEqual(obj["tty"], "stale1")
@@ -1486,6 +1494,7 @@ class TestUnsettledFolderShellDefersInsteadOfOverflow(_OpenFixtureBase):
             mock.patch.object(term_vt, "_start_backstop", return_value=True),
             mock.patch.object(term_vt, "_feed_note"),
             mock.patch.object(term_vt, "resolve_spawned"),
+            mock.patch.object(term_vt, "_refresh_identity"),
         ]
 
     def test_resume_into_a_shell_spawned_moments_ago_defers_not_overflows(self):
@@ -1519,7 +1528,7 @@ class TestUnsettledFolderShellDefersInsteadOfOverflow(_OpenFixtureBase):
         term_gate.session_cwd = lambda sid, resume=False: cwd
         fp = term_vt.Pty(tid="young2", pid=self.SHELL, fd=99, cwd=cwd)
         fp.folder, fp.mode, fp.startup_done = True, "cwd", False
-        fp.fg = {"session": "S1", "mode": "resume", "started": time.time()}
+        fp.fg = {"session": "S1", "exact": "S1", "mode": "resume", "started": time.time()}
         fp.fg_pending = True
         term_vt.PTYS["young2"] = fp
         t0, typed = [time.time()], []
@@ -1627,7 +1636,7 @@ class TestResumeAttachesToSessionRunningInDedicatedPty(unittest.TestCase):
         folder = term_vt.Pty(tid="idlefolder", pid=42430, fd=99, cwd=cwd)
         folder.folder, folder.mode = True, "cwd"
         ded = term_vt.Pty(tid="dedicated1", pid=42431, fd=98, cwd=cwd)
-        ded.mode, ded.session = "resume", "S1"
+        ded.mode, ded.session, ded.exact_sid = "resume", "S1", "S1"
         term_vt.PTYS["idlefolder"], term_vt.PTYS["dedicated1"] = folder, ded
         with mock.patch.object(term_vt, "_inject_write", return_value=True) as w, \
              mock.patch.object(term_vt, "spawn") as spawn_mock, \
@@ -1646,7 +1655,7 @@ class TestResumeAttachesToSessionRunningInDedicatedPty(unittest.TestCase):
         folder = term_vt.Pty(tid="idlefolder", pid=42430, fd=99, cwd=cwd)
         folder.folder, folder.mode = True, "cwd"
         ded = term_vt.Pty(tid="dedicated1", pid=42431, fd=98, cwd=cwd)
-        ded.mode, ded.session, ded.forked = "resume", "S1", forked
+        ded.mode, ded.session, ded.forked, ded.exact_sid = "resume", "S1", forked, "S1"
         term_vt.PTYS["idlefolder"], term_vt.PTYS["dedicated1"] = folder, ded
         return folder, ded
 
@@ -1657,10 +1666,10 @@ class TestResumeAttachesToSessionRunningInDedicatedPty(unittest.TestCase):
         with mock.patch.object(term_vt, "_inject_write", return_value=True), \
              mock.patch.object(term_vt, "spawn"), \
              mock.patch.object(term_vt.os, "tcgetpgrp", return_value=42430), \
-             mock.patch.object(term_vt, "resolve_spawned") as rs:
+             mock.patch.object(term_vt, "_refresh_identity") as rs:
             h = _FakeHandler()
             term_vt.open_pty(h, None, {"session": "S1", "mode": "resume", "cols": 80, "rows": 24})
-        rs.assert_called_once_with(throttle=0, new_only=True)
+        rs.assert_called_once_with(force=True)
 
     def test_resume_never_attaches_to_a_forked_copy(self):
         cwd = "/tmp/dedupe-forked"

@@ -1161,6 +1161,78 @@ def background_id(sid):
 _JOB_RE = re.compile(r"[0-9a-f]{4,64}")
 
 
+def live_job_short(sid):
+    """The validated roster directory of the live daemon REPL for sid, else ''."""
+    if not isinstance(sid, str) or not sid or not safe_path_component(sid):
+        return ""
+    try:
+        for short, worker in _live_workers().items():
+            if isinstance(short, str) and _JOB_RE.fullmatch(short) and isinstance(worker, dict) \
+                    and worker.get("sessionId") == sid and _pid_alive(worker.get("replPid")):
+                return short
+    except Exception:
+        pass
+    return ""
+
+
+def _has_turns(path):
+    """Whether the first MiB has a user or assistant transcript record."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(1 << 20)
+        for line in data.splitlines():
+            try:
+                obj = json.loads(line)
+                if isinstance(obj, dict) and obj.get("type") in ("user", "assistant"):
+                    return True
+            except (ValueError, UnicodeError):
+                continue
+    except (OSError, TypeError, ValueError):
+        pass
+    return False
+
+
+def resume_target(sid):
+    """Resolve one handoff, preferring a live daemon; never infer identity from a label."""
+    direct = {"action": "resume", "sid": sid, "short": "", "why": "direct"}
+    try:
+        if not isinstance(sid, str) or not safe_path_component(sid):
+            return direct
+        short = live_job_short(sid)
+        if short:
+            return {"action": "attach", "sid": sid, "short": short, "why": "live-job"}
+        path = find_session(sid)
+        job = _continued_in(path) if path else ""
+        if job:
+            short = live_job_short(job)
+            if short:
+                return {"action": "attach", "sid": job, "short": short, "why": "live-job"}
+            job_path = find_session(job)
+            if job_path and _has_turns(job_path):
+                hit = _job_hit(job, exact=True) or _job_hit(job)
+                job_id = hit[0] if hit and _JOB_RE.fullmatch(hit[0]) and hit[1].get("session_id") == job else ""
+                return {"action": "resume", "sid": job, "short": "", "why": "job-conversation",
+                        "from": sid, "job_short": job_id}
+            return {"action": "resume", "sid": sid, "short": "", "why": "original"}
+        if not path:
+            # _job_hit also matches resumeSessionId, which is not the job's identity.
+            for short in sorted(os.listdir(config.JOBS_DIR)):
+                if not _JOB_RE.fullmatch(short):
+                    continue
+                try:
+                    fields = file_pass("claude.jobstate", os.path.join(config.JOBS_DIR, short, "state.json"), _job_fields)
+                except Exception:
+                    continue
+                if fields and fields.get("session_id") == sid:
+                    old = fields.get("moved_from")
+                    if old and find_session(old):
+                        return {"action": "resume", "sid": old, "short": "", "why": "moved-from",
+                                "from": sid, "job_short": short}
+    except Exception:
+        pass
+    return direct
+
+
 def session_state(sid, status=None):
     """THE busy signal: "busy" | "waiting" | "idle" | "". A non-empty pid-file `status` decides:
     idle -> idle, waiting -> waiting, anything else (busy, shell, unseen) -> busy. Otherwise the
@@ -1181,6 +1253,72 @@ def session_state(sid, status=None):
         return ""
 
 
+_PIDFILE_FIELDS = ("pid", "procStart", "sessionId", "kind", "entrypoint", "jobId",
+                   "parkedJobId", "version", "status", "cwd")
+_IDENTITY_FIELDS = ("pid", "procStart", "sessionId", "kind", "jobId", "parkedJobId")
+
+
+def _pidfile(path, fields=_PIDFILE_FIELDS):
+    """Return only requested pid-file fields; never retain the rest of the record."""
+    try:
+        with open(path) as fh:
+            raw = json.load(fh)
+        return {k: raw.get(k) for k in fields} if isinstance(raw, dict) else None
+    except (OSError, ValueError, UnicodeError):
+        return None
+
+
+def live_identities(extra_pids=()):
+    """Read pid-file identities and pane ttys against one validated process snapshot."""
+    try:
+        files = []
+        for path in sorted(glob.glob(os.path.join(config.LIVE_SESSIONS_DIR, "*.json"))):
+            d = _pidfile(path, _IDENTITY_FIELDS)
+            if not d:
+                continue
+            pid = d["pid"]
+            if type(pid) is not int or pid <= 0 or os.path.basename(path) != str(pid) + ".json" \
+                    or not _pid_alive(pid):
+                continue
+            files.append(d)
+        extras = {pid for pid in extra_pids if type(pid) is int and pid > 0}
+        pids = extras | {d["pid"] for d in files}
+        if not pids:
+            return [], {}
+        result = subprocess.run(["ps", "-o", "pid=,pgid=,tty=,lstart=", "-p",
+                                 ",".join(str(pid) for pid in sorted(pids))],
+                                capture_output=True, text=True, timeout=2,
+                                env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+        if result.returncode != 0:
+            return [], {}
+        procs = {}
+        for line in (result.stdout or "").splitlines():
+            parts = line.split(None, 3)
+            if len(parts) != 4:
+                continue
+            try:
+                pid, pgid = int(parts[0]), int(parts[1])
+            except ValueError:
+                continue
+            if pid not in pids or pgid <= 0 or parts[2] in ("?", "??", "-"):
+                continue
+            procs[pid] = (pgid, parts[2], " ".join(parts[3].split()))
+        entries = []
+        for d in files:
+            pid, sid, start = d["pid"], d["sessionId"], d["procStart"]
+            proc = procs.get(pid)
+            if not proc or not isinstance(start, str) or not start.strip() \
+                    or " ".join(start.split()) != proc[2] or not isinstance(sid, str) \
+                    or not safe_path_component(sid):
+                continue
+            entries.append({"pid": pid, "pgid": proc[0], "tty": proc[1], "sid": sid,
+                            "kind": d["kind"] if isinstance(d["kind"], str) else "",
+                            "parked": bool(d["parkedJobId"])})
+        return entries, {pid: procs[pid][1] for pid in extras if pid in procs}
+    except Exception:
+        return [], {}
+
+
 def running_sessions():
     """Live Claude processes from LIVE_SESSIONS_DIR/*.json: [{id,pid,version,kind,entrypoint,job,host,
     state,status_raw,cwd,title,model}]. Reads only pid/procStart/sessionId/kind/entrypoint/jobId/
@@ -1193,12 +1331,9 @@ def running_sessions():
         return out
     for fn in names:
         try:
-            with open(fn) as fh:
-                raw = json.load(fh)
-            if not isinstance(raw, dict):
+            d = _pidfile(fn)
+            if d is None:
                 continue
-            d = {k: raw.get(k) for k in ("pid", "procStart", "sessionId", "kind", "entrypoint", "jobId",
-                                         "parkedJobId", "version", "status", "cwd")}
             pid = d["pid"]
             if type(pid) is not int or pid <= 0 or not _pid_alive(pid):
                 continue
@@ -1310,9 +1445,32 @@ def _job_fields(path):
         n = n.get("question")
     res = (st.get("output") or {}).get("result") if isinstance(st.get("output"), dict) else None
     s = lambda v: v.strip() if isinstance(v, str) and v.strip() else ""
+    flags, settings = st.get("respawnFlags"), ""
+    if isinstance(flags, list):
+        try:
+            candidate = flags[flags.index("--settings") + 1]
+            if isinstance(candidate, str) and os.path.isabs(candidate) and candidate.endswith(".json"):
+                settings = candidate
+        except (ValueError, IndexError):
+            pass
+    moved = st.get("movedFromSessionId")
+    moved = moved if isinstance(moved, str) and re.fullmatch(
+        r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", moved) else ""
     return {"ids": [x for x in (st.get("sessionId"), st.get("resumeSessionId")) if isinstance(x, str) and x],
+            "session_id": st.get("sessionId"), "moved_from": moved, "settings": settings,
             "state": s(st.get("state")), "tempo": s(st.get("tempo")), "detail": s(st.get("detail"))[:400],
             "needs": s(n)[:400], "result": s(res)[:400], "updated": s(st.get("updatedAt"))}
+
+
+def job_settings_path(short):
+    """The settings path of a validated job directory, for wrapper comparison only."""
+    if not isinstance(short, str) or not _JOB_RE.fullmatch(short):
+        return ""
+    try:
+        fields = _job_fields(os.path.join(config.JOBS_DIR, short, "state.json"))
+        return fields.get("settings", "") if fields else ""
+    except Exception:
+        return ""
 
 
 def _job_band(f):
@@ -1336,21 +1494,21 @@ def _job_shape(short, f, live):
             "result": f["result"], "state": f["state"], "updated": f["updated"] or None}
 
 
-def _job_hit(sid):
-    """Find the job state naming sid, preferring its direct directory."""
+def _job_hit(sid, exact=False):
+    """Find the job state naming sid; exact restricts it to the job's own sessionId."""
     if not isinstance(sid, str) or not sid:
         return None
     root = config.JOBS_DIR
     hit = None
 
     def read(short):
-        if not safe_path_component(short):
+        if not safe_path_component(short) or (exact and not _JOB_RE.fullmatch(short)):
             return None
         try:
             f = file_pass("claude.jobstate", os.path.join(root, short, "state.json"), _job_fields)
         except Exception:
             return None
-        return f if f and sid in f["ids"] else None
+        return f if f and (f.get("session_id") == sid if exact else sid in f["ids"]) else None
 
     f = read(sid[:8])
     if f:

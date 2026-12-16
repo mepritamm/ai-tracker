@@ -784,6 +784,10 @@ window.CR = window.CR || {};
         ? h('span', { class: 'cr-model-chip', title: s.model || null }, [s.model_label]) : null;
     }
 
+    function wrapChip(s) {
+      return window.wrapperChipEl ? window.wrapperChipEl(s && s.wrapper) : null;
+    }
+
     function h(tag, attrs, children) {
       var el = document.createElement(tag);
       attrs = attrs || {};
@@ -1708,6 +1712,7 @@ window.CR = window.CR || {};
           bg: known ? known.bg : '',
           cwd: known ? known.cwd : '',
           source: known ? known.source : '',
+          wrapper: known ? (known.wrapper || null) : null,
           hidden: !!hit.hidden && !known,
         };
       });
@@ -2190,7 +2195,7 @@ window.CR = window.CR || {};
         // The directory/model line keeps its own row beneath the meta line --
         // it is control-room-only detail classic never had, and stacking it
         // here is what stops it competing with the title for width.
-        (dirLine || s.model_label) ? h('span', { class: 'cr-rail-dir' }, [dirLine, modelChip(s)]) : null,
+        (dirLine || s.model_label || s.wrapper) ? h('span', { class: 'cr-rail-dir' }, [dirLine, modelChip(s), wrapChip(s)]) : null,
         rich ? railRichProgress(s) : null,
       ]);
     }
@@ -2893,6 +2898,8 @@ window.CR = window.CR || {};
       // Model marker: a small chip after the meta strip; absent when the model is unknown.
       var chip = modelChip(s);
       if (chip) head.appendChild(chip);   // appendChild(null) throws -- no model, no chip
+      var wc = wrapChip(s);
+      if (wc) head.appendChild(wc);
       return head;
     }
 

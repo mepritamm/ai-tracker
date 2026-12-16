@@ -26,9 +26,115 @@ Env:   PORT          (default 8790)
 
 
 def _selfcheck():
+    import collections
+    import tempfile
     import unittest
+    from types import SimpleNamespace
+    from unittest import mock
+    from . import models, registry, term_vt
+
+    class SessionRegressionChecks(unittest.TestCase):
+        def test_gateway_settings_argv(self):
+            # These are synthetic entries and a synthetic key; no real wrapper is run.
+            with tempfile.TemporaryDirectory(prefix="tracker-selfcheck-") as tmp:
+                with mock.patch.multiple(config, GATEWAY_SETTINGS_DIR=os.path.join(tmp, "settings"),
+                                         AUTO_MODE_TRUST_FILE=os.path.join(tmp, "trust.json"),
+                                         WRAPPER_CONFIG_ROOT=tmp, MIX_FILE=os.path.join(tmp, "mix.json")):
+                    for name, kind in (("claude-mix", "mix"), ("claude-created", "mix"),
+                                       ("claude-launcher", "or-lib"), ("claude", "plain")):
+                        with self.subTest(wrapper=name):
+                            cdir = os.path.join(tmp, name)
+                            os.mkdir(cdir)
+                            secret = "sk-SELF-CHECK-FIXTURE"
+                            with open(os.path.join(cdir, "master.key"), "w") as f:
+                                f.write(secret)
+                            path = os.path.join(tmp, name)
+                            if kind == "mix":
+                                text = models._render_wrapper(name, 4010, "true")
+                                if name == "claude-mix":  # a wrapper without the template-3 marker
+                                    text = text.replace(models.GATEWAY_SNIPPET, "").replace(
+                                        '${GWARGS[@]+"${GWARGS[@]}"} ', "")
+                                entry = models.classify(path, text)
+                                self.assertEqual(entry["kind"], kind)
+                                self.assertFalse(entry["own_settings"])
+                            elif kind == "or-lib":
+                                entry = models.classify(path, '#!/bin/bash\nor_models\nexec claude "$@"\n')
+                                self.assertEqual(entry["kind"], kind)
+                            else:
+                                entry = models.plain_entry()
+                            with mock.patch.object(models, "validate", return_value=(entry, {})):
+                                argv, _, _ = models.launch_argv({"wrapper": entry["path"], "roles": {}})
+                            self.assertTrue(secret not in repr(argv), "gateway key leaked into argv")
+                            if kind == "mix":
+                                self.assertEqual(argv.count("--settings"), 1)
+                                path = argv[argv.index("--settings") + 1]
+                                self.assertTrue(path.startswith(config.GATEWAY_SETTINGS_DIR + os.sep))
+                                with open(path) as f:
+                                    settings = json.load(f)
+                                self.assertEqual(settings["env"]["ANTHROPIC_BASE_URL"], "http://127.0.0.1:4010")
+                            elif kind == "plain":
+                                self.assertNotIn("--settings", argv)
+                            else:
+                                self.assertEqual(argv.count("--settings"), 1)
+                                self.assertIn("autoMode", json.loads(argv[argv.index("--settings") + 1]))
+
+        def test_resume_reuses_live_identity_not_label(self):
+            for kind in ("claude", "claude-mix", "created-mix", "or-lib"):
+                with self.subTest(wrapper=kind):
+                    pane = term_vt.Pty(tid="fixture", pid=123, fd=123, cwd="/fixture", cmd=kind)
+                    pane.mode, pane.session, pane.spawned, pane.exact_sid = "resume", "wanted", "wanted", "wanted"
+                    pane.ident = {"pgid": 123, "state": "live", "sid": "other", "at": 0}
+                    with mock.patch.object(term_vt, "PTYS", {pane.id: pane}), term_vt._LOCK:
+                        self.assertEqual(list(term_vt._session_ptys("wanted")), [])
+                        self.assertEqual(list(term_vt._session_ptys("other")), [pane])
+
+        def test_wrapper_label_list_detail_parity(self):
+            info = {"name": "claude-fixture", "path": "/fixture/claude-fixture", "kind": "mix",
+                    "source": "route", "confidence": "exact", "note": "", "error": ""}
+            def provider(prefix, sid):
+                return SimpleNamespace(prefix=prefix, available=lambda: True,
+                    list=lambda: [{"id": sid, "mtime": 1, "model": "fixture-model"}],
+                    parse=lambda _sid: {"meta": {"model": "fixture-model"}})
+            providers = [provider("", "fixture-session"), provider("auggie:", "auggie:fixture")]
+            with mock.patch.object(registry, "PROVIDERS", providers), \
+                 mock.patch.multiple(registry, load_pins=lambda: [], load_notes=lambda: {},
+                     load_flags=lambda: [], load_forks=lambda: {}, resolve_fork_child=lambda *a: "",
+                     fork_parent_of=lambda *a: "", load_titles=lambda: {}, load_title_sync=lambda: {},
+                     _attached_pty=lambda sid: None, term_home=lambda sid, meta: ("", ""),
+                     resume_cmd=lambda *a, **kw: None), \
+                 mock.patch.multiple(models, _WL=collections.OrderedDict(), _WL_Q=collections.OrderedDict(),
+                     _WL_ACTIVE={}, _WL_THREAD={"t": None}, _sessions=lambda: {},
+                     _wl_start_locked=lambda: None, wrapper_for=lambda sid, model: info,
+                     session_mix=lambda sid: None):
+                registry.all_sessions()  # queue resolution; list requests never resolve labels inline
+                models._wl_drain()
+                rows = {r["id"]: r for r in registry.all_sessions()}
+                detail = registry.parse_any("fixture-session")
+                other = registry.parse_any("auggie:fixture")
+                self.assertEqual(rows["fixture-session"]["wrapper"], models.public_wrapper(info))
+                self.assertEqual(rows["fixture-session"]["wrapper"], detail["meta"]["wrapper"])
+                self.assertIn("wrapper", rows["auggie:fixture"])
+                self.assertIn("wrapper", other["meta"])
+                self.assertIsNone(rows["auggie:fixture"]["wrapper"])
+                self.assertIsNone(other["meta"]["wrapper"])
+
+        def test_fsmonitor_children_are_not_work(self):
+            for group in (100, 90):  # plain foreground and a non-exec wrapper's group
+                with self.subTest(group=group):
+                    ps = (f"100 1 {group} claude --resume fixture\n"
+                          "200 100 200 /bin/sh -c watcher sh /usr/bin/git fsmonitor--daemon run\n"
+                          "201 200 200 /usr/bin/git fsmonitor--daemon run\n"
+                          "202 200 200 /bin/sh -c watcher sh /usr/bin/git fsmonitor--daemon run\n")
+                    result = SimpleNamespace(returncode=0, stdout=ps)
+                    with mock.patch.object(term_vt.subprocess, "run", return_value=result):
+                        self.assertEqual(term_vt._claude_work_children(100), [])
+                        result.stdout += "300 100 300 /bin/sh -c run-tool\n"
+                        self.assertEqual(term_vt._claude_work_children(100), [300])
+
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    suite = unittest.TestLoader().discover(os.path.join(here, "tests"), top_level_dir=here)
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite([loader.loadTestsFromTestCase(SessionRegressionChecks),
+                                loader.discover(os.path.join(here, "tests"), top_level_dir=here)])
     ok = unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful()
     if ok:
         print("selfcheck ok")

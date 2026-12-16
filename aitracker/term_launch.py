@@ -118,7 +118,7 @@ def build_script(cwd: str, sid: str, mode: str, app: str, resume_argv=None, run_
     if mode == "resume":
         argv = resume_argv or ["claude", "--resume", sid]
         primary = " ".join(shlex.quote(a) for a in argv)
-        if "--fork-session" in argv:
+        if "--fork-session" in argv or (len(argv) > 1 and argv[1] == "attach"):
             inner += (" && " if inner else "") + primary
         else:
             # Build fallback chain: (<resume> || [<attach>] || <resume> --fork-session)
@@ -195,9 +195,9 @@ def open_terminal(handler, parsed, body) -> None:
     # one-arg lambda; unconditionally passing resume=False would break those too).
     req_sid = sid
     if mode == "resume":
-        # An old row of a session parked into a daemon job opens the live job (as the in-browser
-        # terminal does: term_vt.open_pty); a provider failure leaves the request unchanged.
-        sid = _background_target(sid) or sid
+        from .term_vt import _resume_target
+        rt = _resume_target(sid)
+        sid = rt["sid"]
     cwd = (term_gate.session_cwd(sid, resume=True) or term_gate.session_cwd(req_sid, resume=True)
            if mode == "resume" else term_gate.session_cwd(sid))
     # Placement BEFORE the 404, all modes (row 6): a worktree session's tab opens at the repo root.
@@ -229,12 +229,9 @@ def open_terminal(handler, parsed, body) -> None:
             raise gateway.GatewayError("resume_wrapper must be a string")
         if mode == "resume" and "resume_gateway_path" in body and not isinstance(body["resume_gateway_path"], str):
             raise gateway.GatewayError("resume_gateway_path must be a string")
-        opts = {}
-        if mode == "resume" and "resume_wrapper" in body:
-            opts["choice"] = body["resume_wrapper"]
-        if mode == "resume" and "resume_gateway_path" in body:
-            opts["gateway_path"] = body["resume_gateway_path"]
-        resume_argv = term_gate.resume_argv(sid, **opts) if mode == "resume" else None
+        opts = term_gate.resume_options(rt, req_sid, body) if mode == "resume" else {}
+        resume_argv = (term_gate.attach_argv(rt["short"]) if rt["action"] == "attach" else
+                       term_gate.resume_argv(sid, **opts)) if mode == "resume" else None
     except gateway.GatewayError as e:     # nothing is launched
         handler._json({"error": str(e), "openrouter_configured": False}, getattr(e, "status", 400))
         return
@@ -245,6 +242,9 @@ def open_terminal(handler, parsed, body) -> None:
     except Exception as e:
         handler._json({"error": "failed to launch terminal: %s" % e}, 500)
         return
+    if mode == "resume":
+        from .term_vt import _log_resume
+        _log_resume(req_sid, rt, "new", "external")
     handler._json({"ok": True})
 
 

@@ -428,7 +428,11 @@ class TestCreate(_Create):
         self.assertEqual(code, 200, out)
         self.assertEqual(_body(os.path.join(self.cfg, "claude-mix", "litellm.yaml")), YAML_TEXT)
         models.discover(refresh=True, wait=True)
-        self.assertEqual(models.resume_argv_for("s1")[-6:], [gone, "--resume", "s1", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])   # the resume now goes through
+        argv = models.resume_argv_for("s1")
+        self.assertEqual(argv[argv.index(gone):], [gone, "--resume", "s1", gateway.ALLOW_BYPASS])
+        self.assertNotIn("--settings", argv)  # template 3 supplies gateway settings after creating its key
+        self.assertIn(models.GATEWAY_SENTINEL, _body(gone))
+        self.assertNotIn(SENTINEL, " ".join(argv))
         # a path nobody recorded, outside the bin dir, or already present is refused
         for p in (os.path.join(self.bin, "claude-other"), "/etc/claude-x", gone):
             with self.subTest(p=p):

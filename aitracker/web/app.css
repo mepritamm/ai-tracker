@@ -213,6 +213,7 @@ header.hd{padding:22px 28px 18px;border-bottom:1px solid var(--line)}
 .wrapchip.conf-guess{color:var(--muted)}
 .wrapchip.conf-guess::after{content:" ?"}
 .wrapchip.err{border-color:var(--bad,#c0392b)}
+.wrapchip-mini{display:inline-block;font-size:10px;padding:0 6px;margin-left:4px;white-space:nowrap;max-width:14ch;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .hmeta{margin-top:8px;color:var(--muted);font-size:12.5px;font-family:'JetBrains Mono',monospace;display:flex;flex-wrap:wrap;gap:6px 14px}
 /* title-local-only nudge (model-update-nudge sibling gap-close) — slight/subtle, small
    muted text; same dismissible-row shape as Control Room's .cr-nudge (ext_cr_dialogs.css),

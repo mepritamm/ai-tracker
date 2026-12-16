@@ -2705,6 +2705,7 @@
       identity = (fhit && (fhit.title || fhit.project)) || t.fg.session.slice(0, 8);
     }
     label.textContent = (identity || (t.cmd || "shell")) + (t.suffix || "") + "  ·  " + cwdTail + "  ·  " + mins + "m";
+    if (t.idle_note) label.appendChild(document.createTextNode("  ·  " + t.idle_note));
     label.title = t.tty + "  ·  " + (t.cmd || "shell") + "  ·  " + (t.cwd || "");
     row.appendChild(label);
     (actions || []).forEach(function (a) {
@@ -2952,7 +2953,7 @@
     // global doesn't exist); if the session can't be found yet, the clause below is simply
     // skipped -- the server dedupes on its own end regardless, this is only the client's shortcut
     // to a peek instead of a round-trip spawn-then-reuse.
-    fetch("/api/term/list")
+    fetch(mode === "resume" ? "/api/term/list?fresh=1" : "/api/term/list")
       .then(function (r) { return r.ok ? r.json().catch(function () { return {}; }) : {}; })
       // The catch sits HERE, on the FETCH alone, not on the end of the chain: a route that is off
       // (403), 404 on an older server, or unreachable must degrade to "nothing is running" and
@@ -2965,8 +2966,7 @@
         var terms = bindRows((j && j.terminals) || []);
         for (var i = 0; i < terms.length; i++) {
           var t = terms[i];
-          if (t.session === sid && t.mode === mode) { peekTerm(t); return; }
-          if (mode === "resume" && t.fg && t.fg.session === sid) { peekTerm(t); return; }
+          if (mode === "resume" ? t.live_session === sid && !t.forked : t.session === sid && t.mode === mode) { peekTerm(t, mode === "resume" ? sid : undefined); return; }
         }
         if (mode === 'resume' && window.ExtModels && window.ExtModels.resumeChoice) {
           return window.ExtModels.resumeChoice(sid, !!force).then(function (p) {
@@ -3548,6 +3548,7 @@
   }
 
   function peekTerm(t) {
+    var verifiedSid = arguments[1];
     // Peek opens the terminal in ITS OWN TAB rather than attaching it inside this panel: the
     // ?tty= standalone route already attaches to an EXISTING pty, whereas openVT() can only
     // CREATE one -- attaching in place would be brand-new machinery for no gain, and a new tab
@@ -3559,7 +3560,7 @@
     // here even though the original POST /api/term/pty response could not carry it.
     // No `renderer` param on purpose: the list carries none, and bootStandalone() already
     // falls back to GET /api/term/renderer -- the server picks it, this file never guesses.
-    var w = window.open(peekUrl(t), "_blank");
+    var w = window.open(peekUrl(t, verifiedSid), "_blank");
     if (!w) _popupBlockedNotice();
   }
 
@@ -3567,9 +3568,10 @@
   // THIS function rather than its own retyped copy (conventions rule 4). A second copy is how the
   // `sid`/`mode`/`forked` params silently drift apart and a peeked terminal loses its context bar.
   function peekUrl(t) {
+    var verifiedSid = arguments[1];
     // F9: per-tab hostname (termTabOrigin) -- see openNewTab's comment above.
     return termTabOrigin(t.tty) + location.pathname + "?tty=" + encodeURIComponent(t.tty) +
-      "&sid=" + encodeURIComponent((t.fg && t.fg.session) || t.session || "") +
+      "&sid=" + encodeURIComponent(verifiedSid || (t.fg && t.fg.session) || t.session || "") +
       "&mode=" + encodeURIComponent(t.mode || "") +
       "&forked=" + (t.forked ? "1" : "0");
   }
@@ -3929,18 +3931,18 @@
       // below is self-contained rather than shared.
       // Self-contained find-existing check -- see this function's own header comment for why it's
       // not shared with openVT's identical decision. Same fetch/catch/scan shape as that one.
-      fetch("/api/term/list")
+      fetch(mode === "resume" ? "/api/term/list?fresh=1" : "/api/term/list")
         .then(function (r) { return r.ok ? r.json().catch(function () { return {}; }) : {}; })
         .catch(function () { return {}; })
         .then(function (j) {
           var terms = bindRows((j && j.terminals) || []);
           for (var i = 0; i < terms.length; i++) {
             var t = terms[i];
-            if (t.session === sid && t.mode === mode) return t;
-            if (mode === "resume" && t.fg && t.fg.session === sid) {
-              bindTty(t.tty, sid);   // the user picked THIS session: what runs here is theirs now, whoever opened the pane
+            if (mode === "resume" && t.live_session === sid && !t.forked) {
+              bindTty(t.tty, sid);   // bind only the server-verified foreground identity
               return t;
             }
+            if (mode !== "resume" && t.session === sid && t.mode === mode) return t;
           }
           return null;
         })

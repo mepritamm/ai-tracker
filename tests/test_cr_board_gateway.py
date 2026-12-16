@@ -34,7 +34,7 @@ class TestModelMarker(unittest.TestCase):
         self.assertIn("if (chip) head.appendChild(chip);", self.board)           # tile, null-safe
         self.assertNotRegex(self.board, r"appendChild\(modelChip\(",
                             "modelChip returns null for an unknown model; appendChild(null) throws")
-        self.assertIn("[dirLine, modelChip(s)]", self.board)                      # rail row
+        self.assertIn("[dirLine, modelChip(s), wrapChip(s)]", self.board)         # rail row
         self.assertNotIn("trailing += ' · ' + mdl", self.board, "model no longer text-joined")
         self.assertNotIn("var mdl = ", self.board)
 

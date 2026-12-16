@@ -11,6 +11,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 FLAGS_FILE = os.path.join(_HERE, "flags.json")
 AUTO_MODE_TRUST_FILE = os.path.join(_HERE, "auto_mode_trust.json")   # user-written, gitignored: extra auto-mode trust entries
+GATEWAY_SETTINGS_DIR = os.path.join(_HERE, "gateway-settings")
 
 
 TITLES_FILE = os.path.join(_HERE, "titles.json")

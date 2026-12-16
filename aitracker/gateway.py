@@ -103,8 +103,8 @@ AUTO_MODE_BASE = ("$defaults",
                   "Trusted internal domains: us.openrouter.ai, openrouter.ai (the LLM gateway this session runs through)")
 
 
-def auto_mode_settings():
-    """The inline --settings JSON for a routed session: `$defaults`, then the user's own entries from the gitignored
+def auto_mode_dict():
+    """The trust settings for a routed session: `$defaults`, then the user's own entries from the gitignored
     `config.AUTO_MODE_TRUST_FILE` (a JSON list of strings; the tracker never writes it), then the OpenRouter domains.
     Read at call time; a missing/oversize/invalid file or entry is skipped, so it can only ever add short plain strings."""
     extra = []
@@ -117,26 +117,31 @@ def auto_mode_settings():
                 extra = [e for e in data if isinstance(e, str) and 0 < len(e) <= 200 and all(ord(c) >= 32 for c in e)][:20]
     except (OSError, ValueError):
         pass
-    return json.dumps({"autoMode": {"environment": [AUTO_MODE_BASE[0], *extra, AUTO_MODE_BASE[1]]}}, separators=(",", ":"))
+    return {"autoMode": {"environment": [AUTO_MODE_BASE[0], *extra, AUTO_MODE_BASE[1]]}}
 
 
-def session_flags(routed, own_settings=False):
+def auto_mode_settings():
+    """The original compact inline trust settings, also used by non-mix launchers."""
+    return json.dumps(auto_mode_dict(), separators=(",", ":"))
+
+
+def session_flags(routed, own_settings=False, settings=None):
     """Trailing claude flags for every interactive session the tracker opens or shows. `routed` = the launcher is a
     gateway wrapper (anything but plain claude). The trust --settings is skipped when the wrapper passes its own
     --settings, because repeated --settings are last-wins (verified) and ours would drop the wrapper's.
     config.BYPASS_PERMISSIONS decides the bypass flag at call time, independently of trust settings."""
-    return ([ALLOW_BYPASS] if config.BYPASS_PERMISSIONS else []) + (["--settings", auto_mode_settings()] if routed and not own_settings else [])
+    return ([ALLOW_BYPASS] if config.BYPASS_PERMISSIONS else []) + (["--settings", settings or auto_mode_settings()] if routed and not own_settings else [])
 
 
-def add_session_flags(argv, routed, own_settings=False):
+def add_session_flags(argv, routed, own_settings=False, settings=None):
     """argv + session_flags, never duplicating a flag already present (a recorded or replayed argv)."""
-    out, f = list(argv), session_flags(routed, own_settings)
+    out, f = list(argv), session_flags(routed, own_settings, settings)
     if not config.BYPASS_PERMISSIONS:
         out = [a for a in out if a != ALLOW_BYPASS]
     if ALLOW_BYPASS in f and ALLOW_BYPASS not in out:
         out.append(ALLOW_BYPASS)
-    if "--settings" in f and "--settings" not in out:
-        out += ["--settings", auto_mode_settings()]
+    if "--settings" in f and not any(a == "--settings" or a.startswith("--settings=") for a in out):
+        out += ["--settings", settings or auto_mode_settings()]
     return out
 
 

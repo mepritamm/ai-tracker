@@ -9,8 +9,8 @@ import json, os, re, shutil, sys, threading, time
 from . import config, gateway
 from .update import _run, _APPLY, _AGENT_JOB_LOCK
 from .pending import _pending_lock
-from .registry import PROVIDERS, all_sessions, resume_cmd, resume_cmd_or_plain
-from .providers.claude import session_state, user_line_has, transcript_size, _live_workers
+from .registry import PROVIDERS, all_sessions, resume_cmd, resume_cmd_or_plain, _models
+from .providers.claude import session_state, user_line_has, transcript_size, _live_workers, job_settings_path
 
 AGENT_RESUME_PROMPT = "continue, re-read CLAUDE.md"
 AGENT_VERSION_TIMEOUT, AGENT_DOCTOR_TIMEOUT, AGENT_STOP_TIMEOUT = 15, 60, 30
@@ -477,17 +477,23 @@ def _agent_outside(spec, installed, owned_pids, owned_ids):
         keep = [e for e in rows if not e.get("job") or seen.get(e["job"]) is e]
         for e in keep:
             host, vt, it = e["host"], _agent_vtuple(e.get("version")), _agent_vtuple(installed)
+            wrapper = ""
+            if host == "daemon" and e.get("job"):
+                models = _models()
+                entry = models.wrapper_for_settings_path(job_settings_path(e["job"])) if models is not None else None
+                if entry:
+                    wrapper = entry.get("name") or os.path.basename(entry["path"])
             ood = None if host == "desktop" or vt is None or it is None else vt < it
             if host == "tui":
                 how, cmd = AGENT_HOW_TUI, resume_cmd(e["id"], e.get("model"))
                 command = [cmd] if cmd else []
             elif host == "daemon":
-                how = AGENT_HOW_DAEMON
+                how = AGENT_HOW_DAEMON + (" · " + wrapper if wrapper else "")
                 command = (["claude stop " + e["job"]] if e.get("job") else []) + [c for c in [resume_cmd_or_plain(e["id"], e.get("model"))] if c]
             else:
                 how, command = AGENT_HOW_DESKTOP, []
             out.append({"id": e["id"], "title": e.get("title") or "", "cwd": e.get("cwd") or "",
-                        "version": e.get("version") or "", "host": host, "state": e.get("state") or "",
+                        "version": e.get("version") or "", "host": host, "state": e.get("state") or "", "wrapper": wrapper,
                         "out_of_date": ood, "out_of_date_text": (AGENT_OUT_OF_DATE % installed) if ood else "", "how": how, "command": command})
     else:
         pre = spec["provider"].prefix

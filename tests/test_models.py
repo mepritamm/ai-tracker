@@ -9,7 +9,8 @@ from aitracker import config, models
 
 class _Base(unittest.TestCase):
     _KEYS = ("MIX_FILE", "WRAPPER_BIN_DIR", "WRAPPER_CONFIG_ROOT", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES",
-             "OPENROUTER_SLOTS_FILE", "OPENROUTER_LAUNCHER", "PROJECTS", "BYPASS_PERMISSIONS")
+             "OPENROUTER_SLOTS_FILE", "OPENROUTER_LAUNCHER", "PROJECTS", "BYPASS_PERMISSIONS",
+             "GATEWAY_SETTINGS_DIR", "AUTO_MODE_TRUST_FILE")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="models-test-")
@@ -25,6 +26,8 @@ class _Base(unittest.TestCase):
         config.MIX_WRAPPER = config.MIX_MODELS = config.MIX_ROLES = ""
         config.OPENROUTER_SLOTS_FILE = config.OPENROUTER_LAUNCHER = ""
         config.PROJECTS = os.path.join(self.tmp, "projects")
+        config.GATEWAY_SETTINGS_DIR = os.path.join(self.tmp, "gateway-settings")
+        config.AUTO_MODE_TRUST_FILE = os.path.join(self.tmp, "auto-mode-trust.json")
         # Legacy fixtures keep the fail-open picker with OpenRouter on; the D2‴ tests (key-only offers, no-key hide)
         # set both explicitly. test_key_listing_required_by_default pins the production default.
         for p in (mock.patch.object(models, "_or_enabled", return_value=True),
@@ -34,6 +37,10 @@ class _Base(unittest.TestCase):
 
 
 class TestCore(_Base):
+    def test_gateway_settings_paths_are_isolated(self):
+        self.assertEqual(config.GATEWAY_SETTINGS_DIR, os.path.join(self.tmp, "gateway-settings"))
+        self.assertEqual(config.AUTO_MODE_TRUST_FILE, os.path.join(self.tmp, "auto-mode-trust.json"))
+
     def test_env_prefix_fixed_table_order(self):
         # picked roles come out in ROLES order whatever order the dict was built in; vars come from the fixed table
         got = models.env_prefix({"reviewer": "or-mid", "main": "claude-opus-5-5", "implementer": "or-high"})
@@ -600,9 +607,10 @@ class TestLaunch(_Launch):
         (obj, code), _ = self.new(self.mix_path, {"implementer": "x/y"})
         self.assertIn("Sync", obj["error"])
 
-    def test_body_without_wrapper_is_byte_identical_today(self):
+    def test_body_without_wrapper_gets_plain_launcher_with_exact_identity(self):
         (obj, code), inj = self.new()
-        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude", gateway.ALLOW_BYPASS]))
+        self.assertEqual(code, 200, obj)
+        self._assert_new_argv(inj, "claude", [gateway.ALLOW_BYPASS])
         self.assertEqual(self.sessions(), {})
         self.spawned.clear()
         (obj, code), inj = self.new(self.mix_path, {"implementer": "or-high"}, prompt=term_vt.LOGIN_PROMPT)
@@ -622,7 +630,8 @@ class TestLaunch(_Launch):
     def test_empty_wrapper_opts_out_of_the_configured_default(self):
         config.MIX_WRAPPER, config.MIX_ROLES = "claude-mix", "implementer=or-high"
         (obj, code), inj = self.new("", {})
-        self.assertEqual((code, inj.call_args[0][1]), (200, ["claude", gateway.ALLOW_BYPASS]))
+        self.assertEqual(code, 200, obj)
+        self._assert_new_argv(inj, "claude", [gateway.ALLOW_BYPASS])
         self.assertEqual(self.sessions(), {})
         (obj, code), inj = self.new("", {"implementer": "or-high"})              # roles without a wrapper stay refused
         self.assertEqual(code, 400)

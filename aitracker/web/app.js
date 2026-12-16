@@ -1345,13 +1345,14 @@ function renderSide(){
   const sl=$("slist"), sc=_sidebarScroll();   // preserve scroll: a background poll (or a hide/show) must not yank the list to the top
   if(searchResults!==null){       // search mode: show matches instead of the full list
     const q=$("q").value.trim();
+    const byId=new Map(sessions.map(x=>[x.id,x]));
     $("livecount").textContent=`${searchResults.length} match${searchResults.length==1?"":"es"}`;
     $("slist").innerHTML=searchResults.length?searchResults.map(s=>{
       const live=now-s.mtime<LIVE;
       return `<div class="sitem ${s.id===cur?'active':''}" data-sid="${esc(s.id)}" onclick="pick('${s.id}')" title="${esc(s.title||'')}">`+
         `<div class=srow1><span class="dot ${live?'live':''}"></span><span class=nm>${s.agent?ico('agent')+' ':''}${esc(s.title||s.project||s.id.slice(0,8))}</span>`+
         `<span class=ren onclick="renameSession(event,'${s.id}')" title="Rename">${ico('edit')}</span></div>`+
-        `<div class=smeta><span class=proj>${esc(s.project)}</span>${s.inQuery?' · <span class=smatch>your query</span>':''} · <span>${s.matches}×</span></div>`+
+        `<div class=smeta><span class=proj>${esc(s.project)}</span>${s.inQuery?' · <span class=smatch>your query</span>':''} · <span>${s.matches}×</span>${wrapperChipHtml((byId.get(s.id)||{}).wrapper)}</div>`+
         (s.snippet?`<div class=ssnip>${hl(s.snippet,q)}</div>`:"")+
         `</div>`;
     }).join(""):`<div class=empty>no sessions match “${esc(q)}”</div>`;
@@ -1430,6 +1431,27 @@ function renderSide(){
 // Model marker (classic sidebar row + session header): the server's model_label as the same
 // .cr-model-chip the control room uses; raw id in the tooltip.
 const modelChipHtml=(label,id)=>`<span class=cr-model-chip title="${esc(id||"").replace(/"/g,"&quot;")}">${esc(label)}</span>`;
+// The server owns the wrapper label; an absent label stays absent on every surface.
+function wrapperChipParts(w){
+  if(!w)return null;
+  return {text:w.name||"wrapper?",title:[w.path,w.note,w.error].filter(Boolean).join(" · "),
+    cls:"wrapchip conf-"+(w.confidence||"guess")+(w.error?" err":"")};
+}
+function wrapperChipHtml(w){
+  const p=wrapperChipParts(w);
+  return p?`<span class="${esc(p.cls).replace(/"/g,"&quot;")} wrapchip-mini" title="${esc(p.title).replace(/"/g,"&quot;")}">${esc(p.text)}</span>`:"";
+}
+function wrapperChipEl(w){
+  const p=wrapperChipParts(w); if(!p)return null;
+  const e=document.createElement("span"); e.className=p.cls+" wrapchip-mini"; e.title=p.title; e.textContent=p.text; return e;
+}
+function paintWrapperChip(el,w,sid,silent){
+  if(!el)return;
+  const p=wrapperChipParts(w); el.hidden=!p; el.textContent=p?p.text:""; el.title=p?p.title:""; el.className=p?p.cls:"wrapchip";
+  if(p){el.dataset.sessionId=sid||"";el.dataset.wrapperPath=w.path||"";el.dataset.silentGateway=silent?"1":"";}
+  else{delete el.dataset.sessionId;delete el.dataset.wrapperPath;delete el.dataset.silentGateway;}
+}
+window.wrapperChipHtml=wrapperChipHtml; window.wrapperChipEl=wrapperChipEl; window.paintWrapperChip=paintWrapperChip;
 function sessionRow(s,now,ex){
   const live=now-s.mtime<LIVE;
   const label=s.title||s.project||s.id.slice(0,8);
@@ -1437,6 +1459,7 @@ function sessionRow(s,now,ex){
   if(s.source)bits.push(srcLabel(s.source));
   bits.push(ago(now-s.mtime));
   if(s.model_label)bits.push(modelChipHtml(s.model_label,s.model));
+  if(s.wrapper)bits.push(wrapperChipHtml(s.wrapper));
   const chev=ex?`<span class="agtoggle${ex.open?' open':''}" onclick="toggleGroup('${encodeURIComponent(ex.gk)}');event.stopPropagation()" title="${ex.open?'Collapse':'Expand'} agent sessions">${ico('agent')}</span>`:"";
   const kidchip=ex?` · <span class=agentbadge title="agent sessions this one spawned">${ico('agent')} ${ex.live?ex.live+" live / ":""}${ex.n} agent${ex.n==1?"":"s"}</span>`:"";
   // in-transcript background agents (Task/Workflow) running now — they spawn no separate session, so this is their only sidebar cue
@@ -2198,6 +2221,23 @@ function paintTitleNote(m,sid){
     el.style.display="none";el.innerHTML="";
   };
 }
+// One safe, copyable presentation for job recovery in both detail views.
+function paintJobGateway(slot, job){
+  if(!slot)return;
+  slot.replaceChildren();
+  slot.hidden=!job;
+  if(!job)return;
+  const note=document.createElement("div");
+  note.textContent=job.note||(job.wrapper?"Background job on "+job.wrapper+".":"");
+  slot.appendChild(note);
+  (job.commands||[]).forEach(command=>{
+    const block=document.createElement("div"); block.className="cblock";
+    const button=document.createElement("button"); button.type="button"; button.className="codecopy"; button.textContent="Copy";
+    button.onclick=()=>copyCode(button);
+    const pre=document.createElement("pre"), code=document.createElement("code");
+    code.textContent=command; pre.appendChild(code); block.appendChild(button); block.appendChild(pre); slot.appendChild(block);
+  });
+}
 function render(d){
   if(dSid!==cur){   // switching sessions closes the search card and drops stale results
     clearDetailSearch();
@@ -2223,8 +2263,7 @@ function render(d){
   // live and idle — the same precedence the sidebar hourglass icon uses. A session blocked on the user
   // isn't idle, and calling it "idle 26m ago" is what hid that it needed an answer.
   $("htitle").textContent=title;
-  const w=m.wrapper, wrapchip=$("hwrap");
-  if(wrapchip){wrapchip.hidden=!w;if(w){wrapchip.textContent=w.name||"wrapper?";wrapchip.title=[w.path,w.note,w.error].filter(Boolean).join(" · ");wrapchip.className="wrapchip conf-"+w.confidence+(w.error?" err":"");wrapchip.dataset.sessionId=d.id||cur;wrapchip.dataset.wrapperPath=w.path||"";wrapchip.dataset.silentGateway=m.wrapper_silent_gateway?"1":"";}}
+  paintWrapperChip($("hwrap"),m.wrapper,d.id||cur,m.wrapper_silent_gateway);
   $("activebadge").style.display="inline-flex";
   if(d.snapshot_age!=null){
     $("activebadge").innerHTML='<span class=dot></span>snapshot';
@@ -2250,6 +2289,9 @@ function render(d){
   if(m.model_label)meta.push(modelChipHtml(m.model_label,m.model));
   if(m.mix)meta.push("Models: "+esc(m.mix.name||m.mix.wrapper)+Object.keys(m.mix.roles||{}).map(k=>" · "+esc((m.mix.labels||{})[k]||k)+"="+esc(m.mix.roles[k])).join(""));
   $("hmeta").innerHTML=meta.map(x=>`<span>${x}</span>`).join("");
+  let jobSlot=$("job-gateway");
+  if(!jobSlot){jobSlot=document.createElement("div");jobSlot.id="job-gateway";$("hmeta").insertAdjacentElement("afterend",jobSlot);}
+  paintJobGateway(jobSlot,m.job_gateway);
   paintTitleNote(m,cur);
 
   const chip=(n,v,cls,tgt)=>v?`<span class="chip ${cls||''} ${tgt?'clk':''}"${tgt?` onclick="flashTo('${tgt}')"`:''}><span class=lbl>${n}</span><b>${v}</b></span>`:"";

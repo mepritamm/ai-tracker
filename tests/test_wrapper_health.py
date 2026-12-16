@@ -358,7 +358,8 @@ class TestUpgrade(_Create):
             w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == binp][0]
         self.assertTrue(w["proxy"]["stale_key"])
         text = _body(binp)
-        self.assertIn("wrapper template 2", text)
+        self.assertIn("wrapper template 3", text)
+        self.assertIn(models.GATEWAY_SENTINEL, text)
         self.assertNotIn(SENTINEL, text)
         self.assertIn('export OPENROUTER_API_KEY="$key"', text)               # review A8: never an argv element
         self.assertNotIn('nohup env LITELLM_LOG=INFO ${CA[@]+"${CA[@]}"} OPENROUTER_API_KEY=', text)
@@ -368,7 +369,7 @@ class TestUpgrade(_Create):
         self.assertEqual([_body(p) for p in (yp, hp, mk)], old[1:])          # yaml, hooks, master.key byte-identical
         rec = models._created()[binp]
         import hashlib
-        self.assertEqual((rec["template"], rec["sha256"]), (2, hashlib.sha256(text.encode()).hexdigest()))
+        self.assertEqual((rec["template"], rec["sha256"]), (3, hashlib.sha256(text.encode()).hexdigest()))
         self.assertTrue(rec["upgraded_at"])
         w = [x for x in models.api_models(refresh=True)["wrappers"] if x["path"] == binp][0]
         self.assertFalse(w["upgradable"])

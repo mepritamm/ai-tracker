@@ -703,6 +703,31 @@ def looks_like_missing_transcript(output) -> bool:
     return MISSING_TRANSCRIPT_MARKER in _normalize_output(output)
 
 
+def resume_options(rt, requested_sid, body):
+    """Pin a retargeted job to its settings wrapper, then the original session's wrapper."""
+    from . import models
+    from .providers import claude
+    opts = {}
+    if "resume_wrapper" in body:
+        opts["choice"] = body["resume_wrapper"]
+    if "resume_gateway_path" in body:
+        opts["gateway_path"] = body["resume_gateway_path"]
+    if rt.get("action") == "resume" and rt.get("why") in ("job-conversation", "moved-from") and "resume_wrapper" not in body:
+        short = rt.get("job_short", "")
+        entry = models.wrapper_for_settings_path(claude.job_settings_path(short)) if short else None
+        info = entry
+        if not info and rt.get("why") == "moved-from" and rt.get("sid"):
+            info = models.wrapper_for(rt["sid"])
+        path = info.get("path") if isinstance(info, dict) else None
+        if not path:
+            info = models.wrapper_for(requested_sid)
+            path = info.get("path") if isinstance(info, dict) else None
+        if not path:
+            raise models.ModelError("Could not identify the original session's wrapper; choose one to resume")
+        opts = {"choice": path}
+    return opts
+
+
 def resume_argv(sid, choice=None, gateway_path=None):
     """The argv for `claude --resume <sid>`. Deliberately does NOT append
     `--fork-session` proactively any more -- both terminal tiers (term_vt.open_pty uses

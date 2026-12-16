@@ -43,7 +43,15 @@ class _Base(unittest.TestCase):
             return True
 
         for p in (mock.patch.object(term_vt.os, "tcgetpgrp", lambda fd: self.state["pg"]),
-                  mock.patch.object(term_vt, "_background_target", lambda sid: self.targets.get(sid, "")),
+                  mock.patch.object(term_vt, "_resume_target", lambda sid: {
+                      "action": "attach" if sid in self.targets else "resume",
+                      "sid": self.targets.get(sid, sid),
+                      "short": self.targets[sid][:8] if sid in self.targets else "",
+                      "why": "live-job" if sid in self.targets else "direct"}),
+                  mock.patch.object(claude_provider, "live_identities", lambda pids: (
+                      [{"pid": self.state["pg"], "pgid": self.state["pg"], "tty": "tty-test",
+                        "sid": (self.fp.fg or {}).get("session", ""),
+                        "parked": (self.fp.fg or {}).get("session") == O}], {SHELL: "tty-test"})),
                   mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True),
                   mock.patch.object(term_vt, "_inject_write", write),
                   mock.patch.object(term_vt, "_resume_backstop"),
@@ -70,7 +78,7 @@ class TestRedirect(_Base):
     def test_opening_original_runs_the_live_job(self):
         obj, code = self.open(O)
         self.assertEqual(code, 200, obj)
-        self.assertIn(b"claude --resume " + J.encode(), b"".join(self.typed))
+        self.assertIn(b"claude attach " + J[:8].encode(), b"".join(self.typed))
         self.assertNotIn(b"--resume " + O.encode(), b"".join(self.typed))
         self.assertEqual(obj["session"], J, "the client binds the tty to what actually runs")
         self.assertEqual(self.fp.fg["session"], J)
@@ -83,7 +91,7 @@ class TestRedirect(_Base):
         del self.cwds[J]
         obj, code = self.open(O)
         self.assertEqual(code, 200, obj)
-        self.assertIn(b"--resume " + J.encode(), b"".join(self.typed))
+        self.assertIn(b"attach " + J[:8].encode(), b"".join(self.typed))
         self.assertEqual(obj["session"], J)
 
     def test_job_that_moved_to_another_folder_opens_there(self):
@@ -98,7 +106,7 @@ class TestRedirect(_Base):
         obj, code = self.open(O)
         self.assertEqual(code, 200, obj)
         self.assertEqual(obj["tty"], "folder-moved", "the shell in the JOB's folder took it, not the original's")
-        self.assertIn(b"--resume " + J.encode(), b"".join(self.typed))
+        self.assertIn(b"attach " + J[:8].encode(), b"".join(self.typed))
 
     def test_original_with_a_missing_folder_404s_like_today(self):
         del self.cwds[O]
@@ -116,7 +124,7 @@ class TestRedirect(_Base):
     def test_job_itself_is_unchanged(self):
         obj, code = self.open(J)
         self.assertEqual(obj["session"], J)
-        self.assertIn(b"--resume " + J.encode(), b"".join(self.typed))
+        self.assertIn(b"attach " + J[:8].encode(), b"".join(self.typed))
 
     def test_new_and_cwd_modes_never_redirect(self):
         for mode in ("new", "cwd"):
@@ -126,17 +134,17 @@ class TestRedirect(_Base):
             self.assertEqual(code, 200, obj)
             self.assertNotIn(J.encode(), b"".join(self.typed), mode)
 
-    def test_original_with_live_parked_pane_still_peeks(self):
-        """The pane that runs O (a parked TUI) is still a peek for O: nothing typed, nothing signalled."""
+    def test_original_with_parked_pane_attaches_elsewhere(self):
+        """A parked original is not reusable; attach to its live job without touching it."""
         self.fp.fg = {"session": O, "mode": "resume", "started": time.time() - 60, "grants": {O}}
         self.fp.fg_seen_child = True
         self.state["pg"] = 55555
         obj, code = self.open(O)
         self.assertEqual(code, 200, obj)
-        self.assertEqual(obj["tty"], "folder-1")
+        self.assertEqual(obj["tty"], "overflow-1")
         self.assertEqual(self.typed, [])
-        self.assertEqual(obj["session"], O, "the peek binds the session the pane is labelled with")
-        self.assertFalse(self.overflow.overflow)
+        self.assertEqual(obj["session"], J)
+        self.assertTrue(self.overflow.overflow)
 
     def test_mismatch_is_unchanged_for_a_stale_viewer(self):
         self.open(O)
@@ -187,7 +195,7 @@ class TestRedirectWithSwap(_Base):
         self.assertEqual(code, 200, obj)
         self.assertEqual(killed, [42500])
         self.assertEqual(obj["session"], J)
-        self.assertIn(b"--resume " + J.encode(), b"".join(self.typed))
+        self.assertIn(b"attach " + J[:8].encode(), b"".join(self.typed))
 
 
 if __name__ == "__main__":

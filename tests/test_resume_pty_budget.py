@@ -5,7 +5,9 @@ dedicated; slots are reserved atomically under `_LOCK` so a burst never overshoo
 `_RESUME_SPAWNING` collapses two simultaneous openers of one session. Fake spawns throughout.
 Run: unset TRACKER_AUTH first."""
 import os
+import shlex
 import threading
+import uuid
 import time
 import unittest
 from unittest import mock
@@ -101,7 +103,11 @@ class TestColdResume(_Budget):
         self.assertEqual(code, 200, obj)
         self.assertEqual(self.spawns, [(self.root, self.shell_argv)])
         self.assertTrue(obj["folder"])
-        self.assertIn(b" claude", b"".join(typed))
+        argv = shlex.split(b"".join(typed).decode().strip())
+        self.assertEqual(argv[:2], ["claude", "--session-id"])
+        sid = argv[2]
+        self.assertEqual(str(uuid.UUID(sid, version=4)), sid)
+        self.assertEqual(term_vt.PTYS[obj["tty"]].fg["exact"], sid)
 
     def test_repeated_resume_same_session_adds_none(self):
         ttys = set()

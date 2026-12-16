@@ -47,7 +47,10 @@ class TestModelPickerPage(unittest.TestCase):
     def test_gateway_resume_sends_the_visible_chip_path(self):
         script = r'''
         global.window = {};
-        global.document = {getElementById: function () { return {hidden: false, offsetParent: {}, dataset: {sessionId: 'session', wrapperPath: '/shown', silentGateway: '1'}}; }};
+        global.document = {querySelectorAll: function (selector) {
+          if (selector !== '.wrapchip[data-wrap-head="1"]') throw new Error('wrong selector: ' + selector);
+          return [{hidden: false, offsetParent: {}, dataset: {sessionId: 'session', wrapperPath: '/shown', silentGateway: '1'}}];
+        }};
         global.fetch = function () { return Promise.resolve({ok: true, json: function () {
           return Promise.resolve({silent_gateway: false, wrapper: {path: 'claude', confidence: 'exact', error: ''}});
         }}); };
@@ -750,8 +753,11 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertIn("Set role", self.mdl)
         self.assertIn("textContent", self.mdl)
         self.assertNotIn("openrouter.ai", self.mdl + tail)          # host is the server's (j.host)
+        # The wrapper guidance names its header export; that is not tier policy.
+        self.assertEqual(self.mdl.count("ANTHROPIC_CUSTOM_HEADERS"), 1)
+        model_ui = self.mdl.replace("ANTHROPIC_CUSTOM_HEADERS", "")
         for lit in ("Opus-tier", "Sonnet-tier", "Haiku-tier", "Fable-tier", "Supervisor", "ANTHROPIC_", "OR_MODEL", "planner", "Implementer", "Reviewer", "Cheap"):  # policy comes from server
-            self.assertNotIn(lit, self.mdl)
+            self.assertNotIn(lit, model_ui)
         self.assertNotRegex(self.mdl, r"per_m\s*[<>]=?\s*\d")         # no tier thresholds re-derived
         self.assertIn("/api/config", self.dlg)                        # saves ride postConfigValue
         self.assertIn("saveMix('MIX_MODELS'", tail)

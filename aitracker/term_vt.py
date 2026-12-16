@@ -183,6 +183,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -1332,7 +1333,7 @@ FG_CACHE_MAX = 128        # hard cap on distinct pgids remembered at once -- gen
                           # over config.MAX_TERMS's ceiling of 64 (each open terminal contributes
                           # at most one live entry at a time; a churn of many short-lived foreground
                           # commands in one terminal must still not grow this without bound).
-_FG_CACHE = {}            # pgid -> (comm, expires_at monotonic); guarded by _FG_CACHE_LOCK
+_FG_CACHE = {}            # pgid -> (Claude pid or 0, expires_at monotonic); guarded by _FG_CACHE_LOCK
 _FG_CACHE_LOCK = threading.Lock()
 
 
@@ -1395,6 +1396,10 @@ class Pty:
         self.cwd = cwd
         self.cmd = cmd
         self.resume_base = None    # pre-prompt argv for the current resume's fork retry
+        self.exact_sid = ""        # tracker-issued identity, never the heuristic display label
+        self.attach_short = ""     # a tracker-issued attach must still be that thin client
+        self.ident = None          # last tty + foreground-group identity snapshot
+        self.exact_void_pgid = 0   # live identity supersedes the issued key for this group
         self.session = ""          # the session id this pty was opened against, or "" for a
                                     # session-less `cwd` open (see open_pty()'s "Two ways in").
                                     # Set once, right after construction, by open_pty() -- never
@@ -1532,6 +1537,7 @@ class Pty:
         self._act_raw = None   # last screen.v _note_activity sampled (reader-only)
         self._act_t = 0.0         # when `_note_activity` last sampled (throttle; reader-only)
         self.last_hold = ""   # reader-only: what the idle reap last deferred on: "busy", "live" or ""
+        self.busy_touch = None  # activity timestamp of the most recent busy hold
         self.live_hold = 0.0   # reader-only: the idle reap re-checks _session_live no sooner than this
         self.last_output = self.started   # last time the CHILD actually produced bytes -- written
                                            # only by `_reader` (single-writer, no lock needed, same
@@ -1841,7 +1847,7 @@ def _repl_is_local(pt):
     if c is None:
         return True
     try:
-        return c.repl_is_local(os.tcgetpgrp(pt.fd))
+        return c.repl_is_local(_fg_claude_pid(pt.fd) or os.tcgetpgrp(pt.fd))
     except OSError:
         return False
 
@@ -1904,6 +1910,7 @@ def _reader(pt):
                     resolve_spawned()    # latch a tracker-launched new/cwd pane's id (no lock held here; 5 s throttled per pty)
                 if _claude_busy(pt):
                     pt.touch()       # in-pty tool work counts as activity; re-probed one TTL later
+                    pt.busy_touch = pt.last_active
                     pt.last_hold = "busy"
                 elif _session_live(pt, now):
                     pt.live_hold = now + SESSION_LIVE_RECHECK   # HOLD, not touch: reaped once the session goes quiet
@@ -2035,7 +2042,7 @@ def _refresh_fg(pt):
 def _fg_public(fg):
     """`fg` as the wire sees it: the claim's server-side bookkeeping (`grants`, a set; `forked`)
     stays off the JSON rows."""
-    return None if fg is None else {k: v for k, v in fg.items() if k not in ("grants", "forked", "mix")}
+    return None if fg is None else {k: v for k, v in fg.items() if k not in ("grants", "forked", "mix", "exact", "pgid", "attach_short")}
 
 
 def _record_launch(mix, mode, cwd):
@@ -2295,6 +2302,8 @@ def resolve_spawned(throttle=5.0, new_only=False):
             fg = p.fg if p.folder else None
             if fg is not None and fg.get("session"):
                 claimed.add(fg["session"])
+            if p.exact_sid or (fg and fg.get("exact")):
+                continue
             # A `new` typed into a folder shell whose transcript is not yet known -- see the
             # docstring's folder paragraph: probed from the JOB's start, not the shell's.
             fg_new = fg is not None and fg.get("mode") == "new" and not fg.get("session")
@@ -2342,7 +2351,7 @@ def resolve_spawned(throttle=5.0, new_only=False):
                 (q.session == sid or q.spawned == sid)
                 or (q.forked and _run_dir(p) in (q.cwd, _run_dir(q), *q.run_dirs.values()))
                 for q in PTYS.values() if not q.done)
-            if not taken:
+            if not taken and not p.exact_sid and not (p.folder and p.fg and p.fg.get("exact")):
                 if not p.spawned:
                     p.spawned = sid    # the first-session latch, exactly as before
                 fg = p.fg if p.folder else None
@@ -2448,6 +2457,19 @@ def _term_title(p, or_launcher=""):
     return " - ".join([folder] + tail if folder else tail)
 
 
+def _idle_note(pt, now):
+    """Server-owned idle clock and any still-current reap hold."""
+    if pt.login:
+        return ""
+    idle_s = int(now - pt.last_active)
+    note = "idle %d min" % (idle_s // 60)
+    if pt.last_hold == "busy" and pt.last_active == pt.busy_touch and idle_s < config.TERM_IDLE_TTL_MIN * 60:
+        note += " · held: tool work"
+    elif pt.last_hold == "live" and now < pt.live_hold:
+        note += " · held: session live"
+    return note
+
+
 def _live_list(orl=None, hide_login=False):
     """The live PTYs as plain dicts, oldest first -- what `open_pty()`'s 429 hands back so the
     client can show WHICH terminals hold the slots and close one, and what `GET /api/term/list`
@@ -2482,10 +2504,12 @@ def _live_list(orl=None, hide_login=False):
     now = time.time()
     return [{"tty": p.id, "cmd": p.cmd, "cwd": _run_dir(p), "shell_cwd": p.cwd, "started": p.started,
              "session": p.spawned or p.session, "mode": p.mode,
+             "live_session": _pane_sid(p)[0], "identity": _pane_sid(p)[1],
              "suffix": _MODE_SUFFIX.get(p.mode, ""), "forked": p.forked,
              "title": _term_title(p, orl),
              "folder": p.folder, "overflow": p.overflow, "fg": _fg_public(p.fg),
-             "idle_s": int(now - p.last_active), "viewers": p.viewers, "last_hold": p.last_hold}
+             "idle_s": int(now - p.last_active), "viewers": p.viewers, "last_hold": p.last_hold,
+             "idle_note": _idle_note(p, now)}
             for p in sorted(PTYS.values(), key=lambda p: p.started) if not p.done and not (hide_login and p.login)]
 
 
@@ -2688,8 +2712,11 @@ def _folder_retype(pt, sid, argv, forked=False):
         abandoned = pt.closing
         other = pt.fg if pt.fg is not None and pt.fg.get("session") != sid else None
         if not abandoned and other is None:
-            pt.fg = {"session": sid, "mode": "resume", "started": time.time(), "grants": {sid},
+            pt.fg = {"session": sid, "exact": "" if forked else sid,
+                     "attach_short": argv[2] if len(argv) == 3 and argv[1] == "attach" else "",
+                     "mode": "resume", "started": time.time(), "grants": {sid},
                      "mix": models.pane_mix(sid)}
+            pt.ident = None
             if forked:
                 pt.fg["forked"] = True    # tagged IN the claim: no window where _session_ptys sees it untagged
             pt.fg_seen_child = False
@@ -2931,6 +2958,7 @@ def _retry_with_attach(pt, sid, target, cols, rows):
             pt.pid, pt.fd = pid, fd
             pt.cmd = shlex.join(argv)
             pt.done, pt.rc, pt.ended = False, None, 0.0
+            pt.attach_short, pt.ident, pt.exact_void_pgid = target, None, 0
             # NO `pt.forked = True` -- see the docstring. This pane is the real session.
     if abandoned:
         try:
@@ -3379,6 +3407,8 @@ def _open_pty(handler, parsed, body, own, gates):
     if mode not in ("cwd", "resume", "new"):
         return handler._json({"error": "bad mode"}, 400)
     req_sid, bg = sid, ""
+    rt = {"action": "resume", "sid": sid, "short": "", "why": "direct"}
+    exact = ""
     token = body.get("_mcp_reload_token")
     with _LOCK:
         no_recovery = bool(token is not None and _MCP_RELOAD_RESERVED.get(sid) is token)
@@ -3387,15 +3417,9 @@ def _open_pty(handler, parsed, body, own, gates):
         if mode == "resume" and not _is_claude(sid):
             return handler._json({"error": "resume is Claude-only"}, 400)
         if mode == "resume":
-            # A session parked into a daemon job (the old row) runs AS that job: resume the live
-            # conversation, never a frozen copy beside it. Resolved once, here; every later line
-            # (argv, claim, response `session`) then speaks about the job. The cwd is the JOB's when
-            # it has a transcript (a session can move into a worktree after the park), else the
-            # REQUESTED id's: a fresh job has no transcript until its first turn, and a missing
-            # folder 404s exactly as before.
-            bg = "" if no_recovery else _background_target(sid)
-            if bg and bg != sid:
-                sid = bg
+            rt = rt if no_recovery else _resume_target(sid)
+            sid = rt["sid"]
+            bg = sid if rt["action"] == "attach" else ""
         # resume=True: a removed worktree/folder shouldn't block resuming -- claude looks the
         # session up by id, so any existing ancestor directory works (term_gate.session_cwd).
         # Passed only on resume: cwd/new keep the old plain call (some tests stub session_cwd
@@ -3439,30 +3463,29 @@ def _open_pty(handler, parsed, body, own, gates):
                 raise models.ModelError("resume_wrapper must be a string")
             if "resume_gateway_path" in body and not isinstance(body["resume_gateway_path"], str):
                 raise models.ModelError("resume_gateway_path must be a string")
-            opts = {}
-            if "resume_wrapper" in body:
-                opts["choice"] = body["resume_wrapper"]
-            if "resume_gateway_path" in body:
-                opts["gateway_path"] = body["resume_gateway_path"]
-            argv = term_gate.resume_argv(sid, **opts) if opts else term_gate.resume_argv(sid)
+            opts = term_gate.resume_options(rt, req_sid, body)
+            argv = (term_gate.attach_argv(rt["short"]) if rt["action"] == "attach" else
+                    term_gate.resume_argv(sid, **opts) if opts else term_gate.resume_argv(sid))
         except gateway.GatewayError as e:     # nothing is spawned or claimed
             err = {"error": str(e), "openrouter_configured": False}
             if getattr(e, "recreate", ""):
                 err["recreate"] = e.recreate       # a missing picker wrapper: the SPA offers to rebuild it
             return handler._json(err, getattr(e, "status", 400))
-        # The resolved executable is directly before --resume, including env-prefixed launches.
-        resume_at = next((i for i, arg in enumerate(argv) if arg == "--resume"), 0)
-        path = argv[resume_at - 1] if resume_at else ""
-        entry = models.wrapper_entry(path) if path else None
-        resume_base = list(argv)
-        argv = _with_prompt(argv, body.get("prompt"))     # agent upgrade resumes a busy session with its prompt
-        forked = "--fork-session" in argv
-        mix = models.pane_mix(sid)
-        if mix and mix["wrapper"] != path:
-            mix = None
-        g = models.spawn_gate(path) if entry and entry.get("kind") == "mix" else None
-        if g:
-            gates.append(g)
+        exact = sid
+        if rt["action"] != "attach":
+            # The resolved executable is directly before --resume, including env-prefixed launches.
+            resume_at = next((i for i, arg in enumerate(argv) if arg == "--resume"), 0)
+            path = argv[resume_at - 1] if resume_at else ""
+            entry = models.wrapper_entry(path) if path else None
+            resume_base = list(argv)
+            argv = _with_prompt(argv, body.get("prompt"))
+            forked = "--fork-session" in argv
+            mix = models.pane_mix(sid)
+            if mix and mix["wrapper"] != path:
+                mix = None
+            g = models.spawn_gate(path) if entry and entry.get("kind") == "mix" else None
+            if g:
+                gates.append(g)
     elif mode == "new":
         gw = body.get("gateway")   # optional per-open override of config.GATEWAY; other values ignored
         gw_eff = gateway.new_session_gateway(gw if gw in (gateway.ANTHROPIC, gateway.OPENROUTER) else config.GATEWAY)
@@ -3481,8 +3504,10 @@ def _open_pty(handler, parsed, body, own, gates):
             try:
                 ml = None if login_row else models.launch_argv(body)         # {wrapper, roles}: the model picker
                 orgw = gw_eff == gateway.OPENROUTER
+                exact = ml[1] if ml else str(uuid.uuid4())
                 argv = ml[0] if ml else gateway.add_session_flags(
-                    gateway.launcher_argv(gw_eff), orgw, orgw and models.passes_own_settings(gateway.or_launcher()[0]))
+                    gateway.launcher_argv(gw_eff) + ["--session-id", exact], orgw,
+                    orgw and models.passes_own_settings(gateway.or_launcher()[0]))
             except gateway.GatewayError as e:
                 return handler._json({"error": str(e), "openrouter_configured": False}, 400)
             if ml:
@@ -3497,6 +3522,7 @@ def _open_pty(handler, parsed, body, own, gates):
         elif row:
             # A login open: `claude auth login` (never the /login REPL command), argv from the fixed table.
             login = row[0]
+            exact = ""
             argv = [argv[0]] + list(row[1])
         else:
             argv = _with_prompt(argv, lp)
@@ -3515,7 +3541,7 @@ def _open_pty(handler, parsed, body, own, gates):
     waited = False
     dedicated_now = False   # a /login open: its own pty, slot already reserved
     if mode == "resume":
-        resolve_spawned(throttle=0, new_only=True)     # latch a 'new' launch's session BEFORE asking who has it
+        _refresh_identity(force=True)  # never promote a heuristic display label to a resume key
         # One opener per session at a time: a double click / second tab that arrives while the first
         # is still opening S waits for it, and the loop's `_session_pty` then finds its pty or claim
         # (without this two openers of S against a busy root each spawn an overflow claude).
@@ -3529,15 +3555,17 @@ def _open_pty(handler, parsed, body, own, gates):
                 own.append((sid, ev))
         if other is not None:
             other.wait(FOLDER_SPAWN_WAIT)
+            _refresh_identity(force=True)
     while True:
         with _LOCK:
             _reap()
             if mode == "resume":
                 hit, bound = _session_pty(sid), sid
-                if hit is None and req_sid != sid:
-                    hit, bound = _session_pty(req_sid), req_sid     # the pane that still runs the old id
+                if hit is None and req_sid != sid and rt["why"] in ("live-job", "job-conversation", "original"):
+                    hit, bound = _session_pty(req_sid), req_sid
                 if hit is not None:
                     hit.grants.add(bound)
+                    _log_resume(req_sid, rt, hit.id, _pane_sid(hit)[1], bool(body.get("prompt") and rt["action"] == "attach"))
                     return handler._json({"tty": hit.id, "session": bound, "renderer": config.TERM_RENDERER,
                                           "forked": hit.forked, "notice": None,
                                           "starting": False, "reused": True,
@@ -3611,7 +3639,7 @@ def _open_pty(handler, parsed, body, own, gates):
     if mode == "cwd":
         with _LOCK:
             _refresh_fg(fp)
-            fgs = fp.fg.get("session") if fp.fg else ""
+            fgs = _pane_sid(fp)[0]
             # Another session's claude holds the shared shell: hand this opener a shell of its
             # own (the overflow path below) rather than a window onto that session.
             taken = fp.fg is not None and sid != (fgs or None) and sid not in fp.fg.get("grants", ())
@@ -3642,14 +3670,16 @@ def _open_pty(handler, parsed, body, own, gates):
             # PENDING from here until `_inject_argv` below has pressed Enter (see `Pty.fg_pending`):
             # the list poll's `_refresh_fg()` runs unlocked-to-us for those seconds and must not
             # mistake the shell's own startup job for this claim's.
-            fp.fg = {"session": sid if mode == "resume" else "", "mode": mode,
-                     "started": time.time(), "grants": {sid}, "mix": mix}   # the claimant: see _pty_owned
+            fp.fg = {"session": sid if mode == "resume" else exact, "exact": exact, "mode": mode,
+                     "started": time.time(), "grants": {sid, exact}, "mix": mix,
+                     "attach_short": rt["short"] if mode == "resume" and rt["action"] == "attach" else ""}
+            fp.ident = None
             fp.resume_base = resume_base
             if run_dir:      # the worktree top; kept per session, NEVER cleared with `fg`
-                fp.run_dirs[sid if mode == "resume" else ""] = run_dir
+                fp.run_dirs[sid if mode == "resume" else exact] = run_dir
             fp.fg_seen_child = False
             fp.fg_pending = True
-        elif mode == "resume" and fg is not None and fg.get("session") == sid:
+        elif mode == "resume" and _pane_sid(fp)[0] == sid:
             busy_what = ""       # peek: it is already running this very session
         elif fg is not None:
             busy_what = "running %s %s" % (fg.get("mode") or "job", fg.get("session") or "session")
@@ -3660,11 +3690,13 @@ def _open_pty(handler, parsed, body, own, gates):
             fp.grants.add(sid)
             if fp.fg is not None:
                 fp.fg.setdefault("grants", set()).add(sid)
+            if mode == "resume":
+                _log_resume(req_sid, rt, fp.id, _pane_sid(fp)[1], bool(body.get("prompt") and rt["action"] == "attach"))
         return handler._json({"tty": fp.id, "session": sid, "renderer": config.TERM_RENDERER, "forked": fp.forked,
                               "notice": None, "starting": False, "reused": True, "folder": True,
                               "attached": True})
     if busy_what is None and not settled:
-        starting = mode == "resume"
+        starting = mode == "resume" and rt["action"] != "attach"
         if starting:
             with fp.lock:
                 fp.starting = True
@@ -3683,11 +3715,13 @@ def _open_pty(handler, parsed, body, own, gates):
             starting = False
         with _LOCK:
             fp.grants.add(sid)
+        if mode == "resume":
+            _log_resume(req_sid, rt, fp.id, "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
         return handler._json({"tty": fp.id, "session": sid, "renderer": config.TERM_RENDERER, "forked": forked,
                               "notice": None, "starting": starting, "reused": reused,
                               "folder": True})
     if busy_what is None:
-        starting = mode == "resume"
+        starting = mode == "resume" and rt["action"] != "attach"
         if starting:
             # Set BEFORE the line is typed -- see the readiness-state section above
             # `_resume_backstop`; a viewer of the shared shell sees the placeholder rather than a
@@ -3703,6 +3737,8 @@ def _open_pty(handler, parsed, body, own, gates):
                             else _start_backstop(fp, sid, forked, cols, rows))
             with _LOCK:
                 fp.grants.add(sid)
+            if mode == "resume":
+                _log_resume(req_sid, rt, fp.id, "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
             return handler._json({"tty": fp.id, "session": sid, "renderer": config.TERM_RENDERER, "forked": forked,
                                   "notice": None, "starting": starting, "reused": reused,
                                   "folder": True})
@@ -3715,11 +3751,14 @@ def _open_pty(handler, parsed, body, own, gates):
             fp.starting = False
         busy_what = why
     # ---- an unwatched pane showing ANOTHER background session's daemon client is taken over
-    if mode == "resume" and busy_what and bg:
+    with _LOCK:
+        swap_verified = _pane_sid(fp)[1] in ("live", "attach", "parked")
+    if mode == "resume" and busy_what and bg and swap_verified:
         cand = _swap_candidate(fp, sid, cwd)
         reply = cand and _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=run_dir, mix=mix, resume_base=resume_base)
         if reply:
             _mark_launched(gates)
+            _log_resume(req_sid, rt, fp.id, "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
             return handler._json(reply)
     # ---- overflow: the pre-folder behaviour, verbatim, plus the `overflow` flag
     with _LOCK:
@@ -3731,7 +3770,12 @@ def _open_pty(handler, parsed, body, own, gates):
     extra = {"no_recovery": True} if no_recovery else {}
     if resume_base is not None:
         extra["resume_base"] = resume_base
-    handler._json(*_spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True, mix=mix, gates=gates, **extra))
+    result, status = _spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True,
+                                      mix=mix, gates=gates, exact_sid=exact,
+                                      attach_short=rt["short"] if mode == "resume" and rt["action"] == "attach" else "", **extra)
+    if mode == "resume" and status == 200:
+        _log_resume(req_sid, rt, result.get("tty", "new"), "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
+    handler._json(result, status)
 
 
 def _mark_launched(gates):
@@ -3740,7 +3784,7 @@ def _mark_launched(gates):
         g.launched = True
 
 
-def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False, resume_base=None):
+def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False, resume_base=None, exact_sid="", attach_short=""):
     """Spawn a dedicated overflow pty running `argv` in `spawn_cwd` and register it. Returns the
     `(body, status)` for `_json`. `held`: the caller reserved one slot in `_SLOTS_RESERVED`; it is
     given back once the pty is in PTYS or the spawn failed (never under `_LOCK` while forking)."""
@@ -3751,13 +3795,17 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
             return {"error": "spawn failed: %s" % e}, 500
         pt.session = sid
         pt.mode = mode
+        pt.exact_sid = exact_sid
+        pt.attach_short = attach_short
+        if mode == "new":
+            pt.spawned = exact_sid
         pt.forked = forked
         pt.mix = mix
         pt.resume_base = resume_base
         _mark_launched(gates)
         _record_launch(mix, mode, spawn_cwd)
         pt.overflow = True
-        starting = mode == "resume"
+        starting = mode == "resume" and not attach_short
         if starting:
             # Set BEFORE the backstop thread starts (and thus before any viewer can possibly learn
             # this tty id and attach a `screen_stream()`) -- see the readiness-state section above
@@ -3777,7 +3825,7 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
                              daemon=True).start()
         except RuntimeError:
             pass        # no watcher: login still works; it just has no timeout
-    if mode == "resume":
+    if mode == "resume" and not attach_short:
         starting = (_start_backstop(pt, sid, forked, cols, rows, True) if no_recovery
                     else _start_backstop(pt, sid, forked, cols, rows))
     # `renderer` is server-owned policy handed to the client, never asked of it (conventions rule
@@ -3924,8 +3972,15 @@ def _swap_candidate(fp, sid, cwd):
             if (fg is None or not fg.get("session") or fg.get("session") == sid or fg.get("forked")
                     or fp.done or fp.closing or fp.starting or fp.fg_pending or fp.viewers > 0):
                 return None
+            verified_sid, how = _pane_sid(fp)
+            ident = fp.ident or {}
+            verified = (how in ("live", "attach") and verified_sid == fg["session"] or
+                        how == "parked" and ident.get("parked_sid") == fg["session"])
+            if not verified:
+                return None
+            verified_pgid = ident.get("pgid")
         pg = _fg_pgid(fp)
-        if pg <= 0 or pg == fp.pid:
+        if pg <= 0 or pg == fp.pid or pg != verified_pgid:
             return None
         real = _shell_cwd(fp.pid)
         if real and os.path.realpath(real) != os.path.realpath(cwd):
@@ -3935,17 +3990,22 @@ def _swap_candidate(fp, sid, cwd):
             return None
         shown = fg["session"]
         short = _thin_client_short(pg)
-        if len(short) >= 4 and shown.startswith(short) and c.daemon_repl_pid(shown) > 0:
+        expected_short = fg.get("attach_short")
+        short_matches = short == expected_short if expected_short else shown.startswith(short)
+        if how in ("live", "attach") and len(short) >= 4 and short_matches and c.daemon_repl_pid(shown) > 0:
             return {"fg": fg, "pg": pg, "kind": "thin", "shown": shown}
         # A PARKED pane (Left arrow at an empty prompt): its conversation lives in a daemon job, the
         # TUI is only a client. Its args are unchanged, so identity comes from the sessions file;
         # unseen work would show as non-standing children, and an unreadable `ps` is "unknown".
-        job = c.parked_job_id(pg, shown)
+        if how != "parked":
+            return None
+        claude_pid = _fg_claude_pid(fp.fd) or pg
+        job = c.parked_job_id(claude_pid, shown)
         if not job:
             return None
         end = time.time() + PARKED_WORK_SETTLE       # hook children are transient: sample until clean
         while True:
-            work = _claude_work_children(pg, strict=True)
+            work = _claude_work_children(claude_pid, strict=True)
             if work == []:
                 return {"fg": fg, "pg": pg, "kind": "parked", "shown": job}
             if work is None or time.time() >= end:
@@ -4017,7 +4077,8 @@ def stop_for_upgrade(tty, sid, pid, thin=False):
             if pg <= 0 or pg == os.getpgrp():
                 out["error"] = "a different program is now running in that terminal"
                 return out
-        kids = [] if already else _agent_kids(pg)
+        cp = 0 if already else (_fg_claude_pid(pt.fd) or pg)
+        kids = [] if already else _agent_kids(cp)
         out["work_children"] = len(kids)
         if not already:
             try:
@@ -4093,11 +4154,19 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None, re
     leaves. -> the open_pty response dict, or None (nothing typed; the caller opens a dedicated pty)."""
     old, pg, kind = cand["fg"], cand["pg"], cand["kind"]
     with _LOCK:
-        if (fp.fg is not old or fp.viewers > 0 or fp.closing or fp.done or _fg_pgid(fp) != pg):
+        verified_sid, how = _pane_sid(fp)
+        ident = fp.ident or {}
+        verified = (kind == "thin" and how in ("live", "attach") and verified_sid == old.get("session") or
+                    kind == "parked" and how == "parked" and ident.get("parked_sid") == old.get("session"))
+        if (fp.fg is not old or fp.viewers > 0 or fp.closing or fp.done or _fg_pgid(fp) != pg
+                or not verified or ident.get("pgid") != pg):
             return None
         # The claim names the target at once, so a concurrent open of it peeks instead of racing us,
         # and `fg_pending` stops the list poll's _refresh_fg from latching the dying client.
-        fp.fg = {"session": sid, "mode": "resume", "started": time.time(), "grants": {sid}, "mix": mix}
+        attach_short = argv[2] if len(argv) == 3 and argv[1] == "attach" else ""
+        fp.fg = {"session": sid, "exact": sid, "mode": "resume", "started": time.time(),
+                 "grants": {sid}, "mix": mix, "attach_short": attach_short}
+        fp.ident = None
         if run_dir:
             fp.run_dirs[sid] = run_dir
         fp.fg_seen_child = False
@@ -4133,7 +4202,10 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None, re
         release(False)
         return None
     fp.resume_base = resume_base
-    starting = _start_backstop(fp, sid, forked, cols, rows)
+    starting = _start_backstop(fp, sid, forked, cols, rows) if not attach_short else False
+    if not starting:
+        with fp.lock:
+            fp.starting = False
     notice = None
     if cand["shown"] != sid:
         c = _provider()
@@ -4162,6 +4234,122 @@ def mcp_reload_release(sid, token):
             del _MCP_RELOAD_RESERVED[sid]
 
 
+_IDENTITY_LAST = 0.0
+
+
+def _refresh_identity(force=False):
+    """Read process identities outside the terminal lock; publish only an unchanged snapshot."""
+    global _IDENTITY_LAST
+    now = time.time()
+    with _LOCK:
+        if not force and now - _IDENTITY_LAST < 2:
+            return
+        _IDENTITY_LAST = now
+        panes = [(p, p.pid, p.fd, p.fg, (p.fg or {}).get("attach_short", "") if p.folder
+                  else p.attach_short) for p in PTYS.values() if not p.done and not p.closing and not p.login]
+    groups = {}
+    for p, pid, fd, fg, short in panes:
+        try:
+            pgid = os.tcgetpgrp(fd)
+            if pgid > 0:
+                groups[p.id] = pgid
+        except OSError:
+            pass
+    try:
+        provider = _provider()
+        entries, ttys = provider.live_identities([pid for _, pid, _, _, _ in panes]) if provider else ([], {})
+    except Exception:
+        entries, ttys = [], {}
+    thin = {p.id: _thin_client_short(groups[p.id]) for p, _, _, _, short in panes
+            if short and p.id in groups}
+    with _LOCK:
+        for p, pid, fd, fg, short in panes:
+            pgid = groups.get(p.id)
+            if PTYS.get(p.id) is not p or p.pid != pid or p.fd != fd:
+                continue
+            if p.fg is not fg:
+                p.ident = {"pgid": 0, "state": "unverified", "sid": "", "at": now}
+                continue
+            if not pgid:
+                p.ident = {"pgid": 0, "state": "unverified", "sid": "", "at": now}
+                continue
+            try:
+                unchanged = os.tcgetpgrp(fd) == pgid
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                p.ident = {"pgid": 0, "state": "unverified", "sid": "", "at": now}
+                continue
+            if p.folder and fg and pgid != pid and not p.fg_pending:
+                fg.setdefault("pgid", pgid)
+            matches = [e for e in entries if ttys.get(pid) and e.get("tty") == ttys[pid]
+                       and e.get("pgid") == pgid]
+            ids = {e.get("sid") for e in matches if e.get("sid")}
+            if len(ids) > 1:
+                state, sid = "unverified", ""
+            elif matches and any(e.get("parked") for e in matches):
+                state, sid = "parked", ""
+            elif len(ids) == 1:
+                state, sid = "live", next(iter(ids))
+            elif short and thin.get(p.id) == short:
+                state, sid = "attach", (fg or {}).get("exact", "") if p.folder else p.exact_sid
+            else:
+                state, sid = "none", ""
+            if state in ("live", "parked", "unverified"):
+                p.exact_void_pgid = pgid
+            p.ident = {"pgid": pgid, "state": state, "sid": sid, "at": now}
+            if state == "parked" and len(ids) == 1 and all(e.get("parked") for e in matches):
+                p.ident["parked_sid"] = next(iter(ids))
+
+
+def _pane_sid(p):
+    """Verified identity only. Caller holds _LOCK; never trust spawned/display labels."""
+    if (p.forked and not p.folder) or (p.folder and p.fg and p.fg.get("forked")):
+        return "", ""
+    ident = p.ident or {}
+    state, pgid = ident.get("state", "none"), ident.get("pgid", 0)
+    if state in ("live", "attach"):
+        return ident.get("sid", ""), state
+    if state in ("parked", "unverified"):
+        return "", state
+    fg = p.fg if p.folder else None
+    if p.folder:
+        if not fg or fg.get("forked"):
+            return "", ""
+        exact = fg.get("exact", "")
+        pending = not fg.get("pgid") and time.time() - fg.get("started", 0) <= FG_PENDING_GRACE
+        if fg.get("pgid") and fg.get("pgid") != pgid:
+            return "", "unverified"
+        if not fg.get("pgid") and not pending:
+            return "", ""
+        if fg.get("attach_short") and not pending:
+            return "", "unverified"
+    else:
+        exact = p.exact_sid
+        if p.attach_short:
+            return "", "unverified"
+    if exact and (not pgid or p.exact_void_pgid != pgid):
+        return exact, "exact"
+    return "", ""
+
+
+def _resume_target(sid):
+    try:
+        p = _provider()
+        return p.resume_target(sid) if p else {"action": "resume", "sid": sid, "short": "", "why": "direct"}
+    except Exception:
+        return {"action": "resume", "sid": sid, "short": "", "why": "direct"}
+
+
+def _log_resume(req, rt, tty, via, prompt_dropped=False):
+    # Only bounded identifiers and fixed enum values, never paths or argv.
+    safe = lambda s: re.sub(r"[^a-zA-Z0-9_-]", "", str(s))[:8]
+    print("ai-tracker resume req=%s target=%s action=%s why=%s tty=%s via=%s%s" %
+          (safe(req), safe(rt.get("sid", "")), rt.get("action", "resume"), rt.get("why", "direct"),
+           re.sub(r"[^a-zA-Z0-9_-]", "", str(tty))[:32] or "new", via,
+           " prompt=dropped" if prompt_dropped else ""), file=sys.stderr, flush=True)
+
+
 def _session_pty(sid):
     """The live pty already running Claude session `sid` (a folder shell whose `fg` names it, or
     a dedicated pty opened/latched onto it), or None. Call under `_LOCK`. A resume of such a
@@ -4179,11 +4367,10 @@ def _session_ptys(sid):
         if p.done or p.closing or (p.forked and not p.folder):
             continue
         if p.folder:
-            if p.fg and p.fg.get("session") == sid and not p.fg.get("forked"):
-                _refresh_fg(p)          # a stale label is not a hit; a PENDING claim is left alone -> still a hit
-                if p.fg and p.fg.get("session") == sid:
-                    yield p
-        elif p.spawned == sid or (p.mode == "resume" and p.session == sid):
+            _refresh_fg(p)
+            if p.fg and p.fg.get("forked"):
+                continue
+        if _pane_sid(p)[0] == sid:
             yield p
 
 
@@ -4338,7 +4525,7 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
             # not ready after all: claim still pending (deferred=True), settle again -- never a second pty.
         if ok:
             _record_launch(mix, mode, where)
-        if ok and mode == "resume":
+        if ok and mode == "resume" and not (len(argv) > 1 and argv[1] == "attach"):
             if no_recovery:
                 _start_backstop(fp, sid, forked, cols, rows, True)
             else:
@@ -4600,6 +4787,9 @@ def term_list(handler, parsed):
     if not term_gate.guard(handler):
         return
     resolve_spawned()
+    from urllib.parse import parse_qs
+    fresh = parsed is not None and parse_qs(parsed.query).get("fresh") == ["1"]
+    _refresh_identity(force=fresh)
     orl = gateway.or_launcher()[0]      # fs I/O: before the lock
     with _LOCK:
         _reap()
@@ -4647,22 +4837,33 @@ def _is_claude_daemon(args):
     return len(toks) >= 3 and toks[1:3] == ["daemon", "run"] and "claude" in toks[0]
 
 
+def _is_fsmonitor(args):
+    """A git fsmonitor process or Claude Code's stdin-watcher with the same git argv."""
+    toks = (args or "").split()
+    return toks[-2:] == ["fsmonitor--daemon", "run"] and any(
+        os.path.basename(t) == "git" for t in toks[:-2])
+
+
+_STANDING_HELPERS = (_is_fsmonitor,)
+
+
 def _claude_work_children(claude_pid, strict=False):
-    """Direct children of `claude_pid` that are Claude's TOOL WORK (Bash/background shells, which
-    Claude Code runs setsid'd in their OWN process group). Children in Claude's own group -- stdio
-    MCP servers (live as long as Claude), `caffeinate -t 300` -- are standing helpers and never
-    count; nor does the `claude daemon run` supervisor (`_is_claude_daemon`; `args` is never logged). One `ps` fork; called only at idle-reap time. [] on any failure (= today's behaviour);
-    `strict=True` answers None instead, for callers that must FAIL CLOSED (the takeover's "no
-    unseen work" check: an unreadable process table is not "no work")."""
+    """Direct children doing tool work, excluding standing helpers and Claude's daemon.
+
+    The fsmonitor stdin-watcher exits when Claude closes stdin. Exclusion intentionally applies
+    to idle reap, daemon liveness, strict parked takeover and agent sweeps; the watcher is not
+    signalled by the sweep. An unexpected member of its process group keeps it as work. `args`
+    is never logged. Failed ps returns [] or, with strict=True, None (unknown, fail closed).
+    """
     fail = None if strict else []
     try:
-        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,args="],
+        out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,pgid=,args="],
                              capture_output=True, text=True, timeout=2)
     except Exception:
         return fail
     if out.returncode != 0:
         return fail
-    kids = []
+    rows = []
     for line in (out.stdout or "").splitlines():
         parts = line.split(None, 3)
         if len(parts) < 3:
@@ -4671,10 +4872,14 @@ def _claude_work_children(claude_pid, strict=False):
             pid, ppid, pgid = (int(x) for x in parts[:3])
         except ValueError:
             continue
-        if (ppid == claude_pid and pgid != claude_pid
-                and not _is_claude_daemon(parts[3] if len(parts) > 3 else "")):
-            kids.append(pid)
-    return kids
+        rows.append((pid, ppid, pgid, parts[3] if len(parts) > 3 else ""))
+    own = next((pgid for pid, _, pgid, _ in rows if pid == claude_pid), claude_pid)
+    groups = {}
+    for _, _, pgid, args in rows:
+        groups.setdefault(pgid, []).append(args)
+    return [pid for pid, ppid, pgid, args in rows
+            if ppid == claude_pid and pgid != own and not _is_claude_daemon(args)
+            and not any(h(args) and all(h(a) for a in groups[pgid]) for h in _STANDING_HELPERS)]
 
 
 def upgrade_candidates(light=False):
@@ -4703,7 +4908,7 @@ def upgrade_candidates(light=False):
                 continue
             pg = _fg_pgid(p) if p.folder else p.pid
             label = (_pty_session_ids(p) or ("",))[0]
-            e = run.get(pg)
+            e = run.get(_fg_claude_pid(p.fd) or pg)
             sid = e["id"] if e and e.get("host") == "tui" else label
             relabelled = label if (label and sid != label) else ""
             bg = _background_target(sid) if sid else ""
@@ -4752,6 +4957,13 @@ def upgrade_candidates(light=False):
                          "folder": p.folder, "thin": thin, "daemon": daemon, "job_short": short,
                          "needs_slot": needs_slot, "stoppable": stoppable, "reason": reason,
                          "command": command})
+            if daemon and short:
+                try:
+                    entry = models.wrapper_for_settings_path(_provider().job_settings_path(short))
+                    if entry:
+                        rows[-1]["wrapper"] = entry.get("name") or os.path.basename(entry.get("path", ""))
+                except Exception:
+                    pass
             if info and not info.get("error") and info.get("path"):
                 key = "resume_gateway_path" if info.get("silent_gateway") else "resume_wrapper"
                 rows[-1][key] = info["path"]
@@ -4824,6 +5036,7 @@ def remember_terminals(final=False):
     if not _REMEMBER_ON:
         return
     try:
+        _refresh_identity()
         with _REMEMBER_LOCK:
             now, fp = time.time(), _pane_fingerprint()
             if not fp:
@@ -4978,13 +5191,10 @@ def _claude_busy(pt):
         band = _footer_anchor_band(pt.screen)     # screen that doesn't look like Claude
     # a labelled pane (session id) may sit behind a dialog with no input box (band None); a plain shell
     # has no label, so it still never forks at reap
-    if (band is None and not _pty_session_ids(pt)) or not _foreground_is_claude(pt.fd):   # probe outside pt.lock
+    if band is None and not _pty_session_ids(pt):
         return False
-    try:
-        pg = os.tcgetpgrp(pt.fd)    # Claude leads its fg group (dedicated: pt.pid; folder: the job)
-    except OSError:
-        return False
-    return pg > 0 and bool(_claude_work_children(pg))
+    claude_pid = _fg_claude_pid(pt.fd)   # probe outside pt.lock
+    return claude_pid > 0 and bool(_claude_work_children(claude_pid))
 
 
 def _pty_session_ids(pt):
@@ -5013,8 +5223,7 @@ def _session_live(pt, now):
     written within max(LIVE_WINDOW, TTL), or whose Claude-daemon REPL still has tool work or its
     live job reports an in-flight background agent. Order: ids -> stat -> roster -> state.json ->
     ps. Never raises (a raise would kill the reader thread).
-    Known gaps: a local interactive REPL pane (no roster worker) is never in-flight-checked; a setsid'd child counts as work (`_claude_busy`); a launcher whose comm isn't
-    `claude` fails the fg gate; a pending permission dialog counts as idle after one window; a
+    Known gaps: a local interactive REPL pane (no roster worker) is never in-flight-checked; a setsid'd child counts as work (`_claude_busy`); a launcher that is neither Claude nor a supported shell fails the fg gate; a pending permission dialog counts as idle after one window; a
     later hand-typed Claude can be held by an old session's liveness. Also, a live session is held
     whoever wrote the transcript last, including this pane's own Claude."""
     try:
@@ -5038,16 +5247,19 @@ def _session_live(pt, now):
         return False
 
 
-def _foreground_is_claude(fd):
-    """Best-effort: is a Claude CLI actually sitting in the foreground of this pty right now?
+_WRAPPER_SHELLS = frozenset(("bash", "sh", "zsh", "dash"))
+
+
+def _fg_claude_pid(fd):
+    """Return the foreground Claude CLI pid, or 0 if absent or ambiguous.
 
     `mode` (how the terminal was opened -- "cwd"/"resume"/"new") is only a PROXY for this. A
     `cwd`-mode plain shell where the user later typed `claude` themselves is running one with no
     way to tell from `mode` alone; a `resume`/`new` pane whose `claude` process already exited is
     the mirror-image false positive. `os.tcgetpgrp(fd)` (stdlib, POSIX -- macOS and Linux both)
     gives the terminal's foreground process GROUP; when a shell launches a foreground command it
-    normally becomes that group's own leader, so its pid equals the pgid, and `ps -o comm= -p
-    <pgid>` reads back that process's command name.
+    normally becomes that group's own leader, so its pid equals the pgid. For a shell leader,
+    accept only one direct child named claude in that same process group.
 
     Deliberately conservative: ANY failure here (pty already dead, platform without
     `tcgetpgrp`/`ps`, the process racing to exit between the two calls, `ps` missing) reports
@@ -5056,53 +5268,68 @@ def _foreground_is_claude(fd):
     into a bash prompt instead -- the harmful one. This is POLICY the server decides once here;
     callers must not re-derive it (conventions rule 5).
 
-    ## The pgid->comm cache
+    ## The pgid->Claude-pid cache
 
     The client polls `attached()` every ~2s per open terminal; at the terminal cap that is a
     sustained fork-per-poll just to read a command name that essentially never changes between
     polls. `tcgetpgrp` is a cheap syscall and runs on EVERY call, unconditionally -- it is also
-    the exit-detection signal (see below), so it must never be skipped. Only the `ps` fork that
-    resolves a pgid to a command name is cached, keyed on the pgid itself, not on `fd`/tty.
+    the exit-detection signal (see below), so it must never be skipped. The `ps` and, for a shell,
+    `pgrep` results are cached as a Claude pid or 0, keyed on the pgid itself, not on `fd`/tty.
 
-    That keying is what makes this safe to cache at all: when the user quits Claude, the pty's
-    foreground process GROUP changes synchronously, in-kernel, the instant control returns to the
-    shell -- `tcgetpgrp` reflects that on the very next call, before any cache is even consulted.
-    So a cache miss on the new (shell's) pgid happens immediately; there is no TTL-shaped delay in
-    detecting the exit. `FG_CACHE_TTL` (5s, roughly 2 poll intervals) instead bounds a different,
-    much rarer risk: a pid/pgid getting reused by an unrelated process while a stale "claude"
+    For a normal job-control shell, quitting Claude changes the foreground group immediately and
+    the new pgid misses the cache. A non-exec wrapper can retain its group while its Claude child
+    starts or exits, so its answer can lag by `FG_CACHE_TTL` (5s). The TTL also bounds the rarer
+    risk: a pid/pgid getting reused by an unrelated process while a stale "claude"
     entry for that same number is still cached, which would need the OS to hand out that exact
     recently-freed pgid again AND that new process to become this same pty's foreground within the
     TTL window -- pids are allocated ~monotonically with wraparound over tens of thousands, so an
     immediate exact-number reuse is already unlikely; the TTL just puts a hard ceiling (a few
-    seconds) on how long a coincidence like that could show a stale True. A cache MISS or any `ps`
-    failure is never cached -- only a resolved comm is stored, so "unknown" can never calcify into
-    a stale True (fail-closed holds with or without a hit). `FG_CACHE_MAX` bounds the dict itself
+    seconds) on how long a coincidence like that could show a stale True. A `ps` or `pgrep`
+    failure is never cached -- only a resolved answer is stored. `FG_CACHE_MAX` bounds the dict itself
     against unbounded growth from a terminal that churns through many distinct foreground pgids.
     """
     try:
         pgid = os.tcgetpgrp(fd)
     except OSError:
-        return False
+        return 0
+    if pgid <= 0:
+        return 0
     now = time.monotonic()
     with _FG_CACHE_LOCK:
         hit = _FG_CACHE.get(pgid)
         if hit is not None and hit[1] > now:
-            return hit[0] == "claude"
+            return hit[0]
     try:
         out = subprocess.run(["ps", "-o", "comm=", "-p", str(pgid)],
-                              capture_output=True, text=True, timeout=1)
+                             capture_output=True, text=True, timeout=1)
+        if out.returncode != 0 or not (out.stdout or "").strip():
+            return 0
+        comm = os.path.basename(out.stdout.strip()).lower()
+        pid = pgid if comm == "claude" else 0
+        if comm in _WRAPPER_SHELLS:
+            found = subprocess.run(["pgrep", "-x", "-P", str(pgid), "-g", str(pgid), "claude"],
+                                   capture_output=True, text=True, timeout=1)
+            if found.returncode not in (0, 1):
+                return 0
+            if found.returncode == 0:
+                values = (found.stdout or "").split()
+                if not values or any(not v.isascii() or not v.isdigit() or int(v) <= 0 for v in values):
+                    return 0
+                pid = int(values[0]) if len(values) == 1 else 0
     except Exception:
-        return False
-    if out.returncode != 0:
-        return False
-    comm = os.path.basename((out.stdout or "").strip()).lower()
+        return 0
     # Known gap: a fresh OpenRouter-launcher terminal reads "bash" for its first moments and that is
     # cached for FG_CACHE_TTL, so the model switcher can stay hidden for up to ~5s after start.
     with _FG_CACHE_LOCK:
         if pgid not in _FG_CACHE and len(_FG_CACHE) >= FG_CACHE_MAX:
             _FG_CACHE.pop(next(iter(_FG_CACHE)), None)  # oldest entry -- bound growth, not precise LRU
-        _FG_CACHE[pgid] = (comm, now + FG_CACHE_TTL)
-    return comm == "claude"
+        _FG_CACHE[pgid] = (pid, now + FG_CACHE_TTL)
+    return pid
+
+
+def _foreground_is_claude(fd):
+    """Is the pty's foreground a verified Claude? See `_fg_claude_pid` for its cache and limits."""
+    return _fg_claude_pid(fd) > 0
 
 
 def attached(handler, parsed):

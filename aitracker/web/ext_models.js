@@ -239,6 +239,12 @@
       head.appendChild(el("span", "mixnote", w.kind + " · " + status + (w.live_sessions > 0 ? " · " + w.live_sessions + " live session(s)" : "")));
       card.appendChild(head);
       card.appendChild(el("div", "mixnote mixpath", w.path));
+      if (w.bg_parity === "tracker" && w.bg_parity_snippet) {
+        card.appendChild(el("div", "mixnote", "Background sessions work when the tracker launches " + w.name + ". To make a hand-typed " + w.name + " work in the background too, add these lines after its ANTHROPIC_CUSTOM_HEADERS export. The tracker never edits your wrapper."));
+        var block = el("div", "cblock"), copy = el("button", "codecopy", "Copy"), pre = el("pre"), code = el("code", "", w.bg_parity_snippet);
+        copy.type = "button"; copy.onclick = function () { copyCode(copy); };
+        pre.appendChild(code); block.appendChild(copy); block.appendChild(pre); card.appendChild(block);
+      }
       wrap.appendChild(card);
       var sub = runner(card, repaint);
       var px = w.proxy;
@@ -506,19 +512,29 @@
     return ids;
   }
 
+  // Only an on-screen detail heading can attest to the path the user saw.
+  function shownHeadChip(sid) {
+    var chips = document.querySelectorAll ? document.querySelectorAll('.wrapchip[data-wrap-head="1"]') : [];
+    for (var i = 0; i < chips.length; i++) {
+      var chip = chips[i];
+      if (!chip.hidden && chip.offsetParent !== null && chip.dataset && chip.dataset.sessionId === sid) return chip;
+    }
+    return null;
+  }
+
   function resumeChoice(sid, force) {
     return fetch('/api/session/wrapper?id=' + encodeURIComponent(sid)).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).catch(function () { return null; }).then(function (data) {
       var w = data && data.wrapper;
-      var chip = document.getElementById && document.getElementById('hwrap');
-      if (chip && !chip.hidden && chip.offsetParent !== null && chip.dataset && chip.dataset.sessionId === sid && chip.dataset.silentGateway === '1') {
+      var chip = shownHeadChip(sid);
+      if (chip && chip.dataset.silentGateway === '1') {
         return { resume_gateway_path: chip.dataset.wrapperPath };
       }
       if (!w) return undefined;
       if (data.silent_gateway) return { resume_gateway_path: w.path };
-      var shown = chip && !chip.hidden && chip.offsetParent !== null && chip.dataset && chip.dataset.sessionId === sid ? chip.dataset.wrapperPath : '';
+      var shown = chip ? chip.dataset.wrapperPath : '';
       if (shown && shown !== w.path) force = true;
       if (!force && w.confidence === 'exact' && !w.error) return w.path;
       return new Promise(function (resolve) {

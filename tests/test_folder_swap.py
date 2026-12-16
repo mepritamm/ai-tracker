@@ -73,7 +73,12 @@ class _SwapBase(unittest.TestCase):
             mock.patch.object(term_vt.os, "killpg", killpg),
             mock.patch.object(term_vt, "_thin_client_short", lambda pg: self.short),
             mock.patch.object(term_vt, "_shell_cwd", lambda pid: self.shell_cwd),
-            mock.patch.object(term_vt, "_background_target", lambda sid: sid),
+            mock.patch.object(term_vt, "_resume_target", lambda sid: {
+                "action": "attach" if sid in self.live else "resume", "sid": sid,
+                "short": sid[:8] if sid in self.live else "", "why": "live-job" if sid in self.live else "direct"}),
+            mock.patch.object(claude_provider, "live_identities", lambda pids: (
+                [{"pid": CLIENT, "pgid": CLIENT, "tty": "tty-test", "sid": A,
+                  "parked": bool(getattr(self, "parked", {}))}], {SHELL: "tty-test"})),
             mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True),
             mock.patch.object(term_vt, "_inject_write", write),
             mock.patch.object(term_vt, "_tee_raw", tee),
@@ -106,12 +111,29 @@ class _SwapBase(unittest.TestCase):
 
 
 class TestThinSwap(_SwapBase):
+    def test_verified_client_uses_job_short_not_session_prefix(self):
+        self.short = "deadbeef"
+        self.fp.fg.update(exact=A, attach_short=self.short)
+        obj = self.open()
+        self.assertEqual(obj["tty"], "folder-1")
+        self.assertEqual(self.killed, [(CLIENT, signal.SIGTERM)])
+        self.assertIn(b"claude attach " + B[:8].encode(), b"".join(self.typed))
+
+    def test_mismatched_live_identity_never_signals_labelled_pane(self):
+        self.live["cccccccc-1111-2222-3333-444444444444"] = 3333
+        with mock.patch.object(claude_provider, "live_identities", return_value=(
+                [{"pid": CLIENT, "pgid": CLIENT, "tty": "tty-test", "sid": B, "parked": False}],
+                {SHELL: "tty-test"})):
+            obj = self.open("cccccccc-1111-2222-3333-444444444444")
+        self.assertEqual(obj["tty"], "overflow-1")
+        self.assertEqual(self.killed, [])
+
     def test_unwatched_thin_client_is_swapped_in_the_same_tty(self):
         obj = self.open()
         self.assertEqual(obj["tty"], "folder-1")
         self.assertEqual(self.killed, [(CLIENT, signal.SIGTERM)], "SIGTERM to the client's group, once")
         self.assertFalse(self.spawn.called, "no dedicated pty")
-        self.assertIn(b"claude --resume " + B.encode(), b"".join(self.typed))
+        self.assertIn(b"claude attach " + B[:8].encode(), b"".join(self.typed))
         self.assertEqual(self.fp.fg["session"], B)
         self.assertFalse(self.fp.fg_pending)
         self.assertIn("Alpha", obj["notice"])
@@ -272,8 +294,8 @@ class TestSwapRefusals(_SwapBase):
         self._refused("shell cd'd away")
 
     def test_non_background_target_never_swaps(self):
-        with mock.patch.object(term_vt, "_background_target", lambda sid: ""):
-            self._refused("target B is not hosted by the daemon")
+        self.live.pop(B)
+        self._refused("target B is not hosted by the daemon")
 
     def test_new_and_cwd_modes_never_swap(self):
         for mode in ("new", "cwd"):
@@ -348,9 +370,9 @@ class TestSwapRealProcesses(unittest.TestCase):
 
     FAKE = """#!/bin/bash
 echo "$@" >> "$LOG"
-if [ "$1" = "--resume" ]; then
+if [ "$1" = "attach" ]; then
   printf '\\033[?1049h\\033[?1003h\\033[?1006h'
-  exec -a "claude attach ${2:0:8}" cat
+  exec -a "claude attach $2" cat
 fi
 exec cat
 """
@@ -377,7 +399,8 @@ exec cat
         self.live = {A: 1111, B: 2222}
         self._session_cwd0 = term_gate.session_cwd
         term_gate.session_cwd = lambda sid, resume=False: self.cwd
-        for p in (mock.patch.object(term_vt, "_background_target", lambda sid: sid),
+        for p in (mock.patch.object(term_vt, "_resume_target", lambda sid: {
+                      "action": "attach", "sid": sid, "short": sid[:8], "why": "live-job"}),
                   mock.patch.object(claude_provider, "daemon_repl_pid", lambda sid: self.live.get(sid, 0)),
                   mock.patch.object(claude_provider, "session_label", lambda sid: "Alpha"),
                   mock.patch.object(term_vt, "_resume_backstop"),
@@ -431,7 +454,7 @@ exec cat
         with self.assertRaises(OSError):
             os.killpg(old_pg, 0)          # A's client is gone
         self.assertLess(time.time() - t0, 20)
-        self.assertEqual(open(self.log).read().split("\n")[:2], ["--resume " + A + " " + gateway.ALLOW_BYPASS, "--resume " + B + " " + gateway.ALLOW_BYPASS])
+        self.assertEqual(open(self.log).read().split("\n")[:2], ["attach " + A[:8], "attach " + B[:8]])
         self.assertEqual(fp.fg["session"], B)
 
     def test_watched_pane_is_left_alone(self):

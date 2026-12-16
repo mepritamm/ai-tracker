@@ -17,8 +17,8 @@ def go(body):
 class TestMcpChip(unittest.TestCase):
     def test_slot_next_to_status_pill(self):
         page = build_page()
-        self.assertRegex(page, r'crd-pill crd-pill-state"></span>\'\s*\+\s*\'<span class="crd-mcp-slot"></span>')
-        self.assertRegex(page, r'id=activebadge[^>]*>.*?</span><span id=ov_mcpchip>')
+        self.assertRegex(page, r'crd-pill crd-pill-state"></span>\'\s*\+\s*\'<span class="wrapchip" data-wrap-head="1" hidden></span>\'\s*\+\s*\'<span class="crd-mcp-slot"></span>')
+        self.assertRegex(page, r'id=activebadge[^>]*>.*?</span><span class=wrapchip id=hwrap data-wrap-head="1" hidden></span><span id=ov_mcpchip>')
         self.assertNotIn('crd-mcp-notice', page)
         self.assertNotIn('ov_mcp_row', page)
         self.assertNotIn('innerHTML', extract(read('app.js'), 'renderMcpChip'))
