@@ -1010,17 +1010,17 @@ similar to the one which we have in the real terminal"* — a parity bar, not a 
 both briefs. Last session that contract was left to the client's guess and cost a reconciliation
 round.
 
-## link-page recon — and a finding that makes the parked feature cheap
+## Sibling project recon — and a finding that makes the parked feature cheap
 
 **Model switcher: fully portable.** It is not an API call and not a process restart — picking a
-model literally types `/model <name>` + Enter into the running CLI's stdin. link-page's own comment
+model literally types `/model <name>` + Enter into the running CLI's stdin. The sibling project's own comment
 says so: *"`/model` is a CLI slash command, not server-tracked state"*. The list is hardcoded
 (`haiku/sonnet/opus/fable`). The only non-trivial part to port is its **inject-when-ready**
 primitive: wait for output quiescence (~1.5s of no bytes) before typing, then re-send CR up to 3×
 if an echo-probe shows the line never submitted — because Claude's TUI sometimes eats the first
 Enter.
 
-**Context usage: the important finding.** link-page does **not** scrape the terminal screen and
+**Context usage: the important finding.** The sibling project does **not** scrape the terminal screen and
 does **not** call any API. It reads Claude Code's own `~/.claude/projects/**/*.jsonl` transcripts
 and sums the `usage` blocks (`cache_read_input_tokens` et al) that Claude Code writes itself.
 
@@ -1030,10 +1030,10 @@ dramatically cheaper than the "scrape the VT grid" approach I would otherwise ha
 would work for every session in the sidebar, not only ones with a terminal open. Recorded here
 because it changes whether the feature is worth building at all.
 
-link-page also makes its context number a button that types `/context` — because only `claude`
+The sibling project also makes its context number a button that types `/context` — because only `claude`
 itself can print the *breakdown* behind the raw count.
 
-**Scrollback in link-page** is an on-disk rotating spool (1 MiB in-memory ring, 128 MiB/pane cap,
+**Scrollback in the sibling project** is an on-disk rotating spool (1 MiB in-memory ring, 128 MiB/pane cap,
 14-day retention) with byte-range paging, and the client *rebuilds* the buffer on "load more" while
 preserving distance-from-bottom so the viewport does not jump. Our in-memory `Screen` scrollback is
 a simpler variant of the same idea; the distance-from-bottom rule is worth stealing.
@@ -1468,7 +1468,7 @@ Shipping vendored third-party code while four places advertise zero dependencies
 defensible middle ground — the next agent reads `conventions.md`, is told vendoring is forbidden,
 and is looking straight at vendored code. Docs get corrected.
 
-**Source it locally, do not download.** xterm.js already exists in the user's own link-page
+**Source it locally, do not download.** xterm.js already exists in a sibling project
 checkout. Copying a local file needs no network and no npm, and downloading was never authorised.
 If no local copy is usable the agent stops rather than fetching.
 
@@ -1545,10 +1545,10 @@ behaviour instead of breaking. Rejects "always fork" (silently branches every or
 
 ## xterm.js landed as a switchable renderer — `e9834bb`, 651 tests
 
-**Sourced locally, not downloaded**: copied from the user's own link-page checkout
-(`LinkPage/client/node_modules/@xterm/`) into `aitracker/web/vendor/` — `xterm.js` 6.0.0 MIT,
+**Sourced locally, not downloaded**: copied from the sibling project's xterm build
+into `aitracker/web/vendor/` — `xterm.js` 6.0.0 MIT,
 `xterm.css`, `addon-fit.js` 0.11.0 MIT. Each carries a header naming what it is, its version, the
-exact source path and the full MIT notice. Dangling `sourceMappingURL` comments stripped since no
+upstream package build path and its MIT notice. Dangling `sourceMappingURL` comments stripped since no
 `.map` was vendored.
 
 **The switch:** `TRACKER_TERM_RENDERER=grid|xterm`, default `grid`, read into

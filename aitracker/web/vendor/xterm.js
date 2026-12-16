@@ -11,8 +11,7 @@
  * Version: 6.0.0
  * Copied from (NOT downloaded -- copied from an already-installed local checkout, per this
  *   session's explicit instruction not to fetch from a CDN or npm):
- *   /Users/pritammondal/Documents/Projects/AIengg/link-page/LinkPage/client/node_modules/@xterm/xterm/lib/xterm.js
- *   (the user's own link-page project, which already uses xterm.js)
+ *   the @xterm/xterm npm package build (lib/xterm.js)
  * Licence: MIT
  *   Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
  *   Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)

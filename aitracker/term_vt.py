@@ -5951,7 +5951,7 @@ def inject(handler, parsed, body):
 # apply here because the two things below are not two implementations of ONE capability -- they
 # are two RENDERERS the user explicitly asked to keep BOTH of, switchable, after hitting
 # rendering-fidelity problems with the hand-written Screen/JS painter above and wanting the
-# battle-tested xterm.js (already used in their other project, link-page) as an alternative, not
+# battle-tested xterm.js (already used in another project of the user's) as an alternative, not
 # a replacement. `screen_stream()` above serves term_vt.Screen's PARSED rows; `raw_stream()`
 # below serves the SAME PTY's RAW bytes, undecoded, straight from the tee `_reader()` performs
 # into `Pty.raw_queues` (see that field's own comment) -- so xterm.js's own VT100 engine, not

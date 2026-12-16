@@ -303,7 +303,7 @@ Mapping: the original's transcript holds `{"type":"continued-in","sessionId":O,"
 | Is a target known only by its original id "background"? | Yes, via that mapping; it runs as J |
 | Change `_session_pty`/`daemon_repl_pid`? | No; `open_pty` resolves first and asks about both ids |
 
-SessionEnd hooks: SIGTERM to a parked pane fires SessionEnd for the original id ("Hook cancelled" in E7). Hooks may be cut short (here: a `curl -m 2` POST to LinkPage and iTerm `cc-status`). No worse than today (✕ close and idle reap use SIGKILL, no hooks). Thin clients fire nothing. Document in README.
+SessionEnd hooks: SIGTERM to a parked pane fires SessionEnd for the original id ("Hook cancelled" in E7). Hooks may be cut short (here: a `curl -m 2` POST to a sibling project and iTerm `cc-status`). No worse than today (✕ close and idle reap use SIGKILL, no hooks). Thin clients fire nothing. Document in README.
 
 Reach: fires only while the displaced pane is alive and unwatched; thin panes are reaped by the TTL once quiet; parked panes too. Today: 3 terminals in 3 folders ⇒ nothing would swap right now.
 
