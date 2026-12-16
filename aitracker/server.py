@@ -1,7 +1,7 @@
 import json, os, re, sys, errno, socket, threading, webbrowser, base64, hmac, hashlib, time, traceback, signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
-from . import config                       # referenced live (config.AUTH) so tests/env see one source
+from . import config, store                # paths and AUTH are referenced live
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host
@@ -225,8 +225,11 @@ def _proxy_header(handler):
 
 def _local_caller(handler):
     """(ok, error). Belt: no proxy fingerprint. Braces: the peer address is still loopback.
-    Neither is sufficient alone -- header-less forwarders (ssh -R, VS Code port-forward) look
-    local; see term_launch.py's module docstring for what this does NOT promise."""
+    Neither is sufficient alone: a tunnel terminates on loopback, while a forwarding
+    intermediary that hides its headers can make a remote caller look local. A direct
+    LAN peer is rejected. This check is best effort, not a guarantee; authentication is
+    still required where the protected feature needs it. See term_launch.py's module
+    docstring for what this does NOT promise."""
     hdr = _proxy_header(handler)
     if hdr:
         return False, "refused: request appears to be proxied (%s)%s" % (hdr, _NOT_LOCAL)
@@ -1079,77 +1082,29 @@ class Handler(BaseHTTPRequestHandler):
             if not sid or not text:
                 self._json({"error": "session and text required"}, 400)
                 return
-            notes = load_notes()
-            notes.setdefault(sid, []).append({"text": text[:2000], "pushed": False})
-            save_notes(notes)
-            self._json({"ok": True, "notes": notes[sid]})
-        elif p.path == "/api/notes/push":
-            # Queue a note for delivery into the live session. Delivery itself is the tool's
-            # job: a turn-end hook drains /api/notes/next. Queuing is provider-agnostic.
-            sid, idx = body.get("session", ""), body.get("index")
-            notes = load_notes()
-            stack = notes.get(sid, [])
-            want = body.get("text")   # optional: the note text the client saw at this position
-            wp = body.get("pushed")   # optional: the pushed state the client saw
-            # Known gap (predates this branch): load->save has no lock, so a push racing a drain can resurrect a delivered note.
-            in_range = isinstance(idx, int) and 0 <= idx < len(stack)
-            if isinstance(want, str) and not in_range:
-                self._json({"error": "notes changed", "notes": stack}, 409)
-                return
-            if not in_range:
-                self._json({"error": "session and index required"}, 400)
-                return
-            if (isinstance(want, str) and stack[idx].get("text") != want) or \
-                    (isinstance(wp, bool) and bool(stack[idx].get("pushed")) != wp):
-                self._json({"error": "notes changed", "notes": stack}, 409)
-                return
-            stack[idx]["pushed"] = not stack[idx].get("pushed")   # click again to un-queue
-            save_notes(notes)
+            stack = store.add_note(sid, text[:2000], body.get("pushed") is True)
             self._json({"ok": True, "notes": stack})
-        elif p.path == "/api/notes/next":
-            # The drain: hand the oldest queued note to the session that asks for it, once.
-            # Delivered notes leave the stack — from here on they live in the session's own log.
-            sid = body.get("session", "")
-            notes = load_notes()
-            stack = notes.get(sid, [])
-            hit = next((i for i, n in enumerate(stack) if n.get("pushed")), None)
-            if hit is None:
-                self._json({"note": None})
-                return
-            note = stack.pop(hit)
-            if stack:
-                notes[sid] = stack
+        elif p.path == "/api/notes/push":
+            sid, idx = body.get("session", ""), body.get("index")
+            stack, error = store.toggle_note_pushed(sid, idx, body.get("text"), body.get("pushed"))
+            if error == "changed":
+                self._json({"error": "notes changed", "notes": stack}, 409)
+            elif error == "range":
+                self._json({"error": "session and index required"}, 400)
             else:
-                notes.pop(sid, None)
-            save_notes(notes)
-            self._json({"note": note["text"]})
+                self._json({"ok": True, "notes": stack})
+        elif p.path == "/api/notes/next":
+            self._json({"note": store.pop_next_note(body.get("session", ""), time.time())})
         elif p.path == "/api/notes/delete":
-            sid = body.get("session", "")
-            idx = body.get("index")
+            sid, idx = body.get("session", ""), body.get("index")
             if not sid or idx is None:
                 self._json({"error": "session and index required"}, 400)
                 return
-            notes = load_notes()
-            stack = notes.get(sid, [])
-            want = body.get("text")   # optional: the note text the client saw at this position
-            wp = body.get("pushed")   # optional: the pushed state the client saw
-            # Known gap (predates this branch): load->save has no lock, so a push racing a drain can resurrect a delivered note.
-            in_range = isinstance(idx, int) and 0 <= idx < len(stack)
-            if isinstance(want, str) and not in_range:
+            stack, error = store.delete_note(sid, idx, body.get("text"), body.get("pushed"))
+            if error == "changed":
                 self._json({"error": "notes changed", "notes": stack}, 409)
-                return
-            if in_range:
-                if (isinstance(want, str) and stack[idx].get("text") != want) or \
-                        (isinstance(wp, bool) and bool(stack[idx].get("pushed")) != wp):
-                    self._json({"error": "notes changed", "notes": stack}, 409)
-                    return
-                stack.pop(idx)
-                if stack:
-                    notes[sid] = stack
-                else:
-                    notes.pop(sid, None)
-                save_notes(notes)
-            self._json({"ok": True, "notes": notes.get(sid, [])})
+            else:
+                self._json({"ok": True, "notes": stack})
         elif p.path in EXTRA_POST:
             EXTRA_POST[p.path](self, p, body)
         else:

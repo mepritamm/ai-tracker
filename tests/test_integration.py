@@ -447,6 +447,18 @@ class TestServerEndToEnd(unittest.TestCase):
         st, j = self._post("/api/notes/delete", {"session": "sess-p", "index": 99})
         self.assertEqual(_texts(j), ["one"])
 
+    def test_queued_note_and_claimed_hook_drain(self):
+        from aitracker import store
+        st, j = self._post("/api/notes", {"session": "claim-test", "text": "one", "pushed": True})
+        self.assertEqual(st, 200)
+        self.assertTrue(j["notes"][0]["pushed"])
+        self.assertEqual(store.claim_next_note("claim-test", "token", time.time()), "one")
+        st, j = self._post("/api/notes/next", {"session": "claim-test"})
+        self.assertEqual((st, j["note"]), (200, None))
+        store.release_claim("claim-test", "token")
+        st, j = self._post("/api/notes/next", {"session": "claim-test"})
+        self.assertEqual((st, j["note"]), (200, "one"))
+
     def test_notes_push_toggles_off(self):
         self._post("/api/notes", {"session": "sess-q", "text": "maybe"})
         self._post("/api/notes/push", {"session": "sess-q", "index": 0})
