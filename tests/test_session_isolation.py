@@ -68,6 +68,7 @@ function fetch(url, opts) {
     __fetches.push({ url: url, opts: opts || {}, resolve: resolve, reject: reject });
   });
 }
+function cachedJSON(url, opts) { return fetch(url, opts); }
 function __ok(i, body) {
   __fetches[i].resolve({ ok: true, json: function () { return Promise.resolve(body); } });
 }

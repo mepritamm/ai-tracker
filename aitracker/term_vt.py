@@ -4797,7 +4797,7 @@ def term_list(handler, parsed):
             if p.folder and not p.done:
                 _refresh_fg(p)      # one syscall each -- the poll IS the clock for `fg`, too
         terminals = _live_list(orl, hide_login=True)     # a login terminal is a modal, not a managed terminal
-    handler._json({"terminals": terminals, "max": config.MAX_TERMS})
+    handler._json({"terminals": terminals, "max": config.MAX_TERMS}, etag=True)
 
 
 def resize_pty(handler, parsed, body):

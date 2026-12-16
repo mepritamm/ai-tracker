@@ -69,7 +69,7 @@ class TermTitleTest(unittest.TestCase):
 
         class H:
             headers = type("Hd", (), {"get": lambda self, k, d="": "localhost:8790" if k == "Host" else d})()
-            def _json(self, obj, code=200):
+            def _json(self, obj, code=200, etag=False):
                 calls.append((obj, code))
 
         term_vt.term_list(H(), type("Q", (), {"query": ""})())
