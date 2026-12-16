@@ -2032,8 +2032,10 @@ function _dlHostOf(url){ const m=/^https?:\/\/([^\/?#]+)/i.exec(url); return m?m
 function _dlIsLocalHost(h){ return /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/.test(h); }
 function _dlKind(url, fromPr){
   const host=_dlHostOf(url);
-  if(fromPr || /\/(pull|pull-requests|merge_requests)\/\d+/.test(url)) return "pr";
+  if(fromPr) return "pr";
   if(!host) return "file";
+  const path=url.replace(/^https?:\/\/[^\/?#]+/i, "").split(/[?#]/)[0];
+  if(/\/(pull|pull-requests|merge_requests)\/\d+/.test(path)) return "pr";
   if(/(^|\.)atlassian\.net(?::\d+)?$/.test(host) && /\/(browse|jira)\//i.test(url)) return "jira";
   if((/(^|\.)atlassian\.net(?::\d+)?$/.test(host) && /\/wiki(?:\/|$|[?#])/i.test(url)) || /confluence/i.test(host)) return "confluence";
   if(/(^|\.)slack\.com(?::\d+)?$/.test(host)) return "slack";

@@ -396,6 +396,16 @@ class TestMalformedFilePathDoesNotBreakTheRoute(unittest.TestCase):
             for r in rows:
                 fh.write(json.dumps(r) + "\n")
 
+    def test_first_cwd_remains_display_root_after_cd(self):
+        target = os.path.join(self.workdir, 'reports', 'a.md')
+        self._write_session('cdsess', self.workdir, [{'file_path': target, 'content': 'x'}])
+        with open(os.path.join(self.proj_dir, 'cdsess.jsonl'), 'a') as fh:
+            fh.write(json.dumps({'type': 'user', 'cwd': os.path.join(self.workdir, 'sub'),
+                                 'message': {'role': 'user', 'content': 'continue'}}) + '\n')
+        d = self.registry.parse_any('cdsess')
+        self.assertEqual(d['files'][0]['rel'], 'reports/a.md')
+        self.assertEqual(d['meta']['cwd'], os.path.join(self.workdir, 'sub'))
+
     def test_non_string_file_path_does_not_500_the_session_route(self):
         # `input` is model-authored JSON, so `file_path` can be a list/dict. Two
         # separate crashes came out of that: AttributeError ('list' has no

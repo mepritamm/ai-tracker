@@ -2057,7 +2057,7 @@
           break;
         }
         case "copy-evidence":
-          copyEvidenceClick(ev, t);
+          copyEvidence(t);
           break;
         case "file-row":
           ctx.dialog("file-diff", { sessionId: sid, path: t.getAttribute("data-path") });
@@ -2940,7 +2940,7 @@
   }
   function groupedHtml(groups, rowHtml) {
     return groups.map(function (g) {
-      return '<div class="crd-link-group"><span>' + esc(g.label) + '</span><span>' + g.rows.length + '</span></div>' + g.rows.map(rowHtml).join("");
+      return '<div class="crd-link-group' + (g.sourceClass ? ' ' + g.sourceClass : '') + '"><span>' + esc(g.label) + '</span><span>' + g.rows.length + '</span></div>' + g.rows.map(rowHtml).join("");
     }).join("");
   }
   function groupBarHtml(panel, modes, active) {
@@ -2951,26 +2951,24 @@
   function copyButton(value, label) {
     return '<button type="button" class="crd-copy-evidence" data-act="copy-evidence" data-copy="' + esc(value || "") + '" aria-label="' + label + '"' + (value ? '' : ' disabled') + '>copy</button>';
   }
-  function copyEvidenceClick(event, button) {
-    event.stopPropagation();
-    copyEvidence(button);
-  }
   function copyEvidence(button) {
     var value = button.getAttribute("data-copy");
     if (!value) return;
-    try {
-      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error("Clipboard unavailable");
-      navigator.clipboard.writeText(value).then(function () {
-        button.textContent = "copied";
-        setTimeout(function () { button.textContent = "copy"; }, 1500);
-      }).catch(function () { button.textContent = "failed"; setTimeout(function () { button.textContent = "copy"; }, 1500); });
-    } catch (e) { button.textContent = "failed"; setTimeout(function () { button.textContent = "copy"; }, 1500); }
+    var done = function () { button.textContent = "copied"; setTimeout(function () { button.textContent = "copy"; }, 1500); };
+    if (typeof copyText === "function") copyText(value, done);
   }
   function linksHtml(links, mode) {
     mode = validGroupMode("links", mode);
     var m = GROUP_MODES.links[mode];
     var rows = (links.generated || []).concat(links.worked || []);
-    return groupedHtml(groupRows(rows, m.keyOf, m.labelOf), function (e) {
+    var groups = groupRows(rows, m.keyOf, m.labelOf);
+    if (mode === "kind") {
+      var order = ["pr", "jira", "confluence", "slack", "github", "local", "file", "web"];
+      groups.sort(function (a, b) { return order.indexOf(a.key) - order.indexOf(b.key); });
+    } else if (mode === "source") {
+      groups.forEach(function (g) { g.sourceClass = g.key === "generated" ? "crd-link-generated" : "crd-link-worked"; });
+    }
+    return groupedHtml(groups, function (e) {
       return '<div class="crd-link-row"><a href="' + esc(e.url) + '" title="' + esc(e.url) + '" target="_blank" rel="noopener" class="crd-link-url mono">' +
         esc(e.label || e.url) + '</a>' + copyButton(e.url, "Copy URL") + (e.agent ? '<span class="crd-tag-agent">agent</span>' : "") +
         '<span class="crd-link-verb">' + esc(e.verb) + '</span></div>';
@@ -3035,7 +3033,7 @@
       var rel = f.rel || path, label = rel;
       var prefix = f.dir === "/" ? "/" : f.dir + "/";
       if (mode === "folder" && f.dir && rel.indexOf(prefix) === 0) label = rel.slice(prefix.length);
-      var absolute = f.absolute || (typeof f.path === "string" && path.charAt(0) === "/" ? path : "");
+      var absolute = f.absolute || "";
       return '<div class="crd-file-row' + (f.agent ? " crd-agent-row" : "") + '" data-act="file-row" data-path="' +
         esc(path) + '"' + (f.alive === false ? ' style="opacity:.5" title="No longer on disk"' : "") + '>' +
         '<span class="crd-file-path mono">' + esc(label) + '</span>' + copyButton(absolute, "Copy absolute path") +
@@ -4000,7 +3998,7 @@
     deriveLinks: deriveLinks,
     GROUP_MODES: GROUP_MODES, groupRows: groupRows, groupedHtml: groupedHtml,
     groupBarHtml: groupBarHtml, groupMode: groupMode, filesHtml: filesHtml, linksHtml: linksHtml,
-    renderFiles: renderFiles, renderLinks: renderLinks, copyEvidenceClick: copyEvidenceClick,
+    renderFiles: renderFiles, renderLinks: renderLinks, copyEvidence: copyEvidence,
     stateOf: stateOf,
     detailIsWorking: detailIsWorking,
     renderLiveEntry: renderLiveEntry,

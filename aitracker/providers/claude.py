@@ -2773,6 +2773,8 @@ def _transcript_pass(path):
             if ts:
                 t_first = t_first or ts
                 t_last = ts
+            if isinstance(o.get("cwd"), str) and o["cwd"] and not meta.get("first_cwd"):
+                meta["first_cwd"] = o["cwd"]
             for k in ("cwd", "gitBranch", "version", "sessionId",
                       "entrypoint", "aiTitle", "customTitle"):
                 if o.get(k):

@@ -331,7 +331,8 @@ def parse_any(sid):
     # model's raw file_path with no cwd anchoring, unlike Auggie -- can be judged
     # against the right root instead of left unresolved (see util.annotate_liveness).
     if d.get("files"):
-        d["files"] = annotate_liveness(d["files"], (d.get("meta") or {}).get("cwd"))
+        meta = d.get("meta") or {}
+        d["files"] = annotate_liveness(d["files"], meta.get("cwd"), meta.get("first_cwd"))
     # Board "failing" tile signal (ext_cr_board.js's sessionState()) — the SAME field name
     # as all_sessions()'s list dict, so the client derives "failing" off one field regardless
     # of which view it's looking at. Claude/Auggie's parse() now sets this themselves (off

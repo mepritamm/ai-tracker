@@ -2226,7 +2226,9 @@
      3px10 around a 10.5px line — audited at ~20px. Same `min-height`-only
      technique as `.cr-pill`/`.crd-decision` above: width stays
      content-driven, desktop chip density is untouched. ~20px -> 44px. */
-  .cr .crd-timeline-filters button { min-height: 44px; }
+  .cr .crd-timeline-filters button,
+  .cr .crd-groupbar button,
+  .cr .crd-copy-evidence { min-height: 44px; }
 }
 
 /* ============================== heartbeat panel ============================== */
