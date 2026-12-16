@@ -9,7 +9,7 @@
  *   plain <script> tag, same as xterm.js itself.
  * Version: 0.11.0
  * Copied from (not downloaded -- see xterm.js's header comment for why):
- *   /Users/pritammondal/Documents/Projects/AIengg/link-page/LinkPage/client/node_modules/@xterm/addon-fit/lib/addon-fit.js
+ *   the @xterm/addon-fit npm package build (lib/addon-fit.js)
  * Licence: MIT (xterm.js authors -- see xterm.js's header comment in this directory for the full
  *   notice text; @xterm/addon-fit ships under the same licence)
  *
