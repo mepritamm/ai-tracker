@@ -21,6 +21,8 @@ def resume_segment(argv):
 class TestWrapperResolver(_Resume):
     def setUp(self):
         super().setUp()
+        self.addCleanup(setattr, config, "EXTERNAL_TERMINAL", config.EXTERNAL_TERMINAL)
+        config.EXTERNAL_TERMINAL = True
         claude._ROUTE_HEAD.clear()
         claude._TAIL_MEMO.clear()
         claude._MODEL_MEMO.clear()

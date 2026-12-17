@@ -932,10 +932,11 @@ class Handler(BaseHTTPRequestHandler):
                 ok, err = _local_caller(self)
                 if not ok:
                     return self._json({"error": "safe delete can only be enabled from this machine"}, 403)
-            if key == "BYPASS_PERMISSIONS":  # permission-mode policy is local-only in both directions
+            if key in ("BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL"):  # local-only in both directions
                 ok, err = _local_caller(self)
                 if not ok:
-                    return self._json({"error": "bypass permissions can only be changed from this machine"}, 403)
+                    label = "bypass permissions" if key == "BYPASS_PERMISSIONS" else "external terminal launch"
+                    return self._json({"error": label + " can only be changed from this machine"}, 403)
             overrides = _load_json(config.CONFIG_FILE, {})
             overrides[key] = coerced
             _save_json(config.CONFIG_FILE, overrides)

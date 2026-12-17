@@ -308,6 +308,8 @@ class _TerminalEnabled(unittest.TestCase):
     """Shared setUp/tearDown: flips config so term_gate.guard() lets requests through."""
 
     def setUp(self):
+        self.addCleanup(setattr, config, "EXTERNAL_TERMINAL", config.EXTERNAL_TERMINAL)
+        config.EXTERNAL_TERMINAL = True
         self._terminal0 = config.TERMINAL
         self._auth0 = config.AUTH
         config.TERMINAL = True

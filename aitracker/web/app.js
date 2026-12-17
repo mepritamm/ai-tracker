@@ -137,6 +137,12 @@ function termExtDeny(){
     if(sp&&sp._ts&&sp._ts.s&&sp.isConnected!==false)termSplitSet(sp,Object.assign({},sp._ts.s,{ext:false}));
   }
 }
+// Refresh the server policy after Config changes and update every live split.
+function termExtReset(){
+  TERM_EXT.allowed=null; TERM_EXT.probe=null;
+  return termExtProbe().then(ok=>{ for(const k in TSPLITS){ const sp=TSPLITS[k];
+    if(sp&&sp._ts&&sp._ts.s&&sp.isConnected!==false)termSplitSet(sp,Object.assign({},sp._ts.s,{ext:ok===true&&trackerIsLocal()})); } });
+}
 // Resumable: the server's list flag wins; the id rule (term_launch._is_claude) is only the fallback.
 function termResumable(id){
   if(!id)return false;
@@ -344,7 +350,7 @@ document.addEventListener("click",termSplitOnClick,true);
 document.addEventListener("pointerdown",termSplitOnPointerDown,true);
 document.addEventListener("keydown",termSplitOnKey,true);
 document.addEventListener("focusout",termSplitOnFocusOut,true);
-Object.assign(window,{trackerIsLocal,termExtProbe,termExtAllowed,termExtDeny,termResumable,termSplit,termSplitSet,termSplitOn,
+Object.assign(window,{trackerIsLocal,termExtProbe,termExtAllowed,termExtDeny,termExtReset,termResumable,termSplit,termSplitSet,termSplitOn,
   termSplitOpen,termSplitClose,termSplitSnapshot,termSplitRestore});
 // Apply a style + size, the way setTheme() applies a theme: set the root attribute/var, cache it,
 // re-render what is already on the page, then announce it so other modules can redraw.

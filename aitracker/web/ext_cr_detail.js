@@ -2429,6 +2429,7 @@
       // (cr_board.js only has terminal:open, which cr_term.js treats as "attach/open a pty", not
       // "run `claude --resume <sid>`"). Named to match the session:* / terminal:* namespaces.
       resume: function () { var sid = ui.sid; if (sid) ctx.emit("session:resume", { id: sid }); },
+      resumeOn: function () { var sid = ui.sid; if (sid) ctx.emit("session:resume", { id: sid, forceWrapper: true }); },
       // 'terminal:open' + {id} is the EXACT event/payload cr_board.js already emits for its own
       // "open terminal" tile action -- reused verbatim instead of a second event.
       open: function () { var sid = ui.sid; if (sid) ctx.emit("terminal:open", { id: sid }); },

@@ -11,6 +11,8 @@ from tests.test_folder_terminal import _FakeHandler
 
 class ResumeIdentityTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(setattr, config, "EXTERNAL_TERMINAL", config.EXTERNAL_TERMINAL)
+        config.EXTERNAL_TERMINAL = True
         self.old = dict(term_vt.PTYS)
         term_vt.PTYS.clear()
         self.addCleanup(lambda: (term_vt.PTYS.clear(), term_vt.PTYS.update(self.old)))
