@@ -3232,7 +3232,7 @@ async function removeNote(idx){
   if(!cur)return;
   const sid=cur;
   const j=await sessJSON("/api/notes/delete",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({session:sid,index:idx,text:((lastData&&lastData.notes)||[])[idx]?.text,pushed:!!(((lastData&&lastData.notes)||[])[idx]&&((lastData&&lastData.notes)||[])[idx].pushed)})});
+    body:JSON.stringify({session:sid,id:((lastData&&lastData.notes)||[])[idx]?.id||null,index:idx,text:((lastData&&lastData.notes)||[])[idx]?.text,pushed:!!(((lastData&&lastData.notes)||[])[idx]&&((lastData&&lastData.notes)||[])[idx].pushed)})});
   if(j===STALE)return;
   if(j.error==="notes changed"){toast("Notes changed — list refreshed","");poll();return}
   if(j.error)return;
@@ -3242,7 +3242,7 @@ async function pushNote(idx){
   if(!cur)return;
   const sid=cur;
   const j=await sessJSON("/api/notes/push",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({session:sid,index:idx,text:((lastData&&lastData.notes)||[])[idx]?.text,pushed:!!(((lastData&&lastData.notes)||[])[idx]&&((lastData&&lastData.notes)||[])[idx].pushed)})});
+    body:JSON.stringify({session:sid,id:((lastData&&lastData.notes)||[])[idx]?.id||null,index:idx,text:((lastData&&lastData.notes)||[])[idx]?.text,pushed:!!(((lastData&&lastData.notes)||[])[idx]&&((lastData&&lastData.notes)||[])[idx].pushed)})});
   if(j===STALE)return;
   if(j.error==="notes changed"){toast("Notes changed — list refreshed","");poll();return}
   if(j.error)return;

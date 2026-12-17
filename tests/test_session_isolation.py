@@ -539,14 +539,25 @@ console.log(JSON.stringify({a: sessCacheGet("auggie:abc").v, b: sessCacheGet("ab
 """)
         self.assertEqual((r["a"], r["b"], r["size"]), (1, 2, 2))
 
-    def test_position_note_senders_send_text(self):
+    def test_page_sends_note_ids(self):
         r = self._run("""
-cur = "A"; lastData = {notes: [{text: "n0"}, {text: "n1", pushed: true}]};
+cur = "A"; lastData = {notes: [{id: "abcdef012345", text: "n0"}, {id: "abcdef012346", text: "n1", pushed: true}]};
 removeNote(1); pushNote(1);
 console.log(JSON.stringify(__fetches.map(function (f) { return [f.url, JSON.parse(f.opts.body)]; })));
 """)
-        self.assertEqual(r[0], ["/api/notes/delete", {"session": "A", "index": 1, "text": "n1", "pushed": True}])
-        self.assertEqual(r[1], ["/api/notes/push", {"session": "A", "index": 1, "text": "n1", "pushed": True}])
+        expected = {"session": "A", "id": "abcdef012346", "index": 1, "text": "n1", "pushed": True}
+        self.assertEqual(r[0], ["/api/notes/delete", expected])
+        self.assertEqual(r[1], ["/api/notes/push", expected])
+
+    def test_missing_note_never_falls_back_to_index(self):
+        r = self._run("""
+cur = "A"; lastData = {notes: []};
+removeNote(0); pushNote(0);
+console.log(JSON.stringify(__fetches.map(function (f) { return JSON.parse(f.opts.body); })));
+""")
+        for body in r:
+            self.assertIn("id", body)
+            self.assertIsNone(body["id"])
 
     # ---- sidebar fast path (P4.1) -------------------------------------------------------------
     def test_pick_skips_full_sidebar_when_row_present(self):
