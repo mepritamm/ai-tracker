@@ -4901,16 +4901,20 @@ def resize_pty(handler, parsed, body):
     with _LOCK:
         _reap()
         pt = PTYS.get(tid)
-        owned = pt is None or _pty_owned(pt, sid)
-    if pt is None or pt.done:
+        missing = pt is None or pt.done or pt.fd < 0
+        owned = missing or _pty_owned(pt, sid)
+        if not missing and owned:
+            # The fd and the screen are one child: finish and retry swaps must not retire
+            # or replace either between the ioctl and resizing its matching screen.
+            with pt.lock:
+                cols = _clamp_int(body.get("cols"), MIN_COLS, MAX_COLS, pt.screen.cols)
+                rows = _clamp_int(body.get("rows"), MIN_ROWS, MAX_ROWS, pt.screen.rows)
+                _set_winsize(pt.fd, rows, cols)
+                pt.screen.resize(cols, rows)
+    if missing:
         return handler._json({"error": "no such terminal"}, 404)
     if not owned:
         return _mismatch(handler, tid)
-    cols = _clamp_int(body.get("cols"), MIN_COLS, MAX_COLS, pt.screen.cols)
-    rows = _clamp_int(body.get("rows"), MIN_ROWS, MAX_ROWS, pt.screen.rows)
-    _set_winsize(pt.fd, rows, cols)
-    with pt.lock:
-        pt.screen.resize(cols, rows)
     handler._json({"ok": True})
 
 
