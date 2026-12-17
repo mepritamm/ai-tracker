@@ -332,6 +332,13 @@ class TestServerEndToEnd(unittest.TestCase):
         self.assertIn(b"<!doctype", body.lower())
         self.assertIn(b"AI Session Tracker", body)
 
+    def test_served_page_includes_unified_header_search(self):
+        st, body = self._get('/')
+        self.assertEqual(st, 200)
+        self.assertTrue(b"id: 'cr-topsearch-input'" in body)
+        self.assertTrue(b'cr-topsearch-pop' in body)
+        self.assertFalse(b'function railRowsFor(' in body)
+
     def test_page_is_not_cached(self):
         # the page is rebuilt at each restart; without no-store a plain reload serves the
         # stale cached doc and new UI never shows. Assert the freshness header is present.

@@ -617,8 +617,7 @@ window.CR = window.CR || {};
     // write from here on goes THROUGH uiState.set() (setFilter/toggleRailLiveOnly/the search
     // input's oninput, below); the uiState.subscribe() call in mount() keeps these thin local
     // mirrors in sync with a change made in the OTHER view or another browser tab. They stay
-    // plain vars, not accessor functions, so every existing READ site in this file (tileMatches
-    // callers, railRowsFor, etc.) keeps working unchanged — only the WRITE sites change.
+    // plain vars, so existing readers stay in sync through the shared subscriber.
     var activeFilter = uiState.get('filter', null);   // 'awaiting' | 'working' | 'flagged' | 'pinned' | null
     var searchQuery = uiState.get('query', '') || '';
     var railLiveOnly = !!uiState.get('liveOnly', false);
@@ -762,10 +761,8 @@ window.CR = window.CR || {};
     var sessionsPage = 0;              // 0-indexed; reset on a fresh Sessions-tab landing,
                                         // a page-size change, or a new committed search query —
                                         // never merely by a poll re-render (see update()).
-    // SEARCH PARITY SEAM: these four also back the RAIL's own filtering now (railRowsFor()),
-    // not just this destination — the single debounced /api/search call, driven by every
-    // write to the shared uiState 'query' field (see scheduleSessionsSearch()'s call site
-    // in the mount() subscriber), rather than a second client-side matcher per view.
+    // One server search feeds the header and the Sessions result list; the rail is not filtered.
+    var topSearchOpen = false, topSearchActive = -1, topSearchActions = [];
     var sessionsSearchQuery = '';      // '' -> browsing; non-empty -> the last COMMITTED query
     var sessionsSearchResults = null;  // null (nothing resolved yet for this query) | Array of
                                         // /api/search hits, server-ranked, used AS-IS (never re-sorted)
@@ -906,25 +903,6 @@ window.CR = window.CR || {};
       // second implementation.
       els.sessionsHeader = h('div', { class: 'cr-sessions-header' }, ['All sessions']);
 
-      // Its own search box — shown only while the rail itself is hidden
-      // (requirement 2), and it must reach the WHOLE stack (requirement 5), not
-      // just the loaded page. SEARCH PARITY SEAM (requirement 2): this used to
-      // call scheduleSessionsSearch() directly, bypassing uiState entirely — so
-      // typing here updated neither classic's search box nor the rail, a THIRD
-      // local query variable alongside classic's and the rail's. It now writes
-      // through the SAME shared 'query' field they do; the uiState subscriber
-      // (mount()) is what actually calls scheduleSessionsSearch()/GET /api/search
-      // now, for a write from ANY of the three boxes, and mirrors the value back
-      // into this input exactly as it already does for the rail's.
-      els.sessionsSearchWrap = h('div', { class: 'cr-rail-search cr-sessions-search' }, [
-        icon('search', '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
-        (els.sessionsSearchInput = h('input', {
-          type: 'text', placeholder: 'Search every session', 'aria-label': 'Search every session',
-          value: searchQuery,
-          oninput: function (e) { uiState.set('query', e.target.value); }
-        })),
-      ]);
-
       els.sessionsList = h('div', { class: 'cr-sessions-list' });
 
       // Pagination (requirement 4): a page-size selector (10/25/50, persisted)
@@ -947,7 +925,6 @@ window.CR = window.CR || {};
         [els.sessionsPageLabel, els.sessionsPageSizeSelect, els.sessionsPrev, els.sessionsNext]);
 
       els.viewSessions.appendChild(els.sessionsHeader);
-      els.viewSessions.appendChild(els.sessionsSearchWrap);
       els.viewSessions.appendChild(els.sessionsList);
       els.viewSessions.appendChild(els.sessionsPager);
 
@@ -971,7 +948,8 @@ window.CR = window.CR || {};
       buildTopBar();
       buildTriageShell();
       applyRailMode();
-      bindUndoKey();   // BEFORE bindKeyboard: tests that capture only the last keydown listener must see bindKeyboard's
+      bindUndoKey();
+      bindSearchKey();
       bindKeyboard();
       bindResize();
     }
@@ -999,40 +977,8 @@ window.CR = window.CR || {};
       ]);
       els.rail.appendChild(header);
 
-      els.railSearchWrap = h('div', { class: 'cr-rail-search' }, [
-        icon('search', '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>'),
-        (els.railSearchInput = h('input', {
-          type: 'text', placeholder: 'Search', 'aria-label': 'Search sessions', value: searchQuery,
-          // Write THROUGH uiState — the 'query' subscriber (mount()) mirrors searchQuery back
-          // and re-renders. Shared with classic's own search box (app.js doSearch()/clearSearch()).
-          // DEFECT 3: this used to store `e.target.value.toLowerCase()`. uiState's 'query' is
-          // SHARED with classic, which stores the user's text verbatim (app.js:1204,
-          // `$("q").value.trim()`), so lowercasing on the way IN did two wrong things at once:
-          // it rewrote the user's own typed text mid-keystroke, and it left the two views
-          // disagreeing about what a stored query means. Case is now normalised at the point of
-          // COMPARISON instead (railRowsFor()), so both views can store text verbatim.
-          oninput: function (e) { uiState.set('query', e.target.value); }
-        })),
-        h('kbd', {}, ['⌘K']),
-      ]);
-      els.rail.appendChild(els.railSearchWrap);
-
-      // DEFECT 6 — the collapsed rail's "silently filtering, invisibly" hole.
-      // `.cr-rail-search`, `.cr-rail-count`, `.cr-rail-groupby` and
-      // `.cr-rail-group-header` are all `display: none` under `.cr-rail--collapsed`
-      // (ext_cr_board.css), but renderRail() still applies BOTH the live-only
-      // toggle and the search query to the orb list. `.cr-rail-count` is the only
-      // control bound to toggleRailLiveOnly, so collapsing the rail with live-only
-      // on left the user looking at 1 orb out of 957 with no visible cause and no
-      // way back short of expanding the rail again.
-      // CHOICE (lower blast radius of the two options): keep the filters applied —
-      // silently WIDENING the collapsed rail to 957 orbs the instant it collapses
-      // would be a bigger behaviour change, and would also contradict the "N more"
-      // footer right below it — and add this one always-visible, self-contained
-      // affordance instead. It renders ONLY in the collapsed rail and ONLY while a
-      // filter is actually active (CSS gates on `.cr-rail--collapsed`; JS toggles
-      // `--on`), so the expanded rail is byte-for-byte unchanged. Clicking it clears
-      // both filters through the same uiState fields their own controls write.
+      // The collapsed rail hides its live-only control, so expose a clearable
+      // indicator when that filter is active. Search does not filter this rail.
       els.railFilterChip = h('button', {
         class: 'cr-rail-filterchip', type: 'button', onclick: clearRailFilters
       }, ['']);
@@ -1158,61 +1104,6 @@ window.CR = window.CR || {};
         var underlay = window.innerWidth < 1024;
         if (!underlay) closeRailOverlay();   // resizing back to >= 1024px cleans up the overlay + scrim
         applyRailMode();
-      });
-    }
-
-    // `qOverride` (optional): the Sessions destination's browse mode has no
-    // local substring filter of its own (requirement 5's cross-stack search is
-    // a completely separate, server-backed box) — it passes '' explicitly so
-    // a value left over in the RAIL's own search box (els.railSearchInput,
-    // hidden throughout the Sessions destination per requirement 2) can never
-    // silently filter a view whose own search input says something different.
-    // The rail's own unpaginated call (renderRail) omits it, so its behaviour
-    // is unchanged: still filtered by its own live `searchQuery`.
-    //
-    // SEARCH PARITY SEAM (three implementations -> one): this used to be its own
-    // client-side substring matcher over only title+project+prompt of the loaded,
-    // 200-cap `sessions` array — never the transcript /api/search actually scans
-    // (providers/claude.py search_sessions(), full prompts/replies/tool inputs).
-    // A phrase that only appears deep in a transcript (an error string, say) would
-    // match the server's answer but not this filter, so the rail would show "no
-    // sessions match" for a query classic's sidebar showed a real hit for — same
-    // shared uiState 'query' key, two different verdicts.
-    //
-    // Fixed by DEFERRING to the server whenever it has actually answered THIS exact
-    // query: sessionsSearchQuery/sessionsSearchResults are the Sessions destination's
-    // own debounced /api/search call (registry.search_all() — both providers), now
-    // driven by every uiState 'query' write (see the subscriber in mount() and
-    // scheduleSessionsSearch()'s call site there), not just its own search box. Once
-    // that call has resolved for the query currently in the box, its hit-id set is
-    // authoritative (conventions.md rule 5: "server owns policy; client renders it")
-    // — a session is shown here IFF the server said it matches, full stop.
-    //
-    // The substring pass below only ever runs as INSTANT FEEDBACK while the server
-    // hasn't answered yet for this exact query (still debouncing, or mid-flight) —
-    // it can show EXTRA candidates for a keystroke or two, never fewer than the
-    // server will confirm, and it is fully replaced (never merged with) the real
-    // answer the moment commitSessionsSearch()'s fetch resolves (that success/error
-    // path re-renders the rail too — see below). It can therefore never be the thing
-    // that decides a session is ABSENT once the server has actually spoken for this
-    // query; it only ever fires before the server has spoken at all.
-    function railRowsFor(sessions, qOverride) {
-      var raw = (typeof qOverride === 'string') ? qOverride : searchQuery;
-      var trimmed = String(raw || '').trim();
-      if (!trimmed) return sessions;
-      // DEFECT 3: only the HAYSTACK used to be lowercased, and the needle came in raw
-      // from the shared uiState 'query' field — which classic writes case-PRESERVED
-      // (app.js:1204). Typing "Normal" in the classic search box therefore emptied the
-      // control-room rail. Case is normalised HERE, at the comparison, so both sides
-      // agree no matter which view stored the query.
-      var q = trimmed.toLowerCase();
-      if (sessionsSearchQuery && sessionsSearchQuery.trim().toLowerCase() === q && sessionsSearchResults != null) {
-        var ids = {};
-        sessionsSearchResults.forEach(function (r) { ids[r.id] = true; });
-        return sessions.filter(function (s) { return !!ids[s.id]; });
-      }
-      return sessions.filter(function (s) {
-        return ((s.title || '') + ' ' + (s.project || '') + ' ' + (s.prompt || '')).toLowerCase().indexOf(q) >= 0;
       });
     }
 
@@ -1348,7 +1239,7 @@ window.CR = window.CR || {};
       // Sessions pager, which always sets pageSize; keying off pageSize lets the
       // rail pass a limit (it no longer calls this with no opts at all) WITHOUT
       // silently losing its own search box.
-      var filtered = railRowsFor(sessions.filter(function (s) { return !isGroupedAgent(s); }), (opts && opts.pageSize) ? '' : undefined);
+      var filtered = sessions.filter(function (s) { return !isGroupedAgent(s); });
       var order = railOrder(filtered);
       var flat = order.pinned.concat(order.unpinned);   // pinned-first, newest-first within each
       var agentBuckets = {};
@@ -1409,10 +1300,7 @@ window.CR = window.CR || {};
         // the SAME trap the group-header comment above describes, and it silently
         // disabled this empty state the moment opts became truthy. The rail is
         // identified by `opts.limit`, the Sessions pager by `opts.pageSize`.
-        if ((!opts || opts.limit) && !flat.length && searchQuery) {
-          container.appendChild(h('div', { class: 'cr-sessions-empty cr-rail-empty' },
-            ['No sessions match “' + searchQuery + '”.']));
-        } else if (groupMode === 'none') {
+        if (groupMode === 'none') {
           container.appendChild(h('div', { class: 'cr-rail-group-header' },
             ['Sessions — ' + unpinnedShown.length + ' · newest first']));
           unpinnedShown.forEach(function (s) { container.appendChild(railRow(s, now, rowOpts)); });
@@ -1498,7 +1386,6 @@ window.CR = window.CR || {};
 
       var scrollTop = paneScroll('rail', els.railList);
       var activeEl = document.activeElement;
-      var activeWasSearch = (activeEl === els.railSearchInput);
       // DEFECT 8: renderRail() clears and rebuilds every row on every 2s poll, but
       // only the SEARCH INPUT's focus was ever restored — a rail row (they all carry
       // tabindex="0") lost keyboard focus to document.body twice a minute, so the
@@ -1513,7 +1400,7 @@ window.CR = window.CR || {};
       // needs row diffing/virtualisation or delegated listeners on `.cr-rail-list`,
       // which is a restructure of this render path and explicitly out of scope for
       // this pass.
-      var focusedRowId = (!activeWasSearch && activeEl && typeof activeEl.getAttribute === 'function')
+      var focusedRowId = (activeEl && typeof activeEl.getAttribute === 'function')
         ? activeEl.getAttribute('data-id') : null;
 
       var collapsed = els.rail.classList.contains('cr-rail--collapsed');
@@ -1523,13 +1410,13 @@ window.CR = window.CR || {};
       // hidden", as opposed to `baseSessions.length`, which still counts rows the
       // search already threw away (2 sessions + a query matching nothing rendered 0
       // rows under "scroll · 2 more", pointing at content that does not exist).
-      var matching = railRowsFor(baseSessions).length;
+      var matching = baseSessions.length;
       var shown, hiddenN;
       if (collapsed) {
         // DEFECT 1: `!s.agent` here lost `agent:true, group:""` sessions from the
         // collapsed orbs exactly as it did from the expanded rows — the collapsed
         // rail has no agent buckets at all, so such a session had nowhere else to go.
-        var filtered = railRowsFor(baseSessions.filter(function (s) { return !isGroupedAgent(s); }));
+        var filtered = baseSessions.filter(function (s) { return !isGroupedAgent(s); });
         var order = railOrder(filtered);
         renderCollapsedOrbs(order, now);
         shown = order.pinned.length + order.unpinned.length;
@@ -1620,12 +1507,11 @@ window.CR = window.CR || {};
       // toggle is a no-op for the expanded rail (whose search box and "N live" pill
       // are both on screen and already say the same thing).
       if (els.railFilterChip) {
-        var filterActive = !!(railLiveOnly || searchQuery);
+        var filterActive = !!railLiveOnly;
         els.railFilterChip.classList.toggle('cr-rail-filterchip--on', filterActive);
         if (filterActive) {
           var bits = [];
           if (railLiveOnly) bits.push('live only');
-          if (searchQuery) bits.push('search “' + searchQuery + '”');
           // innerHTML is safe here: both interpolated values are NUMBERS (counts);
           // the query itself only ever reaches the title/aria-label, via
           // setAttribute/`.title`, never markup. Same pattern as els.railCount above.
@@ -1642,9 +1528,7 @@ window.CR = window.CR || {};
 
       els.railList.scrollTop = scrollTop;
       savePaneScroll('rail', scrollTop);
-      if (activeWasSearch) {
-        els.railSearchInput.focus();
-      } else if (focusedRowId) {
+      if (focusedRowId) {
         // DEFECT 8 — restore keyboard focus onto the same session's row. Matched by
         // walking `.cr-rail-row` (a class selector the rail already renders) rather
         // than an attribute selector, so no id needs quoting/escaping to be found.
@@ -1661,14 +1545,9 @@ window.CR = window.CR || {};
       uiState.set('liveOnly', !railLiveOnly);
     }
 
-    // DEFECT 6: clears BOTH rail filters at once, through the same uiState fields
-    // their own (collapsed-hidden) controls write — `liveOnly` for the "N live"
-    // pill, `query` for the search box — so classic sees the change too and the
-    // 'liveOnly'/'query' subscribers do the re-render. Bound to the collapsed
-    // rail's filter chip (buildRailShell).
+    // The collapsed chip clears the shared live-only filter, not the search query.
     function clearRailFilters() {
       if (railLiveOnly) uiState.set('liveOnly', false);
-      if (searchQuery) uiState.set('query', '');
     }
 
     // ------------------------------------------------------------------
@@ -1729,41 +1608,39 @@ window.CR = window.CR || {};
     // Escape / clear" path); a real query still waits out the debounce.
     function scheduleSessionsSearch(raw) {
       clearTimeout(sessionsSearchDebounce);
-      if (!(raw || '').trim()) { commitSessionsSearch(raw); return; }
-      sessionsSearchDebounce = setTimeout(function () { commitSessionsSearch(raw); }, 300);
+      var seq = ++sessionsSearchSeq; // invalidate a pending response even during the debounce or on clear
+      if (!(raw || '').trim()) { commitSessionsSearch(raw, seq); return; }
+      sessionsSearchDebounce = setTimeout(function () { commitSessionsSearch(raw, seq); }, 300);
     }
-    function commitSessionsSearch(raw) {
+    function commitSessionsSearch(raw, seq) {
       var q = (raw || '').trim();
       sessionsSearchQuery = q;
-      sessionsPage = 0;   // a new committed query always starts back at page 1
+      sessionsSearchResults = null;
+      sessionsPage = 0;
       if (!q) {
-        sessionsSearchResults = null;
         sessionsSearchLoading = false;
-        renderRail(lastState);   // the rail's own railRowsFor() also gates on sessionsSearchQuery
         renderSessionsView(lastState);
+        renderTopSearch();
         return;
       }
       sessionsSearchLoading = true;
-      renderSessionsView(lastState);   // paint "Searching…" immediately
-      if (typeof fetch !== 'function') { sessionsSearchLoading = false; return; }
-      var seq = ++sessionsSearchSeq;
+      renderSessionsView(lastState);
+      renderTopSearch();
+      if (typeof fetch !== 'function') { sessionsSearchLoading = false; renderTopSearch(); return; }
       fetch('/api/search?q=' + encodeURIComponent(q)).then(function (r) {
         return r.json();
       }).then(function (hits) {
-        if (seq !== sessionsSearchSeq) return;   // a newer query already superseded this one
+        if (seq !== sessionsSearchSeq) return;
         sessionsSearchResults = Array.isArray(hits) ? hits : [];
         sessionsSearchLoading = false;
-        // SEAM: the rail's railRowsFor() defers to sessionsSearchResults the instant
-        // it's set for the query currently in the box — this is the repaint that
-        // swaps its transient local-substring guess for the server's real answer.
-        renderRail(lastState);
         renderSessionsView(lastState);
+        renderTopSearch();
       }).catch(function () {
         if (seq !== sessionsSearchSeq) return;
         sessionsSearchResults = [];
         sessionsSearchLoading = false;
-        renderRail(lastState);
         renderSessionsView(lastState);
+        renderTopSearch();
       });
     }
 
@@ -1776,7 +1653,7 @@ window.CR = window.CR || {};
       // DEFECT 1: must use the SAME predicate renderSessionRows() renders with,
       // or the Sessions destination's pager reports a total that disagrees with
       // the rows below it for every `agent:true, group:""` session.
-      return railRowsFor(sessions.filter(function (s) { return !isGroupedAgent(s); }), '').length;
+      return sessions.filter(function (s) { return !isGroupedAgent(s); }).length;
     }
     function changeSessionsPage(delta) {
       sessionsPage = Math.max(0, sessionsPage + delta);
@@ -1810,6 +1687,9 @@ window.CR = window.CR || {};
     // input/pager controls themselves, so typing focus survives a poll re-render.
     function renderSessionsView(state) {
       if (!els.sessionsList) return;
+      els.sessionsHeader.innerHTML = '';
+      els.sessionsHeader.appendChild(document.createTextNode(sessionsSearchQuery ? 'Results for “' + sessionsSearchQuery + '”' : 'All sessions'));
+      if (sessionsSearchQuery) els.sessionsHeader.appendChild(h('button', {type: 'button', onclick: function () { uiState.set('query', ''); }}, ['Clear']));
       var sessions = state.sessions || [], now = state.now;
       railAgentParentIds = computeAgentParentIds(sessions, now);
       var totalCount = sessionsTotalCount(sessions);
@@ -2312,6 +2192,130 @@ window.CR = window.CR || {};
       if (ctx && typeof ctx.go === 'function') ctx.go('detail', id);
     }
 
+    // Header search and navigation use the same session-selection seam as the rail.
+    function closeSearchLayers() {
+      if (document.querySelector('.cr-dialog-layer[aria-hidden="false"]') && ctx && ctx.emit) ctx.emit('dialog:close');
+      if (document.querySelector('.cr-term-overlay.is-open') && window.CR && window.CR.term && window.CR.term.close) window.CR.term.close();
+    }
+    function positionTopSearch() {
+      if (!topSearchOpen || !els.topSearchInput || !els.topSearchPop || typeof els.topSearchInput.getBoundingClientRect !== 'function') return;
+      var r = els.topSearchInput.getBoundingClientRect();
+      var width = Math.min(Math.max(r.width || 0, 320), (window.innerWidth || 1024) - 16);
+      els.topSearchPop.style.left = Math.max(8, Math.min(r.left, (window.innerWidth || 1024) - width - 8)) + 'px';
+      els.topSearchPop.style.top = (r.bottom + 4) + 'px';
+      els.topSearchPop.style.width = width + 'px';
+    }
+    function closeTopSearch() {
+      topSearchOpen = false;
+      if (!els.topSearchPop) return;
+      els.topSearchPop.hidden = true;
+      els.topSearchInput.setAttribute('aria-expanded', 'false');
+      els.topSearch.classList.remove('cr-topsearch--float', 'is-open');
+    }
+    function openTopSearch() {
+      topSearchOpen = true;
+      els.topSearch.classList.add('is-open');
+      els.topSearch.classList.toggle('cr-topsearch--float', !!document.querySelector('.cr-term-overlay.is-open, .cr-dialog-layer[aria-hidden="false"]'));
+      renderTopSearch();
+    }
+    function markTerms(text, query) {
+      var wrap = h('span'), original = String(text || ''), lower = original.toLowerCase();
+      var terms = query.toLowerCase().split(/\s+/).filter(Boolean), pos = 0;
+      while (pos < original.length) {
+        var at = -1, len = 0;
+        terms.forEach(function (term) { var i = lower.indexOf(term, pos); if (i >= 0 && (at < 0 || i < at)) { at = i; len = term.length; } });
+        if (at < 0) { wrap.appendChild(document.createTextNode(original.slice(pos))); break; }
+        if (at > pos) wrap.appendChild(document.createTextNode(original.slice(pos, at)));
+        wrap.appendChild(h('mark', { class: 'cr-topsearch-mark' }, [original.slice(at, at + len)]));
+        pos = at + len;
+      }
+      return wrap;
+    }
+    function paletteRows(query) {
+      var views = [
+        {label: 'Board', run: function () { if (ctx && ctx.go) ctx.go('board'); }},
+        {label: 'Sessions', run: function () { if (ctx && ctx.go) ctx.go('sessions'); }},
+        {label: 'Terminals', run: function () { if (ctx && ctx.emit) ctx.emit('nav:terminals'); }},
+        {label: 'Config', run: function () { if (ctx && ctx.emit) ctx.emit('open:config'); }}
+      ];
+      return views.filter(function (v) { return v.label.toLowerCase().indexOf(query.toLowerCase()) >= 0; });
+    }
+    function runTopSearchAction(index) {
+      var action = topSearchActions[index];
+      if (!action) return;
+      closeTopSearch();
+      closeSearchLayers();
+      action();
+    }
+    function renderTopSearch() {
+      if (!els.topSearchPop || !topSearchOpen) return;
+      var pop = els.topSearchPop, q = String(searchQuery || '').trim();
+      pop.innerHTML = '';
+      topSearchActions = [];
+      var views = paletteRows(q);
+      if (views.length) pop.appendChild(h('div', {class: 'cr-topsearch-heading'}, ['Views']));
+      views.forEach(function (view) {
+        var idx = topSearchActions.push(view.run) - 1;
+        pop.appendChild(h('button', {type: 'button', role: 'option', class: 'cr-topsearch-view',
+          'aria-selected': String(idx === topSearchActive), onclick: function () { runTopSearchAction(idx); }}, [view.label]));
+      });
+      if (q) {
+        var matching = sessionsSearchQuery === q;
+        var hits = matching && sessionsSearchResults ? decorateSearchHits(sessionsSearchResults, lastState.sessions || []) : [];
+        if (!matching || (sessionsSearchLoading && !hits.length)) {
+          pop.appendChild(h('div', {class: 'cr-topsearch-empty'}, ['Searching…']));
+        } else if (!hits.length) {
+          pop.appendChild(h('div', {class: 'cr-topsearch-empty'}, ['No sessions match “' + q + '”.']));
+        } else {
+          pop.appendChild(h('div', {class: 'cr-topsearch-heading'}, ['Sessions']));
+          hits.slice(0, 8).forEach(function (hit) {
+            var idx = topSearchActions.push(function () { openSession(hit.id); }) - 1;
+            var meta = [hit.project || '', hit.source ? toolLabel(hit.source) : 'source unavailable', ago((lastState.now || 0) - (hit.mtime || 0))].filter(Boolean).join(' · ');
+            pop.appendChild(h('button', {type: 'button', role: 'option', class: 'cr-topsearch-hit', 'data-id': hit.id,
+              'aria-selected': String(idx === topSearchActive), onclick: function () { runTopSearchAction(idx); }}, [
+              markTerms(hit.title || hit.project || hit.id, q), h('small', {}, [meta]), markTerms(hit.snippet || '', q)
+            ]));
+          });
+          var allIdx = topSearchActions.push(function () { sessionsPage = 0; if (ctx && ctx.go) ctx.go('sessions'); }) - 1;
+          pop.appendChild(h('button', {type: 'button', role: 'option', class: 'cr-topsearch-all',
+            'aria-selected': String(allIdx === topSearchActive), onclick: function () { runTopSearchAction(allIdx); }}, ['See all ' + hits.length + ' results →']));
+        }
+      }
+      if (topSearchActive >= topSearchActions.length) topSearchActive = topSearchActions.length - 1;
+      pop.hidden = false;
+      els.topSearchInput.setAttribute('aria-expanded', 'true');
+      positionTopSearch();
+    }
+    function topSearchKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault(); e.stopPropagation();
+        uiState.set('query', ''); closeTopSearch(); els.topSearchInput.blur();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!topSearchOpen) openTopSearch();
+        if (topSearchActions.length) topSearchActive = e.key === 'ArrowDown' ? Math.min(topSearchActions.length - 1, topSearchActive + 1) : Math.max(0, topSearchActive - 1);
+        renderTopSearch();
+      } else if (e.key === 'Enter' && topSearchOpen && topSearchActions.length) {
+        e.preventDefault(); runTopSearchAction(topSearchActive < 0 ? 0 : topSearchActive);
+      }
+    }
+    function bindSearchKey() {
+      document.addEventListener('keydown', function (e) {
+        if (!root || !root.isConnected || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || (e.key !== 'k' && e.key !== 'K')) return;
+        var nr = document.getElementById('nextRoot');
+        if (!nr || nr.hidden) return;
+        if (!e.metaKey && e.ctrlKey && e.target && typeof e.target.closest === 'function' && e.target.closest(UNDO_BLOCK_SEL)) return;
+        e.preventDefault();
+        if (e.stopPropagation) e.stopPropagation();
+        openTopSearch(); els.topSearchInput.focus(); positionTopSearch();
+      }, true);
+      document.addEventListener('mousedown', function (e) {
+        if (topSearchOpen && els.topSearch && !els.topSearch.contains(e.target)) closeTopSearch();
+      });
+      window.addEventListener('resize', positionTopSearch);
+      window.addEventListener('scroll', positionTopSearch, true);
+    }
+
     // -- top bar --------------------------------------------------------
 
     // Requirement 4 (active-destination state): reflects `lastTopLevelView`
@@ -2428,6 +2432,22 @@ window.CR = window.CR || {};
       updateDestinationActive();
 
       els.topbar.appendChild(h('span', { class: 'cr-topbar-spacer' }));
+      els.topSearchInput = h('input', {type: 'search', id: 'cr-topsearch-input', placeholder: 'Search sessions',
+        'aria-label': 'Search every session', role: 'combobox', 'aria-autocomplete': 'list',
+        'aria-controls': 'cr-topsearch-list', 'aria-expanded': 'false', autocomplete: 'off',
+        onfocus: openTopSearch, onkeydown: topSearchKey,
+        oninput: function (e) { topSearchActive = -1; uiState.set('query', e.target.value); openTopSearch(); }});
+      els.topSearchInput.value = searchQuery;
+      els.topSearchPop = h('div', {class: 'cr-topsearch-pop', id: 'cr-topsearch-list', role: 'listbox'});
+      els.topSearchPop.hidden = true;
+      els.topSearch = h('div', {class: 'cr-topsearch', role: 'search'}, [
+        h('button', {type: 'button', class: 'cr-topsearch-icon', 'aria-label': 'Open search',
+          onclick: function () { openTopSearch(); els.topSearchInput.focus(); positionTopSearch(); }},
+          [icon('search', '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>')]),
+        els.topSearchInput, h('kbd', {}, ['⌘K']), els.topSearchPop
+      ]);
+      els.topbar.appendChild(els.topSearch);
+      els.topbar.addEventListener('scroll', positionTopSearch);
 
       // GAP CLOSE (visible top-bar labels): read as a bare number before --
       // "🚩 0" has no noun. "Flags" rides a `.cr-topbar-label` span BETWEEN the
@@ -3130,7 +3150,7 @@ window.CR = window.CR || {};
       // sitting there to browse regardless of what this triage bucket found.
       els.capfooter.appendChild(h('button', {
         class: 'cr-capfooter-link', type: 'button',
-        onclick: function () { els.railSearchInput && els.railSearchInput.focus(); els.rail.scrollIntoView({ block: 'nearest' }); }
+        onclick: function () { els.rail.scrollIntoView({ block: 'nearest' }); }
       }, ['Scroll for the rest']));
       // TASK 2 (cap + show-all toggle): only offer the affordance when something is actually
       // hidden by the cap (total > shown) — OR showAll is already on, so the user can always
@@ -3181,12 +3201,6 @@ window.CR = window.CR || {};
       document.addEventListener('keydown', function (e) {
         if (!root.isConnected || !isBoardActive()) return;
         if (isTypingTarget(e)) return;
-        var mod = e.metaKey || e.ctrlKey;
-        if (mod && (e.key === 'k' || e.key === 'K')) {
-          e.preventDefault();
-          els.railSearchInput.focus();
-          return;
-        }
         if (e.key === '?') {
           e.preventDefault();
           ctx && ctx.emit && ctx.emit('open:help');
@@ -3302,15 +3316,10 @@ window.CR = window.CR || {};
           var q = value || '';
           if (searchQuery === q) return;
           searchQuery = q;
-          if (els.railSearchInput && els.railSearchInput.value !== searchQuery) els.railSearchInput.value = searchQuery;
-          // SEAM (one search for all three boxes): the Sessions destination's own input
-          // used to call scheduleSessionsSearch() directly and never touched uiState at
-          // all — this is the one place that call happens now, for a write from ANY of
-          // classic's box, the rail's, or this destination's (all three now mirror here
-          // first, so a value left in one input can never drift from what the others show).
-          if (els.sessionsSearchInput && els.sessionsSearchInput.value !== searchQuery) els.sessionsSearchInput.value = searchQuery;
+          if (els.topSearchInput && els.topSearchInput.value !== searchQuery) els.topSearchInput.value = searchQuery;
+          topSearchActive = -1;
           scheduleSessionsSearch(searchQuery);
-          renderRail(lastState);
+          renderTopSearch();
           if (currentView === 'sessions') renderSessionsView(lastState);
         } else if (key === 'liveOnly') {
           var lo = !!value;
@@ -3325,6 +3334,7 @@ window.CR = window.CR || {};
         // 'sid' and 'scroll' are read fresh at seed/render time (seedSessionId(), paneScroll())
         // rather than mirrored into a local var, so no branch is needed for them here.
       });
+      if (searchQuery.trim()) scheduleSessionsSearch(searchQuery);
     }
 
     function update(state) {
