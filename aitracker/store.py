@@ -1,4 +1,4 @@
-import glob, json, os, stat, sys, time, uuid
+import glob, json, os, re, secrets, stat, sys, time, uuid
 try:
     import fcntl
 except ImportError:   # Windows: the forks lock falls back to msvcrt.locking
@@ -159,30 +159,73 @@ def save_flags(flags):
     _save_json(config.FLAGS_FILE, flags)
 
 
+NOTE_ID_RE = re.compile(r"^(?:[0-9a-f]{12}|i\d{1,4})$")
+_REAL_NOTE_ID_RE = re.compile(r"^[0-9a-f]{12}$")
+CLAIM_TTL = 120.0
+
+
 def load_notes():
-    """Per-session note stacks: {session_id: [{"text": …, "pushed": bool}, …]} — read live.
-    `pushed` means "queued for delivery into the live session"; the drain (/api/notes/next)
-    pops the oldest pushed note. Bare strings (the pre-push format) upgrade on read."""
+    """Read note stacks without writing; legacy entries get temporary index ids."""
     d = _load_json(config.NOTES_FILE, {})
     if not isinstance(d, dict):
         return {}
-    return {sid: [n if isinstance(n, dict) else {"text": n, "pushed": False}
-                  for n in stack]
-            for sid, stack in d.items() if isinstance(stack, list)}
+    result = {}
+    for sid, stack in d.items():
+        if not isinstance(stack, list):
+            continue
+        seen = set()
+        result[sid] = []
+        for idx, raw in enumerate(stack):
+            note = dict(raw) if isinstance(raw, dict) else {"text": raw, "pushed": False}
+            note_id = note.get("id")
+            if not isinstance(note_id, str) or not _REAL_NOTE_ID_RE.fullmatch(note_id) or note_id in seen:
+                note["id"] = f"i{idx}"
+            else:
+                seen.add(note_id)
+            result[sid].append(note)
+    return result
 
 
 def save_notes(notes):
     _save_json(config.NOTES_FILE, notes)
 
 
-CLAIM_TTL = 120.0
+def _new_note_id(seen):
+    note_id = secrets.token_hex(6)
+    while note_id in seen:
+        note_id = secrets.token_hex(6)
+    return note_id
 
 
 def _note_stack(d, sid):
-    stack = d.get(sid, [])
-    if not isinstance(stack, list):
-        stack = []
-    return [n if isinstance(n, dict) else {"text": n, "pushed": False} for n in stack]
+    raw_stack = d.get(sid, [])
+    if not isinstance(raw_stack, list):
+        raw_stack = []
+    stack, seen, minted = [], set(), False
+    for raw in raw_stack:
+        note = dict(raw) if isinstance(raw, dict) else {"text": raw, "pushed": False}
+        note_id = note.get("id")
+        if not isinstance(note_id, str) or not _REAL_NOTE_ID_RE.fullmatch(note_id) or note_id in seen:
+            note_id = note["id"] = _new_note_id(seen)
+            minted = True
+        seen.add(note_id)
+        stack.append(note)
+    return stack, minted
+
+
+def _update_notes(sid, fn):
+    result = [None]
+    def mutate(d):
+        stack, minted = _note_stack(d, sid)
+        result[0], changed = fn(stack)
+        if not (changed or minted):
+            return False
+        if stack:
+            d[sid] = stack
+        else:
+            d.pop(sid, None)
+    _update_json(config.NOTES_FILE, mutate)
+    return result[0]
 
 
 def _fresh_claim(note, now):
@@ -191,119 +234,153 @@ def _fresh_claim(note, now):
             and not isinstance(claimed, bool) and claimed > now - CLAIM_TTL)
 
 
+def _in_flight(note):
+    return "sending" in note
+
+
 def add_note(sid, text, pushed=False):
-    result = []
-    def mutate(d):
-        stack = _note_stack(d, sid)
-        stack.append({"text": text, "pushed": bool(pushed)})
-        d[sid] = stack
-        result.extend(stack)
-    _update_json(config.NOTES_FILE, mutate)
-    return result
+    def mutate(stack):
+        stack.append({"id": _new_note_id({n["id"] for n in stack}),
+                      "text": text, "pushed": bool(pushed)})
+        return stack, True
+    return _update_notes(sid, mutate)
 
 
-def _edit_note(sid, idx, want_text, want_pushed, delete):
-    result = [[], None]
-    def mutate(d):
-        stack = _note_stack(d, sid)
-        result[0] = stack
-        in_range = isinstance(idx, int) and 0 <= idx < len(stack)
-        if not in_range:
-            result[1] = "changed" if isinstance(want_text, str) else "range"
-            return False
-        note = stack[idx]
-        if ((isinstance(want_text, str) and note.get("text") != want_text) or
+def _edit_note(sid, idx, want_text, want_pushed, delete, note_id=None):
+    def mutate(stack):
+        if note_id is not None:
+            index = next ( (i for i, n in enumerate(stack) if n.get("id") == note_id), None )
+            if index is None:
+                return (stack, "changed"), False
+        else:
+            index = idx
+            if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(stack):
+                return (stack, "changed" if isinstance(want_text, str) else "range"), False
+        note = stack[index]
+        if ((note_id is None and isinstance(want_text, str) and note.get("text") != want_text) or
                 (isinstance(want_pushed, bool) and bool(note.get("pushed")) != want_pushed)):
-            result[1] = "changed"
-            return False
+            return (stack, "changed"), False
+        if _in_flight(note):
+            return (stack, "typing"), False
         if delete:
-            stack.pop(idx)
+            stack.pop(index)
         else:
             note["pushed"] = not note.get("pushed", False)
-            for key in ("claim", "claimed_at", "unconfirmed"):
+            for key in ("claim", "claimed_at", "unconfirmed", "sent_size", "turn"):
                 note.pop(key, None)
-        if stack:
-            d[sid] = stack
-        else:
-            d.pop(sid, None)
-    _update_json(config.NOTES_FILE, mutate)
-    return tuple(result)
+        return (stack, None), True
+    return _update_notes(sid, mutate)
 
 
-def toggle_note_pushed(sid, idx, want_text=None, want_pushed=None):
-    return _edit_note(sid, idx, want_text, want_pushed, False)
+def toggle_note_pushed(sid, idx=None, want_text=None, want_pushed=None, note_id=None):
+    return _edit_note(sid, idx, want_text, want_pushed, False, note_id)
 
 
-def delete_note(sid, idx, want_text=None, want_pushed=None):
-    return _edit_note(sid, idx, want_text, want_pushed, True)
+def delete_note(sid, idx=None, want_text=None, want_pushed=None, note_id=None):
+    return _edit_note(sid, idx, want_text, want_pushed, True, note_id)
 
 
 def claim_next_note(sid, token, now):
-    result = [None]
-    def mutate(d):
-        stack = _note_stack(d, sid)
+    def mutate(stack):
         for note in stack:
-            if note.get("pushed") and not _fresh_claim(note, now):
+            if (note.get("pushed") and not _in_flight(note) and "unconfirmed" not in note
+                    and not _fresh_claim(note, now)):
                 note["claim"], note["claimed_at"] = token, now
-                result[0] = note["text"]
-                d[sid] = stack
-                return
-        return False
-    _update_json(config.NOTES_FILE, mutate)
-    return result[0]
+                return note["text"], True
+        return None, False
+    return _update_notes(sid, mutate)
+
+
+def mark_sending(sid, token, now, sent_size, turn):
+    def mutate(stack):
+        for note in stack:
+            if (note.get("claim") == token and note.get("pushed")
+                    and not _in_flight(note) and "unconfirmed" not in note):
+                note.update(sending=now, sent_size=sent_size, turn=turn)
+                return True, True
+        return False, False
+    return _update_notes(sid, mutate)
+
+
+def unmark_sending(sid, token):
+    def mutate(stack):
+        for note in stack:
+            if note.get("claim") == token and _in_flight(note):
+                for key in ("sending", "sent_size", "turn", "claim", "claimed_at"):
+                    note.pop(key, None)
+                return True, True
+        return False, False
+    return _update_notes(sid, mutate)
 
 
 def finish_claim(sid, token, delivered, now):
-    result = [False]
-    def mutate(d):
-        stack = _note_stack(d, sid)
+    def mutate(stack):
         for i, note in enumerate(stack):
             if note.get("claim") == token:
                 if delivered:
                     stack.pop(i)
                 else:
-                    note.pop("claim", None)
-                    note.pop("claimed_at", None)
+                    for key in ("claim", "claimed_at", "sending"):
+                        note.pop(key, None)
                     note["pushed"], note["unconfirmed"] = False, now
-                if stack:
-                    d[sid] = stack
-                else:
-                    d.pop(sid, None)
-                result[0] = True
-                return
-        return False
-    _update_json(config.NOTES_FILE, mutate)
-    return result[0]
+                return True, True
+        return False, False
+    return _update_notes(sid, mutate)
 
 
 def release_claim(sid, token):
-    def mutate(d):
-        stack = _note_stack(d, sid)
+    def mutate(stack):
         for note in stack:
-            if note.get("claim") == token:
+            if note.get("claim") == token and not _in_flight(note):
                 note.pop("claim", None)
                 note.pop("claimed_at", None)
+                return True, True
+        return False, False
+    return _update_notes(sid, mutate)
+
+
+def sweep_sending(now, live_tokens=frozenset()):
+    result = []
+    def mutate(d):
+        changed = False
+        for sid in list(d):
+            stack, minted = _note_stack(d, sid)
+            touched = False
+            for note in stack:
+                if _in_flight(note) and note.get("claim") not in live_tokens:
+                    for key in ("claim", "claimed_at", "sending"):
+                        note.pop(key, None)
+                    note["pushed"], note["unconfirmed"] = False, now
+                    result.append((sid, dict(note)))
+                    touched = True
+            if touched or minted:
                 d[sid] = stack
-                return
-        return False
+                changed = True
+        return changed
     _update_json(config.NOTES_FILE, mutate)
+    return result
+
+
+def confirm_unconfirmed(sid, note_id, want_unconfirmed):
+    def mutate(stack):
+        for i, note in enumerate(stack):
+            if (note.get("id") == note_id and "unconfirmed" in note
+                    and note["unconfirmed"] == want_unconfirmed and not note.get("pushed")
+                    and not note.get("claim") and not _in_flight(note)):
+                stack.pop(i)
+                return True, True
+        return False, False
+    return _update_notes(sid, mutate)
 
 
 def pop_next_note(sid, now):
-    result = [None]
-    def mutate(d):
-        stack = _note_stack(d, sid)
+    def mutate(stack):
         for i, note in enumerate(stack):
-            if note.get("pushed") and not _fresh_claim(note, now):
-                result[0] = stack.pop(i)["text"]
-                if stack:
-                    d[sid] = stack
-                else:
-                    d.pop(sid, None)
-                return
-        return False
-    _update_json(config.NOTES_FILE, mutate)
-    return result[0]
+            if (note.get("pushed") and not _in_flight(note) and "unconfirmed" not in note
+                    and not _fresh_claim(note, now)):
+                return stack.pop(i)["text"], True
+        return None, False
+    return _update_notes(sid, mutate)
 
 
 def load_model_keep():

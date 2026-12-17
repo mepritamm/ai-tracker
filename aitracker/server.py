@@ -1094,27 +1094,26 @@ class Handler(BaseHTTPRequestHandler):
                 return
             stack = store.add_note(sid, text[:2000], body.get("pushed") is True)
             self._json({"ok": True, "notes": stack})
-        elif p.path == "/api/notes/push":
-            sid, idx = body.get("session", ""), body.get("index")
-            stack, error = store.toggle_note_pushed(sid, idx, body.get("text"), body.get("pushed"))
+        elif p.path in ("/api/notes/push", "/api/notes/delete"):
+            sid, idx, note_id = body.get("session", ""), body.get("index"), body.get("id")
+            if "id" in body and (not isinstance(note_id, str) or not store.NOTE_ID_RE.fullmatch(note_id)):
+                self._json({"error": "invalid note id"}, 400)
+                return
+            if not sid or (idx is None and note_id is None):
+                self._json({"error": "session and index required"}, 400)
+                return
+            edit = store.toggle_note_pushed if p.path.endswith("/push") else store.delete_note
+            stack, error = edit(sid, idx, body.get("text"), body.get("pushed"), note_id=note_id)
             if error == "changed":
                 self._json({"error": "notes changed", "notes": stack}, 409)
-            elif error == "range":
+            elif error == "typing":
+                self._json({"error": "too late: being typed", "notes": stack}, 409)
+            elif error == "range" and p.path.endswith("/push"):
                 self._json({"error": "session and index required"}, 400)
             else:
                 self._json({"ok": True, "notes": stack})
         elif p.path == "/api/notes/next":
             self._json({"note": store.pop_next_note(body.get("session", ""), time.time())})
-        elif p.path == "/api/notes/delete":
-            sid, idx = body.get("session", ""), body.get("index")
-            if not sid or idx is None:
-                self._json({"error": "session and index required"}, 400)
-                return
-            stack, error = store.delete_note(sid, idx, body.get("text"), body.get("pushed"))
-            if error == "changed":
-                self._json({"error": "notes changed", "notes": stack}, 409)
-            else:
-                self._json({"ok": True, "notes": stack})
         elif p.path in EXTRA_POST:
             EXTRA_POST[p.path](self, p, body)
         else:
