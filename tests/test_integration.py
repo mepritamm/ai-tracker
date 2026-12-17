@@ -486,7 +486,28 @@ class TestServerEndToEnd(unittest.TestCase):
             self.assertEqual(st, 400, bad)
         # …and the note it couldn't touch is unchanged, still un-queued
         st, j = self._post("/api/notes/delete", {"session": "sess-r", "index": 99})
-        self.assertEqual(j["notes"], [{"text": "n", "pushed": False}])
+        self.assertEqual([(n["text"], n["pushed"]) for n in j["notes"]], [("n", False)])
+
+    def test_route_accepts_note_id_and_refuses_sending(self):
+        from aitracker import store
+        sid = "note-id-route"
+        store.save_notes({sid: ["legacy"]})
+        for route in ("/api/notes/push", "/api/notes/delete"):
+            st, j = self._post(route, {"session": sid, "id": "../x"})
+            self.assertEqual(st, 400)
+        st, j = self._post("/api/notes/push", {"session": sid, "id": "i0"})
+        self.assertEqual(st, 409)
+        note_id = j["notes"][0]["id"]
+        self.assertRegex(note_id, r"^[0-9a-f]{12}$")
+        st, j = self._post("/api/notes/push", {"session": sid, "id": note_id})
+        self.assertEqual(st, 200)
+        self.assertTrue(j["notes"][0]["pushed"])
+        self.assertEqual(store.claim_next_note(sid, "t", 1), "legacy")
+        self.assertTrue(store.mark_sending(sid, "t", 2, 10, "turn"))
+        for route in ("/api/notes/push", "/api/notes/delete"):
+            for selector in ({"id": note_id}, {"index": 0}):
+                st, j = self._post(route, {"session": sid, **selector})
+                self.assertEqual((st, j["error"]), (409, "too late: being typed"))
 
     def _hook(self, payload, port=None):
         """Run the real Stop hook against this test server, exactly as Claude Code would:
@@ -1775,8 +1796,8 @@ class TestTermIdleTtlEndToEnd(unittest.TestCase):
         for route in ("/api/notes/push", "/api/notes/delete"):
             st, data = self._req("POST", route, {"session": "S", "index": 1, "text": "A", "pushed": False})
             self.assertEqual(st, 409, route)
-        self.assertEqual(json.load(open(config.NOTES_FILE))["S"],
-                         [{"text": "A", "pushed": False}, {"text": "A", "pushed": True}])
+        self.assertEqual([(n["text"], n["pushed"]) for n in json.load(open(config.NOTES_FILE))["S"]],
+                         [("A", False), ("A", True)])
 
     def test_served_page_has_row_ungated_and_no_overflow_tag(self):
         st, data = self._req("GET", "/")

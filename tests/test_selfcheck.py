@@ -867,7 +867,7 @@ def _run():
     assert [n["text"] for n in load_notes()["sess-a"]] == ["plan step 2"]
     # bare strings are the pre-push on-disk format — they must upgrade, not crash
     _save_json(config.NOTES_FILE, {"sess-b": ["written by an older build"]})
-    assert load_notes()["sess-b"] == [{"text": "written by an older build", "pushed": False}]
+    assert load_notes()["sess-b"] == [{"id": "i0", "text": "written by an older build", "pushed": False}]
     os.unlink(config.NOTES_FILE)
 
     # parse_session includes notes key
