@@ -862,6 +862,7 @@
     LIVE_WINDOW: null,   // never had an env var of its own — config.json > built-in default
     HEADER_LINE: null,   // ditto
     BYPASS_PERMISSIONS: null,   // no env var -- config.json > built-in default
+    EXTERNAL_TERMINAL: null,
     TERM_THEME: null,    // no env var -- config.json > built-in default
     ICON_STYLE: null,    // ditto — no env var, config.json > built-in default
     ICON_SCALE: null,    // ditto — no env var, config.json > built-in default
@@ -2124,6 +2125,7 @@
           if (ok) {
             if (srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
             showStatus(status, true);
+            if (key === 'EXTERNAL_TERMINAL' && typeof window.termExtReset === 'function') window.termExtReset();
             // OPENROUTER_CONFIGURED is server-judged and depends only on the launcher: re-read it
             // (never derive it here) and toggle the note in place, so focus and the Saved badge survive.
             if (key === 'OPENROUTER_LAUNCHER') {
@@ -2402,7 +2404,10 @@
           function (value, onCommit) {
             return toggleCtl(value !== false, onCommit);
           }));
-        body.appendChild(serverRow('External terminal app', 'TERM_APP', 'Terminal or iTerm, for the external-terminal buttons.',
+        body.appendChild(serverRow('External terminal launch', 'EXTERNAL_TERMINAL',
+          'Off by default. ON: the Resume ▾ menu offers Resume externally ↗ / Open externally ↗ (and ⌥-click), which open your macOS Terminal or iTerm on this machine. OFF: those items are hidden and the server refuses the launch. Can be changed only from this machine.',
+          function (value, onCommit) { return toggleCtl(value === true, onCommit); }));
+        body.appendChild(serverRow('External terminal app', 'TERM_APP', 'Terminal or iTerm, used when External terminal launch is on.',
           function (value, onCommit) {
             return segmented([['Terminal', 'Terminal'], ['iTerm', 'iTerm']], value || 'Terminal', onCommit);
           }));

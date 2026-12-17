@@ -220,6 +220,11 @@ class TestPlan(_Repo):
 
 
 class TestConfirm(_Repo):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, config, "EXTERNAL_TERMINAL", config.EXTERNAL_TERMINAL)
+        config.EXTERNAL_TERMINAL = True
+
     def test_recreate_then_resume_same_sid(self):
         self.normal_remove()
         h = type("H", (), {"headers": {"Host": "127.0.0.1:8790"}, "calls": [], "_json": lambda s, o, c=200: s.calls.append((o, c))})()

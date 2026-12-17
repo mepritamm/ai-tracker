@@ -177,6 +177,8 @@ class TestBothCallSitesAgree(_ResumeArgvBase):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(setattr, config, "EXTERNAL_TERMINAL", config.EXTERNAL_TERMINAL)
+        config.EXTERNAL_TERMINAL = True
         self._terminal0, self._auth0 = config.TERMINAL, config.AUTH
         config.TERMINAL, config.AUTH = True, "u:p"
         self._ptys0 = dict(term_vt.PTYS)

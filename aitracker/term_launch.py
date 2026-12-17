@@ -27,7 +27,7 @@ import re
 import shlex
 import subprocess
 
-from . import gateway, server, term_gate
+from . import config, gateway, server, term_gate
 
 TERM_APPS = ("Terminal", "iTerm")   # TRACKER_TERM_APP; anything else falls back to Terminal
 
@@ -170,6 +170,10 @@ def open_terminal(handler, parsed, body) -> None:
     ok, err = _local_caller(handler)
     if not ok:
         handler._json({"error": err, "remote": True}, 403)
+        return
+    if not config.EXTERNAL_TERMINAL:
+        handler._json({"error": "External terminal launch is off — turn it on in Config → Terminal",
+                       "disabled": True}, 403)
         return
     if not isinstance(body, dict):      # server.do_POST accepts ANY JSON value, "a string" included
         handler._json({"error": "bad body: expected a JSON object"}, 400)

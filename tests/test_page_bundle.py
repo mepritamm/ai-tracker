@@ -307,7 +307,7 @@ class TestPageBundle(unittest.TestCase):
 # Expected change: ext_launch.js render() now mounts the real termSplit family (createElement, listeners),
 # so the note is checked under the shared split fake DOM (tests/_tsplit_dom.py) with the real helpers from
 # app.js instead of the old createElement-less stub. The pane's innerHTML setter records the note markup.
-_HOME_NOTE_NAMES = ("trackerIsLocal", "termExtProbe", "termExtAllowed", "termExtDeny", "termResumable",
+_HOME_NOTE_NAMES = ("trackerIsLocal", "termExtProbe", "termExtAllowed", "termExtDeny", "termExtReset", "termResumable",
                     "termSplit", "termSplitSet", "termSplitOn", "termSplitSnapshot", "termSplitRestore")
 
 _HOME_NOTE_HARNESS = r"""

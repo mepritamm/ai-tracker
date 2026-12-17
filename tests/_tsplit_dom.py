@@ -150,7 +150,7 @@ function resetExt() { TERM_EXT.allowed = null; TERM_EXT.probe = null; fetchCalls
 
 # The shared functions, in dependency-free definition order (function declarations hoist anyway).
 FUNCTIONS = (
-    "trackerIsLocal", "termExtProbe", "termExtAllowed", "termExtDeny", "termResumable",
+    "trackerIsLocal", "termExtProbe", "termExtAllowed", "termExtDeny", "termExtReset", "termResumable",
     "_tsplitPrune", "_tsplitOwner", "_tsplitIsOpen", "_tsplitShut", "_tsplitVisible", "_tsplitFit",
     "termSplit", "termSplitSet", "termSplitOn", "termSplitOpen", "termSplitClose",
     "_tsplitFocusTag", "termSplitSnapshot", "termSplitRestore", "_tsplitOutside",

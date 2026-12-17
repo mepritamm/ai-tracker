@@ -256,7 +256,7 @@ CONFIG_FILE = os.path.join(_HERE, "config.json")
 EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
             "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
-            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS")
+            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
 # GET /api/config and never in EDITABLE (see the exception beside AUTH).
@@ -364,6 +364,7 @@ VALIDATORS = {
     "MAX_TERMS":     _v_int(1, 64),             # same clamp term_vt.py has always enforced
     "TERMINAL":      _v_bool,
     "BYPASS_PERMISSIONS": _v_bool,  # offer bypass in Shift+Tab for sessions the tracker opens; read per launch
+    "EXTERNAL_TERMINAL": _v_bool,
     "TERM_IDLE_TTL_MIN": _v_int(1, 1440),   # minutes; 1 min .. 24h
     "SNAPSHOT_TTL_MIN": _v_int(1, 1440),    # minutes; 1 min .. 24h
     "TERM_APP":      _v_enum(("Terminal", "iTerm")),
@@ -568,6 +569,12 @@ def resolve_bypass_permissions(overrides):
     return v if isinstance(v, bool) else True
 
 
+def resolve_external_terminal(overrides):
+    """Whether external Terminal/iTerm launch is enabled; config.json > built-in False."""
+    v = overrides.get("EXTERNAL_TERMINAL")
+    return v if isinstance(v, bool) else False
+
+
 def resolve_term_theme(overrides):
     """Terminal colours: "black" (default; every terminal, whatever the app theme) or "app"
     (follow the app's light/dark). No env var -- config.json > built-in "black"."""
@@ -695,6 +702,7 @@ _RESOLVERS = {
     "GATEWAY": resolve_gateway,
     "HEADER_LINE": resolve_header_line,
     "BYPASS_PERMISSIONS": resolve_bypass_permissions,
+    "EXTERNAL_TERMINAL": resolve_external_terminal,
     "TERM_THEME": resolve_term_theme,
     "OPENROUTER_LAUNCHER": resolve_openrouter_launcher,
     "OPENROUTER_SLOTS_FILE": resolve_openrouter_slots_file,
@@ -711,7 +719,7 @@ _RESOLVERS = {
 _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
                     "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
-                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS")
+                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL")
 
 # Seeded here from env/default ONLY (an explicit `{}`, never a file read) -- this module has
 # no filesystem access of its own (see the big comment above), so at its own import time
@@ -735,6 +743,7 @@ MIX_WRAPPER = resolve_mix_wrapper({})
 MIX_MODELS = resolve_mix_models({})
 MIX_ROLES = resolve_mix_roles({})
 BYPASS_PERMISSIONS = resolve_bypass_permissions({})
+EXTERNAL_TERMINAL = resolve_external_terminal({})
 
 
 def apply_overrides(overrides):

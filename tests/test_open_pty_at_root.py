@@ -296,6 +296,11 @@ class TestCallSites(_Base):
 
 
 class TestOpenTerminalAtRoot(_Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(setattr, config, "EXTERNAL_TERMINAL", config.EXTERNAL_TERMINAL)
+        config.EXTERNAL_TERMINAL = True
+
     def unescape(self, script):
         m = re.search(r'(?:do script|write text) "((?:[^"\\]|\\.)*)"', script)
         return m.group(1).replace('\\"', '"').replace("\\\\", "\\")
