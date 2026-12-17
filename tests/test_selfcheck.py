@@ -660,14 +660,17 @@ def _run():
     config.NOTES_FILE = tempfile.mktemp(suffix=".json")
     config.FLAGS_FILE = tempfile.mktemp(suffix=".json")
     _save_json(config.PINS_FILE, ["s_wait", "auggie:sess1"])
-    save_notes({"s_wait": [{"text": "a note", "pushed": False}]})
+    save_notes({"s_wait": [{"id": "aaaaaaaaaaaa", "text": "a note", "pushed": False}],
+                "auggie:sess1": [{"id": "bbbbbbbbbbbb", "text": "another note", "pushed": False}]})
     save_flags([{"id": 1, "session": "s_wait", "note": "open one", "resolved": False},
                 {"id": 2, "session": "auggie:sess1", "note": "auggie gap", "resolved": False},
                 {"id": 3, "session": "auggie:sess1", "note": "old", "resolved": True}])
     dw = parse_any("s_wait")
     assert (dw["pinned"], dw["open_flags"], dw["note_count"]) == (True, 1, 1), dw
+    assert dw["notes"][0]["id"] == "aaaaaaaaaaaa", dw["notes"]
     da = parse_any("auggie:sess1")
-    assert (da["pinned"], da["open_flags"], da["note_count"]) == (True, 1, 0), da
+    assert (da["pinned"], da["open_flags"], da["note_count"]) == (True, 1, 1), da
+    assert da["notes"][0]["id"] == "bbbbbbbbbbbb", da["notes"]
     os.unlink(config.PINS_FILE); os.unlink(config.NOTES_FILE); os.unlink(config.FLAGS_FILE)
     config.PINS_FILE, config.NOTES_FILE, config.FLAGS_FILE = _pins_snap, _notes_snap, _flags_snap2
     _AUGGIE_LIST_CACHE.clear()

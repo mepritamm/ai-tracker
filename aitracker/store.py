@@ -280,11 +280,16 @@ def delete_note(sid, idx=None, want_text=None, want_pushed=None, note_id=None):
     return _edit_note(sid, idx, want_text, want_pushed, True, note_id)
 
 
-def claim_next_note(sid, token, now):
+def claim_next_note(sid, token, now, turn=None, only_now=False):
     def mutate(stack):
+        if turn is not None and any(
+                _in_flight(note) or _fresh_claim(note, now)
+                or ("unconfirmed" in note and note.get("turn") == turn)
+                for note in stack):
+            return None, False
         for note in stack:
             if (note.get("pushed") and not _in_flight(note) and "unconfirmed" not in note
-                    and not _fresh_claim(note, now)):
+                    and not _fresh_claim(note, now) and (not only_now or note.get("now") is True)):
                 note["claim"], note["claimed_at"] = token, now
                 return note["text"], True
         return None, False
