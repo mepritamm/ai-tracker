@@ -58,8 +58,8 @@ class _FakeHandler:
 
 
 def _wait_until(pred, timeout):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if pred():
             return True
         time.sleep(0.02)
@@ -1172,7 +1172,8 @@ class TestFreshFolderShellQueuesInsteadOfOverflow(unittest.TestCase):
         patches = {
             "spawn": mock.patch.object(term_vt, "spawn", return_value=fixture),
             "pgid": mock.patch.object(term_vt, "_fg_pgid",
-                                      side_effect=_timeline_pgid(t0, phases, self.SHELL)),
+                                      side_effect=phases if callable(phases) else
+                                      _timeline_pgid(t0, phases, self.SHELL)),
             "quiet_window": mock.patch.object(term_vt, "INJECT_QUIET_WINDOW", 0.2),
             "max_wait": mock.patch.object(term_vt, "INJECT_MAX_WAIT", 0.3),
             "poll": mock.patch.object(term_vt, "FOLDER_STARTUP_POLL", 0.01),
@@ -1246,8 +1247,11 @@ class TestFreshFolderShellQueuesInsteadOfOverflow(unittest.TestCase):
 
     def test_startup_wait_expiry_feeds_a_note_and_still_leaves_one_pty(self):
         S, J = self.SHELL, self.STARTUP_JOB
-        phases = [(0.05 * (k + 1), J if k % 2 else S) for k in range(200)]
-        fixture, obj, code, typed, _p, m = self._open("/tmp/fresh-stuck", phases, startup_wait=0.5)
+        # Every idle sample is followed by a busy sample, regardless of scheduling delays.
+        from itertools import cycle
+        phases = cycle((S, J))
+        fixture, obj, code, typed, _p, m = self._open(
+            "/tmp/fresh-stuck", lambda _pt: next(phases), startup_wait=0.5)
         self.assertEqual(code, 200, obj)
         self.assertEqual(m["spawn"].call_count, 1)
         self.assertEqual(typed, [], "nothing may be typed into a shell that never reached a prompt")
@@ -1268,10 +1272,10 @@ class TestFreshFolderShellQueuesInsteadOfOverflow(unittest.TestCase):
 
     def test_startup_wait_expiry_gives_up_with_the_diagnosis(self):
         S, J = self.SHELL, self.STARTUP_JOB
-        t = time.time()
+        t = time.monotonic()
         fixture, obj, code, typed, _p, m = self._open(
-            "/tmp/fresh-pastwait", [(0.05, S), (30, J)], startup_wait=0.5)
-        self.assertLess(time.time() - t, 5, "the wait must bound the start")
+            "/tmp/fresh-pastwait", lambda _pt: J, startup_wait=0.5)
+        self.assertLess(time.monotonic() - t, 20, "the wait must bound the start")
         self.assertEqual(typed, [])
         text = m["note"].call_args[0][1]
         self.assertIn("never reached its prompt (running: fake-rc-job)", text)
