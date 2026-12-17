@@ -5420,6 +5420,52 @@ def _claude_in_pgid(pgid):
         return None
 
 
+def _claude_alive_in(pid, pgid):
+    """Check the resolved process is still alive in the same group, without forking."""
+    try:
+        if os.getpgid(pid) != pgid:
+            return False
+        # Linux retains a zombie's pgid until it is reaped. Without procfs the
+        # portable getpgid check is the best available signal.
+        if sys.platform.startswith("linux") and os.path.isdir("/proc"):
+            with open("/proc/%d/stat" % pid) as f:
+                stat = f.read()
+            end = stat.rfind(")")
+            fields = stat[end + 1:].split() if end >= 0 else []
+            if not fields or fields[0] == "Z":
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def _fg_claude_ident(fd):
+    """Resolve the current foreground Claude without the poller's pgid cache."""
+    try:
+        pgid = os.tcgetpgrp(fd)
+        if pgid <= 0:
+            return None
+        pid = _claude_in_pgid(pgid)
+        if not pid or os.tcgetpgrp(fd) != pgid or not _claude_alive_in(pid, pgid):
+            return None
+        return pgid, pid
+    except OSError:
+        return None
+
+
+def _note_target_ok(pt, fd, gen, ident):
+    """Last check before each note write; the final syscall checks the foreground."""
+    if pt.write_gen != gen or pt.fd != fd or pt.closing or fd in pt.fd_parked:
+        return False
+    pgid, pid = ident
+    if not _claude_alive_in(pid, pgid):
+        return False
+    try:
+        return os.tcgetpgrp(fd) == pgid
+    except OSError:
+        return False
+
+
 def _fg_claude_pid(fd):
     """Return the foreground Claude CLI pid, or 0 if absent or ambiguous.
 
@@ -5909,6 +5955,17 @@ def _body_rows_version(pt):
             band = anchor_band
         body = max(1, len(row_v) - band)
         return tuple(row_v[:body])
+
+
+def input_snapshot(pt):
+    """Capture the input counter, body version, and pane generation for two sweeps.
+
+    Call without holding _LOCK or pt.lock. _LOCK keeps a retarget from replacing
+    the screen while _body_rows_version takes pt.lock.
+    """
+    with _LOCK:
+        return (pt.input_seq, _body_rows_version(pt) if pt.screen is not None else None,
+                pt.write_gen)
 
 
 def _wait_for_quiescence(pt, quiet_since=None):
