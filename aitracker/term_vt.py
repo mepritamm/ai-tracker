@@ -1602,10 +1602,12 @@ class Pty:
             # process group", i.e. this server. Measured, not hypothetical: a second kill() on a
             # not-yet-reaped folder pty took the test runner down with it. Read BEFORE the shell
             # dies, for the same reason.
-            try:
-                fg = os.tcgetpgrp(self.fd)
-            except OSError:
-                fg = 0
+            # The master cannot close and be reused by another pane during this probe.
+            with _LOCK:
+                try:
+                    fg = os.tcgetpgrp(self.fd)
+                except OSError:
+                    fg = 0
             if fg > 0 and fg != self.pid and fg != own:
                 # Freeze the shell (it starts no next rc job, forwards no SIGHUP), then hang up the
                 # job's LEADER alone -- pyenv execs pyenv-rehash, so the leader IS the trap owner,
@@ -1648,12 +1650,13 @@ class Pty:
         `waitpid()` happens exactly once and nothing is left as a zombie. The wait is bounded
         (FINISH_REAP_WAIT): a child that outlives its pty must not pin the row, so the one waitpid
         then moves to `_late_reap` on a thread of its own."""
-        if self.fd >= 0:
-            try:
-                os.close(self.fd)
-            except OSError:
-                pass
-            self.fd = -1
+        with _LOCK:
+            if self.fd >= 0:
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
+                self.fd = -1
         if self.pid > 0:
             pid, end = self.pid, time.time() + FINISH_REAP_WAIT
             while True:
@@ -4077,7 +4080,7 @@ def stop_for_upgrade(tty, sid, pid, thin=False):
             if pg <= 0 or pg == os.getpgrp():
                 out["error"] = "a different program is now running in that terminal"
                 return out
-        cp = 0 if already else (_fg_claude_pid(pt.fd) or pg)
+        cp = 0 if already else (_claude_in_pgid(pg) or pg)
         kids = [] if already else _agent_kids(cp)
         out["work_children"] = len(kids)
         if not already:
@@ -5250,6 +5253,30 @@ def _session_live(pt, now):
 _WRAPPER_SHELLS = frozenset(("bash", "sh", "zsh", "dash"))
 
 
+def _claude_in_pgid(pgid):
+    """Resolve a group without the foreground cache. None means the probe failed."""
+    try:
+        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pgid)],
+                             capture_output=True, text=True, timeout=1)
+        if out.returncode != 0 or not (out.stdout or "").strip():
+            return None
+        comm = os.path.basename(out.stdout.strip()).lower()
+        pid = pgid if comm == "claude" else 0
+        if comm in _WRAPPER_SHELLS:
+            found = subprocess.run(["pgrep", "-x", "-P", str(pgid), "-g", str(pgid), "claude"],
+                                   capture_output=True, text=True, timeout=1)
+            if found.returncode not in (0, 1):
+                return None
+            if found.returncode == 0:
+                values = (found.stdout or "").split()
+                if not values or any(not v.isascii() or not v.isdigit() or int(v) <= 0 for v in values):
+                    return None
+                pid = int(values[0]) if len(values) == 1 else 0
+        return pid
+    except Exception:
+        return None
+
+
 def _fg_claude_pid(fd):
     """Return the foreground Claude CLI pid, or 0 if absent or ambiguous.
 
@@ -5299,24 +5326,8 @@ def _fg_claude_pid(fd):
         hit = _FG_CACHE.get(pgid)
         if hit is not None and hit[1] > now:
             return hit[0]
-    try:
-        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pgid)],
-                             capture_output=True, text=True, timeout=1)
-        if out.returncode != 0 or not (out.stdout or "").strip():
-            return 0
-        comm = os.path.basename(out.stdout.strip()).lower()
-        pid = pgid if comm == "claude" else 0
-        if comm in _WRAPPER_SHELLS:
-            found = subprocess.run(["pgrep", "-x", "-P", str(pgid), "-g", str(pgid), "claude"],
-                                   capture_output=True, text=True, timeout=1)
-            if found.returncode not in (0, 1):
-                return 0
-            if found.returncode == 0:
-                values = (found.stdout or "").split()
-                if not values or any(not v.isascii() or not v.isdigit() or int(v) <= 0 for v in values):
-                    return 0
-                pid = int(values[0]) if len(values) == 1 else 0
-    except Exception:
+    pid = _claude_in_pgid(pgid)
+    if pid is None:
         return 0
     # Known gap: a fresh OpenRouter-launcher terminal reads "bash" for its first moments and that is
     # cached for FG_CACHE_TTL, so the model switcher can stay hidden for up to ~5s after start.

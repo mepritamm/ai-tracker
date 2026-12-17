@@ -1,5 +1,7 @@
 """Foreground-wrapper parity and idle-reap standing-helper regression tests."""
+import os
 import subprocess
+import threading
 from pathlib import Path
 import time
 import unittest
@@ -193,7 +195,7 @@ class TestForegroundParity(unittest.TestCase):
             pt.done = True
         with mock.patch.object(term_vt, 'PTYS', {'pane': pt}), \
              mock.patch.object(term_vt, '_reap'), mock.patch.object(term_vt, '_refresh_fg'), \
-             mock.patch.object(term_vt, '_fg_claude_pid', return_value=501), \
+             mock.patch.object(term_vt, '_claude_in_pgid', return_value=501), \
              mock.patch.object(term_vt, '_agent_kids', return_value=[(600, 'start')]) as kids, \
              mock.patch.object(term_vt, '_agent_sweep') as sweep, \
              mock.patch.object(term_vt.os, 'killpg', side_effect=killpg) as kill:
@@ -201,6 +203,60 @@ class TestForegroundParity(unittest.TestCase):
         kids.assert_called_once_with(501)
         kill.assert_called_once_with(500, term_vt.signal.SIGTERM)
         sweep.assert_called_once_with([(600, 'start')], 500)
+
+    def test_stop_for_upgrade_uses_validated_group_not_stale_fd_cache(self):
+        pt = term_vt.Pty(tid='pane', pid=500, fd=7, screen=term_vt.Screen())
+        term_vt._FG_CACHE[500] = (999, time.monotonic() + 60)
+        def killpg(pg, sig):
+            pt.done = True
+        with mock.patch.object(term_vt, 'PTYS', {'pane': pt}), \
+             mock.patch.object(term_vt, '_reap'), mock.patch.object(term_vt, '_refresh_fg'), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=500), \
+             mock.patch.object(term_vt.subprocess, 'run', side_effect=[result('bash'), result('501')]), \
+             mock.patch.object(term_vt, '_agent_kids', return_value=[]) as kids, \
+             mock.patch.object(term_vt, '_agent_sweep', return_value=0), \
+             mock.patch.object(term_vt.os, 'killpg', side_effect=killpg):
+            term_vt.stop_for_upgrade('pane', 'A', 500)
+        kids.assert_called_once_with(501)
+
+    def test_kill_probe_serialised_with_close(self):
+        master, slave = os.openpty()
+        pt = term_vt.Pty(pid=987654, fd=master)
+        inside, go, finished = threading.Event(), threading.Event(), threading.Event()
+        def probe(fd):
+            inside.set()
+            go.wait(5)
+            return 0
+        def finish():
+            pt.finish()
+            finished.set()
+        try:
+            with mock.patch.object(term_vt.os, 'tcgetpgrp', side_effect=probe), \
+                 mock.patch.object(term_vt.os, 'kill'), mock.patch.object(term_vt.os, 'killpg'), \
+                 mock.patch.object(term_vt.os, 'waitpid', side_effect=ChildProcessError), \
+                 mock.patch.object(term_vt, '_group_alive', return_value=False):
+                killer = threading.Thread(target=pt.kill)
+                killer.start()
+                self.assertTrue(inside.wait(3))
+                closer = threading.Thread(target=finish)
+                closer.start()
+                try:
+                    self.assertFalse(finished.wait(0.2))
+                    os.fstat(master)
+                finally:
+                    go.set()
+                    killer.join(5)
+                    closer.join(5)
+                self.assertFalse(killer.is_alive())
+                self.assertFalse(closer.is_alive())
+                self.assertTrue(finished.is_set())
+                with self.assertRaises(OSError):
+                    os.fstat(master)
+        finally:
+            go.set()
+            os.close(slave)
+            if pt.fd >= 0:
+                os.close(pt.fd)
 
     def test_activity_after_busy_hold_clears_idle_note_not_history(self):
         pt = term_vt.Pty(pid=1, cwd='/tmp', cmd='shell')
