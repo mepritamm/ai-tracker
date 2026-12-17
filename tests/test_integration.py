@@ -86,6 +86,13 @@ def _mk_augment_task(root, ws_hash, folder, uuid, description):
 class TestBuildPage(unittest.TestCase):
     """page.py assembles web/index.html + app.css + app.js into one document."""
 
+    def test_control_room_note_identity_wired(self):
+        page = build_page()
+        event = page[page.index('case "note-remove":'):page.index('case "note-push":')]
+        handler = page[page.index("on('cr:note-remove'"):page.index("on('cr:run-command'")]
+        self.assertIn('id: rmNote && rmNote.id', event)
+        self.assertIn('id: payload.id || null', handler)
+
     def test_inlines_web_assets(self):
         p = build_page()
         self.assertTrue(p.lstrip().lower().startswith("<!doctype"))
