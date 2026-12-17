@@ -6251,6 +6251,72 @@ class TestSessionOwnership(unittest.TestCase):
 
 
 class TestInputWriterSafety(unittest.TestCase):
+    def test_resize_serializes_close_and_fd_reuse(self):
+        import fcntl
+        import struct
+        import termios
+
+        master, slave = os.openpty()
+        other, other_slave = os.openpty()
+        pt = term_vt.Pty(tid="resize-race", pid=0, fd=master, screen=Screen(80, 24))
+        handler = _FakeHandler()
+        at_lock, finished = threading.Event(), threading.Event()
+        real_set = term_vt._set_winsize
+        worker = None
+        reused, observed_screen = [], []
+        lock = threading.Lock()
+
+        class ReportingLock:
+            def __enter__(self):
+                if threading.current_thread() is worker:
+                    at_lock.set()
+                lock.acquire()
+                return self
+
+            def __exit__(self, *args):
+                lock.release()
+
+        def replace_fd():
+            pt.finish()
+            observed_screen.append((pt.screen.rows, pt.screen.cols))
+            os.dup2(other, master)
+            reused.append(True)
+            finished.set()
+
+        def resize_at_race(fd, rows, cols):
+            nonlocal worker
+            resize_holds_lock = lock.locked()
+            worker = threading.Thread(target=replace_fd)
+            worker.start()
+            self.assertTrue(at_lock.wait(3))
+            if not resize_holds_lock:
+                self.assertTrue(finished.wait(3))
+            real_set(fd, rows, cols)
+
+        try:
+            real_set(other, 24, 80)
+            with mock.patch.object(term_gate, "guard", return_value=True), \
+                 mock.patch.object(term_vt, "_LOCK", ReportingLock()), \
+                 mock.patch.dict(term_vt.PTYS, {pt.id: pt}, clear=True), \
+                 mock.patch.object(term_vt, "_set_winsize", side_effect=resize_at_race):
+                term_vt.resize_pty(handler, None, {"tty": pt.id, "session": "", "cols": 91, "rows": 37})
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+            rows, cols, _, _ = struct.unpack("HHHH", fcntl.ioctl(other_slave, termios.TIOCGWINSZ, bytes(8)))
+            self.assertEqual((rows, cols), (24, 80), "resize reached a reused fd")
+            self.assertEqual(observed_screen, [(37, 91)], "close interleaved before screen resize")
+            self.assertEqual(handler.calls[-1][1], 200)
+        finally:
+            if worker:
+                worker.join(3)
+            if reused:
+                os.close(master)
+            elif pt.fd >= 0:
+                pt.finish()
+            os.close(slave)
+            os.close(other)
+            os.close(other_slave)
+
     def test_user_write_completes_short_writes(self):
         self.assertTrue(hasattr(term_vt, "_user_write"))
         master, slave = os.openpty()
