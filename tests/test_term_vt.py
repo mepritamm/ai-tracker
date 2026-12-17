@@ -1526,8 +1526,8 @@ class TestRoutes(unittest.TestCase):
         original_spawn = term_vt.spawn
         def capture_spawn(cwd, argv, cols, rows):
             spawn_argv.append(argv)
-            # Return a fake Pty to allow the route to complete
-            return term_vt.Pty(tid="test-pty-new")
+            # The writer is mocked; its pane still needs a published fd to be writable.
+            return term_vt.Pty(tid="test-pty-new", fd=999999)
 
         term_vt.spawn = capture_spawn
         injected = []
@@ -1598,7 +1598,7 @@ class TestRoutes(unittest.TestCase):
 
     # -- the session-less {cwd, mode} form (no `session` in the body) --------------------
 
-    def _capture_spawn(self, tid="test-pty-cwd"):
+    def _capture_spawn(self, tid="test-pty-cwd", fd=-1):
         """Patch term_vt.spawn to record (cwd, argv) instead of actually forking, returning a
         fake Pty so the route completes -- same technique test_pty_new_mode_spawns_claude_with_
         no_args already uses. Restored via addCleanup."""
@@ -1606,7 +1606,7 @@ class TestRoutes(unittest.TestCase):
         original = term_vt.spawn
         def fake(cwd, argv, cols, rows):
             calls.append((cwd, argv))
-            return term_vt.Pty(tid=tid)
+            return term_vt.Pty(tid=tid, fd=fd)
         term_vt.spawn = fake
         self.addCleanup(lambda: setattr(term_vt, "spawn", original))
         return calls
@@ -1627,7 +1627,7 @@ class TestRoutes(unittest.TestCase):
         `claude` into the shared folder shell rather than spawning it directly, so
         spawn() is called only once here, for the shell itself."""
         with tempfile.TemporaryDirectory() as d:
-            calls = self._capture_spawn()
+            calls = self._capture_spawn(fd=999999)  # _inject_write is mocked
             h = _FakeHandler()
             injected = []
 
@@ -3445,6 +3445,91 @@ class TestInject(unittest.TestCase):
         config.TERMINAL, config.AUTH = self._terminal0, self._auth0
         term_vt.PTYS.clear()
         term_vt.PTYS.update(self._ptys0)
+
+    def test_inject_and_folder_serialize_and_reject_retired_fd(self):
+        for folder in (False, True):
+            with self.subTest(folder=folder):
+                self.writes.clear()
+                h = _FakeHandler()
+                ready, done = threading.Event(), threading.Event()
+                result = []
+
+                def quiet(*args, **kwargs):
+                    ready.set()
+                    return True
+
+                def run():
+                    if folder:
+                        result.append(term_vt._inject_argv(self.pt, ["echo", "x"]))
+                    else:
+                        term_vt.inject(h, None, {"session": "", "tty": "inj1", "text": "x", "submit": False})
+                    done.set()
+
+                with mock.patch.object(term_vt, "_wait_for_quiescence", side_effect=quiet), \
+                     mock.patch.object(term_vt, "_fg_pgid", return_value=self.pt.pid):
+                    self.pt.input_lock.acquire()
+                    worker = threading.Thread(target=run)
+                    worker.start()
+                    try:
+                        self.assertTrue(ready.wait(3))
+                        self.assertFalse(done.wait(0.1), "writer bypassed the input lock")
+                        self.assertEqual(self.writes, [])
+                    finally:
+                        self.pt.input_lock.release()
+                        worker.join(3)
+                    self.assertFalse(worker.is_alive())
+                    self.assertTrue(self.writes)
+                    self.writes.clear()
+                    self.pt.fd = -1
+                    try:
+                        run()
+                        self.assertEqual(self.writes, [], "retired pane received input")
+                        if folder:
+                            self.assertFalse(result[-1][0])
+                        else:
+                            self.assertFalse(h.calls[-1][0]["ok"])
+                    finally:
+                        self.pt.fd = 99
+
+    def test_inject_keeps_descriptor_pinned_during_write(self):
+        master, slave = os.openpty()
+        self.pt.fd = master
+        entered, proceed = threading.Event(), threading.Event()
+        real_write = os.write
+        h = _FakeHandler()
+        def delayed_write(fd, data):
+            if fd == master:
+                entered.set()
+                if not proceed.wait(3):
+                    raise OSError("test timeout")
+            return real_write(fd, data)
+        worker = None
+        try:
+            with mock.patch.object(term_vt, "_inject_write", self._orig_inject_write), \
+                 mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+                 mock.patch.object(term_vt, "INPUT_LOCK_WAIT", 0.05), \
+                 mock.patch.object(term_vt.os, "write", side_effect=delayed_write):
+                worker = threading.Thread(target=term_vt.inject, args=(
+                    h, None, {"session": "", "tty": "inj1", "text": "x", "submit": False}))
+                worker.start()
+                self.assertTrue(entered.wait(3))
+                self.pt.finish()
+                self.assertEqual(self.pt.fd, -1)
+                self.assertIn(master, self.pt.fd_parked)
+                os.fstat(master)
+                proceed.set()
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertNotIn(master, self.pt.fd_parked)
+                with self.assertRaises(OSError):
+                    os.fstat(master)
+        finally:
+            proceed.set()
+            if worker:
+                worker.join(3)
+            if self.pt.fd >= 0:
+                self.pt.finish()
+            os.close(slave)
 
     def test_route_registered(self):
         from aitracker import server
@@ -6499,7 +6584,7 @@ class TestGatewayLaunch(_ResumeModeRoutes):
         spawned, injected = [], []
         h = _FakeHandler()
         with mock.patch.object(term_vt, "spawn", side_effect=lambda cwd, argv, c, r: spawned.append(argv)
-                               or term_vt.Pty(tid="gw-%d" % len(spawned))), \
+                               or term_vt.Pty(tid="gw-%d" % len(spawned), fd=999999)), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda pt, d: injected.append(d) or True):
             term_vt.open_pty(h, None, dict(body, cwd=self.tmpd))
@@ -6537,7 +6622,7 @@ class TestGatewayLaunch(_ResumeModeRoutes):
         d2 = tempfile.mkdtemp()
         h2 = _FakeHandler()
         inj2 = []
-        with mock.patch.object(term_vt, "spawn", side_effect=lambda *a: term_vt.Pty(tid="gw-an")), \
+        with mock.patch.object(term_vt, "spawn", side_effect=lambda *a: term_vt.Pty(tid="gw-an", fd=999999)), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda pt, d: inj2.append(d) or True):
             term_vt.open_pty(h2, None, {"mode": "new", "cwd": d2})
@@ -6552,7 +6637,7 @@ class TestGatewayLaunch(_ResumeModeRoutes):
         self.assertIn(self.launcher.encode(), injected)
         d2 = tempfile.mkdtemp()
         h2, inj2 = _FakeHandler(), []
-        with mock.patch.object(term_vt, "spawn", side_effect=lambda *a: term_vt.Pty(tid="gw-bad")), \
+        with mock.patch.object(term_vt, "spawn", side_effect=lambda *a: term_vt.Pty(tid="gw-bad", fd=999999)), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda pt, d: inj2.append(d) or True):
             term_vt.open_pty(h2, None, {"mode": "new", "cwd": d2, "gateway": "bedrock"})   # ignored -> config
