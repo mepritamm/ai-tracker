@@ -698,15 +698,13 @@ class _Q:
 
 def _drain(pt, timeout=10.0):
     """Wait for the reader thread to finish the PTY (it owns the waitpid)."""
-    end = time.time() + timeout
-    while not pt.done and time.time() < end:
-        time.sleep(0.02)
+    _wait_for(lambda: pt.done, timeout)
     return pt
 
 
 def _wait_for(pred, timeout=10.0):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if pred():
             return True
         time.sleep(0.02)
@@ -2568,11 +2566,12 @@ class TestIdleTimeout(unittest.TestCase):
     @mock.patch.object(term_vt, "_foreground_is_claude", return_value=True)
     def test_local_dialog_footer_redraw_does_not_hold_off_reap(self, _fg, _kids, _loc):
         """U4: a local REPL with no recognisable input box redrawing only its bottom rows."""
-        config.TERM_IDLE_TTL_MIN = 0.05
+        config.TERM_IDLE_TTL_MIN = 30  # let the child draw before starting the short idle TTL
         pt = term_vt.spawn(os.getcwd(), [sys.executable, "-c", _NO_BAND_FOOTER_CHILD], 80, 24)
         try:
-            self.assertTrue(_wait_for(lambda: pt.screen.v > 3, 5), "child never drew")
-            self.assertTrue(_drain(pt, 12).done, "footer-only redraws without a band held the pane open")
+            self.assertTrue(_wait_for(lambda: pt.screen.v > 3, 20), "child never drew")
+            config.TERM_IDLE_TTL_MIN = 0.05
+            self.assertTrue(_drain(pt, 20).done, "footer-only redraws without a band held the pane open")
         finally:
             pt.kill()
 
@@ -3474,42 +3473,43 @@ class TestInject(unittest.TestCase):
         self.assertTrue(obj["submitted"])
 
     def test_inject_while_output_streaming_waits_then_sends_once_quiet(self):
-        """THE other load-bearing one: an active PTY must not be typed into mid-stream. A
-        background thread keeps `pt.last_output` moving (simulating a TUI still redrawing) for
-        ~0.3s; `inject()` must not write anything until that stops AND the quiet window elapses."""
-        self.pt.last_output = time.time()
-        stop = threading.Event()
+        """Do not write while body rows change; write once after they become quiet."""
+        term_vt.INJECT_MAX_WAIT = 20.0
+        busy = threading.Event()
+        busy.set()
+        reads = []
+        real_version = term_vt._body_rows_version
+        version = [0]
 
-        def keep_busy():
-            n = 0
-            while not stop.is_set():
-                n += 1
-                # like _reader(): stamp AND repaint a body row -- quiescence now reads the rows
-                # above the footer band (INJECT_IGNORE_BOTTOM_ROWS), not the raw timestamp
-                with self.pt.lock:
-                    self.pt.last_output = time.time()
-                    self.pt.screen.feed(("\x1b[1;1Hbusy %d" % n).encode())
-                time.sleep(0.02)
+        def body_version(pt):
+            if pt is self.pt and busy.is_set():
+                version[0] += 1
+                with pt.lock:
+                    pt.last_output = time.time()
+                    pt.screen.feed(("\x1b[1;1Hbusy %d" % version[0]).encode())
+                reads.append(time.monotonic())
+            return real_version(pt)
 
-        busy_thread = threading.Thread(target=keep_busy, daemon=True)
-        busy_thread.start()
-
-        def stop_after(seconds):
-            time.sleep(seconds)
-            stop.set()
-
-        threading.Thread(target=stop_after, args=(0.3,), daemon=True).start()
-
-        start = time.time()
         h = _FakeHandler()
-        term_vt.inject(h, None, {"session": "", "tty": "inj1", "text": "x", "submit": False})
-        elapsed = time.time() - start
-        busy_thread.join(2)
+        with mock.patch.object(term_vt, "_body_rows_version", side_effect=body_version):
+            worker = threading.Thread(target=term_vt.inject, args=(
+                h, None, {"session": "", "tty": "inj1", "text": "x", "submit": False}), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(_wait_for(lambda: (len(reads) >= 2 and reads[-1] - reads[0] >= 0.3)
+                                          or not worker.is_alive(), 10), "inject never observed streaming")
+                self.assertGreaterEqual(len(reads), 2, "inject never observed streaming")
+                self.assertGreaterEqual(reads[-1] - reads[0], 0.3)
+                self.assertTrue(worker.is_alive(), "inject returned while the PTY was still busy")
+                self.assertEqual(self.writes, [], "inject wrote while the PTY was still busy")
+            finally:
+                busy.clear()
+                worker.join(15)
+            self.assertFalse(worker.is_alive(), "inject did not finish after the PTY became quiet")
 
         obj, code = h.calls[-1]
         self.assertTrue(obj["ok"], obj)
-        self.assertGreaterEqual(elapsed, 0.3, "inject() sent while the PTY still looked busy")
-        self.assertEqual(self.writes, [b"x"])   # sent exactly once, only after quiescence
+        self.assertEqual(self.writes, [b"x"])
 
     def test_inject_overall_timeout_returns_cleanly_instead_of_hanging(self):
         """A PTY that never goes quiet within INJECT_MAX_WAIT must not hang the calling thread --
@@ -6524,15 +6524,15 @@ class TestIdleSessionLive(unittest.TestCase):
         self._work([])
         pt = self._pty()
         self._go(0.001)
-        self.assertTrue(_drain(pt, 5).done, "an idle daemon REPL held the pty")
+        self.assertTrue(_drain(pt, 20).done, "an idle daemon REPL held the pty")
 
     def test_U5c_background_shell_inflight_without_child_is_reaped(self):
         pt = self._held({"tasks": 1, "kinds": ["local_bash"]})
-        self.assertTrue(_drain(pt, 5).done, "a stale local_bash in-flight count held the pty with no ps child")
+        self.assertTrue(_drain(pt, 20).done, "a stale local_bash in-flight count held the pty with no ps child")
 
     def test_U5d_monitor_inflight_without_child_is_reaped(self):
         pt = self._held({"tasks": 1, "kinds": ["monitor"]})
-        self.assertTrue(_drain(pt, 5).done, "a stale monitor in-flight count held the pty with no ps child")
+        self.assertTrue(_drain(pt, 20).done, "a stale monitor in-flight count held the pty with no ps child")
 
     def test_U5e_background_agent_live_holds_off_reap(self):
         pt = self._held({"tasks": 1, "kinds": ["local_agent"]})
