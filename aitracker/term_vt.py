@@ -2193,12 +2193,15 @@ def _inject_argv(pt, argv, deferred=False, sid=None):
             return False, "unsafe path"
         # Never bracketed: macOS /bin/bash 3.2 does not understand bracketed paste and a long
         # worktree line would arrive mangled (row 2). `inject()` keeps its own bracketing.
-        if not _inject_write(pt, line.encode()):
-            return False, "write failed"
-        time.sleep(INJECT_KEY_GAP)
-        if not _inject_write(pt, b"\r"):
-            return False, "write failed"
-        typed = True
+        with _inject_guard(pt) as fd:
+            if fd < 0:
+                return False, "write failed"
+            if not _inject_write(pt, line.encode()):
+                return False, "write failed"
+            time.sleep(INJECT_KEY_GAP)
+            if not _inject_write(pt, b"\r"):
+                return False, "write failed"
+            typed = True
     finally:
         with _LOCK:
             if typed or not deferred:
@@ -4686,6 +4689,27 @@ def _pinned_fd(pt):
             _unpin_fd(pt, fd)
 
 
+@contextlib.contextmanager
+def _inject_guard(pt):
+    """Serialize an injection sequence and pin its fd for every write in that sequence."""
+    if not pt.input_lock.acquire(timeout=INPUT_LOCK_WAIT):
+        yield -1
+        return
+    try:
+        with _pinned_fd(pt) as fd:
+            if fd >= 0:
+                pt.input_seq += 1
+                # Only the input-lock holder accesses this transient fd.
+                pt._inject_fd = fd
+            try:
+                yield fd
+            finally:
+                if fd >= 0:
+                    del pt._inject_fd
+    finally:
+        pt.input_lock.release()
+
+
 def _user_write(pt, data):
     """Write keyboard input under the pane lock; None means it was busy."""
     if not pt.input_lock.acquire(timeout=INPUT_LOCK_WAIT):
@@ -5902,11 +5926,18 @@ def _wait_for_quiescence(pt, quiet_since=None):
 
 
 def _inject_write(pt, data):
-    """One `os.write` to the PTY's stdin, swallowing the same failure `keys()` already tolerates
-    (the child is gone -- the next read/route call reports that properly). Returns False on
-    failure so callers can short-circuit instead of writing into a dead fd repeatedly."""
+    """Write to the fd pinned by _inject_guard; refuse a retired or replaced pane."""
+    fd = getattr(pt, "_inject_fd", -1)
+    with _LOCK:
+        if fd < 0 or pt.fd != fd or pt.closing:
+            return False
     try:
-        os.write(pt.fd, data)
+        remaining = memoryview(data)
+        while remaining:
+            n = os.write(fd, remaining)
+            if n <= 0:
+                return False
+            remaining = remaining[n:]
         return True
     except OSError:
         return False
@@ -6001,38 +6032,41 @@ def inject(handler, parsed, body):
     pt.touch()
     if not _wait_for_quiescence(pt):
         return handler._json({"ok": False, "reason": "terminal never went quiet"})
-    with _LOCK:      # the foreground may have changed hands during the wait
-        still = _pty_owned(pt, sid)
-    if not still:
-        return _mismatch(handler, tid)
-    if require_claude and not _foreground_is_claude(pt.fd):      # probe outside _LOCK, like the other callers
-        return handler._json({"ok": False, "reason": "claude not in foreground"})
-
-    if clear_first:
-        if not _inject_write(pt, b"\x05"):                    # Ctrl+E: end of line
+    with _inject_guard(pt) as fd:
+        if fd < 0:
             return handler._json({"ok": False, "reason": "write failed"})
-        time.sleep(INJECT_KEY_GAP)
-        if not _inject_write(pt, b"\x15"):                    # Ctrl+U: kill to start of line
-            return handler._json({"ok": False, "reason": "write failed"})
-        time.sleep(INJECT_KEY_GAP)
+        with _LOCK:      # the foreground may have changed hands during the wait
+            still = _pty_owned(pt, sid)
+        if not still:
+            return _mismatch(handler, tid)
+        if require_claude and not _foreground_is_claude(fd):
+            return handler._json({"ok": False, "reason": "claude not in foreground"})
 
-    if not _inject_write(pt, _bracket_if_needed(text)):
-        return handler._json({"ok": False, "reason": "write failed"})
-
-    cr_attempts = 0
-    submitted = not submit                # no CR requested -> nothing to confirm
-    if submit:
-        time.sleep(INJECT_KEY_GAP)
-        for _ in range(INJECT_RESEND_MAX_ATTEMPTS):
-            v_before = _body_rows_version(pt)
-            if not _inject_write(pt, b"\r"):
+        if clear_first:
+            if not _inject_write(pt, b"\x05"):                    # Ctrl+E: end of line
                 return handler._json({"ok": False, "reason": "write failed"})
-            cr_attempts += 1
-            time.sleep(INJECT_RESEND_DELAY)
-            v_after = _body_rows_version(pt)
-            if v_after != v_before:
-                submitted = True
-                break
+            time.sleep(INJECT_KEY_GAP)
+            if not _inject_write(pt, b"\x15"):                    # Ctrl+U: kill to start of line
+                return handler._json({"ok": False, "reason": "write failed"})
+            time.sleep(INJECT_KEY_GAP)
+
+        if not _inject_write(pt, _bracket_if_needed(text)):
+            return handler._json({"ok": False, "reason": "write failed"})
+
+        cr_attempts = 0
+        submitted = not submit                # no CR requested -> nothing to confirm
+        if submit:
+            time.sleep(INJECT_KEY_GAP)
+            for _ in range(INJECT_RESEND_MAX_ATTEMPTS):
+                v_before = _body_rows_version(pt)
+                if not _inject_write(pt, b"\r"):
+                    return handler._json({"ok": False, "reason": "write failed"})
+                cr_attempts += 1
+                time.sleep(INJECT_RESEND_DELAY)
+                v_after = _body_rows_version(pt)
+                if v_after != v_before:
+                    submitted = True
+                    break
 
     pt.touch()
     handler._json({"ok": True, "quiescent": True, "cr_attempts": cr_attempts, "submitted": submitted})
