@@ -1377,6 +1377,11 @@ def _set_winsize(fd, rows, cols):
         pass
 
 
+def _retarget(pt):
+    """Advance a pane's write target generation. Caller holds _LOCK."""
+    pt.write_gen += 1
+
+
 class Pty:
     """One live (or just-finished) PTY session: the master fd, the child pid, and the `Screen`
     that turns its output into a grid.
@@ -1398,6 +1403,7 @@ class Pty:
         # _LOCK only, and never while pinned; finish parks it until the last unpin.
         self.input_lock = threading.Lock()
         self.input_seq = 0
+        self.write_gen = 0         # changed under _LOCK on any write-target retarget
         self.fd_pins = {}           # fd -> active writers, guarded by _LOCK
         self.fd_parked = set()      # retired, still-open fds, guarded by _LOCK
         self.screen = screen
@@ -1661,6 +1667,7 @@ class Pty:
         got = self.input_lock.acquire(timeout=INPUT_LOCK_WAIT)
         try:
             with _LOCK:
+                _retarget(self)
                 fd, self.fd = self.fd, -1
                 if fd >= 0:
                     if self.fd_pins.get(fd):
@@ -2056,6 +2063,7 @@ def _refresh_fg(pt):
                             and time.time() - pt.fg.get("started", 0) > FG_PENDING_GRACE):
         pt.fg_seen_child = False
         pt.fg = None
+        _retarget(pt)
         pt.cmd = pt.shell_cmd or pt.cmd
 
 
@@ -2377,9 +2385,11 @@ def resolve_spawned(throttle=5.0, new_only=False):
             if not taken and not p.exact_sid and not (p.folder and p.fg and p.fg.get("exact")):
                 if not p.spawned:
                     p.spawned = sid    # the first-session latch, exactly as before
+                    _retarget(p)
                 fg = p.fg if p.folder else None
                 if fg is not None and fg.get("mode") == "new" and not fg.get("session"):
                     fg["session"] = sid    # the running job now has a name (folder ptys only)
+                    _retarget(p)
         # Claimed either way -- by us, or by whoever won the race -- so it must not be re-offered
         # to a later candidate sharing this cwd.
         claimed.add(sid)
@@ -2739,6 +2749,7 @@ def _folder_retype(pt, sid, argv, forked=False):
                      "attach_short": argv[2] if len(argv) == 3 and argv[1] == "attach" else "",
                      "mode": "resume", "started": time.time(), "grants": {sid},
                      "mix": models.pane_mix(sid)}
+            _retarget(pt)
             pt.ident = None
             if forked:
                 pt.fg["forked"] = True    # tagged IN the claim: no window where _session_ptys sees it untagged
@@ -2762,8 +2773,39 @@ def _folder_retype(pt, sid, argv, forked=False):
               % (pt.id, why))
         with _LOCK:
             pt.fg = None
+            _retarget(pt)
         return False
     return True
+
+
+def _install_child(pt, pid: int, fd: int, screen, cmd: str, **extra) -> bool:
+    """Install a child in input_lock -> _LOCK -> pt.lock order; false leaves fd to caller."""
+    if not pt.input_lock.acquire(timeout=INPUT_LOCK_WAIT):
+        return False
+    try:
+        with _LOCK:
+            if pt.closing:
+                return False
+            old_fd = pt.fd
+            with pt.lock:
+                pt.screen = screen
+            pt.pid, pt.fd = pid, fd
+            pt.cmd = cmd
+            pt.done, pt.rc, pt.ended = False, None, 0.0
+            for name, value in extra.items():
+                setattr(pt, name, value)
+            _retarget(pt)
+            if old_fd >= 0 and old_fd != fd:
+                if pt.fd_pins.get(old_fd):
+                    pt.fd_parked.add(old_fd)
+                else:
+                    try:
+                        os.close(old_fd)
+                    except OSError:
+                        pass
+            return True
+    finally:
+        pt.input_lock.release()
 
 
 def _retry_with_fork(pt, sid, cols, rows):
@@ -2853,16 +2895,7 @@ def _retry_with_fork(pt, sid, cols, rows):
     #                    and kills the child we just forked.
     # Either order frees the slot. (`pt.lock` nests inside `_LOCK` here; no path in this module
     # takes them the other way round -- every `with pt.lock` block closes before any `with _LOCK`.)
-    with _LOCK:
-        abandoned = pt.closing
-        if not abandoned:
-            with pt.lock:
-                pt.screen = screen
-            pt.pid, pt.fd = pid, fd
-            pt.cmd = shlex.join(argv)
-            pt.done, pt.rc, pt.ended = False, None, 0.0
-            pt.forked = True
-    if abandoned:
+    if not _install_child(pt, pid, fd, screen, shlex.join(argv), forked=True):
         try:
             os.close(fd)
         except OSError:
@@ -2872,7 +2905,7 @@ def _retry_with_fork(pt, sid, cols, rows):
             os.waitpid(pid, 0)
         except (ChildProcessError, OSError):
             pass
-        print("[ai-tracker] terminal %s: retry abandoned -- closed while forking" % pt.id)
+        print("[ai-tracker] terminal %s: retry abandoned -- closed or input lock timed out while forking" % pt.id)
         return
     # This is the ONLY moment the parent/child fork link is knowable: Claude Code writes the
     # fork to a brand-new session id and never reports it back (see store.py's "fork lineage"
@@ -2973,17 +3006,8 @@ def _retry_with_attach(pt, sid, target, cols, rows):
     # lock order (`pt.lock` nests inside `_LOCK`; nothing in this module takes them the other way
     # round) -- read that function's comment, this is the identical check-then-act race against
     # `close_pty`, not a second design of it.
-    with _LOCK:
-        abandoned = pt.closing
-        if not abandoned:
-            with pt.lock:
-                pt.screen = screen
-            pt.pid, pt.fd = pid, fd
-            pt.cmd = shlex.join(argv)
-            pt.done, pt.rc, pt.ended = False, None, 0.0
-            pt.attach_short, pt.ident, pt.exact_void_pgid = target, None, 0
-            # NO `pt.forked = True` -- see the docstring. This pane is the real session.
-    if abandoned:
+    if not _install_child(pt, pid, fd, screen, shlex.join(argv),
+                          attach_short=target, ident=None, exact_void_pgid=0):
         try:
             os.close(fd)
         except OSError:
@@ -2993,7 +3017,7 @@ def _retry_with_attach(pt, sid, target, cols, rows):
             os.waitpid(pid, 0)
         except (ChildProcessError, OSError):
             pass
-        print("[ai-tracker] terminal %s: attach retry abandoned -- closed while attaching" % pt.id)
+        print("[ai-tracker] terminal %s: attach retry abandoned -- closed or input lock timed out while attaching" % pt.id)
         # True, NOT False. The pty is gone because the user clicked ✕. Reporting failure here
         # would send the caller into `_retry_with_fork`, which would resurrect the very pane
         # they just told us to destroy -- the exact bug the `closing` guards exist to prevent.
@@ -3636,12 +3660,13 @@ def _open_pty(handler, parsed, body, own, gates):
                 fp = spawn(cwd, shell_argv, cols, rows)
             except OSError as e:
                 return handler._json({"error": "spawn failed: %s" % e}, 500)
-            fp.session = sid    # the opener's session, as before -- `fg` names what is RUNNING
-            fp.mode = "cwd"
-            fp.folder = True
-            fp.shell_cmd = fp.cmd
-            fp.startup_done = False   # until `_folder_settled` has seen the rc files finish
             with _LOCK:
+                fp.session = sid    # the opener; `fg` names what is RUNNING
+                fp.mode = "cwd"
+                fp.folder = True
+                fp.shell_cmd = fp.cmd
+                fp.startup_done = False   # until `_folder_settled` has seen the rc files finish
+                _retarget(fp)
                 PTYS[fp.id] = fp
         finally:
             # Released on EVERY exit, the failed spawn included, so a waiter re-runs the lookup
@@ -3696,6 +3721,7 @@ def _open_pty(handler, parsed, body, own, gates):
             fp.fg = {"session": sid if mode == "resume" else exact, "exact": exact, "mode": mode,
                      "started": time.time(), "grants": {sid, exact}, "mix": mix,
                      "attach_short": rt["short"] if mode == "resume" and rt["action"] == "attach" else ""}
+            _retarget(fp)
             fp.ident = None
             fp.resume_base = resume_base
             if run_dir:      # the worktree top; kept per session, NEVER cleared with `fg`
@@ -3732,6 +3758,7 @@ def _open_pty(handler, parsed, body, own, gates):
         except RuntimeError:     # thread exhaustion: undo the claim and the placeholder
             with _LOCK:
                 fp.fg, fp.fg_seen_child, fp.fg_pending = None, False, False
+                _retarget(fp)
                 fp.startup_done = True
             with fp.lock:
                 fp.starting = False
@@ -3770,6 +3797,7 @@ def _open_pty(handler, parsed, body, own, gates):
         # with nothing running in it -- the same fallback as "busy", with a truthful reason.
         with _LOCK:
             fp.fg, fp.fg_seen_child, fp.fg_pending = None, False, False
+            _retarget(fp)
         with fp.lock:
             fp.starting = False
         busy_what = why
@@ -3816,12 +3844,14 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
             pt = spawn(spawn_cwd, argv, cols, rows, login=login)    # a dedicated pty runs IN the worktree
         except OSError as e:
             return {"error": "spawn failed: %s" % e}, 500
-        pt.session = sid
-        pt.mode = mode
-        pt.exact_sid = exact_sid
-        pt.attach_short = attach_short
-        if mode == "new":
-            pt.spawned = exact_sid
+        with _LOCK:
+            pt.session = sid
+            pt.mode = mode
+            pt.exact_sid = exact_sid
+            pt.attach_short = attach_short
+            if mode == "new":
+                pt.spawned = exact_sid
+            _retarget(pt)
         pt.forked = forked
         pt.mix = mix
         pt.resume_base = resume_base
@@ -4189,6 +4219,7 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None, re
         attach_short = argv[2] if len(argv) == 3 and argv[1] == "attach" else ""
         fp.fg = {"session": sid, "exact": sid, "mode": "resume", "started": time.time(),
                  "grants": {sid}, "mix": mix, "attach_short": attach_short}
+        _retarget(fp)
         fp.ident = None
         if run_dir:
             fp.run_dirs[sid] = run_dir
@@ -4203,8 +4234,10 @@ def _swap_in(fp, cand, sid, argv, forked, cols, rows, run_dir=None, mix=None, re
             fp.fg_pending = False
             if restore and not fp.closing and not fp.done:
                 fp.fg, fp.fg_seen_child = old, True
+                _retarget(fp)
             elif not restore:
                 fp.fg, fp.fg_seen_child = None, False
+                _retarget(fp)
         with fp.lock:
             fp.starting = False
 
@@ -4557,6 +4590,7 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
         if not ok:
             with _LOCK:
                 fp.fg, fp.fg_seen_child, fp.fg_pending = None, False, False
+                _retarget(fp)
             with fp.lock:
                 fp.starting = False
             if not (fp.done or fp.closing):
@@ -4837,6 +4871,7 @@ def close_pty(handler, parsed, body):
             # there. Split them and the backstop can resurrect this pty in the gap: it would see
             # `done` still True, take the no-kill branch below, and get a fresh child anyway.
             pt.closing = True
+            _retarget(pt)
             was_done = pt.done
             if was_done and pt.overflow:
                 PTYS.pop(tid, None)

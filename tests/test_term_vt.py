@@ -6963,3 +6963,147 @@ class TestIdleSessionLive(unittest.TestCase):
             time.sleep(3.5)
             self.assertFalse(pt.done)
             self.assertEqual(sl.call_count, 1, "the held pty was re-probed inside SESSION_LIVE_RECHECK")
+
+
+def _retarget_violations(source):
+    """Check each lexical function, including nested functions, independently."""
+    import ast
+
+    class Scan(ast.NodeVisitor):
+        def __init__(self):
+            self.classes = []
+            self.functions = []
+            self.mutations = {}
+            self.calls = {}
+
+        def visit_ClassDef(self, node):
+            self.classes.append(node.name)
+            self.generic_visit(node)
+            self.classes.pop()
+
+        def visit_FunctionDef(self, node):
+            name = '.'.join(self.classes + self.functions + [node.name])
+            self.functions.append(node.name)
+            self.mutations.setdefault(name, [])
+            self.calls.setdefault(name, set())
+            self.generic_visit(node)
+            self.functions.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def owner(self):
+            return '.'.join(self.classes + self.functions)
+
+        def visit_Call(self, node):
+            if self.functions and isinstance(node.func, ast.Name):
+                self.calls[self.owner()].add(node.func.id)
+            self.generic_visit(node)
+
+        def visit_Attribute(self, node):
+            if (self.functions and isinstance(node.ctx, ast.Store)
+                    and node.attr in {'fd', 'pid', 'child', 'child_pid', 'child_fd',
+                                      'fg', 'closing', 'session', 'spawned'}):
+                self.mutations[self.owner()].append(node.lineno)
+            self.generic_visit(node)
+
+        def visit_Subscript(self, node):
+            if (self.functions and isinstance(node.ctx, ast.Store)
+                    and isinstance(node.slice, ast.Constant) and node.slice.value == 'session'
+                    and (isinstance(node.value, ast.Name) and node.value.id == 'fg'
+                         or isinstance(node.value, ast.Attribute) and node.value.attr == 'fg')):
+                self.mutations[self.owner()].append(node.lineno)
+            self.generic_visit(node)
+
+    scan = Scan()
+    scan.visit(ast.parse(source))
+    violations = {}
+    for name, lines in scan.mutations.items():
+        # Screen.fg is a terminal COLOR, never a pane; Pty.__init__ is unpublished initialization.
+        if name.startswith('Screen.') or name == 'Pty.__init__':
+            continue
+        if lines and not scan.calls[name].intersection({'_retarget', '_install_child'}):
+            violations[name] = lines
+    return violations
+
+
+class TestPaneWriteGeneration(unittest.TestCase):
+    def test_every_retargeting_function_including_nested_is_guarded(self):
+        from pathlib import Path
+        source = Path(term_vt.__file__).read_text()
+        self.assertEqual(_retarget_violations(source), {})
+        # A call in the parent must not conceal a missing call in a nested rollback.
+        bad = 'def outer(fp):\n _retarget(fp)\n def release():\n  fp.fg, x = None, 1\n'
+        self.assertEqual(_retarget_violations(bad), {'outer.release': [4]})
+        bad = 'def f(pt, fg):\n pt.pid += 1\n fg["session"] = "new"\n'
+        self.assertEqual(_retarget_violations(bad), {'f': [2, 3]})
+
+    def test_install_waits_for_input_lock_then_swaps_and_retires_old_fd(self):
+        old, old_peer = os.pipe()
+        new, new_peer = os.pipe()
+        pt = term_vt.Pty(pid=11, fd=old, screen=Screen())
+        entered, done = threading.Event(), threading.Event()
+        result = []
+        def install():
+            entered.set()
+            result.append(term_vt._install_child(pt, 22, new, Screen(), 'new', forked=True))
+            done.set()
+        pt.input_lock.acquire()
+        thread = threading.Thread(target=install)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            self.assertFalse(done.wait(.1))
+            self.assertEqual((pt.pid, pt.fd, pt.write_gen), (11, old, 0))
+        finally:
+            pt.input_lock.release()
+            thread.join(3)
+        try:
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result, [True])
+            self.assertEqual((pt.pid, pt.fd, pt.write_gen, pt.forked), (22, new, 1, True))
+            with self.assertRaises(OSError):
+                os.fstat(old)
+        finally:
+            for fd in (old_peer, new, new_peer):
+                os.close(fd)
+
+    def test_install_timeout_does_not_publish_and_pinned_old_fd_is_parked(self):
+        old, old_peer = os.pipe()
+        new, new_peer = os.pipe()
+        pt = term_vt.Pty(pid=11, fd=old, screen=Screen())
+        try:
+            with term_vt._LOCK:
+                self.assertEqual(term_vt._pin_fd(pt), old)
+            pt.input_lock.acquire()
+            try:
+                with mock.patch.object(term_vt, 'INPUT_LOCK_WAIT', .01):
+                    self.assertFalse(term_vt._install_child(pt, 22, new, Screen(), 'new'))
+                self.assertEqual((pt.pid, pt.fd, pt.write_gen), (11, old, 0))
+            finally:
+                pt.input_lock.release()
+            self.assertTrue(term_vt._install_child(pt, 22, new, Screen(), 'new'))
+            self.assertIn(old, pt.fd_parked)
+            os.fstat(old)
+            with term_vt._LOCK:
+                term_vt._unpin_fd(pt, old)
+            self.assertNotIn(old, pt.fd_parked)
+            with self.assertRaises(OSError):
+                os.fstat(old)
+        finally:
+            for fd in (old_peer, new, new_peer):
+                os.close(fd)
+
+    def test_swap_release_restore_and_clear_each_retarget(self):
+        for restore in (True, False):
+            with self.subTest(restore=restore):
+                old = {'session': 'old', 'mode': 'resume'}
+                pt = term_vt.Pty(pid=1, screen=Screen())
+                pt.folder, pt.fg, pt.ident = True, old, {'pgid': 0}
+                cand = {'fg': old, 'pg': 0, 'kind': 'thin'}
+                with mock.patch.object(term_vt, '_pane_sid', return_value=('old', 'live')), \
+                     mock.patch.object(term_vt, '_fg_pgid', return_value=0), \
+                     mock.patch.object(term_vt, '_folder_wait_prompt', return_value=not restore), \
+                     mock.patch.object(term_vt, '_inject_argv', return_value=(False, 'failed')):
+                    self.assertIsNone(term_vt._swap_in(pt, cand, 'new', ['claude'], False, 80, 24))
+                self.assertEqual(pt.write_gen, 2)  # initial claim plus rollback
+                self.assertIs(pt.fg, old if restore else None)
