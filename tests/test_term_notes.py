@@ -161,6 +161,60 @@ class TestNoteClaims(unittest.TestCase):
         store.claim_next_note('s', 'new', 2 + store.CLAIM_TTL)
         self.assertFalse(store.mark_sending('s', 'old', 3 + store.CLAIM_TTL, 0, ''))
 
+    def test_unmark_unsent_requeues_and_stale_token_cannot_unmark(self):
+        note_id = store.add_note('s', 'x', True)[0]['id']
+        self.assertEqual(store.claim_next_note('s', 'old', 1), 'x')
+        self.assertTrue(store.mark_sending('s', 'old', 2, 10, 'u'))
+        self.assertFalse(store.unmark_sending('s', 'stale'))
+        marked = store.load_notes()['s'][0]
+        self.assertEqual((marked['id'], marked['claim'], marked['sending']), (note_id, 'old', 2))
+        self.assertTrue(store.unmark_sending('s', 'old'))
+        unmarked = store.load_notes()['s'][0]
+        self.assertEqual((unmarked['id'], unmarked['text'], unmarked['pushed']), (note_id, 'x', True))
+        for key in ('claim', 'claimed_at', 'sending', 'sent_size', 'turn', 'unconfirmed'):
+            self.assertNotIn(key, unmarked)
+        self.assertEqual(store.claim_next_note('s', 'new', 3), 'x')
+        self.assertTrue(store.mark_sending('s', 'new', 4, 20, 'v'))
+        self.assertFalse(store.unmark_sending('s', 'old'))
+        self.assertEqual(store.load_notes()['s'][0]['claim'], 'new')
+
+    def test_claim_refuses_second_note_same_session_turn(self):
+        store.add_note('s', 'one', True)
+        store.add_note('s', 'two', True)
+        self.assertEqual(store.claim_next_note('s', 't1', 1, turn='u'), 'one')
+        self.assertIsNone(store.claim_next_note('s', 't2', 2, turn='u'))
+        self.assertTrue(store.mark_sending('s', 't1', 3, 10, 'u'))
+        self.assertIsNone(store.claim_next_note('s', 't2', 4, turn='u'))
+        self.assertTrue(store.finish_claim('s', 't1', False, 5))
+        self.assertIsNone(store.claim_next_note('s', 't2', 6, turn='u'))
+        self.assertEqual(store.claim_next_note('s', 't2', 6, turn='v'), 'two')
+        store.add_note('legacy', 'one', True)
+        store.add_note('legacy', 'two', True)
+        self.assertEqual(store.claim_next_note('legacy', 'a', 1), 'one')
+        self.assertEqual(store.claim_next_note('legacy', 'b', 2), 'two')
+
+    def test_claim_rejects_stale_sending_for_any_turn(self):
+        store.add_note('s', 'one', True)
+        store.add_note('s', 'two', True)
+        store.claim_next_note('s', 't1', 1, turn='u')
+        store.mark_sending('s', 't1', 2, 10, 'u')
+        self.assertIsNone(store.claim_next_note('s', 't2', 2 + 10 * store.CLAIM_TTL, turn='v'))
+
+    def test_claim_rejects_unconfirmed_same_turn(self):
+        store.add_note('s', 'one', True)
+        store.add_note('s', 'two', True)
+        store.claim_next_note('s', 't1', 1, turn='u')
+        store.mark_sending('s', 't1', 2, 10, 'u')
+        store.finish_claim('s', 't1', False, 3)
+        self.assertIsNone(store.claim_next_note('s', 't2', 4, turn='u'))
+        self.assertEqual(store.claim_next_note('s', 't2', 4, turn='v'), 'two')
+
+    def test_claim_only_now_skips_regular_notes(self):
+        store.save_notes({'s': [{'id': 'aaaaaaaaaaaa', 'text': 'one', 'pushed': True},
+                                {'id': 'bbbbbbbbbbbb', 'text': 'two', 'pushed': True, 'now': True}]})
+        self.assertEqual(store.claim_next_note('s', 't', 1, turn='u', only_now=True), 'two')
+        self.assertEqual(store.load_notes()['s'][0]['text'], 'one')
+
     def test_cancel_of_claimed_unsent_note_wins(self):
         note_id = store.add_note('s', 'x', True)[0]['id']
         store.claim_next_note('s', 't', 1)
