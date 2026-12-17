@@ -1958,6 +1958,22 @@
     return wrap;
   }
 
+  // Config -> Models -> Model catalog. Its body is ExtModels.orListing: everything shown is the server's
+  // (GET /api/models roles/catalog + GET /api/models/openrouter); saves ride the ctx Config passed in.
+  function renderModelCatalog(payload) {
+    var chrome = buildChrome('model-catalog', 'Model catalog', 'gear', 'OpenRouter', true);
+    function paint(p) {
+      var EM = window.ExtModels;
+      chrome.body.innerHTML = '';
+      if (!EM || !p || !p.d || !p.ctx) { chrome.body.appendChild(h('p', { class: 'cr-help-note' }, ['The model catalog is not available in this build.'])); return; }
+      chrome.body.appendChild(h('h3', { class: 'cr-serif-h3 mixhead', text: 'OpenRouter' }));
+      chrome.body.appendChild(h('p', { class: 'cr-help-note', text: 'Sync models pulls the model list your OpenRouter key can use. Add to catalog and Set role save your Models settings.' }));
+      chrome.body.appendChild(EM.orListing(p.d, Object.assign({}, p.ctx, { isOpen: function () { return chrome.panel.isConnected; } })));
+    }
+    paint(payload);
+    return { backdrop: chrome.backdrop, panel: chrome.panel, update: paint };
+  }
+
   // Claude login modal: the `claude auth login` pty (opened by claudeLoginBlock) mounted inline over Config.
   // Polls the existing GET /api/term/attached: 404 = the pty is gone (`claude auth login` exits when it
   // finishes, or the window was closed) -> close. Esc closes the modal even while the terminal has focus (capture-phase listener below).
@@ -2030,7 +2046,7 @@
     // and gets the unchanged default.
     var active = (payload && payload.section) || 'Interface';
     var wantModels = active === 'Models';   // Models is hidden until GET /api/config says a key is saved (fail closed)
-    var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false;   // Config -> Models: the last GET /api/models body
+    var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false, mdlCatRefresh = false;   // Config -> Models: the last GET /api/models body
     var orNote = null;   // the OpenRouter 'launcher not configured' note, toggled in place
     // Tunnel section's own state -- local to THIS renderConfig() call, so it starts fresh
     // every time the dialog opens. `tunnel` is the masked snapshot (GET /api/tunnel, now
@@ -2138,12 +2154,14 @@
         say('Loading…');
         if (!mdlBusy) {
           mdlBusy = true;
-          EM.load(function (r) { mdlBusy = false; mdlData = r || { error: 'unavailable' }; if (active === 'Models') renderSection(); }, true, mdlRescan);
+          EM.load(function (r) { mdlBusy = false; mdlData = r || { error: 'unavailable' };
+            if (r && r.openrouter && r.openrouter.enabled) fetch('/api/models/openrouter').catch(function () {});
+            if (active === 'Models') renderSection(); }, true, mdlRescan);
           mdlRescan = false;
         }
         return;
       }
-      if (d.error) { say(d.error); return; }
+      if (d.error) { mdlCatRefresh = false; say(d.error); return; }
       // server still scanning: re-poll (bounded) until it says otherwise, repainting from fresh data
       EM.watchScan(d, function () { return active === 'Models' && chrome.panel.isConnected; }, function () { mdlData = null; renderSection(); });
       var opts = function (sel, cur, blank, ids) {
@@ -2210,21 +2228,27 @@
       body.appendChild(EM.catalog(d));
       sec('LiteLLM');
       body.appendChild(EM.litellm(d, repaint));
-      sec('OpenRouter model listing');
       function saveMix(key, text, cb) {
         postConfigValue(key, text, function (ok, resp) {
           if (ok && srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
           cb(ok, resp);
         });
       }
-      body.appendChild(EM.orListing(d, {
-        catalog: d.catalog || [], roles: d.roles || [], roleDefaults: (d.defaults && d.defaults.roles) || {},
-        modelsText: function () { var m = srv.cfg && srv.cfg.MIX_MODELS; return m ? (m.value || '') : null; },
-        setModels: function (t, cb) { saveMix('MIX_MODELS', t, cb); },
-        setRoles: function (t, cb) { saveMix('MIX_ROLES', t, cb); },
-        isOpen: function () { return active === 'Models' && chrome.panel.isConnected; },
-        repaint: repaint,
-      }));
+      function catalogCtx() {
+        return {
+          catalog: d.catalog || [], roles: d.roles || [], roleDefaults: (d.defaults && d.defaults.roles) || {},
+          modelsText: function () { var m = srv.cfg && srv.cfg.MIX_MODELS; return m ? (m.value || '') : null; },
+          setModels: function (t, cb) { saveMix('MIX_MODELS', t, cb); },
+          setRoles: function (t, cb) { saveMix('MIX_ROLES', t, cb); },
+          repaint: function () { mdlCatRefresh = true; repaint(); },
+        };
+      }
+      var mcb = h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Model catalog' });
+      mcb.addEventListener('click', function () { open('model-catalog', { d: d, ctx: catalogCtx() }); });
+      body.appendChild(cfgRow('Model catalog', null, 'Browse your OpenRouter key\u2019s models with their details, add them to the catalog and set a role for each.', [mcb]));
+      // after a save from the catalog, refresh it in place with the reloaded /api/models body (open() on the topmost
+      // same name calls update()); only the catalog's own repaint sets the flag, so the 3 s job repaint never wipes it
+      if (mdlCatRefresh) { mdlCatRefresh = false; if (topEntry() && topEntry().name === 'model-catalog') open('model-catalog', { d: d, ctx: catalogCtx() }); }
       if (d.litellm && d.litellm.job && d.litellm.job.state === 'running') {
         clearTimeout(mdlTimer);
         mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);
@@ -4008,6 +4032,7 @@
   var REGISTRY = {
     help: renderHelp,
     'claude-login': renderClaudeLogin,
+    'model-catalog': renderModelCatalog,
     config: renderConfig,
     flags: renderFlagsList,
     'manage-terminals': renderManageTerminals,

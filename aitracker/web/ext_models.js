@@ -338,7 +338,7 @@
   var orBusy = false, orTimer = null;     // one save in flight (F2); one poll timer across repaints (F6)
   function orListing(d, ctx) {
     var wrap = el("div", "mixactions mixorlist"), top = el("div", "mixrow"), status = el("span", "mixnote");
-    var rb = el("button", "mini", "Refresh"), filt = el("input"), listBox = el("div", "mixorgroups");
+    var rb = el("button", "mini", "Sync models"), filt = el("input"), listBox = el("div", "mixorgroups");
     filt.placeholder = "filter by id or name"; filt.autocomplete = "off";
     top.appendChild(rb); top.appendChild(filt); top.appendChild(status);
     wrap.appendChild(top); wrap.appendChild(listBox);
@@ -368,7 +368,7 @@
       orBusy = true; wrap.classList.add("is-busy"); btn.disabled = true; st.textContent = "saving…";
       fn(function (ok, resp) {
         orBusy = false; wrap.classList.remove("is-busy"); btn.disabled = false;
-        if (ok) { st.textContent = id && !servable[id] ? "saved — press Sync models to serve it" : "saved"; if (ctx.repaint) ctx.repaint(); }
+        if (ok) { st.textContent = id && !servable[id] ? "saved — press Sync models on the wrapper (Config → Models → Wrappers) to serve it" : "saved"; if (ctx.repaint) ctx.repaint(); }
         else st.textContent = (resp && resp.error) || "failed";
       });
     }
@@ -400,16 +400,17 @@
           act.appendChild(add);
         }
         var sel = el("select");
-        (ctx.roles || []).filter(function (r) { return r.tier == null || (tier && r.tier === tier.id); }).forEach(function (r) { sel.appendChild(opt(r.id, r.label || r.id)); });
-        if (tier && tier.role) sel.value = tier.role;
+        (ctx.roles || []).forEach(function (r) { sel.appendChild(opt(r.id, r.label || r.id)); });
+        var held = Object.keys(ctx.roleDefaults || {}).filter(function (k) { return ctx.roleDefaults[k] === m.id; })[0];
+        sel.value = held || (tier && tier.role) || sel.value;
         var sb = el("button", "mini", "Set role");
         sb.addEventListener("click", function () {
           var cur = Object.assign({}, ctx.roleDefaults || {}); cur[sel.value] = m.id;
-          save(sb, st, function (cb) { ctx.setRoles(Object.keys(cur).filter(function (k) { return cur[k]; }).map(function (k) { return k + "=" + cur[k]; }).join("\n"), cb); }, m.id);
+          save(sb, st, function (cb) { ctx.setRoles(Object.keys(cur).filter(function (k) { return cur[k]; }).map(function (k) { return k + "=" + cur[k]; }).join("\n"), function (ok, r) { if (ok) ctx.roleDefaults = cur; cb(ok, r); }); }, m.id);
         });
         act.appendChild(sel); act.appendChild(sb); act.appendChild(st);
         var picked = userIds().indexOf(m.id) >= 0 || Object.keys(ctx.roleDefaults || {}).some(function (k) { return ctx.roleDefaults[k] === m.id; });
-        if (picked && !servable[m.id]) act.appendChild(el("span", "mixnote", "not served yet — press Sync models on your wrapper"));
+        if (picked && !servable[m.id]) act.appendChild(el("span", "mixnote", "not served yet — press Sync models on the wrapper"));
         row.appendChild(act);
       } else row.appendChild(el("div", "mixnote", "id not usable as a catalog id"));
       return row;
@@ -418,7 +419,7 @@
       listBox.textContent = "";
       var j = data || {};
       rb.disabled = !!j.refreshing && !gaveUp;
-      status.textContent = gaveUp ? "still loading — press Refresh" : j.refreshing ? "loading…" : "";
+      status.textContent = gaveUp ? "still loading — press Sync models" : j.refreshing ? "loading…" : "";
       if (!data || j.state === "loading") { note("loading…"); return; }
       if (j.state === "not_set") { note("Save an OpenRouter key in Config → Server first"); return; }
       if (j.state === "rejected" || j.state === "error") {
@@ -508,7 +509,7 @@
     var cur = ((d.defaults && d.defaults.roles) || {})[role.id];
     var ids = Object.keys(all).map(function (m) { return [m, mapped[m] && mark ? m + " \u2014 " + mark : m]; });
     ((d.blocked_by_role || {})[role.id] || []).forEach(function (b) { blk[b.id] = 1; ids.push([b.id, b.id + " \u2014 blocked: " + b.reason, true]); });
-    if (cur && !all[cur] && !blk[cur]) ids.push([cur, cur + " (not served yet \u2014 Sync models)"]);
+    if (cur && !all[cur] && !blk[cur]) ids.push([cur, cur + " (not served yet \u2014 wrapper's Sync models)"]);
     return ids;
   }
 

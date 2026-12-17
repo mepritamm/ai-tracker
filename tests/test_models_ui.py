@@ -268,7 +268,56 @@ resp = {state: "ok", host: "h", total: 1, tiers: [{id: "haiku", label: "Haiku-ti
   console.log(JSON.stringify({groups: g.map(function (n) { return n.children[0].textContent; }), roles: roles, chip: text(w).indexOf("unscored") >= 0}));
 })();
 """)
-        self.assertEqual(out, {"groups": ["Not scored (1)"], "roles": ["main"], "chip": True})
+        self.assertEqual(out, {"groups": ["Not scored (1)"], "roles": ["main", "cheap"], "chip": True})   # every server role, not a tier filter
+
+    def test_role_select_offers_every_server_role(self):
+        out = self.run_js(r"""
+resp = {state: "ok", host: "h", total: 1, tiers: [{id: "opus", label: "O", rule: "r", role: "opus"}],
+  models: [{id: "v/m", name: "M", tier: "opus", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+(async function () {
+  var roles = [{id: "main", label: "S", tier: null}, {id: "opus", label: "O", tier: "opus"}, {id: "implementer", label: "I", tier: "sonnet"},
+               {id: "cheap", label: "H", tier: "haiku"}, {id: "reviewer", label: "F", tier: "fable"}];
+  var ctx = mkctx({roles: roles, modelsText: function () { return ""; }});
+  var w = EM.orListing({wrappers: []}, ctx); await flush();
+  var sel = all(w, function (n) { return n.tag === "select"; })[0];
+  var opts = all(sel, function (n) { return n.tag === "option"; }).map(function (n) { return n.value; });
+  var pre = sel.value; sel.value = "reviewer"; btn(w, "Set role")[0].fire("click");
+  console.log(JSON.stringify({opts: opts, pre: pre, call: ctx.calls[ctx.calls.length - 1]}));
+})();
+""")
+        self.assertEqual(out["opts"], ["main", "opus", "implementer", "cheap", "reviewer"])
+        self.assertEqual(out["pre"], "opus")
+        self.assertEqual(out["call"], ["roles", "reviewer=v/m"])
+
+    def test_back_to_back_set_role_keeps_the_first(self):                              # review F1
+        out = self.run_js(r"""
+resp = {state: "ok", host: "h", total: 2, tiers: [{id: "opus", label: "O", rule: "r", role: "opus"}],
+  models: [{id: "v/a", name: "A", tier: "opus", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1},
+           {id: "v/b", name: "B", tier: "opus", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+(async function () {
+  var roles = [{id: "opus", label: "O", tier: "opus"}, {id: "reviewer", label: "F", tier: "fable"}];
+  var ctx = mkctx({roles: roles, modelsText: function () { return ""; }});
+  var w = EM.orListing({wrappers: []}, ctx); await flush();
+  var sels = all(w, function (n) { return n.tag === "select"; });
+  sels[0].value = "reviewer"; btn(w, "Set role")[0].fire("click"); ctx.cb(true, {});
+  sels[1].value = "opus"; btn(w, "Set role")[1].fire("click");
+  console.log(JSON.stringify(ctx.calls));
+})();
+""")
+        self.assertEqual(out[1], ["roles", "reviewer=v/a\nopus=v/b"])
+
+    def test_role_select_preselects_the_role_the_model_holds(self):                    # review F2
+        out = self.run_js(r"""
+resp = {state: "ok", host: "h", total: 1, tiers: [{id: "opus", label: "O", rule: "r", role: "opus"}],
+  models: [{id: "v/m", name: "M", tier: "opus", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+(async function () {
+  var roles = [{id: "opus", label: "O", tier: "opus"}, {id: "reviewer", label: "F", tier: "fable"}];
+  var ctx = mkctx({roles: roles, roleDefaults: {reviewer: "v/m"}, modelsText: function () { return ""; }});
+  var w = EM.orListing({wrappers: []}, ctx); await flush();
+  console.log(JSON.stringify(all(w, function (n) { return n.tag === "select"; })[0].value));
+})();
+""")
+        self.assertEqual(out, "reviewer")
 
     def test_tiering_note_is_rendered_from_the_server(self):                          # review F2
         out = self.run_js(r"""
@@ -390,7 +439,7 @@ resp.models[0].id = "x/unserved";
   var w = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
   for (var i = 0; i < 40; i++) { await flush(); runTimers(); }
   await flush();
-  var rb = btn(w, "Refresh")[0], st = all(w, function (n) { return n.className === "mixnote" && n.textContent.indexOf("press Refresh") >= 0; });
+  var rb = btn(w, "Sync models")[0], st = all(w, function (n) { return n.className === "mixnote" && n.textContent.indexOf("press Sync models") >= 0; });
   console.log(JSON.stringify({fetches: fetches.length, disabled: rb.disabled, still: st.length}));
 })();
 """)
@@ -732,8 +781,14 @@ class TestConfigModelsSection(unittest.TestCase):
         a = cls.dlg.index("function modelsSection()")
         cls.sec = cls.dlg[a:cls.dlg.index("function renderSection()", a)]
 
+    def test_catalog_refresh_flag_cleared_every_repaint_and_error_and_hint_copy(self):   # review F3/F4
+        self.assertIn("if (d.error) { mdlCatRefresh = false;", self.dlg)
+        self.assertIn("if (mdlCatRefresh) { mdlCatRefresh = false; if (topEntry()", self.dlg)
+        self.assertNotIn("Wrappers, above", self.mdl)
+        self.assertIn("Config \u2192 Models \u2192 Wrappers", self.mdl.replace("\u2192", "\u2192"))
+
     def test_subsections_present_in_order(self):
-        heads = [self.sec.index("sec('%s'" % h) for h in ("Wrappers", "Defaults", "Models", "LiteLLM", "OpenRouter model listing")]
+        heads = [self.sec.index("sec('%s'" % h) for h in ("Wrappers", "Defaults", "Models", "LiteLLM")]
         self.assertEqual(heads, sorted(heads))
 
     def test_panels_and_actions_hooks_in_baked_page(self):
@@ -743,9 +798,9 @@ class TestConfigModelsSection(unittest.TestCase):
             self.assertIn(needle, self.page, needle)
 
     def test_listing_is_live_and_renders_server_tiers(self):
-        i = self.sec.index("sec('OpenRouter model listing')")
-        tail = self.sec[i:]
-        self.assertIn("EM.orListing(d,", tail)
+        a = self.dlg.index("function renderModelCatalog(")
+        tail = self.dlg[a:self.dlg.index("\n  }\n", a)] + self.sec[self.sec.index("function saveMix("):]
+        self.assertIn("EM.orListing(p.d,", tail)
         self.assertNotIn("disabled: 'disabled'", tail)
         self.assertNotIn("mixsoon", self.page)
         self.assertIn("/api/models/openrouter", self.mdl)
@@ -762,6 +817,19 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertIn("/api/config", self.dlg)                        # saves ride postConfigValue
         self.assertIn("saveMix('MIX_MODELS'", tail)
         self.assertIn("saveMix('MIX_ROLES'", tail)
+
+    def test_listing_sits_behind_the_model_catalog_button(self):
+        self.assertNotIn("OpenRouter model listing", self.sec)
+        self.assertNotIn("EM.orListing(", self.sec)
+        self.assertIn("Model catalog", self.sec)
+        self.assertIn("open('model-catalog'", self.sec)
+        self.assertEqual(self.sec.count("fetch('/api/models/openrouter')"), 1)       # silent cached warm-up kept
+        self.assertIn("'model-catalog': renderModelCatalog", self.dlg)
+        a = self.dlg.index("function renderModelCatalog(")
+        fn = self.dlg[a:self.dlg.index("\n  }\n", a)]
+        for needle in ("EM.orListing(", "'OpenRouter'", "isConnected"):
+            self.assertIn(needle, fn)
+        self.assertIn("Model catalog", self.page)
 
     def test_fix_round_structural_guards(self):
         # F1/F2/F3/F6 are behaviour-tested under node (TestOrListingBehaviour); these cover what a stub DOM cannot.

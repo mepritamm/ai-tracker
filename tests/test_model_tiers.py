@@ -54,6 +54,8 @@ class TestModelTiers(_Tiers):
         config.MIX_ROLES = "implementer=claude-sonnet-5-5"
         data = self.api([])
         self.assertEqual([r["label"] for r in data["roles"]], ["Supervisor", "Opus-tier", "Sonnet-tier", "Haiku-tier", "Fable-tier"])
+        self.assertEqual([r["id"] for r in data["roles"]], list(models.ROLE_DISPLAY))   # the client offers every one of these
+        self.assertEqual(set(models.ROLE_DISPLAY), set(models.ROLE_IDS))
         self.assertEqual(sorted(r["env"] for r in data["roles"]), sorted(v[0] for v in models.CLAUDE_ENV.values()))
         for role in data["roles"]:
             self.assertIn(role["env"], role["hint"])
