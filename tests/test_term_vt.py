@@ -753,6 +753,123 @@ class _FakePs:
         self.stdout = stdout
 
 
+class TestNoteForegroundPrimitives(unittest.TestCase):
+    def test_wrapper_keeps_pgid_after_claude_exit(self):
+        import select
+        import subprocess
+
+        # A wrapper can retain its foreground group after its Claude child exits.
+        # Substitute tcgetpgrp with that unchanging group, but use a real process.
+        child = subprocess.Popen([sys.executable, "-c",
+                                  "import time; print('ready', flush=True); time.sleep(60)"],
+                                 stdout=subprocess.PIPE, start_new_session=True)
+        kq = None
+        try:
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            pid = child.pid
+            if hasattr(select, "kqueue"):
+                kq = select.kqueue()
+                kq.control([select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                                          flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                          fflags=select.KQ_NOTE_EXIT)], 0, 0)
+            pt = term_vt.Pty(pid=pid, fd=7, screen=Screen())
+            with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=pid), \
+                 mock.patch.object(term_vt, "_claude_in_pgid", return_value=pid), \
+                 mock.patch.object(term_vt, "_FG_CACHE", {pid: (pid, time.monotonic() + 60)}):
+                ident = term_vt._fg_claude_ident(7)
+                self.assertEqual(ident, (pid, pid))
+                self.assertTrue(term_vt._note_target_ok(pt, 7, 0, ident))
+                child.kill()
+                if kq:
+                    self.assertTrue(kq.control(None, 1, 3))
+                else:
+                    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+                self.assertFalse(term_vt._note_target_ok(pt, 7, 0, ident), "unreaped child")
+                child.wait(timeout=3)
+                self.assertFalse(term_vt._note_target_ok(pt, 7, 0, ident), "reaped child")
+        finally:
+            if kq:
+                kq.close()
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)
+            child.stdout.close()
+
+    def test_foreground_switch_between_reads_blesses_nothing(self):
+        with mock.patch.object(term_vt.os, "tcgetpgrp", side_effect=[101, 102]), \
+             mock.patch.object(term_vt, "_claude_in_pgid", return_value=103), \
+             mock.patch.object(term_vt, "_claude_alive_in", return_value=True):
+            self.assertIsNone(term_vt._fg_claude_ident(7))
+        with mock.patch.object(term_vt.os, "tcgetpgrp", side_effect=[101, 101]), \
+             mock.patch.object(term_vt, "_claude_in_pgid", return_value=103), \
+             mock.patch.object(term_vt, "_claude_alive_in", return_value=True):
+            self.assertEqual(term_vt._fg_claude_ident(7), (101, 103))
+
+    def test_note_primitives_never_read_fg_cache(self):
+        class ForbiddenCache(dict):
+            def get(self, *args):
+                raise AssertionError("note verification used foreground cache")
+        pt = term_vt.Pty(pid=101, fd=7, screen=Screen())
+        with mock.patch.object(term_vt, "_FG_CACHE", ForbiddenCache({101: (103, float('inf'))})), \
+             mock.patch.object(term_vt, "_fg_claude_pid", side_effect=AssertionError("cached probe")), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=101), \
+             mock.patch.object(term_vt, "_claude_in_pgid", side_effect=[0, 103]), \
+             mock.patch.object(term_vt, "_claude_alive_in", return_value=True):
+            self.assertIsNone(term_vt._fg_claude_ident(7))
+            ident = term_vt._fg_claude_ident(7)
+            self.assertEqual(ident, (101, 103))
+            self.assertTrue(term_vt._note_target_ok(pt, 7, 0, ident))
+
+    def test_dedicated_pane_leader_group_is_accepted(self):
+        pt = term_vt.Pty(pid=101, fd=7, screen=Screen())
+        with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=101), \
+             mock.patch.object(term_vt, "_claude_in_pgid", return_value=103), \
+             mock.patch.object(term_vt, "_claude_alive_in", return_value=True):
+            ident = term_vt._fg_claude_ident(pt.fd)
+            self.assertEqual(ident, (pt.pid, 103))
+            self.assertTrue(term_vt._note_target_ok(pt, 7, 0, ident))
+
+    def test_target_guards_and_final_foreground_check(self):
+        pt = term_vt.Pty(pid=101, fd=7, screen=Screen())
+        with mock.patch.object(term_vt, "_claude_alive_in", return_value=True) as alive, \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=101) as foreground:
+            self.assertTrue(term_vt._note_target_ok(pt, 7, 0, (101, 103)))
+            alive.assert_called_once_with(103, 101)
+            foreground.assert_called_once_with(7)
+            for change in ("gen", "fd", "closing", "parked"):
+                with self.subTest(change=change):
+                    pt.write_gen, pt.fd, pt.closing, pt.fd_parked = 0, 7, False, set()
+                    if change == "gen": pt.write_gen = 1
+                    if change == "fd": pt.fd = 8
+                    if change == "closing": pt.closing = True
+                    if change == "parked": pt.fd_parked.add(7)
+                    self.assertFalse(term_vt._note_target_ok(pt, 7, 0, (101, 103)))
+            pt.write_gen, pt.fd, pt.closing, pt.fd_parked = 0, 7, False, set()
+            foreground.side_effect = OSError("closed")
+            self.assertFalse(term_vt._note_target_ok(pt, 7, 0, (101, 103)))
+
+    def test_linux_proc_zombie_fails_closed(self):
+        with mock.patch.object(term_vt.sys, "platform", "linux"), \
+             mock.patch.object(term_vt.os, "getpgid", return_value=101), \
+             mock.patch.object(term_vt.os.path, "isdir", return_value=True), \
+             mock.patch("builtins.open", mock.mock_open(read_data="103 (name with ) chars) Z 1")):
+            self.assertFalse(term_vt._claude_alive_in(103, 101))
+
+    def test_input_snapshot_captures_input_screen_and_retarget(self):
+        pt = term_vt.Pty(fd=7, screen=Screen(cols=20, rows=12))
+        first = term_vt.input_snapshot(pt)
+        self.assertEqual(first, (0, term_vt._body_rows_version(pt), 0))
+        pt.input_seq += 1
+        typed = term_vt.input_snapshot(pt)
+        self.assertNotEqual(first, typed)
+        pt.screen.feed(b"body")
+        output = term_vt.input_snapshot(pt)
+        self.assertNotEqual(typed, output)
+        with term_vt._LOCK:
+            term_vt._retarget(pt)
+        self.assertNotEqual(output, term_vt.input_snapshot(pt))
+
+
 class TestForegroundIsClaude(unittest.TestCase):
     """`_foreground_is_claude()` -- the pty-liveness check behind GET /api/term/attached.
     `os.tcgetpgrp`/`subprocess.run` are mocked throughout: this asserts the function's own
