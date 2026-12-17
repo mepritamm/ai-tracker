@@ -1,40 +1,4 @@
-"""Regression tests for the control-room SEARCH PARITY seam (ext_cr_board.js).
-
-THE DEFECT (confirmed by an adversarial parity audit): three different search
-implementations shared one label ("search") and one shared uiState key
-('query'), but disagreed about what "matches" means:
-
-  - classic (app.js doSearch()) hits GET /api/search -> registry.search_all()
-    -> providers/claude.py search_sessions(), which scans the FULL raw
-    transcript (prompts, replies, tool inputs) across up to 500 sessions.
-  - the control-room RAIL (railRowsFor()) used to be a client-side substring
-    filter over only title+project+prompt of the loaded, 200-cap `sessions`
-    array -- it never called /api/search at all, so a phrase that only
-    appears deep in a transcript matched classic's sidebar but NOT the rail,
-    even though both read/wrote the identical uiState 'query' key.
-  - the Sessions destination had a THIRD, fully separate query variable that
-    DID call /api/search (with a debounce + stale-response seq guard) but was
-    never wired to uiState at all, so typing there updated neither classic's
-    box nor the rail.
-
-THE FIX: one seam. The Sessions destination's debounced /api/search call
-(scheduleSessionsSearch()/commitSessionsSearch()) is now driven by every
-write to the shared uiState 'query' field (from ANY of the three boxes), and
-railRowsFor() defers to that call's resolved hit-id set the instant it has
-answered for the query currently in the box -- never a second matcher. A
-local substring pass survives only as INSTANT FEEDBACK before the server has
-answered; it is provably powerless to make the rail disagree with a settled
-server answer, which is what these tests pin.
-
-Idiom: reuses tests/test_cr_rail_polish.py's real-DOM node harness (mount()
-+ update() against the actual page.build_page() bundle) -- imported, not
-copied. window.fetch and window.setTimeout are overridden AFTER mount() (so
-buildShell()'s own timers are unaffected) to make the debounced /api/search
-round-trip deterministic: setTimeout fires its callback synchronously (the
-debounce still exists in the source -- see TestScheduleStillDebounces below
--- it's only the TEST clock that's collapsed), and fetch resolves against a
-small canned {query -> hits} table standing in for registry.search_all().
-"""
+"""Shared server-search results, query synchronization and debouncing."""
 import json
 import os
 import re
@@ -68,13 +32,8 @@ try {
   window.CR.board.mount(root, {});
   window.CR.board.update({ sessions: SESSIONS, now: NOW });
 
-  // The Sessions destination (els.viewSessions) is a SEPARATE, merely-`hidden`
-  // subtree of the same persistent shell (STRUCTURAL FIX era: board/sessions/
-  // detail are siblings, never removed from the DOM) and renders its OWN
-  // `.cr-rail-row` elements once a search settles -- scope every query to the
-  // rail's own `.cr-rail` subtree specifically, or a settled search would be
-  // double-counted (one copy from the rail, one from the hidden Sessions list).
-  var railEl = queryAllReal(root, '.cr-rail')[0];
+  // Results render in the Sessions destination, not the unfiltered rail.
+  var railEl = queryAllReal(root, '.cr-sessions-list')[0];
 
   var fetchLog = [];
   window.fetch = function (url) {
@@ -152,12 +111,8 @@ def _three_sessions():
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
-class TestRailDefersToServerSearchResult(unittest.TestCase):
-    """(a) + (d): once the server has answered for the query in the box, the
-    rail's session set is EXACTLY the server's hit-id set -- a deep transcript
-    hit the old substring filter could never have found now shows up, and a
-    query the server confirms matches nothing renders the empty state rather
-    than a silently short (or stale) list."""
+class TestSessionsDefersToServerSearchResult(unittest.TestCase):
+    """The Sessions result list follows the server answer and empty state."""
 
     @classmethod
     def setUpClass(cls):
@@ -172,7 +127,7 @@ class TestRailDefersToServerSearchResult(unittest.TestCase):
             raise AssertionError("search driver failed (exit %d)\n--- stdout ---\n%s\n--- stderr ---\n%s" % (returncode, stdout, stderr))
         cls.OUT = _extract_json(stdout, "===CR_SEARCH_JSON_START===")
 
-    def test_settled_rail_matches_server_hit_ids_exactly(self):
+    def test_settled_results_match_server_hit_ids_exactly(self):
         """THE FIX: 'deep' (transcript-only, server-side match) is now present,
         and it agrees byte-for-byte with what the server actually returned --
         never a superset/subset invented locally."""
@@ -186,19 +141,13 @@ class TestRailDefersToServerSearchResult(unittest.TestCase):
         self.assertIn("No sessions match", self.OUT["emptyText"])
 
     def test_real_search_endpoint_was_actually_called_not_a_fourth_matcher(self):
-        """Requirement 1: reuse the server round-trip -- assert the rail's
-        settled state was actually produced by hitting /api/search, not by a
-        client-side heuristic that happens to agree by coincidence."""
+        """The result list uses the server round-trip, not a local matcher."""
         self.assertTrue(any("/api/search?q=" in u for u in self.OUT["fetchLog"]))
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class TestInstantFeedbackNeverContradictsSettledServerAnswer(unittest.TestCase):
-    """(c) mixed-case regression guard, and requirement 3's "local filter may
-    only ever show EXTRA candidates before the server answers, never fewer
-    than -- and never fewer once settled: it must be strictly REPLACED by --
-    the real answer." Uses a query in mixed case (DEFECT 3's regression
-    surface: classic stores the query verbatim, not lowercased)."""
+    """The result list waits for the server and preserves mixed-case queries."""
 
     @classmethod
     def setUpClass(cls):
@@ -216,20 +165,12 @@ class TestInstantFeedbackNeverContradictsSettledServerAnswer(unittest.TestCase):
             raise AssertionError("search driver failed (exit %d)\n--- stdout ---\n%s\n--- stderr ---\n%s" % (returncode, stdout, stderr))
         cls.OUT = _extract_json(stdout, "===CR_SEARCH_JSON_START===")
 
-    def test_instant_feedback_is_case_insensitive_local_substring(self):
-        """Before the server has answered, 'titlehit' (title contains the
-        phrase) is visible from the LOCAL pass alone, case-insensitively --
-        the exact DEFECT 3 surface (needle case must not break the match)."""
-        self.assertIn("titlehit", self.OUT["instantIds"])
+    def test_pending_search_does_not_guess_local_results(self):
+        """A local substring guess does not masquerade as a server result."""
+        self.assertNotIn("titlehit", self.OUT["instantIds"])
 
-    def test_instant_feedback_never_shows_fewer_than_the_eventual_server_answer(self):
-        """The transient local pass may show fewer candidates than the server
-        will eventually confirm (it cannot see 'deep' yet) -- but it may never
-        show something the settled answer then RETRACTS. Every id shown
-        instantly must still be present once settled."""
-        for sid in self.OUT["instantIds"]:
-            self.assertIn(sid, self.OUT["settledIds"],
-                           "instant feedback showed %r, which the settled server answer then dropped" % sid)
+    def test_pending_search_shows_no_local_guesses(self):
+        self.assertEqual(self.OUT["instantIds"], [])
 
     def test_settled_answer_is_the_final_word_deep_included(self):
         self.assertEqual(self.OUT["settledIds"], ["deep", "titlehit"])
@@ -240,30 +181,18 @@ class TestInstantFeedbackNeverContradictsSettledServerAnswer(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# (b) The Sessions destination writes 'query' into uiState -- source check.
-# The real-DOM harness's addEventListener is a no-op stub (test_cr_rail_polish.py's
-# own makeReal(): "el.addEventListener = function () {};"), so a simulated
-# `input` event can never reach an oninput handler in this harness -- there is
-# no way to drive this behaviourally without a real browser. The FUNCTIONAL
-# half of requirement 2 ("vice versa": the rail/classic must react to a query
-# that arrived through uiState regardless of which box wrote it) is exactly
-# what TestRailDefersToServerSearchResult above already exercises end-to-end
-# (uiState.set('query', ...) standing in for whichever box the user actually
-# typed into -- the rail's own render code has no way to tell which box a
-# uiState write came from, by construction). This is the narrow remaining
-# claim: the Sessions destination's OWN input is wired to make that write,
-# not to a private call that bypasses uiState the way the pre-fix code did.
+# The header input writes to the same query used by the search subscriber.
 # ---------------------------------------------------------------------------
 
-class TestSessionsDestinationWritesThroughSharedQuery(unittest.TestCase):
+class TestHeaderWritesThroughSharedQuery(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
         cls.bundle = _extract_script_content(_read_page())
 
     def _sessions_search_input_block(self):
-        m = re.search(r"els\.sessionsSearchInput\s*=\s*h\('input',\s*\{", self.bundle)
-        self.assertIsNotNone(m, "sessionsSearchInput construction not found in the real bundle")
+        m = re.search(r"els\.topSearchInput\s*=\s*h\('input',\s*\{", self.bundle)
+        self.assertIsNotNone(m, "topSearchInput construction not found in the real bundle")
         # Slice out just this h(...) call's attrs object by brace balance.
         brace_start = self.bundle.index('{', m.start())
         depth, end = 0, None
@@ -276,7 +205,7 @@ class TestSessionsDestinationWritesThroughSharedQuery(unittest.TestCase):
                 if depth == 0:
                     end = i + 1
                     break
-        self.assertIsNotNone(end, "unterminated sessionsSearchInput attrs object (brace mismatch)")
+        self.assertIsNotNone(end, "unterminated topSearchInput attrs object (brace mismatch)")
         return self.bundle[brace_start:end]
 
     def test_sessions_input_oninput_writes_through_uistate_query(self):

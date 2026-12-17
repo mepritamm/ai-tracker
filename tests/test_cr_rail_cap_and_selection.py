@@ -477,9 +477,7 @@ class TestSessionsDestinationPagingUnaffectedByRailCap(unittest.TestCase):
 
 
 # ===========================================================================
-# 2. SEARCH FILTER MUST SURVIVE THE CAP -- driving the rail's OWN search
-#    <input> (oninput), the way a real user would, then checking the cap-
-#    capable render still honours it.
+# 2. Header search must not alter the rail's existing recency cap.
 # ===========================================================================
 
 _SEARCH_JS_TAIL = r"""
@@ -489,12 +487,11 @@ window.CR.board.mount(root, {});
 var sessions = %(sessions)s;
 window.CR.board.update({ sessions: sessions, now: %(now)d });
 
-// The rail's own search <input> carries no distinguishing class (its wrapper
-// class '.cr-rail-search' is shared with the Sessions destination's search
-// box) -- found here by its own unique placeholder text instead.
-var searchInput = findByAttr(root, 'placeholder', 'Search');
+// Search in the header, then run the next rail poll.
+var searchInput = findByAttr(root, 'placeholder', 'Search sessions');
 searchInput.value = 'gizmo';
-searchInput._listeners.input({ target: searchInput });   // real oninput -> renderRail(lastState)
+searchInput._listeners.input({ target: searchInput });
+window.CR.board.update({ sessions: sessions, now: %(now)d });
 
 var out = {};
 out.rowCount = queryAllReal(root, '.cr-rail-row').length;
@@ -507,12 +504,7 @@ console.log(JSON.stringify(out));
 
 
 def _search_driver_js():
-    # 30 unpinned (over the 25-row cap) with 3 matches ("gizmo widget") spread
-    # across the recency order, INCLUDING one (s_25) that recency-only capping
-    # (no search) would exclude entirely -- the newest 25 by mtime are
-    # s_00..s_24. If search were silently disabled by the old `opts ? '' :
-    # undefined` line (opts is now always truthy: renderRail always passes
-    # { limit }), s_25 could never appear and s_00 (a non-match) would.
+    # Three matching titles span the 25-row cap; the rail must remain unchanged.
     sessions = []
     for i in range(30):
         title = "gizmo widget correlate" if i in (5, 15, 25) else "plain session"
@@ -522,15 +514,8 @@ def _search_driver_js():
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
-class TestRailSearchSurvivesTheCap(unittest.TestCase):
-    """30 unpinned sessions (over the 25-row cap), 3 titled "gizmo widget
-    correlate" at recency positions 5, 15 and 25 -- s_25 is OLD ENOUGH that a
-    plain top-25-by-recency cap (no search) would exclude it, and s_00 is
-    NEW enough that it would always appear under that same plain cap. Typing
-    "gizmo" into the rail's real search <input> must still filter down to
-    just the 3 matches -- including s_25 -- proving the search query was
-    never silently defeated by the (always-truthy, post-cap-change) opts
-    object now passed to renderSessionRows."""
+class TestRailCapUnaffectedByHeaderSearch(unittest.TestCase):
+    """A header search leaves the rail's 25 newest sessions unchanged."""
 
     @classmethod
     def setUpClass(cls):
@@ -542,18 +527,14 @@ class TestRailSearchSurvivesTheCap(unittest.TestCase):
                 % (returncode, stdout, stderr))
         cls.OUT = _extract_marker_json(stdout, "===CR_SEARCH_JSON_START===")
 
-    def test_search_narrows_to_only_the_three_matches(self):
-        self.assertEqual(self.OUT["rowCount"], 3,
-                          "rail search must filter down to the 3 'gizmo' matches, not the 25-row cap")
+    def test_search_does_not_change_the_rail_cap(self):
+        self.assertEqual(self.OUT["rowCount"], 25)
 
-    def test_a_match_the_plain_recency_cap_would_have_excluded_still_shows(self):
-        self.assertTrue(self.OUT["matchOutsideCapPresent"],
-                         "s_25 matches the query but sits outside the top-25-by-recency window -- "
-                         "it must still render, proving the filter ran, not just the cap")
+    def test_the_rail_still_excludes_items_beyond_its_cap(self):
+        self.assertFalse(self.OUT["matchOutsideCapPresent"])
 
-    def test_a_non_match_inside_the_cap_window_is_excluded(self):
-        self.assertTrue(self.OUT["nonMatchAbsent"],
-                         "s_00 does not match 'gizmo' -- it must not render just because it's newest")
+    def test_the_rail_keeps_recent_items_even_when_they_do_not_match(self):
+        self.assertFalse(self.OUT["nonMatchAbsent"])
 
 
 # ===========================================================================

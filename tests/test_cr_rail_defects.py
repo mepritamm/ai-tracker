@@ -285,7 +285,7 @@ uiState.set('query', 'Normal');
 poll(sessions);
 out.upperIds = railRowIds();
 out.upperStored = uiState.get('query', '');
-out.upperInputValue = queryAllReal(root, '.cr-rail-search')[0]._children
+out.upperInputValue = queryAllReal(root, '.cr-topsearch')[0]._children
   .filter(function (c) { return c.tagName === 'INPUT'; })[0].value;
 
 uiState.set('query', 'normal');
@@ -300,12 +300,8 @@ emit(out);
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
-class TestSharedQueryIsCaseInsensitiveAcrossViews(unittest.TestCase):
-    """railRowsFor() lowercased only the HAYSTACK and compared it with the raw
-    needle from the shared uiState 'query' field — which classic (app.js:1204)
-    writes case-preserved. Typing "Normal" in the classic search box therefore
-    emptied the control-room rail. The rail's own input compensated by
-    lowercasing on the way IN, which rewrote the user's typed text."""
+class TestSharedQueryPreservesCaseWithoutFilteringRail(unittest.TestCase):
+    """Queries retain their exact case while the rail remains unfiltered."""
 
     @classmethod
     def setUpClass(cls):
@@ -316,19 +312,19 @@ class TestSharedQueryIsCaseInsensitiveAcrossViews(unittest.TestCase):
         cls.OUT = _run(_D3_TAIL % {"sessions": json.dumps(sessions)})
 
     def test_capitalised_query_from_classic_still_matches(self):
-        self.assertEqual(self.OUT["upperIds"], ["s1"])
+        self.assertEqual(self.OUT["upperIds"], ["s1", "s2"])
 
     def test_lowercase_query_matches_the_same_session(self):
-        self.assertEqual(self.OUT["lowerIds"], ["s1"])
+        self.assertEqual(self.OUT["lowerIds"], ["s1", "s2"])
 
     def test_all_caps_query_matches_too(self):
-        self.assertEqual(self.OUT["shoutIds"], ["s1"])
+        self.assertEqual(self.OUT["shoutIds"], ["s1", "s2"])
 
     def test_the_query_is_stored_verbatim_not_lowercased(self):
         """The other view must show the user what they typed."""
         self.assertEqual(self.OUT["upperStored"], "Normal")
 
-    def test_rail_input_mirrors_the_verbatim_text(self):
+    def test_header_input_mirrors_the_verbatim_text(self):
         self.assertEqual(self.OUT["upperInputValue"], "Normal")
 
 
@@ -498,10 +494,10 @@ class TestCollapsedRailSurfacesItsActiveFilters(unittest.TestCase):
         self.assertIn("live only", self.OUT["chipLabelLiveOnly"])
         self.assertIn("click to clear", self.OUT["chipLabelLiveOnly"])
 
-    def test_indicator_names_every_active_filter(self):
+    def test_search_does_not_change_the_live_only_indicator(self):
         self.assertIn("live only", self.OUT["chipLabelBoth"])
-        self.assertIn("search", self.OUT["chipLabelBoth"])
-        self.assertIn("Alpha", self.OUT["chipLabelBoth"])
+        self.assertNotIn("search", self.OUT["chipLabelBoth"])
+        self.assertNotIn("Alpha", self.OUT["chipLabelBoth"])
 
     def test_css_actually_shows_the_indicator_in_the_collapsed_rail(self):
         css = _css()
@@ -563,9 +559,9 @@ class TestRailFooterCountsOnlyWhatIsActuallyHidden(unittest.TestCase):
         self.assertEqual(self.OUT["footerNoQuery"], "2 sessions · all shown")
         self.assertNotIn("more", self.OUT["footerNoQuery"])
 
-    def test_a_search_that_matches_nothing_reports_nothing_more_to_scroll_to(self):
-        self.assertEqual(self.OUT["rowsNoMatch"], 0)
-        self.assertEqual(self.OUT["footerNoMatch"], "0 sessions · all shown")
+    def test_a_search_does_not_change_the_rail_footer(self):
+        self.assertEqual(self.OUT["rowsNoMatch"], 2)
+        self.assertEqual(self.OUT["footerNoMatch"], "2 sessions · all shown")
         self.assertNotIn("more", self.OUT["footerNoMatch"])
 
     def test_the_collapsed_footer_counts_the_same_way(self):
@@ -646,11 +642,8 @@ emit(out);
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
-class TestRailSearchHasAnEmptyState(unittest.TestCase):
-    """A rail search matching nothing rendered "Sessions — 0 · newest first"
-    and nothing else. The Sessions destination already answers this exact
-    question ("No sessions match “…”."), so its copy and markup idiom are
-    reused rather than a second one invented."""
+class TestRailUnchangedByEmptySearch(unittest.TestCase):
+    """An empty search result does not hide or relabel the rail."""
 
     @classmethod
     def setUpClass(cls):
@@ -660,10 +653,9 @@ class TestRailSearchHasAnEmptyState(unittest.TestCase):
         ]
         cls.OUT = _run(_D9_TAIL % {"sessions": json.dumps(sessions)})
 
-    def test_an_empty_search_result_explains_itself(self):
-        self.assertEqual(self.OUT["emptyCount"], 1)
-        self.assertIn("No sessions match", self.OUT["emptyText"])
-        self.assertIn("zzzzz", self.OUT["emptyText"])
+    def test_search_does_not_add_an_empty_state_to_the_rail(self):
+        self.assertEqual(self.OUT["emptyCount"], 0)
+        self.assertEqual(self.OUT["emptyText"], "")
 
     def test_the_bare_zero_header_is_replaced_not_supplemented(self):
         self.assertEqual(

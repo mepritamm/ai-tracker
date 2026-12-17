@@ -451,6 +451,7 @@ var input = searchInputEl();
 // later by renderRail() directly), so the recorded handler lives under
 // el._listeners.input, per this harness's addEventListener stub above.
 input._listeners.input({ target: { value: 'zzz-nothing-matches-this-query-zzz' } });
+window.CR.board.update({ sessions: searchable, now: %(now)d });
 out.searchNoMatchRowCount = queryAllReal(root, '.cr-rail-row').length;
 out.searchNoMatchFooterText = footerEl().textContent;
 out.searchNoMatchFooterHasMoreClass = footerEl().classList.contains('cr-rail-footer--more');
@@ -495,8 +496,8 @@ class TestRailFooterHiddenCountFix(unittest.TestCase):
         self.assertIsNone(self.OUT["footerHasRoleAfterClicks"])
         self.assertFalse(self.OUT["footerOnclickAfterClicks"])
 
-    def test_search_matching_nothing_renders_zero_rows_and_claims_none_hidden(self):
-        self.assertEqual(self.OUT["searchNoMatchRowCount"], 0)
+    def test_search_does_not_filter_the_rail_or_change_its_footer(self):
+        self.assertEqual(self.OUT["searchNoMatchRowCount"], 10)
         self.assertIn("all shown", self.OUT["searchNoMatchFooterText"])
         self.assertNotIn("hidden", self.OUT["searchNoMatchFooterText"])
         self.assertFalse(self.OUT["searchNoMatchFooterHasMoreClass"])

@@ -236,6 +236,25 @@
 .tracker-next .cr-pill-count:empty { display: none; }
 
 .tracker-next .cr-topbar-spacer { margin-left: auto; }
+.tracker-next .cr-topsearch { display: flex; align-items: center; gap: 6px; flex: 0 1 240px; min-width: 150px; padding: 5px 9px; border: 1px solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--surface-sunken); }
+.tracker-next .cr-topsearch-input, .tracker-next .cr-topsearch input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; }
+.tracker-next .cr-topsearch-icon { border: 0; background: transparent; color: var(--text-muted); padding: 0; cursor: pointer; }
+.tracker-next .cr-topsearch-icon svg { width: calc(16px * var(--ico-scale)); height: calc(16px * var(--ico-scale)); }
+.tracker-next .cr-topsearch kbd { color: var(--text-muted); white-space: nowrap; }
+.tracker-next .cr-topsearch-pop { position: fixed; z-index: 1000; max-height: 60vh; overflow: auto; padding: 6px; border: 1px solid var(--line-default); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: 0 6px 24px #0005; }
+.tracker-next .cr-topsearch-pop[hidden] { display: none; }
+.tracker-next .cr-topsearch--float { position: fixed; z-index: 1001; top: 12px; left: max(4vw, calc((100vw - 640px) / 2)); width: min(640px, 92vw); }
+.tracker-next .cr-topsearch-heading, .tracker-next .cr-topsearch-empty { padding: 6px 8px; color: var(--text-muted); }
+.tracker-next .cr-topsearch-view, .tracker-next .cr-topsearch-hit, .tracker-next .cr-topsearch-all { display: block; width: 100%; border: 0; border-radius: var(--radius-sm); padding: 7px 8px; background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; font: inherit; }
+.tracker-next .cr-topsearch-hit small, .tracker-next .cr-topsearch-hit > span { display: block; }
+.tracker-next .cr-topsearch-view:hover, .tracker-next .cr-topsearch-hit:hover, .tracker-next .cr-topsearch-all:hover, .tracker-next .cr-topsearch-pop [aria-selected="true"] { background: var(--fill-row-hover); }
+.tracker-next .cr-topsearch-mark { background: var(--state-flagged); color: var(--surface-page); }
+@media (max-width: 480px) {
+  .tracker-next .cr-topsearch { flex: 0 0 auto; min-width: 44px; min-height: 44px; }
+  .tracker-next .cr-topsearch:not(.is-open) input, .tracker-next .cr-topsearch:not(.is-open) kbd { display: none; }
+  .tracker-next .cr-topsearch.is-open:not(.cr-topsearch--float) { flex: 1 1 100%; }
+  .tracker-next .cr-topsearch--float { width: 92vw; }
+}
 
 .tracker-next .cr-flagcount,
 .tracker-next .cr-bell,
@@ -677,16 +696,7 @@
 }
 .tracker-next .cr-rail-count--on { color: var(--text-thinking); }
 
-/* DEFECT 6 -- the collapsed rail's filter affordance. `.cr-rail-search`,
- * `.cr-rail-count` (the ONLY control bound to the live-only toggle),
- * `.cr-rail-groupby` and `.cr-rail-group-header` are all `display: none`
- * under `.cr-rail--collapsed` further down this file, yet renderRail() keeps
- * applying both filters to the orb list -- so collapsing the rail with
- * live-only on left the user staring at 1 orb out of 957 with no visible
- * cause and no way to clear it. This chip is the one always-visible way out:
- * hidden by default and in the EXPANDED rail (whose own search box and
- * "N live" pill are on screen), shown only when the rail is collapsed AND a
- * filter is actually active (`--on`, toggled in renderRail()). */
+/* A collapsed rail keeps a clearable indicator for its live-only filter. */
 .tracker-next .cr-rail-filterchip { display: none; }
 .tracker-next .cr-rail--collapsed .cr-rail-filterchip--on {
   display: flex;
@@ -707,11 +717,6 @@
 }
 .tracker-next .cr-rail--collapsed .cr-rail-filterchip--on .ico { width: 9px; height: 9px; }
 
-/* DEFECT 9 -- the rail's own "nothing matched" state, reusing
- * `.cr-sessions-empty`'s copy and styling (the Sessions destination already
- * answers this exact question) with only the 300px rail's tighter padding
- * overridden here. */
-.tracker-next .cr-rail-empty { padding: 22px 10px; }
 .tracker-next .cr-rail-chevron {
   flex: 0 0 auto;
   width: 22px;
@@ -728,34 +733,6 @@
 .tracker-next .cr-rail-chevron:hover { background: var(--fill-row-hover); }
 .tracker-next .cr-rail-chevron svg { width: calc(14px * var(--ico-scale)); height: calc(14px * var(--ico-scale)); transition: transform .15s ease; }
 .tracker-next .cr-rail--collapsed .cr-rail-chevron svg { transform: rotate(180deg); }
-
-.tracker-next .cr-rail-search {
-  margin: 10px 12px;
-  height: 29px;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-sunken);
-  border: 1px solid var(--line-subtle);
-}
-.tracker-next .cr-rail-search svg { width: calc(13px * var(--ico-scale)); height: calc(13px * var(--ico-scale)); color: var(--text-muted); flex: 0 0 auto; }
-.tracker-next .cr-rail-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  outline: none;
-  color: var(--text-primary);
-  font: var(--fw-row-min) var(--fs-row-min)/var(--lh-row-min) var(--font-sans);
-}
-.tracker-next .cr-rail-search kbd {
-  flex: 0 0 auto;
-  font: var(--fw-trace) 10px/1 var(--font-mono);
-  color: var(--text-muted);
-}
 
 /* Decision 2 — the rail's group-by control. Same select/label pairing as the
  * Sessions destination's page-size picker (.cr-sessions-pagesize below), just
@@ -1170,7 +1147,6 @@
 .tracker-next .cr-rail--collapsed .cr-rail-list::-webkit-scrollbar { width: 0; height: 0; }
 .tracker-next .cr-rail--collapsed .cr-rail-group-header,
 .tracker-next .cr-rail--collapsed .cr-rail-label,
-.tracker-next .cr-rail--collapsed .cr-rail-search,
 .tracker-next .cr-rail--collapsed .cr-rail-groupby,
 .tracker-next .cr-rail--collapsed .cr-rail-count,
 /* FIX (collapsed header centring): `.cr-rail-title-group` (the wrapper
@@ -1341,7 +1317,7 @@
    * with a single divider. `border:0` clears the default on all sides first;
    * the two sides the design actually wants (the divider, the active-state
    * underline) are then set explicitly, same order every other reset button
-   * in this file uses (e.g. .cr-rail-chevron, .cr-rail-search input). */
+   * in this file uses (e.g. .cr-rail-chevron). */
   border: 0;
   border-right: 1px solid var(--line-subtle);
   border-bottom: 2px solid transparent;
@@ -1931,15 +1907,6 @@
   font: var(--fw-body) var(--fs-body-min)/var(--lh-body-max) var(--font-sans);
 }
 
-/* Requirement 5 — the Sessions destination's own search box. Reuses the
- * rail's own `.cr-rail-search` pill styling (same look, different data
- * source: this one hits GET /api/search, covering the whole session stack,
- * not just what's already loaded) — only the outer margin differs since it
- * sits in a wider, non-rail column. */
-.tracker-next .cr-sessions-search {
-  margin: 0 22px 12px;
-}
-
 /* Requirement 4 — pagination, shared by the browse list and search results. */
 .tracker-next .cr-sessions-pager {
   flex: 0 0 auto;
@@ -1988,10 +1955,6 @@
 @media (max-width: 480px) {
   /* Rail chevron (collapse/expand): was a bare 22x22 box. 22px -> 44px. */
   .tracker-next .cr-rail-chevron { width: 44px; height: 44px; }
-
-  /* Rail search + reused Sessions search (`.cr-rail-search.cr-sessions-search`,
-     see ext_cr_board.js): explicit `height: 29px`. 29px -> 44px. */
-  .tracker-next .cr-rail-search { height: 44px; }
 
   /* Rail row: padding 8px/9px around unset (content-driven) line height —
      audited at ~34px. `min-height` brings it to 44px without touching the
