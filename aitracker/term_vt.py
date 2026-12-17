@@ -172,6 +172,7 @@ rotated regularly. That tradeoff is theirs to make; do not silently "fix" it bac
 
 import base64
 import collections
+import contextlib
 import json
 import os
 import pty
@@ -1259,6 +1260,7 @@ MAX_STREAMS = 24         # concurrent SSE /api/term/screen connections, across a
                           # cap exists to prevent (same ThreadingHTTPServer, same failure mode).
 # Idle reap TTL is `config.TERM_IDLE_TTL_MIN` (minutes, live-tunable), read at check time in `_reader`.
 _FOCUS_REPORTS = (b"\x1b[I", b"\x1b[O")   # ?1004 focus in/out: the pane gained/lost focus, not input -- never resets the idle clock
+INPUT_LOCK_WAIT = 5.0    # bound waiting for another writer or a stalled writer during finish
 FINISH_REAP_WAIT = 5.0   # s finish() waits for the child after closing the pty; past this the row is released
 SESSION_LIVE_RECHECK = 30.0   # s between re-probes while an idle pty is HELD by _session_live (no touch: the idle clock keeps running)
 _REAP_LINGER = 600        # seconds a FINISHED pty's record (its final rc) lingers in PTYS before
@@ -1392,6 +1394,12 @@ class Pty:
         self.id = tid or uuid.uuid4().hex[:12]
         self.pid = pid
         self.fd = fd
+        # Lock order: input_lock -> _LOCK -> lock. A published master is closed under
+        # _LOCK only, and never while pinned; finish parks it until the last unpin.
+        self.input_lock = threading.Lock()
+        self.input_seq = 0
+        self.fd_pins = {}           # fd -> active writers, guarded by _LOCK
+        self.fd_parked = set()      # retired, still-open fds, guarded by _LOCK
         self.screen = screen
         self.cwd = cwd
         self.cmd = cmd
@@ -1650,13 +1658,22 @@ class Pty:
         `waitpid()` happens exactly once and nothing is left as a zombie. The wait is bounded
         (FINISH_REAP_WAIT): a child that outlives its pty must not pin the row, so the one waitpid
         then moves to `_late_reap` on a thread of its own."""
-        with _LOCK:
-            if self.fd >= 0:
-                try:
-                    os.close(self.fd)
-                except OSError:
-                    pass
-                self.fd = -1
+        got = self.input_lock.acquire(timeout=INPUT_LOCK_WAIT)
+        try:
+            with _LOCK:
+                fd, self.fd = self.fd, -1
+                if fd >= 0:
+                    if self.fd_pins.get(fd):
+                        self.fd_parked.add(fd)
+                        print("[ai-tracker] terminal %s: fd %d parked behind a stalled writer" % (self.id, fd))
+                    else:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
+        finally:
+            if got:
+                self.input_lock.release()
         if self.pid > 0:
             pid, end = self.pid, time.time() + FINISH_REAP_WAIT
             while True:
@@ -4631,6 +4648,68 @@ def term_cwds(handler, parsed):
     handler._json({"cwds": out})
 
 
+def _pin_fd(pt):
+    """Pin the published fd; caller holds input_lock and _LOCK."""
+    fd = pt.fd
+    if fd < 0 or pt.closing:
+        return -1
+    pt.fd_pins[fd] = pt.fd_pins.get(fd, 0) + 1
+    return fd
+
+
+def _unpin_fd(pt, fd):
+    """Release a pin under _LOCK, closing a retired fd at its last pin."""
+    if fd < 0:
+        return
+    count = pt.fd_pins[fd] - 1
+    if count:
+        pt.fd_pins[fd] = count
+    else:
+        del pt.fd_pins[fd]
+        if fd in pt.fd_parked:
+            pt.fd_parked.remove(fd)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+@contextlib.contextmanager
+def _pinned_fd(pt):
+    """Pin through the caller's syscalls; caller holds input_lock."""
+    with _LOCK:
+        fd = _pin_fd(pt)
+    try:
+        yield fd
+    finally:
+        with _LOCK:
+            _unpin_fd(pt, fd)
+
+
+def _user_write(pt, data):
+    """Write keyboard input under the pane lock; None means it was busy."""
+    if not pt.input_lock.acquire(timeout=INPUT_LOCK_WAIT):
+        return None
+    try:
+        with _pinned_fd(pt) as fd:
+            if fd < 0:
+                return False
+            if data not in _FOCUS_REPORTS:
+                pt.input_seq += 1
+            try:
+                remaining = memoryview(data)
+                while remaining:
+                    n = os.write(fd, remaining)
+                    if n <= 0:
+                        return False
+                    remaining = remaining[n:]
+                return True
+            except OSError:
+                return False
+    finally:
+        pt.input_lock.release()
+
+
 def keys(handler, parsed, body):
     """POST /api/term/keys {tty, data} (data: base64) -> {ok: true}.
 
@@ -4660,10 +4739,11 @@ def keys(handler, parsed, body):
         return handler._json({"error": "bad base64"}, 400)
     if data not in _FOCUS_REPORTS:
         pt.touch()
-    try:
-        os.write(pt.fd, data)
-    except OSError as e:
-        return handler._json({"error": "write failed: %s" % e}, 500)
+    result = _user_write(pt, data)
+    if result is None:
+        return handler._json({"error": "terminal busy: a queued note is being typed"}, 503)
+    if not result:
+        return handler._json({"error": "write failed"}, 500)
     if pt.folder and not pt.startup_done:
         # The user typed into this shell: it is theirs now, so it counts as settled. Otherwise
         # open_pty would claim a busy (e.g. `npm run dev`) shell for another session's deferred start.

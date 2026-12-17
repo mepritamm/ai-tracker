@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import tty
 import unittest
 from unittest import mock
 
@@ -6247,6 +6248,150 @@ class TestSessionOwnership(unittest.TestCase):
                 continue
             with self.subTest(route=route):
                 self.assertEqual(self._call(route, "nope", "A").calls[-1][1], 404)
+
+
+class TestInputWriterSafety(unittest.TestCase):
+    def test_user_write_completes_short_writes(self):
+        self.assertTrue(hasattr(term_vt, "_user_write"))
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        pt = term_vt.Pty(pid=0, fd=master)
+        actual_write = os.write
+        try:
+            with mock.patch.object(term_vt.os, "write", side_effect=lambda fd, data: actual_write(fd, data[:1])):
+                self.assertTrue(term_vt._user_write(pt, b"abc"))
+            self.assertEqual(os.read(slave, 3), b"abc")
+            self.assertEqual(pt.input_seq, 1)
+        finally:
+            pt.finish()
+            os.close(slave)
+
+    def test_keys_reports_a_busy_input_lock(self):
+        self.assertTrue(hasattr(term_vt, "_user_write"))
+        master, slave = os.openpty()
+        pt = term_vt.Pty(tid="writer-busy", pid=0, fd=master)
+        handler = _FakeHandler()
+        try:
+            with mock.patch.object(config, "TERMINAL", True), \
+                 mock.patch.object(config, "AUTH", "u:p"), \
+                 mock.patch.object(term_vt, "INPUT_LOCK_WAIT", 0.01), \
+                 mock.patch.dict(term_vt.PTYS, {pt.id: pt}, clear=True):
+                pt.input_lock.acquire()
+                term_vt.keys(handler, None, {"session": "", "tty": pt.id, "data": "eA=="})
+                self.assertEqual(handler.calls[-1][1], 503)
+                self.assertEqual(pt.input_seq, 0)
+                pt.input_lock.release()
+        finally:
+            if pt.input_lock.locked():
+                pt.input_lock.release()
+            pt.finish()
+            os.close(slave)
+
+    def test_user_write_waits_and_ignores_focus_for_sequence(self):
+        self.assertTrue(hasattr(term_vt, "_user_write"))
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        pt = term_vt.Pty(pid=0, fd=master)
+        wrote = threading.Event()
+        result = []
+        try:
+            pt.input_lock.acquire()
+            t = threading.Thread(target=lambda: (result.append(term_vt._user_write(pt, b"x")), wrote.set()))
+            t.start()
+            self.assertFalse(wrote.wait(0.05))
+            self.assertEqual(pt.input_seq, 0)
+            pt.input_lock.release()
+            t.join(3)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(result, [True])
+            self.assertEqual(os.read(slave, 1), b"x")
+            self.assertEqual(pt.input_seq, 1)
+            self.assertTrue(term_vt._user_write(pt, b"\x1b[I"))
+            self.assertEqual(pt.input_seq, 1)
+        finally:
+            if pt.input_lock.locked():
+                pt.input_lock.release()
+            pt.finish()
+            os.close(slave)
+
+    def test_finish_parks_a_writer_fd_until_the_last_unpin(self):
+        self.assertTrue(hasattr(term_vt, "_user_write"))
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        pt = term_vt.Pty(pid=0, fd=master)
+        entered, proceed = threading.Event(), threading.Event()
+        written, unpin = threading.Event(), threading.Event()
+        actual_write = os.write
+        def delayed_write(fd, data):
+            if fd != master:
+                return actual_write(fd, data)
+            entered.set()
+            if not proceed.wait(3):
+                raise OSError("test timeout")
+            count = actual_write(fd, data)
+            written.set()
+            if not unpin.wait(3):
+                raise OSError("test timeout")
+            return count
+        pipes = []
+        result = []
+        try:
+            with mock.patch.object(term_vt, "INPUT_LOCK_WAIT", 0.05), \
+                 mock.patch.object(term_vt.os, "write", side_effect=delayed_write):
+                t = threading.Thread(target=lambda: result.append(term_vt._user_write(pt, b"x")))
+                t.start()
+                self.assertTrue(entered.wait(3))
+                pt.finish()
+                self.assertEqual(pt.fd, -1)
+                self.assertIn(master, pt.fd_parked)
+                os.fstat(master)
+                for _ in range(8):
+                    pipes.extend(os.pipe())
+                self.assertNotIn(master, pipes)
+                proceed.set()
+                self.assertTrue(written.wait(3))
+                self.assertEqual(os.read(slave, 1), b"x")
+                unpin.set()
+                t.join(3)
+                self.assertFalse(t.is_alive())
+                self.assertEqual(result, [True])
+                self.assertNotIn(master, pt.fd_parked)
+                with self.assertRaises(OSError):
+                    os.fstat(master)
+        finally:
+            proceed.set()
+            unpin.set()
+            if 't' in locals():
+                t.join(3)
+            for fd in pipes:
+                os.close(fd)
+            if pt.fd >= 0:
+                pt.finish()
+            os.close(slave)
+
+    def test_finish_waits_for_input_lock_before_closing(self):
+        self.assertTrue(hasattr(term_vt, "_user_write"))
+        master, slave = os.openpty()
+        pt = term_vt.Pty(pid=0, fd=master)
+        completed = threading.Event()
+        try:
+            pt.input_lock.acquire()
+            t = threading.Thread(target=lambda: (pt.finish(), completed.set()))
+            t.start()
+            self.assertFalse(completed.wait(0.05))
+            os.fstat(master)
+            pt.input_lock.release()
+            self.assertTrue(completed.wait(3))
+            t.join(3)
+            self.assertEqual(pt.fd, -1)
+        finally:
+            if pt.input_lock.locked():
+                pt.input_lock.release()
+            if 't' in locals():
+                t.join(3)
+            if pt.fd >= 0:
+                pt.finish()
+            os.close(slave)
 
 
 if __name__ == "__main__":
