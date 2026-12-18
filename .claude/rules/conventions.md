@@ -51,7 +51,8 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > after a turn of at least `NOTIFY_MIN_TURN` seconds and no dashboard tab has polled `/api/list` for 60 s; at most
 > once per turn per session and 20 runs per hour; and once more when a local caller (not read-only, not proxied,
 > not tunnelled) presses Config → Server's Test (`POST /api/notify/test`, which only signals that thread). It reads
-> only the pid files `claude.running_sessions()` already reads, writes nothing, and never signals any process but
+> only what `claude.running_sessions()` already reads — the pid files and the session title/project metadata, the
+> latter used only to fill `{title}` and `{project}` (user-approved 2026-12-18) — writes nothing, and never signals any process but
 > its own child's group on timeout. Whatever the command does on the network is its own; the tracker opens no
 > socket.*
 7. **Confirm the real log shape** — open an actual `~/.claude/projects/*.jsonl` or `~/.augment/sessions/*.json` — before writing or changing a parser. Guessing a schema is the #1 cause of bad fixes here.

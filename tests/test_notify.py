@@ -9,6 +9,7 @@ from unittest import mock
 
 from aitracker import config, models, notify, server
 from aitracker.page import build_page
+from aitracker.providers import claude
 
 
 class NotifyTests(unittest.TestCase):
@@ -22,8 +23,9 @@ class NotifyTests(unittest.TestCase):
         self.rows = []
         self.live = mock.patch.object(notify, '_session_statuses', side_effect=lambda: list(self.rows))
         self.run = mock.patch.object(notify.update, '_run', return_value=(0, b'', b''))
-        self.live.start(); self.runner = self.run.start()
-        self.addCleanup(self.live.stop); self.addCleanup(self.run.stop)
+        self.sessions = mock.patch.object(claude, 'running_sessions', return_value=[])
+        self.live.start(); self.runner = self.run.start(); self.running = self.sessions.start()
+        self.addCleanup(self.live.stop); self.addCleanup(self.run.stop); self.addCleanup(self.sessions.stop)
         notify.LAST.update(at=0.0, rc=None, reason='', sid='')
 
     def row(self, status, sid='abc', **kw):
@@ -41,15 +43,39 @@ class NotifyTests(unittest.TestCase):
         self.assertEqual(self.runner.call_count, 1)
         self.assertEqual(self.transition(1300), 1)
 
+    def test_notification_uses_matching_running_session_metadata(self):
+        self.running.return_value = [
+            {'id': 'abc', 'pid': 2, 'procStart': 'start', 'title': 'Wrong PID', 'cwd': '/wrong'},
+            {'id': 'other', 'pid': 1, 'procStart': 'start', 'title': 'Wrong session', 'cwd': '/wrong'},
+            {'id': 'abc', 'pid': 1, 'procStart': 'start', 'title': 'Real title', 'cwd': '/work/actual-project'},
+        ]
+        self.assertEqual(self.transition(), 1)
+        self.assertEqual(self.runner.call_args.args[0], ['/bin/echo', 'Real title', 'actual-project', '3'])
+        self.running.assert_called_once_with()
+
+    def test_unmatched_or_reused_pid_uses_generic_title(self):
+        self.running.return_value = [{'id': 'abc', 'pid': 1, 'procStart': 'start', 'title': 'Matched', 'cwd': '/matched'}]
+        self.assertEqual(self.transition(), 1)
+        self.assertEqual(self.runner.call_args.args[0][1], 'Matched')
+        for live in ([{'id': 'abc', 'pid': 2, 'procStart': 'start', 'title': 'Wrong', 'cwd': '/wrong'}],
+                     [{'id': 'abc', 'pid': 1, 'procStart': 'reused', 'title': 'Wrong', 'cwd': '/wrong'}]):
+            with self.subTest(live=live):
+                notify._BUSY_SINCE.clear(); notify._SENT.clear(); notify._RUNS.clear()
+                self.running.return_value = live
+                self.assertEqual(self.transition(), 1)
+                self.assertEqual(self.runner.call_args.args[0], ['/bin/echo', 'Claude session', 'project', '3'])
+
     def test_short_turn_does_not_fire(self):
         self.assertEqual(self.transition(seconds=60), 0)
         self.assertEqual(self.runner.call_count, 0)
+        self.running.assert_not_called()
 
     def test_not_quiet_does_not_fire_and_is_consumed(self):
         server.LAST_LIST_POLL = 1170
         self.assertEqual(self.transition(), 0)
         self.assertEqual(notify.tick(1300), 0)
         self.runner.assert_not_called()
+        self.running.assert_not_called()
 
     def test_waiting_is_not_turn_end(self):
         self.rows = [self.row('busy')]; notify.tick(1000)
@@ -156,11 +182,12 @@ class NotifyPidFileTests(unittest.TestCase):
             self.assertNotIn('FOO_API_KEY', env)
         notify._RUNS.clear()
 
-    def test_only_pid_files_are_opened_and_title_is_generic(self):
+    def test_reads_are_limited_to_pid_files_and_running_sessions(self):
         import builtins
         with tempfile.TemporaryDirectory() as d, mock.patch.object(config, 'LIVE_SESSIONS_DIR', d), \
              mock.patch.object(config, 'NOTIFY_CMD', ['/bin/echo', '{title}', '{project}']), \
              mock.patch.object(config, 'NOTIFY_MIN_TURN', 120), mock.patch.object(server, 'LAST_LIST_POLL', 0), \
+             mock.patch.object(claude, 'running_sessions', return_value=[]) as running, \
              mock.patch.object(notify.update, '_run', return_value=(0, b'', b'')) as run:
             path = os.path.join(d, '123.json')
             row = {'pid': 123, 'procStart': 'start', 'sessionId': 'sid', 'status': 'busy',
@@ -181,11 +208,33 @@ class NotifyPidFileTests(unittest.TestCase):
                  mock.patch.object(notify.os, 'open', side_effect=only_pid_file) as opened:
                 notify.tick(1000)
                 self.assertEqual(opened.call_count, 2)
+                running.assert_not_called()
             row['status'] = 'idle'; save()
             with mock.patch.object(builtins, 'open', side_effect=AssertionError('unexpected file')), \
                  mock.patch.object(notify.os, 'open', side_effect=only_pid_file):
                 self.assertEqual(notify.tick(1180), 1)
+            running.assert_called_once_with()
             self.assertEqual(run.call_args.args[0], ['/bin/echo', 'Claude session', 'proj'])
+
+    def test_real_provider_supplies_title_to_pid_file_edge(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(config, 'LIVE_SESSIONS_DIR', d), \
+             mock.patch.object(config, 'NOTIFY_CMD', ['/bin/echo', '{title}', '{project}']), \
+             mock.patch.object(config, 'NOTIFY_MIN_TURN', 120), mock.patch.object(server, 'LAST_LIST_POLL', 0), \
+             mock.patch.object(claude, '_pid_alive', return_value=True), \
+             mock.patch.object(claude, '_ps_lstart', return_value='start'), \
+             mock.patch.object(claude, 'find_session', return_value=None), \
+             mock.patch.object(claude, 'session_state', return_value='idle'), \
+             mock.patch.object(claude, 'session_label', return_value='From transcript'), \
+             mock.patch.object(notify.update, '_run', return_value=(0, b'', b'')) as run:
+            path = os.path.join(d, '123.json')
+            row = {'pid': 123, 'procStart': 'start', 'sessionId': 'sid', 'status': 'busy', 'cwd': '/work/proj'}
+            def save():
+                with open(path, 'w') as f: json.dump(row, f)
+            notify._BUSY_SINCE.clear(); notify._SENT.clear(); notify._RUNS.clear(); notify._TEST.clear()
+            save(); notify.tick(1000)
+            row['status'] = 'idle'; save()
+            self.assertEqual(notify.tick(1180), 1)
+            self.assertEqual(run.call_args.args[0], ['/bin/echo', 'From transcript', 'proj'])
 
     def test_symlinked_pid_file_is_not_read(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(config, 'LIVE_SESSIONS_DIR', d):

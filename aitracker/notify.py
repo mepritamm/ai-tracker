@@ -13,6 +13,7 @@ import threading
 import time
 
 from . import config, models, server, update
+from .providers import claude
 
 NOTIFY_TICK = 10.0
 QUIET_FOR = 60.0
@@ -86,7 +87,8 @@ def _edges(rows, now):
             since, _identity = _BUSY_SINCE.pop(sid)
             seconds = max(0, now - since)
             if seconds >= config.NOTIFY_MIN_TURN and _SENT.get(sid) != since:
-                ended.append({"sid": sid, "cwd": row.get("cwd"), "seconds": seconds, "since": since})
+                ended.append({"sid": sid, "pid": identity[0], "procStart": identity[1],
+                              "cwd": row.get("cwd"), "seconds": seconds, "since": since})
     for sid in set(_BUSY_SINCE) - live:
         _BUSY_SINCE.pop(sid, None)
     for sid in set(_SENT) - live:
@@ -143,10 +145,22 @@ def tick(now=None):
     if test and len(_RUNS) < MAX_PER_HOUR:
         _run_once(_argv(cmd, {"title": "Test", "cwd": "~", "seconds": 0}), "test", "", now)
         count += 1
+    running = None
     for cand in candidates:
         # Consume the edge even if a dashboard is open or the rate limit is full.
         _SENT[cand["sid"]] = cand["since"]
         if _quiet(now) and len(_RUNS) < MAX_PER_HOUR:
+            if running is None:
+                try:
+                    running = claude.running_sessions()
+                except Exception:
+                    running = []
+            match = next((row for row in running if row.get("id") == cand["sid"]
+                          and row.get("pid") == cand["pid"]
+                          and row.get("procStart") == cand["procStart"]), None)
+            if match:
+                cand["title"] = match.get("title")
+                cand["cwd"] = match.get("cwd") or cand["cwd"]
             _run_once(_argv(cmd, cand), "turn", cand["sid"], now)
             count += 1
     return count
