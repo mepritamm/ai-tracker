@@ -7,6 +7,8 @@ hidden.json
 hidden.json.lock
 notes.json
 notes.json.lock
+note_queue.json
+note_queue.json.lock
 model_keep.json
 forks.json
 forks.json.lock

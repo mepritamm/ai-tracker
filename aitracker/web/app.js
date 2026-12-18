@@ -3204,11 +3204,17 @@ function renderNotes(notes){
   const says=pushSays();
   // display newest-first (server stores in append order; reverse for display)
   const rev=[...notes].reverse();
-  el.innerHTML=rev.length?rev.map((n,ri)=>{
+  const queue=(lastData&&lastData.note_queue)||{};
+  const toggle=`<button type="button" class="note-queue-toggle" onclick="pauseNoteQueue()">${queue.paused?"Resume queue":"Pause queue"}</button>`;
+  el.innerHTML=toggle+(rev.length?rev.map((n,ri)=>{
     const idx=notes.length-1-ri;   // actual index in the server's array (for delete)
-    const hold=n.pushed&&lastData&&lastData.note_hold?`<span class="grey"> held: ${esc(lastData.note_hold)}</span>`:"";
+    const id=esc(JSON.stringify(n.id));
+    const typing=queue.typing===n.id;
+    const disabled=typing?' disabled title="being typed"':'';
+    const reason=lastData&&lastData.note_hold==="paused"?"paused — terminal and hook delivery held except Send now":lastData&&lastData.note_hold;
+    const hold=n.pushed&&reason?`<span class="grey"> held: ${esc(reason)}</span>`:"";
     const push=n.pushed
-      ?`<span class="link amber" onclick="pushNote(${idx})" title="${esc(says.tip)}">${says.chip}</span>${hold}`
+      ?`<button type="button" onclick="toggleQueuedNote(${id})"${disabled} title="${typing?'being typed':esc(says.tip)}">${says.chip} · cancel</button>${hold}`
       :n.unconfirmed
         ?`<span class="link grey" onclick="pushNote(${idx})" title="This may already have been sent; queuing types it again">sent · not confirmed — re-queue</span>`
         :`<span class="link green" onclick="pushNote(${idx})" title="Send this into the live session">${ico('play')} push</span>`;
@@ -3219,9 +3225,12 @@ function renderNotes(notes){
       `<div class=nft>`+
         `<span class="link blue" onclick="copyNote(${idx})" title="Copy to clipboard">${ico('copy')} copy</span>`+
         push+
-        `<span class="link grey" onclick="removeNote(${idx})">${ico('close')} remove</span>`+
+        (n.pushed?`<button type="button" aria-label="Move note earlier" onclick="moveQueuedNote(${id},-1)"${disabled}${idx===0?' disabled':''}>${ico('arrow-up')}</button>`+
+          `<button type="button" aria-label="Move note later" onclick="moveQueuedNote(${id},1)"${disabled}${idx===notes.length-1?' disabled':''}>${ico('arrow-down')}</button>`+
+          `<button type="button" onclick="sendQueuedNoteNow(${id})"${disabled}>Send now</button>`:"")+
+        `<button type="button" onclick="removeNote(${idx})"${disabled}>${ico('close')} remove</button>`+
       `</div></div>`;
-  }).join(""):`<div class=empty>no notes yet</div>`;
+  }).join(""):`<div class=empty>no notes yet</div>`);
 }
 async function addNote(){
   if(!cur){alert("Pick a session first");return}
@@ -3256,6 +3265,23 @@ async function pushNote(idx){
   renderNotes(lastData?lastData.notes||[]:[]);renderSide();
   const now=(j.notes||[])[idx];
   if(now&&now.pushed) toast(pushSays().toast,"");
+}
+async function queueNoteAction(path, body){
+  if(!cur)return;
+  const j=await sessJSON(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:cur,...body})});
+  if(j===STALE)return;
+  if(j.error){toast(j.error,"");poll();return}
+  if(lastData&&j.notes)lastData.notes=j.notes;
+  if(lastData&&typeof j.paused==="boolean")lastData.note_queue={...(lastData.note_queue||{}),paused:j.paused};
+  renderNotes(lastData?lastData.notes||[]:[]);renderSide();poll();
+}
+function pauseNoteQueue(){return queueNoteAction("/api/notes/pause",{paused:!((lastData&&lastData.note_queue)||{}).paused})}
+function toggleQueuedNote(id){return queueNoteAction("/api/notes/push",{id,pushed:true})}
+function sendQueuedNoteNow(id){return queueNoteAction("/api/notes/send-now",{id})}
+function moveQueuedNote(id,delta){
+  const notes=(lastData&&lastData.notes)||[], idx=notes.findIndex(n=>n.id===id), to=idx+delta;
+  if(idx<0||to<0||to>=notes.length)return;
+  return queueNoteAction("/api/notes/move",{id,to});
 }
 function copyNote(idx){
   if(!lastData)return;

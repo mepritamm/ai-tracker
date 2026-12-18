@@ -39,6 +39,7 @@ HIDDEN_FILE = os.path.join(_HERE, "hidden.json")   # {session_id: hidden_at_epoc
 
 
 NOTES_FILE = os.path.join(_HERE, "notes.json")
+NOTE_QUEUE_FILE = os.path.join(_HERE, "note_queue.json")
 
 
 # {session_id: model_id} -- the newest-per-family model id the user deliberately chose to

@@ -29,16 +29,23 @@ def _hold(sid, reason):
 
 
 def hold_reason(sid):
+    if sid in store.paused_sids() and any(n.get('pushed') for n in store.load_notes().get(sid, [])):
+        return 'paused'
     with _LOCK:
         return _HOLD.get(sid)
 
 
+def _eligible(notes, now, paused):
+    return [n for n in notes if n.get('pushed') and not store._in_flight(n)
+            and 'unconfirmed' not in n and not store._fresh_claim(n, now)
+            and (not paused or n.get('now') is True)]
+
+
 def _targets(now):
     targets = []
+    paused = store.paused_sids()
     for sid, notes in store.load_notes().items():
-        if not any(n.get('pushed') and not store._in_flight(n)
-                   and 'unconfirmed' not in n and not store._fresh_claim(n, now)
-                   for n in notes):
+        if not _eligible(notes, now, sid in paused):
             continue
         with term_vt._LOCK:
             ptys = list(term_vt._session_ptys(sid))
@@ -67,7 +74,12 @@ def _idle(sid, pt, states, now, turn):
         return 'no input box on screen'
     if box:
         return 'draft in the input box'
-    if now - pt.last_active < config.LIVE_WINDOW / 10:
+    paused = sid in store.paused_sids()
+    eligible = _eligible(notes, now, paused)
+    if paused and not eligible:
+        return 'paused'
+    send_now = bool(eligible and eligible[0].get('now') is True)
+    if not send_now and now - pt.last_active < config.LIVE_WINDOW / 10:
         return "you're typing in it"
     return None
 
@@ -90,8 +102,17 @@ def _late_confirm(now):
 
 def _deliver(sid, pt, state, turn, snapshot):
     token = secrets.token_hex(8)
-    text = store.claim_next_note(sid, token, time.time(), turn=turn)
+    paused = sid in store.paused_sids()
+    text = store.claim_next_note(sid, token, time.time(), turn=turn, only_now=paused)
     if text is None:
+        return False
+    # Selection can change after the sweep: never use another note's Send-now
+    # marker to bypass the typing window for the one actually claimed.
+    claimed = next((n for n in store.load_notes().get(sid, []) if n.get('claim') == token), None)
+    if (not claimed or (claimed.get('now') is not True
+                        and time.time() - pt.last_active < config.LIVE_WINDOW / 10)):
+        store.release_claim(sid, token)
+        _hold(sid, "you're typing in it")
         return False
     with _LOCK:
         _LIVE.add(token)

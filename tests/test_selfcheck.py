@@ -672,6 +672,7 @@ def _run():
     assert (da["pinned"], da["open_flags"], da["note_count"]) == (True, 1, 1), da
     assert da["notes"][0]["id"] == "bbbbbbbbbbbb", da["notes"]
     assert "note_hold" in dw and "note_hold" in da, (dw.get("note_hold"), da.get("note_hold"))
+    assert dw["note_queue"] == da["note_queue"] == {"paused": False, "typing": None}
     os.unlink(config.PINS_FILE); os.unlink(config.NOTES_FILE); os.unlink(config.FLAGS_FILE)
     config.PINS_FILE, config.NOTES_FILE, config.FLAGS_FILE = _pins_snap, _notes_snap, _flags_snap2
     _AUGGIE_LIST_CACHE.clear()

@@ -729,6 +729,20 @@ window.CR = window.CR || {};
     });
   });
 
+  [['cr:note-pause','/api/notes/pause'],['cr:note-move','/api/notes/move'],
+   ['cr:note-now','/api/notes/send-now'],['cr:note-cancel','/api/notes/push']].forEach(function(pair){
+    on(pair[0],function(payload){
+      if(!payload||!payload.sessionId||typeof fetch!=='function')return;
+      var body={session:payload.sessionId};
+      if(pair[0]==='cr:note-pause')body.paused=payload.paused;
+      else {body.id=payload.id;if(pair[0]==='cr:note-move')body.to=payload.to;if(pair[0]==='cr:note-cancel')body.pushed=true;}
+      fetch(pair[1],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+        .then(function(r){return r.json().then(function(j){return {ok:r.ok,data:j};});})
+        .then(function(r){if(!r.ok)emit('notify',{text:r.data.error||'Could not update queue'});if(typeof cur!=='undefined'&&cur===payload.sessionId&&typeof poll==='function')poll();})
+        .catch(function(){emit('notify',{text:'Could not update queue'});});
+    });
+  });
+
   // Run a command — the SAME POST /api/term/run + GET /api/term/stream (SSE)
   // pair ext_run.js's own embedded runner already drives from the classic
   // sidebar; this is not a second implementation of that runner, just a second

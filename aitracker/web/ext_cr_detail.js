@@ -2034,6 +2034,23 @@
           }
           break;
         }
+        case "note-pause":
+          ctx.emit("cr:note-pause", {sessionId:sid, paused:!((ui.lastSession&&ui.lastSession.note_queue)||{}).paused});
+          break;
+        case "note-move": {
+          var moveId=t.getAttribute("data-id"), moveDir=parseInt(t.getAttribute("data-dir"),10);
+          var moveNotes=(ui.lastSession&&ui.lastSession.notes)||[];
+          var moveIdx=moveNotes.findIndex(function(x){return x.id===moveId;});
+          if(moveIdx>=0 && moveIdx+moveDir>=0 && moveIdx+moveDir<moveNotes.length)
+            ctx.emit("cr:note-move", {sessionId:sid,id:moveId,to:moveIdx+moveDir});
+          break;
+        }
+        case "note-now":
+          ctx.emit("cr:note-now", {sessionId:sid,id:t.getAttribute("data-id")});
+          break;
+        case "note-cancel":
+          ctx.emit("cr:note-cancel", {sessionId:sid,id:t.getAttribute("data-id")});
+          break;
         case "note-remove":
           var rmIdx = parseInt(t.getAttribute("data-idx"), 10);
           var rmNote = (ui.lastSession && ui.lastSession.notes || [])[rmIdx];
@@ -3007,6 +3024,7 @@
     var notes = session.notes || [];
     setPanelCount(wrap, notes.length || "—");
     var pushWhen = session.push_when || "none";
+    var queue = session.note_queue || {};
     var chip = pushWhen === "term" ? { text: "queued · on idle", cls: "crd-chip-quiet" } :
       pushWhen === "turn" ? { text: "queued · lands at turn-end", cls: "crd-chip-quiet" } :
       pushWhen === "wake" ? { text: "queued · on wake", cls: "crd-chip-sunken" } :
@@ -3014,15 +3032,21 @@
     var rows = notes.map(function (n, i) {
       // FIX 1 (capability #31: markdown rendering names "notes" explicitly).
       var state = n.pushed ? chip : n.unconfirmed ? { text: "sent · not confirmed", cls: "crd-chip-sunken" } : null;
-      var hold = n.pushed && session.note_hold ? '<span class="crd-note-chip crd-chip-sunken">held: ' + esc(session.note_hold) + '</span>' : '';
+      var reason = session.note_hold === 'paused' ? 'paused — terminal and hook delivery held except Send now' : session.note_hold;
+      var hold = n.pushed && reason ? '<span class="crd-note-chip crd-chip-sunken">held: ' + esc(reason) + '</span>' : '';
+      var disabled = queue.typing === n.id ? ' disabled title="being typed"' : '';
+      var controls = n.pushed ? '<button data-act="note-cancel" data-id="' + esc(n.id) + '"' + disabled + '>cancel</button>' +
+        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="-1" aria-label="Move note earlier"' + disabled + (i===0?' disabled':'') + '>' + svgIcon(ctx, "arrow-up") + '</button>' +
+        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="1" aria-label="Move note later"' + disabled + (i===notes.length-1?' disabled':'') + '>' + svgIcon(ctx, "arrow-down") + '</button>' +
+        '<button data-act="note-now" data-id="' + esc(n.id) + '"' + disabled + '>Send now</button>' : '';
       return '<div class="crd-note-row"><div class="crd-note-body">' + mdHtml(ctx, n.text) + "</div>" +
         (state ? '<span class="crd-note-chip ' + state.cls + '">' + state.text + "</span>" : '') + hold +
-        '<span class="crd-note-actions">' +
+        '<span class="crd-note-actions">' + controls +
           '<button data-act="note-copy" data-idx="' + i + '">copy</button>' +
           '<button data-act="note-remove" data-idx="' + i + '">remove</button>' +
         "</span></div>";
     }).join("");
-    var body = '<div class="crd-plan-head"><span class="tn-emo-n" aria-hidden="true">' + svgIcon(ctx, "note") + '</span> PLAN ON THE GO · ' + notes.length + " notes</div>" +
+    var body = '<div class="crd-plan-head"><span class="tn-emo-n" aria-hidden="true">' + svgIcon(ctx, "note") + '</span> PLAN ON THE GO · ' + notes.length + ' notes <button data-act="note-pause">' + (queue.paused?'Resume queue':'Pause queue') + '</button></div>' +
       (rows || emptyHtml("No notes queued", "Jot one below — it'll queue for delivery.")) +
       '<div class="crd-plan-footer">' +
         '<input class="crd-plan-input" type="text" placeholder="Jot the next thing…">' +

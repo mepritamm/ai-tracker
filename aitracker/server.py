@@ -1113,6 +1113,39 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "session and index required"}, 400)
             else:
                 self._json({"ok": True, "notes": stack})
+        elif p.path in ("/api/notes/pause", "/api/notes/move", "/api/notes/send-now"):
+            sid = body.get("session")
+            if not isinstance(sid, str) or not sid:
+                self._json({"error": "session required"}, 400)
+                return
+            if p.path == "/api/notes/pause":
+                paused = body.get("paused")
+                if not isinstance(paused, bool):
+                    self._json({"error": "paused must be boolean"}, 400)
+                    return
+                try:
+                    store.set_paused(sid, paused, time.time())
+                except (OSError, ValueError):
+                    self._json({"error": "queue state unavailable"}, 503)
+                    return
+                self._json({"ok": True, "paused": sid in store.paused_sids()})
+                return
+            note_id = body.get("id")
+            if not isinstance(note_id, str) or not store.NOTE_ID_RE.fullmatch(note_id):
+                self._json({"error": "invalid note id"}, 400)
+                return
+            if p.path == "/api/notes/move":
+                stack, error = store.move_note(sid, note_id, body.get("to"))
+            else:
+                stack, error = store.send_now_note(sid, note_id)
+            if error == "typing":
+                self._json({"error": "too late: being typed", "notes": stack}, 409)
+            elif error == "changed":
+                self._json({"error": "notes changed", "notes": stack}, 409)
+            elif error == "range":
+                self._json({"error": "invalid destination", "notes": stack}, 400)
+            else:
+                self._json({"ok": True, "notes": stack})
         elif p.path == "/api/notes/next":
             self._json({"note": store.pop_next_note(body.get("session", ""), time.time())})
         elif p.path in EXTRA_POST:

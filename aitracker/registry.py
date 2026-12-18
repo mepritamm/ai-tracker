@@ -9,6 +9,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
 # `make bundle` emits a file that won't parse.
+from .store import paused_sids
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase
@@ -393,6 +394,9 @@ def parse_any(sid):
     if _pty is not None and d.get("push_when") in ("turn", "wake"):
         d["push_when"] = "term"
     d["note_hold"] = _note_hold(sid)
+    notes = d.get("notes") or []
+    d["note_queue"] = {"paused": sid in paused_sids(),
+                       "typing": next((n.get("id") for n in notes if "sending" in n), None)}
     d["term_attached"] = _pty is not None
     # ALWAYS present, honest None when nothing is attached — never omitted (an omitted key
     # is what made term_attached itself dead code twice in this codebase before it landed

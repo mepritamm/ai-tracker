@@ -1156,5 +1156,367 @@ console.log('both note renderers show escaped hold reasons');
         self.assertFalse(self.worker.start())
 
 
+class TestQueueControls(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.notes = mock.patch.object(config, 'NOTES_FILE', os.path.join(self.tmp.name, 'notes.json'))
+        self.queue = mock.patch.object(config, 'NOTE_QUEUE_FILE', os.path.join(self.tmp.name, 'note_queue.json'), create=True)
+        self.notes.start()
+        self.queue.start()
+
+    def tearDown(self):
+        self.queue.stop()
+        self.notes.stop()
+        self.tmp.cleanup()
+
+    def test_pause_between_sweep_and_mark_refuses_write(self):
+        from aitracker import term_vt
+        store.add_note('s', 'hello', True)
+        self.assertFalse(store.paused_sids())
+        self.assertEqual(store.claim_next_note('s', 'token', 1, turn='u'), 'hello')
+        self.assertTrue(store.set_paused('s', True, 2))
+        mark = lambda: store.mark_sending('s', 'token', 3, 0, 'u')
+        master, slave = os.openpty()
+        tty.setraw(slave)
+        pt = term_vt.Pty(pid=0, fd=master, screen=term_vt.Screen(80, 24))
+        try:
+            result = term_vt.type_note(pt, 's', 'hello', (), mark, lambda: None)
+            self.assertFalse(result['sent'])
+            self.assertFalse(select.select([slave], [], [], .02)[0])
+            self.assertNotIn('sending', store.load_notes()['s'][0])
+            self.assertTrue(store.release_claim('s', 'token'))
+        finally:
+            pt.finish()
+            os.close(slave)
+
+    def test_move_reorders_by_durable_id_and_rejects_sending(self):
+        a = store.add_note('s', 'one', True)[0]['id']
+        b = store.add_note('s', 'two', True)[1]['id']
+        self.assertEqual([n['id'] for n in store.move_note('s', b, 0)[0]], [b, a])
+        self.assertEqual(store.claim_next_note('s', 'token', 1), 'two')
+        self.assertTrue(store.mark_sending('s', 'token', 2, 0, 'u'))
+        self.assertEqual(store.move_note('s', b, 1)[1], 'typing')
+        self.assertEqual(store.move_note('s', 'aaaaaaaaaaaa', 0)[1], 'changed')
+
+    def test_send_now_is_atomic_and_overrides_pause(self):
+        a = store.add_note('s', 'one', True)[0]['id']
+        b = store.add_note('s', 'two', True)[1]['id']
+        store.set_paused('s', True, 1)
+        stack, error = store.send_now_note('s', b)
+        self.assertIsNone(error)
+        self.assertEqual([n['id'] for n in stack], [b, a])
+        self.assertTrue(stack[0]['now'])
+        self.assertEqual(store.claim_next_note('s', 'token', 2, turn='u', only_now=True), 'two')
+        self.assertTrue(store.mark_sending('s', 'token', 3, 0, 'u'))
+
+    def test_pause_round_trip_preserves_other_queue_state(self):
+        store._save_json(config.NOTE_QUEUE_FILE, {'delivered': [{'id': 'a'}]})
+        self.assertTrue(store.set_paused('s', True, 12))
+        self.assertEqual(store.paused_sids(), {'s': 12})
+        self.assertTrue(store.set_paused('s', False, 13))
+        self.assertEqual(store.paused_sids(), {})
+        self.assertEqual(store._load_json(config.NOTE_QUEUE_FILE, {})['delivered'], [{'id': 'a'}])
+
+    def test_pause_writer_and_mark_are_serialized_across_files(self):
+        store.add_note('s', 'hello', True)
+        store.claim_next_note('s', 'token', 1, turn='u')
+        entered, release, marked = threading.Event(), threading.Event(), threading.Event()
+        result = []
+        save = store._save_json
+        def slow_save(path, data, *args, **kwargs):
+            if path == config.NOTE_QUEUE_FILE:
+                entered.set()
+                self.assertTrue(release.wait(3))
+            return save(path, data, *args, **kwargs)
+        def mark():
+            result.append(store.mark_sending('s', 'token', 3, 0, 'u'))
+            marked.set()
+        with mock.patch.object(store, '_save_json', side_effect=slow_save):
+            pause = threading.Thread(target=lambda: store.set_paused('s', True, 2))
+            worker = threading.Thread(target=mark)
+            pause.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                worker.start()
+                self.assertFalse(marked.wait(.05))
+            finally:
+                release.set()
+                pause.join(3)
+                if worker.ident is not None:
+                    worker.join(3)
+        self.assertFalse(pause.is_alive() or worker.is_alive())
+        self.assertEqual(result, [False])
+
+    def test_paused_hook_drains_only_send_now_note(self):
+        a = store.add_note('s', 'normal', True)[0]['id']
+        b = store.add_note('s', 'urgent', True)[1]['id']
+        store.set_paused('s', True, 1)
+        self.assertIsNone(store.pop_next_note('s', 2))
+        store.send_now_note('s', b)
+        self.assertEqual(store.pop_next_note('s', 3), 'urgent')
+        self.assertEqual([n['id'] for n in store.load_notes()['s']], [a])
+        self.assertIsNone(store.pop_next_note('s', 4))
+
+    def test_unreadable_pause_state_fails_closed_for_both_paths(self):
+        store.add_note('s', 'normal', True)
+        with open(config.NOTE_QUEUE_FILE, 'w') as f:
+            f.write('{invalid')
+        self.assertIsNone(store.pop_next_note('s', 1))
+        self.assertEqual(store.claim_next_note('s', 'token', 2), 'normal')
+        self.assertFalse(store.mark_sending('s', 'token', 3, 0, 'u'))
+
+    def test_reordering_invalidates_unsent_claims(self):
+        for action in ('move', 'send_now'):
+            with self.subTest(action=action):
+                store.save_notes({})
+                a = store.add_note('s', 'one', True)[0]['id']
+                b = store.add_note('s', 'two', True)[1]['id']
+                self.assertEqual(store.claim_next_note('s', 'old', 1, turn='u'), 'one')
+                stack, error = store.move_note('s', b, 0) if action == 'move' else store.send_now_note('s', b)
+                self.assertIsNone(error)
+                self.assertEqual([n['id'] for n in stack], [b, a])
+                self.assertFalse(store.mark_sending('s', 'old', 2, 0, 'u'))
+                self.assertEqual(store.claim_next_note('s', 'new', 3, turn='u'), 'two')
+
+    def test_reordering_does_not_touch_sending_or_unconfirmed(self):
+        a = store.add_note('s', 'one', True)[0]['id']
+        b = store.add_note('s', 'two', True)[1]['id']
+        store.claim_next_note('s', 'old', 1, turn='u')
+        store.mark_sending('s', 'old', 2, 0, 'u')
+        self.assertIsNone(store.move_note('s', b, 0)[1])
+        first = next(n for n in store.load_notes()['s'] if n['id'] == a)
+        self.assertEqual((first['claim'], first['sending']), ('old', 2))
+        store.finish_claim('s', 'old', False, 3)
+        before = next(n for n in store.load_notes()['s'] if n['id'] == a)
+        self.assertIsNone(store.move_note('s', b, 1)[1])
+        after = next(n for n in store.load_notes()['s'] if n['id'] == a)
+        self.assertEqual(after, before)
+
+    def test_pause_write_never_overwrites_corrupt_queue_state(self):
+        with open(config.NOTE_QUEUE_FILE, 'w') as f:
+            f.write('{invalid')
+        with self.assertRaises(ValueError):
+            store.set_paused('s', True, 1)
+        with open(config.NOTE_QUEUE_FILE) as f:
+            self.assertEqual(f.read(), '{invalid')
+
+    def test_pause_write_preserves_malformed_paused_field(self):
+        original = {'paused': 'unknown', 'delivered': [{'id': 'a'}]}
+        store._save_json(config.NOTE_QUEUE_FILE, original)
+        with self.assertRaises(ValueError):
+            store.set_paused('s', True, 1)
+        self.assertEqual(store._load_json(config.NOTE_QUEUE_FILE, {}), original)
+
+
+class TestQueueWorker(unittest.TestCase):
+    write_pidfile = TestNoteWorker.write_pidfile
+    frame = TestNoteWorker.frame
+    received = TestNoteWorker.received
+    tick_patches = TestNoteWorker.tick_patches
+
+    def setUp(self):
+        TestNoteWorker.setUp(self)
+        self.queue_patch = mock.patch.object(config, 'NOTE_QUEUE_FILE', os.path.join(self.tmp.name, 'queue.json'))
+        self.queue_patch.start()
+
+    def tearDown(self):
+        self.queue_patch.stop()
+        TestNoteWorker.tearDown(self)
+
+    def test_pause_holds_and_send_now_obeys_hard_guards(self):
+        from aitracker import util
+        note_id = store.add_note('s', 'hello', True)[0]['id']
+        store.set_paused('s', True, 1)
+        self.assertEqual(self.worker.hold_reason('s'), 'paused')
+        self.pt.last_active = time.time()
+        store.send_now_note('s', note_id)
+        self.state['status_raw'] = 'waiting'
+        with self.tick_patches(), mock.patch.object(term_vt, 'type_note') as writer:
+            self.worker.tick()
+            writer.assert_not_called()
+        self.state['status_raw'] = 'idle'
+        line = util.TRACKER_LINE_PREFIX + 'hello'
+        def sleep(delay):
+            self.frame(line if delay == term_vt.INJECT_KEY_GAP else '')
+        with self.tick_patches(), mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=line), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
+            self.worker.tick()
+            self.assertEqual(self.worker.tick(), 1)
+        self.assertEqual(self.received(), line.encode() + b'\r')
+
+    def test_cancelled_send_now_cannot_bypass_another_notes_window(self):
+        store.add_note('s', 'ordinary', True)
+        urgent = store.add_note('s', 'urgent', True)[1]['id']
+        store.send_now_note('s', urgent)
+        self.pt.last_active = time.time()
+        claim = store.claim_next_note
+        def race(sid, token, now, **kwargs):
+            store.toggle_note_pushed(sid, note_id=urgent)
+            return claim(sid, token, now, **kwargs)
+        with self.tick_patches(), mock.patch.object(store, 'claim_next_note', side_effect=race):
+            self.worker.tick()
+            self.worker.tick()
+        self.assertEqual(self.received(), b'')
+        self.assertEqual(self.worker.hold_reason('s'), "you're typing in it")
+        notes = store.load_notes()['s']
+        self.assertTrue(next(n for n in notes if n['text'] == 'ordinary')['pushed'])
+
+    def test_paused_queue_without_send_now_skips_live_probe(self):
+        store.add_note('s', 'hello', True)
+        store.set_paused('s', True, 1)
+        with mock.patch.object(term_vt, '_session_ptys', return_value=[self.pt]), \
+             mock.patch.object(term_vt, '_foreground_is_claude', return_value=True), \
+             mock.patch.object(self.worker.claude, 'running_sessions') as running:
+            self.assertEqual(self.worker.tick(), 0)
+            running.assert_not_called()
+        self.assertEqual(self.worker.hold_reason('s'), 'paused')
+
+
+class TestQueueRoutes(unittest.TestCase):
+    def setUp(self):
+        from aitracker import server
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patches = [mock.patch.object(config, 'NOTES_FILE', os.path.join(self.tmp.name, 'notes.json')),
+                        mock.patch.object(config, 'NOTE_QUEUE_FILE', os.path.join(self.tmp.name, 'queue.json')),
+                        mock.patch.object(config, 'AUTH', '')]
+        for p in self.patches: p.start()
+        self.srv = server.Server(('127.0.0.1', 0), server.Handler)
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close(); self.thread.join(3)
+        for p in reversed(self.patches): p.stop()
+        self.tmp.cleanup()
+
+    def post(self, path, payload):
+        import http.client
+        conn = http.client.HTTPConnection('127.0.0.1', self.srv.server_address[1], timeout=5)
+        try:
+            conn.request('POST', path, body=json.dumps(payload), headers={'Content-Type': 'application/json'})
+            response = conn.getresponse()
+            data = response.read()
+            try: parsed = json.loads(data)
+            except ValueError: parsed = {}
+            return response.status, parsed
+        finally:
+            conn.close()
+
+    def test_queue_routes_pause_move_and_send_now(self):
+        a = store.add_note('s', 'one', True)[0]['id']
+        b = store.add_note('s', 'two', True)[1]['id']
+        status, reply = self.post('/api/notes/pause', {'session': 's', 'paused': True})
+        self.assertEqual((status, reply['paused']), (200, True))
+        status, reply = self.post('/api/notes/move', {'session': 's', 'id': b, 'to': 0})
+        self.assertEqual((status, [n['id'] for n in reply['notes']]), (200, [b, a]))
+        status, reply = self.post('/api/notes/send-now', {'session': 's', 'id': b})
+        self.assertEqual((status, reply['notes'][0]['now']), (200, True))
+        self.assertEqual(self.post('/api/notes/move', {'session': 's', 'id': '../x', 'to': 0})[0], 400)
+        self.assertEqual(self.post('/api/notes/move', {'session': 's', 'id': b, 'to': 99})[0], 400)
+        self.assertEqual(self.post('/api/notes/move', {'session': 's', 'id': b, 'to': True})[0], 400)
+        self.assertEqual(self.post('/api/notes/pause', {'session': 's', 'paused': 'yes'})[0], 400)
+
+    def test_queue_routes_refuse_sending_note(self):
+        note_id = store.add_note('s', 'hello', True)[0]['id']
+        store.claim_next_note('s', 'token', 1)
+        store.mark_sending('s', 'token', 2, 0, 'u')
+        self.assertEqual(self.post('/api/notes/move', {'session': 's', 'id': note_id, 'to': 0})[0], 409)
+        self.assertEqual(self.post('/api/notes/send-now', {'session': 's', 'id': note_id})[0], 409)
+
+    def test_shared_detail_reports_pause_and_typing(self):
+        from aitracker import registry
+        provider = mock.Mock()
+        provider.parse.return_value = {'meta': None, 'push_when': 'none',
+                                       'notes': [{'id': 'aaaaaaaaaaaa', 'sending': 1}]}
+        store.set_paused('s', True, 1)
+        with mock.patch.object(registry, 'provider_for', return_value=provider), \
+             mock.patch.object(registry, '_attached_pty', return_value=None), \
+             mock.patch.object(registry, 'resolve_fork_child', return_value=''), \
+             mock.patch.object(registry, 'fork_parent_of', return_value=''):
+            detail = registry.parse_any('s')
+        self.assertEqual(detail['note_queue'], {'paused': True, 'typing': 'aaaaaaaaaaaa'})
+
+    def test_hook_route_obeys_pause_and_send_now(self):
+        store.add_note('s', 'normal', True)
+        urgent = store.add_note('s', 'urgent', True)[1]['id']
+        self.assertEqual(self.post('/api/notes/pause', {'session': 's', 'paused': True})[0], 200)
+        self.assertIsNone(self.post('/api/notes/next', {'session': 's'})[1]['note'])
+        self.assertEqual(self.post('/api/notes/send-now', {'session': 's', 'id': urgent})[0], 200)
+        self.assertEqual(self.post('/api/notes/next', {'session': 's'})[1]['note'], 'urgent')
+        self.assertIsNone(self.post('/api/notes/next', {'session': 's'})[1]['note'])
+
+    @unittest.skipUnless(shutil.which('node'), 'node is needed for browser renderer tests')
+    def test_queue_controls_render_and_route_actions(self):
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web')
+        scripts = [r'''const fs = require('fs'), vm = require('vm');
+const root = process.argv[1];
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const app = fs.readFileSync(root + '/app.js', 'utf8');
+const a = app.indexOf('const PUSH_SAYS={'), b = app.indexOf('async function addNote()', a);
+if (a < 0 || b < 0) throw Error('classic renderer missing');
+const nodes = {notes_list: {}, notec: {}};
+const ctx = {$: k => nodes[k], esc, md: esc, ico: name => 'ICON:' + name, lastData: {push_when:'term', note_hold:'paused', note_queue:{paused:true,typing:'aaaaaaaaaaaa'}}};
+vm.runInNewContext(app.slice(a,b) + '\nrenderNotes([{id:"aaaaaaaaaaaa",text:"one",pushed:true},{id:"bbbbbbbbbbbb",text:"two",pushed:true}]);', ctx);
+const html = nodes.notes_list.innerHTML;
+for (const expected of ['Resume queue','Move note earlier','Move note later','Send now','being typed','terminal and hook delivery held','ICON:arrow-up','ICON:arrow-down'])
+  if (!html.includes(expected)) throw Error('classic missing ' + expected);
+if (!/toggleQueuedNote\(&quot;aaaaaaaaaaaa&quot;\)" disabled/.test(html)) throw Error('classic typing note cancel is not disabled');
+if (/toggleQueuedNote\(&quot;bbbbbbbbbbbb&quot;\)" disabled/.test(html)) throw Error('classic other note cancel is disabled');
+const cr = fs.readFileSync(root + '/ext_cr_detail.js', 'utf8');
+const c = cr.indexOf('  function renderPlan('), d = cr.indexOf('  // ---- Evidence column panels ----', c);
+if (c < 0 || d < 0) throw Error('control-room renderer missing');
+const state = {output:''};
+const crctx={esc,setPanelCount:()=>{},setPanelBody:(_,v)=>state.output=v,mdHtml:(_,s)=>esc(s),svgIcon:(_ctx,name)=>'ICON:'+name,emptyHtml:()=>''};
+vm.runInNewContext(cr.slice(c,d) + '\nrenderPlan({}, {}, {push_when:"term",note_hold:"paused",note_queue:{paused:true,typing:"aaaaaaaaaaaa"},notes:[{id:"aaaaaaaaaaaa",text:"one",pushed:true},{id:"bbbbbbbbbbbb",text:"two",pushed:true}]});',crctx);
+for (const expected of ['Resume queue','Move note earlier','Move note later','Send now','being typed','terminal and hook delivery held','ICON:arrow-up','ICON:arrow-down'])
+  if (!state.output.includes(expected)) throw Error('control room missing ' + expected);
+if (!/data-act="note-cancel" data-id="aaaaaaaaaaaa" disabled/.test(state.output)) throw Error('control room typing note cancel is not disabled');
+if (/data-act="note-cancel" data-id="bbbbbbbbbbbb" disabled/.test(state.output)) throw Error('control room other note cancel is disabled');
+const classicCss=fs.readFileSync(root+'/app.css','utf8'), crCss=fs.readFileSync(root+'/ext_cr_detail.css','utf8');
+if (!classicCss.includes('flex-wrap:wrap') || !classicCss.includes('.note-queue-toggle{min-height:44px}')) throw Error('classic queue controls do not wrap or meet phone touch sizing');
+if (!crCss.includes('.crd-plan-head button { min-height: 44px; }')) throw Error('control-room queue toggle lacks phone touch sizing');
+console.log('both interfaces expose accessible queue controls');
+''', r'''const fs = require('fs'), vm = require('vm');
+const root = process.argv[1];
+(async () => {
+  const app = fs.readFileSync(root + '/app.js', 'utf8');
+  const a=app.indexOf('async function queueNoteAction('), b=app.indexOf('function copyNote(',a);
+  if(a<0||b<0)throw Error('classic queue action handlers missing');
+  const calls=[], stale={};
+  const ctx={cur:'s',lastData:{note_queue:{paused:false},notes:[{id:'a',pushed:true},{id:'b',pushed:true}]},
+    STALE:stale, sessJSON:async (path,options)=>{calls.push([path,JSON.parse(options.body)]);return {ok:true};},
+    renderNotes:()=>{},renderSide:()=>{},poll:()=>{},toast:()=>{}};
+  vm.runInNewContext(app.slice(a,b),ctx);
+  await ctx.pauseNoteQueue(); await ctx.toggleQueuedNote('a'); await ctx.sendQueuedNoteNow('a'); await ctx.moveQueuedNote('b',-1);
+  const expected=[['/api/notes/pause',{session:'s',paused:true}],['/api/notes/push',{session:'s',id:'a',pushed:true}],
+    ['/api/notes/send-now',{session:'s',id:'a'}],['/api/notes/move',{session:'s',id:'b',to:0}]];
+  if(JSON.stringify(calls)!==JSON.stringify(expected))throw Error('classic queue actions send wrong payloads: '+JSON.stringify(calls));
+  const boot=fs.readFileSync(root+'/ext_cr_boot.js','utf8');
+  const c=boot.indexOf("  [['cr:note-pause'"),d=boot.indexOf('  // Run a command —',c);
+  if(c<0||d<0)throw Error('control-room queue listeners missing');
+  const listeners={}, out=[];
+  const bc={on:(name,fn)=>listeners[name]=fn,fetch:(url,opt)=>{out.push([url,JSON.parse(opt.body)]);return Promise.resolve({ok:true,json:async()=>({})});},
+    emit:()=>{},cur:'s',poll:()=>{}};
+  vm.runInNewContext(boot.slice(c,d),bc);
+  listeners['cr:note-pause']({sessionId:'s',paused:true});listeners['cr:note-cancel']({sessionId:'s',id:'a'});
+  listeners['cr:note-now']({sessionId:'s',id:'a'});listeners['cr:note-move']({sessionId:'s',id:'b',to:0});
+  if(JSON.stringify(out)!==JSON.stringify(expected))throw Error('control-room queue actions send wrong payloads: '+JSON.stringify(out));
+  console.log('both interfaces send correct queue actions');
+})().catch(err=>{console.error(err);process.exit(1)});
+''']
+        for script in scripts:
+            run = subprocess.run(['node', '-e', script, web], text=True, capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_pause_route_reports_corrupt_queue_without_overwrite(self):
+        with open(config.NOTE_QUEUE_FILE, 'w') as f:
+            f.write('{invalid')
+        status, reply = self.post('/api/notes/pause', {'session':'s','paused':True})
+        self.assertEqual(status, 503)
+        self.assertEqual(reply['error'], 'queue state unavailable')
+        with open(config.NOTE_QUEUE_FILE) as f:
+            self.assertEqual(f.read(), '{invalid')
+
+
 if __name__ == "__main__":
     unittest.main()

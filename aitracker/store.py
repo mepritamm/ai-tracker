@@ -266,7 +266,7 @@ def _edit_note(sid, idx, want_text, want_pushed, delete, note_id=None):
             stack.pop(index)
         else:
             note["pushed"] = not note.get("pushed", False)
-            for key in ("claim", "claimed_at", "unconfirmed", "sent_size", "turn"):
+            for key in ("claim", "claimed_at", "unconfirmed", "sent_size", "turn", "now"):
                 note.pop(key, None)
         return (stack, None), True
     return _update_notes(sid, mutate)
@@ -278,6 +278,94 @@ def toggle_note_pushed(sid, idx=None, want_text=None, want_pushed=None, note_id=
 
 def delete_note(sid, idx=None, want_text=None, want_pushed=None, note_id=None):
     return _edit_note(sid, idx, want_text, want_pushed, True, note_id)
+
+
+def paused_sids():
+    data = _load_json(config.NOTE_QUEUE_FILE, {})
+    paused = data.get("paused", {}) if isinstance(data, dict) else {}
+    return dict(paused) if isinstance(paused, dict) else {}
+
+
+def _queue_is_paused(sid):
+    # Missing is unpaused; an unreadable or malformed existing file is unknown,
+    # so refuse a non-Send-now write rather than silently crossing a pause.
+    data = _load_json(config.NOTE_QUEUE_FILE, None)
+    if data is None:
+        try:
+            os.stat(config.NOTE_QUEUE_FILE)
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    if not isinstance(data, dict) or not isinstance(data.get("paused", {}), dict):
+        return True
+    return sid in data.get("paused", {})
+
+
+def set_paused(sid, paused, now):
+    changed = [False]
+    def under_notes_lock(_):
+        def mutate(data):
+            states = data.get("paused")
+            if states is None and "paused" not in data:
+                states = data["paused"] = {}
+            elif not isinstance(states, dict):
+                raise ValueError("invalid paused queue state")
+            if paused:
+                if sid in states:
+                    return False
+                states[sid] = now
+            else:
+                if sid not in states:
+                    return False
+                states.pop(sid)
+            changed[0] = True
+        _update_json(config.NOTE_QUEUE_FILE, mutate, strict=True)
+        return False
+    _update_json(config.NOTES_FILE, under_notes_lock)
+    return changed[0]
+
+
+def _invalidate_unsent_claims(stack):
+    for note in stack:
+        if not _in_flight(note) and "unconfirmed" not in note:
+            note.pop("claim", None)
+            note.pop("claimed_at", None)
+
+
+def move_note(sid, note_id, to):
+    def mutate(stack):
+        index = next((i for i, note in enumerate(stack) if note.get("id") == note_id), None)
+        if index is None:
+            return (stack, "changed"), False
+        if type(to) is not int or not 0 <= to < len(stack):
+            return (stack, "range"), False
+        if _in_flight(stack[index]):
+            return (stack, "typing"), False
+        if index == to:
+            return (stack, None), False
+        _invalidate_unsent_claims(stack)
+        stack.insert(to, stack.pop(index))
+        return (stack, None), True
+    return _update_notes(sid, mutate)
+
+
+def send_now_note(sid, note_id):
+    def mutate(stack):
+        index = next((i for i, note in enumerate(stack) if note.get("id") == note_id), None)
+        if index is None:
+            return (stack, "changed"), False
+        note = stack[index]
+        if _in_flight(note):
+            return (stack, "typing"), False
+        if not note.get("pushed") or "unconfirmed" in note:
+            return (stack, "changed"), False
+        _invalidate_unsent_claims(stack)
+        note["now"] = True
+        stack.insert(0, stack.pop(index))
+        return (stack, None), True
+    return _update_notes(sid, mutate)
 
 
 def claim_next_note(sid, token, now, turn=None, only_now=False):
@@ -300,7 +388,8 @@ def mark_sending(sid, token, now, sent_size, turn):
     def mutate(stack):
         for note in stack:
             if (note.get("claim") == token and note.get("pushed")
-                    and not _in_flight(note) and "unconfirmed" not in note):
+                    and not _in_flight(note) and "unconfirmed" not in note
+                    and (note.get("now") is True or not _queue_is_paused(sid))):
                 note.update(sending=now, sent_size=sent_size, turn=turn)
                 return True, True
         return False, False
@@ -380,7 +469,10 @@ def confirm_unconfirmed(sid, note_id, want_unconfirmed):
 
 def pop_next_note(sid, now):
     def mutate(stack):
+        paused = _queue_is_paused(sid)
         for i, note in enumerate(stack):
+            if paused and note.get("now") is not True:
+                continue
             if (note.get("pushed") and not _in_flight(note) and "unconfirmed" not in note
                     and not _fresh_claim(note, now)):
                 return stack.pop(i)["text"], True
@@ -610,7 +702,7 @@ def _update_forks(mutate):
     return _update_json(config.FORKS_FILE, mutate)
 
 
-def _update_json(path, mutate):
+def _update_json(path, mutate, strict=False):
     """Read-modify-write a JSON file (forks.json, last_terms.json, ...) serialized behind an exclusive flock, so
     concurrent callers (record_fork for N different parents, resolve_fork_child
     memoizing a match or a give-up) don't lose each other's write. `_save_json`'s
@@ -633,8 +725,20 @@ def _update_json(path, mutate):
             # deliberately NOT _load_forks(): the whole point of holding the lock is to
             # read the true current on-disk state, and mutating a dict shared with
             # _load_forks' memo would leak this in-progress edit to every reader.
-            forks = _load_json(path, {})
-            if not isinstance(forks, dict):
+            missing = object()
+            forks = _load_json(path, missing)
+            if forks is missing:
+                if strict:
+                    try:
+                        os.stat(path)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise ValueError("unreadable JSON state")
+                forks = {}
+            elif not isinstance(forks, dict):
+                if strict:
+                    raise ValueError("invalid JSON state")
                 forks = {}
             if mutate(forks) is not False:
                 _save_json(path, forks)
