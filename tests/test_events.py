@@ -1,0 +1,173 @@
+"""Real HTTP update streams plus polling fallback and watcher regression checks."""
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from aitracker import config, events, server
+
+
+class EventStreamTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.projects = os.path.join(self.tmp.name, 'projects')
+        self.auggie = os.path.join(self.tmp.name, 'auggie')
+        os.makedirs(os.path.join(self.projects, 'project'))
+        os.makedirs(self.auggie)
+        for name, value in {'PROJECTS': self.projects, 'AUGGIE_SESSIONS': self.auggie,
+                            'AUTH': '', 'FLAGS_FILE': os.path.join(self.tmp.name, 'flags.json'),
+                            'NOTES_FILE': os.path.join(self.tmp.name, 'notes.json'),
+                            'TITLES_FILE': os.path.join(self.tmp.name, 'titles.json'),
+                            'PINS_FILE': os.path.join(self.tmp.name, 'pins.json'),
+                            'HIDDEN_FILE': os.path.join(self.tmp.name, 'hidden.json')}.items():
+            patch = mock.patch.object(config, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(events.claude, 'running_sessions', return_value=[])
+        patch.start()
+        self.addCleanup(patch.stop)
+        with events._lock:
+            events._previous = None
+            events._version = 0
+            events._tracked.clear()
+            events._session_versions.clear()
+        self.srv = server.Server(('127.0.0.1', 0), server.Handler)
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.connections = []
+        self.addCleanup(self.close_connections)
+
+    def close_connections(self):
+        for c, response in self.connections:
+            try:
+                response.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+            except (OSError, AttributeError):
+                pass
+            response.close()
+            c.close()
+        self.connections.clear()
+        deadline = time.monotonic() + 3
+        while events._streams and time.monotonic() < deadline:
+            time.sleep(.02)
+
+    def connect(self, headers=None):
+        c = http.client.HTTPConnection('127.0.0.1', self.srv.server_address[1], timeout=4)
+        c.request('GET', '/api/events', headers=headers or {})
+        response = c.getresponse()
+        self.connections.append((c, response))
+        return c, response
+
+    def test_watcher_emits_both_provider_transcript_changes(self):
+        for name in ('one.jsonl',):
+            Path(self.projects, 'project', name).write_text('a')
+        Path(self.auggie, 'two.json').write_text('{}')
+        events.remember([{'id': 'one', 'mtime': 2}, {'id': 'auggie:two', 'mtime': 1}])
+        events.sweep()
+        c, response = self.connect()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.readline(), b': ping\n')
+        self.assertEqual(response.readline(), b'\n')
+        stop = threading.Event()
+        watcher = threading.Thread(target=events._watch, args=(stop,), daemon=True)
+        watcher.start()
+        try:
+            for sid, path in (('one', Path(self.projects, 'project', 'one.jsonl')),
+                              ('auggie:two', Path(self.auggie, 'two.json'))):
+                path.write_text('changed')
+                self.assertEqual(response.readline(), b'event: v\n')
+                data = json.loads(response.readline().decode()[6:])
+                self.assertEqual(response.readline(), b'\n')
+                self.assertEqual(set(data), {'list', 'sessions'})
+                self.assertIn(sid, data['sessions'])
+        finally:
+            stop.set()
+            watcher.join(2)
+
+    def test_periodic_ping(self):
+        with mock.patch.object(events, 'PING_SECONDS', .1), mock.patch.object(events, 'WATCH_SECONDS', .05):
+            _, response = self.connect()
+            self.assertEqual(response.readline(), b': ping\n')
+            self.assertEqual(response.readline(), b'\n')
+            self.assertEqual(response.readline(), b': ping\n')
+            self.assertEqual(response.readline(), b'\n')
+
+    def test_capacity_ping_and_disconnect_release(self):
+        for _ in range(events.MAX_EVENT_STREAMS):
+            c, r = self.connect()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.readline(), b': ping\n')
+            self.assertEqual(r.readline(), b'\n')
+        _, over = self.connect()
+        self.assertEqual(over.status, 503)
+        over.read()
+        self.close_connections()
+        self.assertEqual(events._streams, 0, 'closed clients must not retain stream threads')
+        c, again = self.connect()
+        self.assertEqual(again.status, 200)
+        self.assertEqual(again.readline(), b': ping\n')
+
+    def test_proxy_readonly_can_subscribe_and_auth_is_still_enforced(self):
+        with mock.patch.object(server.Handler, '_readonly', return_value=True), \
+             mock.patch.object(server.Handler, '_authok', return_value=True):
+            c, response = self.connect({'CF-Connecting-IP': '198.51.100.1'})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.readline(), b': ping\n')
+            self.close_connections()
+        with mock.patch.object(server.Handler, '_authok', return_value=False):
+            _, response = self.connect()
+            self.assertEqual(response.status, 401)
+            response.read()
+
+    def test_running_state_and_app_state_bump(self):
+        with mock.patch.object(events.claude, 'running_sessions', return_value=[]):
+            events.sweep()
+        with mock.patch.object(events.claude, 'running_sessions', return_value=[{'id': 'one', 'state': 'idle'}]):
+            events.sweep()
+        self.assertEqual(events._version, 1)
+        Path(config.FLAGS_FILE).write_text('[]')
+        with mock.patch.object(events.claude, 'running_sessions', return_value=[{'id': 'one', 'state': 'idle'}]):
+            events.sweep()
+        self.assertEqual(events._version, 2)
+
+
+@unittest.skipUnless(shutil.which('node'), 'node is required for the client test')
+class EventClientTests(unittest.TestCase):
+    def test_event_refresh_and_interval_fallback(self):
+        boot = (Path(__file__).parents[1] / 'aitracker/web/ext_cr_boot.js').read_text()
+        section = boot[boot.index('  function readPollMs()'):boot.index('  // track() (app.js)')]
+        script = '''
+var cur='one', timer=1, sideTimer=2, eventStreamOpen=false;
+var localStorage={getItem:()=>JSON.stringify(1000)};
+var calls=[], intervals=[];
+function clearInterval(x){};
+function setInterval(f,ms){intervals.push(ms);return intervals.length+2;}
+function poll(){calls.push('detail');}
+function loadSide(){calls.push('list');}
+function EventSource(url){this.url=url;this.handlers={};globalThis.source=this;}
+EventSource.prototype.addEventListener=function(n,f){this.handlers[n]=f;};
+''' + section + '''
+if(source.url!=='/api/events') throw Error('wrong URL');
+source.onopen();
+if(intervals.slice(-2).join(',')!=='15000,15000') throw Error('open interval');
+calls=[];source.handlers.v({data:'{"list":1,"sessions":["one"]}'});
+if(calls.join(',')!=='list,detail') throw Error('event fetches');
+source.onerror();
+if(intervals.slice(-2).join(',')!=='1000,5000') throw Error('fallback interval');
+'''
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

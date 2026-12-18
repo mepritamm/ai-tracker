@@ -47,6 +47,9 @@ _term_vt.start_remember = lambda: False
 from aitracker import term_notes as _term_notes
 _term_notes._real_start = _term_notes.start
 _term_notes.start = lambda: False
+from aitracker import events as _events
+_events._real_start = _events.start
+_events.start = lambda: False
 # Tests never read the REAL aitracker/config.json (a saved OpenRouter key there changes behaviour).
 _config.CONFIG_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-config-"), "config.json")
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.CONFIG_FILE), True)

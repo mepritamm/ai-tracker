@@ -337,7 +337,7 @@ def _load_config_strict():
 _RO_GET_ALLOW = frozenset((
     "/", "/api/list", "/api/session", "/api/narration", "/api/search", "/api/session_search",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/flags", "/api/tunnel",
-    "/api/config",
+    "/api/config", "/api/events",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
@@ -544,7 +544,11 @@ class Handler(BaseHTTPRequestHandler):
             ajh = agent_job_header()            # a background agent job (the alias proxy_cycle) the SPA may not have started
             if ajh:
                 headers["X-Agent-Job"] = ajh
-            self._json(all_sessions(include_hidden=False), headers=headers, etag=True)
+            rows = all_sessions(include_hidden=False)
+            events = sys.modules.get('aitracker.events')
+            if events is not None:
+                events.remember(rows)
+            self._json(rows, headers=headers, etag=True)
         elif p.path == "/api/flags":
             self._json(load_flags(), etag=True)
         elif p.path in ("/api/pending", "/api/pending/item"):
@@ -1405,7 +1409,7 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
 # Ceiling: only a genuinely-absent module is swallowed; a real ImportError inside one still raises.
 def _term_modules():
     # the term modules import `pty` at top level, which Windows lacks (re-raised below otherwise)
-    return () if os.name == "nt" else ("term_launch", "term_run", "term_vt", "term_notes")
+    return ("events",) if os.name == "nt" else ("term_launch", "term_run", "term_vt", "term_notes", "events")
 
 
 for _m in _term_modules():

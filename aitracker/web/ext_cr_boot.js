@@ -364,10 +364,8 @@ window.CR = window.CR || {};
   // already runs for the open session's /api/session detail poll (2s default) — the
   // project's hard rule keeps 2s the default, so readPollMs() falls back to it for
   // anything unset or outside the doc's allowed values. Re-arming the existing
-  // `timer` at the chosen cadence (instead of adding a second loop) satisfies "no new
-  // round-trips": still exactly one interval alive. This does NOT touch the separate
-  // 5s /api/list (board/rail) poll — that interval is armed once, at startup, with no
-  // seam to change it without editing app.js.
+  // `timer` at the chosen cadence (instead of adding a second loop) keeps one
+  // interval alive. Both list and detail slow down while the update stream is open.
   // ----------------------------------------------------------------------
   function readPollMs() {
     var v;
@@ -375,9 +373,35 @@ window.CR = window.CR || {};
     return (v === 1000 || v === 5000) ? v : 2000;
   }
   function applyPollPref() {
-    if (typeof timer === 'undefined' || !timer || typeof poll !== 'function') return;
+    if (typeof timer === 'undefined' || !timer || !cur || typeof poll !== 'function') return;
     clearInterval(timer);
-    timer = setInterval(poll, readPollMs());
+    timer = setInterval(poll, eventStreamOpen ? 15000 : readPollMs());
+  }
+  function applyStreamIntervals() {
+    applyPollPref();
+    if (typeof sideTimer !== 'undefined' && sideTimer && typeof loadSide === 'function') {
+      clearInterval(sideTimer);
+      sideTimer = setInterval(loadSide, eventStreamOpen ? 15000 : 5000);
+    }
+  }
+  if (typeof EventSource !== 'undefined') {
+    try {
+      var events = new EventSource('/api/events');
+      events.onopen = function () {
+        eventStreamOpen = true;
+        applyStreamIntervals();
+        loadSide();
+        if (cur) poll();  // cover changes missed during reconnect
+      };
+      events.addEventListener('v', function () {
+        loadSide();
+        if (cur) poll();
+      });
+      events.onerror = function () {
+        eventStreamOpen = false;
+        applyStreamIntervals();
+      };
+    } catch (e) { eventStreamOpen = false; }
   }
   // track() (app.js) always re-arms `timer` at its own hardcoded 2000ms — reused
   // as-is (not forked) and just re-applied afterward, so a chosen cadence survives a

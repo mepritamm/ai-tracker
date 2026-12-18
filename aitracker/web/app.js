@@ -1,4 +1,4 @@
-let cur="", timer=null;
+let cur="", timer=null, sideTimer=null, eventStreamOpen=false;
 // Guarded like every other localStorage touch below (private browsing / blocked site data throws
 // a SecurityError) -- this is the FIRST read in the file, before the store even exists, and the
 // whole page is one <script> tag, so an unguarded throw here would kill every ext_cr_*.js that
@@ -1791,7 +1791,7 @@ async function start(){
   if(cur){$("sid").value=cur;track();renderSide();}
   const savedQ=uiState.get('query','');   // resume a search started from the other view
   if(savedQ){ $("q").value=savedQ; doSearch(); }
-  setInterval(loadSide,5000);
+  sideTimer=setInterval(loadSide,eventStreamOpen?15000:5000);
 }
 function track(){
   const prev=cur;

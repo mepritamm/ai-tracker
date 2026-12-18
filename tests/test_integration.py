@@ -2315,11 +2315,9 @@ class TestPollerInFlightGuard(unittest.TestCase):
             # unrelated finally{} further down the file
             self.assertLess(finally_idx - try_idx, 500, "finally{%s=false} is not the release for this try{}" % flag)
 
-    def test_intervals_unchanged(self):
-        # rule 4 of the task: 5000/2000 and LIVE/liveness semantics are server policy -- the
-        # guard must not touch how often the pollers are asked to run, only whether a new call
-        # is allowed to start while one is already in flight.
-        self.assertIn("setInterval(loadSide,5000);", self.src)
+    def test_intervals_preserve_polling_fallback(self):
+        # The stream now slows the list interval; the disconnected fallback stays at 5 s.
+        self.assertIn("setInterval(loadSide,eventStreamOpen?15000:5000);", self.src)
         self.assertIn("timer=setInterval(poll,2000);", self.src)
 
 
