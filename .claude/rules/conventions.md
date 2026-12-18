@@ -40,6 +40,20 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > *Data note (update channel, Decision 8): `GET /api/events` (`aitracker/events.py`) is a local text/event-stream
 > carrying only version counters and session ids, capped at 8 concurrent streams; its watcher thread stats
 > directories and files the tracker already reads and opens no socket.*
+> *Exception (notify command, user-granted 2026-12-16 — Decision 13 / 5.4; this exact text lands in the P9.4 commit):
+> `aitracker/notify.py` — and only it, only on its own background thread, never inside a request handler — may run
+> the argv saved in Config → Server `NOTIFY_CMD` (a JSON list; element 0 an absolute path to an existing executable
+> regular file, at most 8 more elements of at most 200 printable characters; settable only by a local caller through
+> `POST /api/config`) through `update._run` (no shell, stdin closed, own process group, cwd `~`, 15 s timeout,
+> `*_API_KEY`, `ANTHROPIC_*`, `OPENROUTER_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN` and `TRACKER_AUTH` removed from its
+> environment), replacing only the tokens `{title}`, `{project}` and `{minutes}` inside argv elements (values
+> control-character-stripped and capped at 120 characters) — when a Claude session's pid-file status goes busy → idle
+> after a turn of at least `NOTIFY_MIN_TURN` seconds and no dashboard tab has polled `/api/list` for 60 s; at most
+> once per turn per session and 20 runs per hour; and once more when a local caller (not read-only, not proxied,
+> not tunnelled) presses Config → Server's Test (`POST /api/notify/test`, which only signals that thread). It reads
+> only the pid files `claude.running_sessions()` already reads, writes nothing, and never signals any process but
+> its own child's group on timeout. Whatever the command does on the network is its own; the tracker opens no
+> socket.*
 7. **Confirm the real log shape** — open an actual `~/.claude/projects/*.jsonl` or `~/.augment/sessions/*.json` — before writing or changing a parser. Guessing a schema is the #1 cause of bad fixes here.
 8. Keep the `BrokenPipeError`/`ConnectionResetError` guards — clients disconnect mid-poll every 2s.
 

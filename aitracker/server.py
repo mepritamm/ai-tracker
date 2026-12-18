@@ -30,6 +30,7 @@ from .store import set_hidden, load_flags, save_flags, load_titles, load_pins, l
 # at the bottom of this file.
 EXTRA_GET = {}    # path -> fn(handler, parsed_url)
 EXTRA_POST = {}   # path -> fn(handler, parsed_url, body)
+LAST_LIST_POLL = 0.0  # latest dashboard list poll, including read-only visitors
 
 # --- login gate: a styled login page + a signed-cookie session (routes accept the cookie OR HTTP Basic,
 # so curl -u still works). TWO credentials now, resolved per request by Handler._cred(): a request
@@ -520,6 +521,8 @@ class Handler(BaseHTTPRequestHandler):
         elif p.path == "/api/prompts":
             self._json({"prompts": store.load_prompts()})
         elif p.path == "/api/list":
+            global LAST_LIST_POLL
+            LAST_LIST_POLL = time.time()
             # Liveness is one clock: /api/session already ships a `now` field (each
             # provider's parse() stamps time.time()) and the detail pane renders live/done
             # off it. /api/list has no per-item slot for that (it's a bare array, one entry
@@ -943,6 +946,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(key, str) or key not in config.EDITABLE:
                 self._json({"error": "unknown config key", "key": key}, 400)
                 return
+            if key in ("NOTIFY_CMD", "NOTIFY_MIN_TURN") and not _local_caller(self)[0]:
+                return self._json({"error": "notify settings can only be changed from this machine"}, 403)
             if "value" not in body:
                 self._json({"error": "value required"}, 400)
                 return
@@ -1381,6 +1386,9 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     tv = sys.modules.get("aitracker.term_vt")     # literal module name (the bundler forbids package-relative lookups here)
     if tv is not None:
         tv.start_remember()                        # via the module attribute, so tests/__init__.py's stub applies
+    notify = sys.modules.get("aitracker.notify")
+    if notify is not None:
+        notify.start()
     if os.environ.get("TRACKER_SCHEDULER_AUTOINSTALL") != "0":
         threading.Thread(target=_autoinstall_thread, name="sched-autoinstall", daemon=True).start()
     if service:
@@ -1409,7 +1417,7 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
 # Ceiling: only a genuinely-absent module is swallowed; a real ImportError inside one still raises.
 def _term_modules():
     # the term modules import `pty` at top level, which Windows lacks (re-raised below otherwise)
-    return ("events",) if os.name == "nt" else ("term_launch", "term_run", "term_vt", "term_notes", "events")
+    return ("events",) if os.name == "nt" else ("term_launch", "term_run", "term_vt", "term_notes", "events", "notify")
 
 
 for _m in _term_modules():

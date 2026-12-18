@@ -258,7 +258,7 @@ CONFIG_FILE = os.path.join(_HERE, "config.json")
 EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
             "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
-            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL")
+            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
 # GET /api/config and never in EDITABLE (see the exception beside AUTH).
@@ -357,6 +357,19 @@ def _v_str(max_len):
     return fn
 
 
+def _v_notify_cmd(value):
+    if not isinstance(value, list) or len(value) > 9:
+        return False, None
+    if not value:
+        return True, []
+    if any(not isinstance(s, str) or not 1 <= len(s) <= 200 or not s.isprintable() for s in value):
+        return False, None
+    exe = value[0]
+    if not os.path.isabs(exe) or not os.path.isfile(exe) or not os.access(exe, os.X_OK):
+        return False, None
+    return True, list(value)
+
+
 # server.py's POST /api/config handler validates the incoming {key, value} against this
 # BEFORE writing config.json -- a bad or out-of-range value is rejected with 400 and never
 # reaches disk. Each validator takes the raw JSON value and returns (ok, coerced).
@@ -365,6 +378,8 @@ VALIDATORS = {
     "TERM_RENDERER": _v_enum(("grid", "xterm")),
     "MAX_TERMS":     _v_int(1, 64),             # same clamp term_vt.py has always enforced
     "TERMINAL":      _v_bool,
+    "NOTIFY_CMD": _v_notify_cmd,
+    "NOTIFY_MIN_TURN": _v_int(30, 3600),
     "BYPASS_PERMISSIONS": _v_bool,  # offer bypass in Shift+Tab for sessions the tracker opens; read per launch
     "EXTERNAL_TERMINAL": _v_bool,
     "TERM_IDLE_TTL_MIN": _v_int(1, 1440),   # minutes; 1 min .. 24h
@@ -571,6 +586,16 @@ def resolve_bypass_permissions(overrides):
     return v if isinstance(v, bool) else True
 
 
+def resolve_notify_cmd(overrides):
+    ok, value = _v_notify_cmd(overrides.get("NOTIFY_CMD"))
+    return value if ok else []
+
+
+def resolve_notify_min_turn(overrides):
+    ok, value = _v_int(30, 3600)(overrides.get("NOTIFY_MIN_TURN"))
+    return value if ok else 120
+
+
 def resolve_external_terminal(overrides):
     """Whether external Terminal/iTerm launch is enabled; config.json > built-in False."""
     v = overrides.get("EXTERNAL_TERMINAL")
@@ -703,6 +728,8 @@ _RESOLVERS = {
     "ICON_SCALE": resolve_icon_scale,
     "GATEWAY": resolve_gateway,
     "HEADER_LINE": resolve_header_line,
+    "NOTIFY_CMD": resolve_notify_cmd,
+    "NOTIFY_MIN_TURN": resolve_notify_min_turn,
     "BYPASS_PERMISSIONS": resolve_bypass_permissions,
     "EXTERNAL_TERMINAL": resolve_external_terminal,
     "TERM_THEME": resolve_term_theme,
@@ -721,7 +748,8 @@ _RESOLVERS = {
 _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
                     "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
-                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL")
+                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL",
+                    "NOTIFY_CMD", "NOTIFY_MIN_TURN")
 
 # Seeded here from env/default ONLY (an explicit `{}`, never a file read) -- this module has
 # no filesystem access of its own (see the big comment above), so at its own import time
@@ -746,6 +774,8 @@ MIX_MODELS = resolve_mix_models({})
 MIX_ROLES = resolve_mix_roles({})
 BYPASS_PERMISSIONS = resolve_bypass_permissions({})
 EXTERNAL_TERMINAL = resolve_external_terminal({})
+NOTIFY_CMD = resolve_notify_cmd({})
+NOTIFY_MIN_TURN = resolve_notify_min_turn({})
 
 
 def apply_overrides(overrides):

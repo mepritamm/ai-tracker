@@ -861,6 +861,8 @@
   var _ENVCHIP = {
     LIVE_WINDOW: null,   // never had an env var of its own — config.json > built-in default
     HEADER_LINE: null,   // ditto
+    NOTIFY_CMD: null,
+    NOTIFY_MIN_TURN: null,
     BYPASS_PERMISSIONS: null,   // no env var -- config.json > built-in default
     EXTERNAL_TERMINAL: null,
     TERM_THEME: null,    // no env var -- config.json > built-in default
@@ -2484,6 +2486,35 @@
         ]));
       } else if (active === 'Server') {
         body.appendChild(quickPromptsBlock());
+        body.appendChild(serverRow('Notify command', 'NOTIFY_CMD',
+          'Runs on this machine when a long Claude turn ends and no dashboard is open. Tokens: {title} {project} {minutes}. Example: ["/usr/bin/osascript","-e","display notification \\\"{title}\\\" with title \\\"Claude done\\\""] . Empty list disables it. Command arguments are visible in Config; do not put secrets in them. The title is always Claude session; only pid-file status is read (process liveness is not checked). Ambiguous duplicate pid files are skipped. Auggie is not supported; turns already busy at startup are timed from the first observation.',
+          function (value, onCommit) {
+            return textFieldCtl(JSON.stringify(value || []), function (text) {
+              try { onCommit(JSON.parse(text)); } catch (_) { onCommit(text); }
+            });
+          }));
+        body.appendChild(serverRow('Notify minimum turn', 'NOTIFY_MIN_TURN', 'Minimum turn duration, in seconds (30–3600).',
+          function (value, onCommit) { return textFieldCtl(value == null ? 120 : value, onCommit, {type: 'number', min: 30, max: 3600}); }));
+        var notifyStatus = h('span', { class: 'cr-cfg-status', 'aria-live': 'polite' });
+        var notifyTest = crBtn('Test', function () {
+          crCall('/api/notify/status').then(function (before) {
+            if (!before.ok) { notifyStatus.textContent = (before.body && before.body.error) || 'Status unavailable'; return; }
+            return crCall('/api/notify/test', 'POST', {}).then(function (r) {
+              if (!r.ok) { notifyStatus.textContent = (r.body && r.body.error) || 'Test failed'; return; }
+              notifyStatus.textContent = 'Queued';
+              setTimeout(function () {
+                crCall('/api/notify/status').then(function (after) {
+                  if (!after.ok) { notifyStatus.textContent = (after.body && after.body.error) || 'Status unavailable'; return; }
+                  var last = after.body.last || {};
+                  notifyStatus.textContent = last.at > ((before.body.last || {}).at || 0) && String(last.reason || '').indexOf('test: ') === 0
+                    ? 'rc ' + (last.rc == null ? 'unavailable' : last.rc) + ' · ' + last.reason
+                    : 'Pending or rate limited';
+                });
+              }, 3000);
+            });
+          });
+        });
+        body.appendChild(cfgRow('Test notify command', null, 'Run the saved command once on this machine, even while this dashboard is open.', [notifyTest, notifyStatus]));
         body.appendChild(cfgRow('Auth', 'TRACKER_AUTH',
           'Never displayed — only whether it is set. Env-only, deliberately not editable here: writing a password typed into a browser into a plaintext file on a server that may be tunneled is a real security regression, not a convenience. Set TRACKER_AUTH and restart to change it.',
           readonlyField(srv.authSet ? 'set' : 'not set'), true));
