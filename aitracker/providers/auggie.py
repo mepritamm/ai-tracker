@@ -1,10 +1,10 @@
-import glob, json, os, re, time
+import glob, json, os, re, sys, time
 from ..config import NARRATION_CAP
 from .. import config
 from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, cost_add, cost_summary, is_tracker_line
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
-from .base import Provider
+from .base import Provider, DirectScanRequired
 
 
 def _augment_dirs():
@@ -927,8 +927,31 @@ def search_auggie(q, limit=500):
     terms = ql.split()
     titles = load_titles()
     default_cwd = _augment_cwd()
+    fs = glob.glob(os.path.join(config.AUGGIE_SESSIONS, "*.json"))
+    def mtime(path):
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return 0
+    fs.sort(key=mtime, reverse=True)
+    ix = sys.modules.get('aitracker.tindex')
+    candidates = ix.shortlist('auggie:', terms) if ix else None
+    if candidates is None:
+        if ix:
+            ix.note_search(False)
+        fs = fs[:limit]
+    else:
+        fallback_title = all(t in 'auggie session' for t in terms)
+        selected = []
+        for f in fs:
+            gid = 'auggie:' + os.path.basename(f)[:-5]
+            title = titles.get(gid) or ''
+            if gid in candidates or fallback_title or all(t in title.lower() for t in terms):
+                selected.append(f)
+        ix.note_search(True, len(selected) > 2000)
+        fs = selected[:2000]
     out = []
-    for f in glob.glob(os.path.join(config.AUGGIE_SESSIONS, "*.json"))[:limit]:
+    for f in fs:
         try:
             with open(f, encoding="utf-8") as fh:
                 d = json.load(fh)
@@ -1042,7 +1065,7 @@ class AuggieProvider(Provider):
             raise ValueError("not a session object")
         name = os.path.basename(path)[:-5]
         if doc.get("sessionId") and doc["sessionId"] != name:
-            raise ValueError("session id differs from file name")
+            raise DirectScanRequired("session id differs from file name")
         texts = [doc.get("customTitle") or ""]
         for row in doc.get("chatHistory") or []:
             if time.monotonic() >= deadline:

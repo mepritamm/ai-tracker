@@ -1,5 +1,6 @@
 import os
 import shlex
+import sys
 from . import config
 import time
 
@@ -579,7 +580,9 @@ def search_all(q):
             if p.available():
                 out += p.search(q)
         except Exception:
-            pass
+            index = sys.modules.get('aitracker.tindex')
+            if index is not None:
+                index.note_search(False)
     out.sort(key=lambda r: (not r.get("titleMatch"), not r.get("inQuery"), -r.get("mtime", 0)))
     hidden = load_hidden()
     for r in out:

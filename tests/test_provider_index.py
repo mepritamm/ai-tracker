@@ -105,6 +105,16 @@ class ExtensionIndexTests(unittest.TestCase):
                 self.assertEqual((0, [], False), p.index_text(self.path, 0, os.stat(self.path).st_ino,
                                                               size - 1, time.monotonic() + 10))
 
+    def test_extension_task_filename_json_suffix_uses_uuid(self):
+        os.rename(self.path, self.path + '.json')
+        self.path += '.json'
+        p = AugmentVscodeProvider()
+        with mock.patch.object(config, 'VSCODE_WS_ROOT', self.root):
+            self.assertEqual([(p.prefix + 'workspace:task-123', self.path)], p.index_docs())
+            size = os.stat(self.path).st_size
+            self.assertEqual(size, p.index_text(self.path, 0, os.stat(self.path).st_ino,
+                                                size, time.monotonic() + 10)[0])
+
     def test_extension_does_not_index_internal_placeholder_title(self):
         with open(self.path, 'w') as f:
             json.dump({'uuid': 'task-123', 'name': 'Current Task List', 'description': 'walrus'}, f)

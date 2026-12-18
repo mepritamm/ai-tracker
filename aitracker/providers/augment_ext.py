@@ -12,12 +12,12 @@ grouped visually in the sidebar by workspace via `cwd`. Two providers so
 the source badge distinguishes the IDE — mirrors Claude's per-surface
 `claude-desktop` / `cli` / `claude-vscode` split under one product.
 """
-import glob, json, os, time, urllib.parse
+import glob, json, os, sys, time, urllib.parse
 from .. import config
 from ..store import load_titles, load_notes, _load_json
 from ..util import _first_line, push_when, _window, _git_branch, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase
 from ..overview import empty_heartbeat
-from .base import Provider
+from .base import Provider, DirectScanRequired
 
 
 _STATE_TO_TODO = {"COMPLETE": "completed", "COMPLETED": "completed", "DONE": "completed",
@@ -67,8 +67,8 @@ def _shards_dir(aug_dir):
     return os.path.join(aug_dir, "augment-user-assets", "agent-edits", "shards")
 
 
-def _iter_tasks(aug_dir):
-    """Yield (task_uuid, task_dict, mtime) for every task file. Malformed tasks skipped."""
+def _iter_tasks(aug_dir, include_filename=False):
+    """Yield task UUID, object and mtime; optionally include its file name."""
     d = _tasks_dir(aug_dir)
     if not os.path.isdir(d):
         return
@@ -80,7 +80,8 @@ def _iter_tasks(aug_dir):
                 t = json.load(fh)
         except (OSError, ValueError):
             continue
-        yield t.get("uuid") or fn, t, mt
+        row = (t.get("uuid") or fn, t, mt)
+        yield row + (fn,) if include_filename else row
 
 
 def _files_touched(aug_dir):
@@ -318,33 +319,60 @@ def _search(kind, prefix, src_label, q, limit=500):
     if not ql:
         return []
     terms = ql.split()
+    ix = sys.modules.get('aitracker.tindex')
+    term_sets = [ix.shortlist(prefix, [t]) for t in terms] if ix else []
+    indexed = bool(term_sets) and all(ids is not None for ids in term_sets)
+
+    def rows():
+        for ws, aug_dir, folder in _scan_workspaces(kind):
+            for uu, task, mt_file, filename in _iter_tasks(aug_dir, include_filename=True):
+                yield ws, aug_dir, folder, uu, task, mt_file, filename
+
+    if indexed:
+        selected = []
+        for row in rows():
+            ws, aug_dir, folder, uu, task, mt_file, filename = row
+            identity = filename[:-5] if filename.endswith('.json') else filename
+            indexed_id = '%s%s:%s' % (prefix, ws, identity)
+            # Use the file's indexed identity: a skipped file may name a different
+            # UUID now and must still be scanned before emitting its real ID.
+            # The fallback workspace title is read live, not stored in the index.
+            title = _title_for(task, folder).lower()
+            if all(t in title or indexed_id in ids for t, ids in zip(terms, term_sets)):
+                selected.append(row)
+        selected.sort(key=lambda r: _mtime_of(r[4], r[1]) or r[5], reverse=True)
+        ix.note_search(True, len(selected) > 2000)
+        records = selected[:2000]
+    else:
+        if ix:
+            ix.note_search(False)
+        records = rows()
     hits = []
-    for ws, aug_dir, folder in _scan_workspaces(kind):
-        for uu, task, mt_file in _iter_tasks(aug_dir):
-            title = _title_for(task, folder)
-            body = task.get("description") or ""
-            tl, bl = title.lower(), body.lower()
-            hay = tl + " " + bl
-            if not all(t in hay for t in terms):
-                continue
-            title_match = all(t in tl for t in terms)
-            in_query = bool(body) and all(t in bl for t in terms)
-            count = sum(hay.count(t) for t in terms)
-            if ql in bl:
-                snippet = _window(body, ql)
-            else:
-                hit = next((t for t in terms if t in bl), None)
-                snippet = _window(body, hit) if hit else ""
-            gid = "%s%s:%s" % (prefix, ws, uu)
-            hits.append({
-                "id": gid, "project": os.path.basename(folder) if folder else "Augment",
-                "title": title, "agent": False,
-                "matches": count, "snippet": snippet, "inQuery": in_query,
-                "titleMatch": title_match,
-                "mtime": _mtime_of(task, aug_dir) or mt_file,
-            })
-            if len(hits) >= limit:
-                return hits
+    for ws, aug_dir, folder, uu, task, mt_file, filename in records:
+        title = _title_for(task, folder)
+        body = task.get("description") or ""
+        tl, bl = title.lower(), body.lower()
+        hay = tl + " " + bl
+        if not all(t in hay for t in terms):
+            continue
+        title_match = all(t in tl for t in terms)
+        in_query = bool(body) and all(t in bl for t in terms)
+        count = sum(hay.count(t) for t in terms)
+        if ql in bl:
+            snippet = _window(body, ql)
+        else:
+            hit = next((t for t in terms if t in bl), None)
+            snippet = _window(body, hit) if hit else ""
+        gid = "%s%s:%s" % (prefix, ws, uu)
+        hits.append({
+            "id": gid, "project": os.path.basename(folder) if folder else "Augment",
+            "title": title, "agent": False,
+            "matches": count, "snippet": snippet, "inQuery": in_query,
+            "titleMatch": title_match,
+            "mtime": _mtime_of(task, aug_dir) or mt_file,
+        })
+        if not indexed and len(hits) >= limit:
+            return hits
     return hits
 
 
@@ -380,7 +408,8 @@ class _AugmentExtBase(Provider):
             for name in os.listdir(tasks):
                 path = os.path.join(tasks, name)
                 if os.path.isfile(path):
-                    docs.append(("%s%s:%s" % (self.prefix, ws, name), path))
+                    identity = name[:-5] if name.endswith('.json') else name
+                    docs.append(("%s%s:%s" % (self.prefix, ws, identity), path))
         return docs
 
     def index_text(self, path, offset, ino, max_bytes, deadline):
@@ -397,8 +426,10 @@ class _AugmentExtBase(Provider):
         task = json.loads(data)
         if not isinstance(task, dict):
             raise ValueError("not a task object")
-        if task.get("uuid") and task["uuid"] != os.path.basename(path):
-            raise ValueError("task id differs from file name")
+        filename = os.path.basename(path)
+        expected = filename[:-5] if filename.endswith('.json') else filename
+        if (task.get("uuid") or filename) != expected:
+            raise DirectScanRequired("task id differs from file name")
         if time.monotonic() >= deadline:
             return 0, [], False
         name = task.get("name") or ""

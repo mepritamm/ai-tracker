@@ -4,6 +4,7 @@ from urllib.parse import urlparse, parse_qs
 from . import config, store                # paths and AUTH are referenced live
 from .store import sweep_sending
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
+from . import tindex                       # indexed search; standalone bundle falls back to scanning
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, main_repo_root
 from .page import build_page
@@ -680,7 +681,17 @@ class Handler(BaseHTTPRequestHandler):
             overrides = _load_json(config.CONFIG_FILE, {})
             self._json(config.tunnel_reveal(overrides))
         elif p.path == "/api/search":
-            self._json(search_all(parse_qs(p.query).get("q", [""])[0]))
+            query = parse_qs(p.query).get("q", [""])[0]
+            index = sys.modules.get('aitracker.tindex')
+            if index is None:
+                self._json(search_all(query), headers={'X-Search-Index': 'scan:unavailable'})
+            else:
+                with index.search_report() as report:
+                    hits = search_all(query)
+                headers = {'X-Search-Index': 'used' if report['used'] and not report['scan'] else 'scan:incomplete'}
+                if report['truncated']:
+                    headers['X-Search-Truncated'] = '1'
+                self._json(hits, headers=headers)
         elif p.path == "/api/diff":
             qs = parse_qs(p.query)
             sid, fp = qs.get("id", [""])[0], qs.get("file", [""])[0]
@@ -1414,6 +1425,9 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     tn = sys.modules.get("aitracker.term_notes")
     if tn is not None:
         tn.start()
+    ix = sys.modules.get("aitracker.tindex")
+    if ix is not None:
+        ix.start()
     tv = sys.modules.get("aitracker.term_vt")     # literal module name (the bundler forbids package-relative lookups here)
     if tv is not None:
         tv.start_remember()                        # via the module attribute, so tests/__init__.py's stub applies

@@ -1,5 +1,9 @@
 
 
+class DirectScanRequired(ValueError):
+    """A valid document's on-disk identity cannot safely key index postings."""
+
+
 class Provider:
     prefix = ""              # id namespace ("" = default/Claude with bare ids)
     agent_cli = None         # optional {id,label,bin,version,doctor,update,update_timeout,restarts_sessions}

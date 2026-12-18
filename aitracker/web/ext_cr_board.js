@@ -768,6 +768,7 @@ window.CR = window.CR || {};
     var sessionsSearchResults = null;  // null (nothing resolved yet for this query) | Array of
                                         // /api/search hits, server-ranked, used AS-IS (never re-sorted)
     var sessionsSearchLoading = false;
+    var sessionsSearchTruncated = false;
     var removedStack = [];   // ids this page removed, newest LAST (pop() = newest); page-lifetime only
     var sessionsSearchSeq = 0;         // request-sequence guard: a slow response for an older
                                         // query can never overwrite a newer one's results
@@ -1617,6 +1618,7 @@ window.CR = window.CR || {};
       var q = (raw || '').trim();
       sessionsSearchQuery = q;
       sessionsSearchResults = null;
+      sessionsSearchTruncated = false;
       sessionsPage = 0;
       if (!q) {
         sessionsSearchLoading = false;
@@ -1629,10 +1631,12 @@ window.CR = window.CR || {};
       renderTopSearch();
       if (typeof fetch !== 'function') { sessionsSearchLoading = false; renderTopSearch(); return; }
       fetch('/api/search?q=' + encodeURIComponent(q)).then(function (r) {
-        return r.json();
-      }).then(function (hits) {
+        var truncated = !!(r.headers && r.headers.get('X-Search-Truncated') === '1');
+        return Promise.resolve(r.json()).then(function (hits) { return {hits: hits, truncated: truncated}; });
+      }).then(function (result) {
         if (seq !== sessionsSearchSeq) return;
-        sessionsSearchResults = Array.isArray(hits) ? hits : [];
+        sessionsSearchResults = Array.isArray(result.hits) ? result.hits : [];
+        sessionsSearchTruncated = result.truncated;
         sessionsSearchLoading = false;
         renderSessionsView(lastState);
         renderTopSearch();
@@ -1712,6 +1716,7 @@ window.CR = window.CR || {};
         } else {
           page.forEach(function (s) { els.sessionsList.appendChild(railRow(s, now, { rich: true })); });
         }
+        if (sessionsSearchTruncated) els.sessionsList.appendChild(h('div', {class: 'cr-sessions-empty'}, ['More results — refine your search.']));
       } else {
         renderSessionRows(els.sessionsList, sessions, now,
           { page: sessionsPage, pageSize: sessionsPageSize, rich: true });
@@ -2285,6 +2290,7 @@ window.CR = window.CR || {};
           pop.appendChild(h('button', {type: 'button', role: 'option', class: 'cr-topsearch-all',
             'aria-selected': String(allIdx === topSearchActive), onclick: function () { runTopSearchAction(allIdx); }}, ['See all ' + hits.length + ' results →']));
         }
+        if (matching && sessionsSearchTruncated) pop.appendChild(h('div', {class: 'cr-topsearch-empty'}, ['More results — refine your search.']));
       }
       if (topSearchActive >= topSearchActions.length) topSearchActive = topSearchActions.length - 1;
       pop.hidden = false;

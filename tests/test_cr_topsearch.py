@@ -55,7 +55,7 @@ makeReal = function (tag) {
 window.innerWidth = 1400; window.innerHeight = 900;
 window.fetch = function (url) {
   requests.push(url);
-  return Promise.resolve({ok:true, json:function () { return Promise.resolve([
+  return Promise.resolve({ok:true, headers:{get:function (key) { return key === 'X-Search-Truncated' ? '1' : null; }}, json:function () { return Promise.resolve([
     {id:'auggie:old',title:'<img src=x onerror=boom> Foo',project:'old',snippet:'foo text',mtime:NOW},
     {id:'one',title:'Foo one',project:'here',snippet:'foo second',mtime:NOW-1}
   ]); }});
@@ -135,6 +135,9 @@ input.value = 'foo'; input._listeners.input({target:input});
         self.assertEqual(self.data['query'], 'foo')
         self.assertEqual([x for x in self.data['requests'] if '/api/search?' in x], ['/api/search?q=foo'])
         self.assertEqual(self.data['ids'], ['auggie:old', 'one'])
+
+    def test_truncated_search_displays_refinement_hint(self):
+        self.assertIn('More results — refine your search.', self.data['text'])
 
     def test_hit_text_is_safe_and_selection_uses_detail_navigation(self):
         self.assertIn('<img src=x onerror=boom>', self.data['text'])

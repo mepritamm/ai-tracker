@@ -93,6 +93,13 @@ class TestBuildPage(unittest.TestCase):
         self.assertIn('id: rmNote && rmNote.id', event)
         self.assertIn('id: payload.id || null', handler)
 
+    def test_classic_search_reads_truncation_header_and_renders_hint(self):
+        page = build_page()
+        search = page[page.index('async function doSearch()'):page.index('function clearSearch()')]
+        sidebar = page[page.index('function renderSide()'):page.index('const liveN=sessions.filter')]
+        self.assertIn("response.headers.get('X-Search-Truncated')", search)
+        self.assertIn('More results — refine your search.', sidebar)
+
     def test_inlines_web_assets(self):
         p = build_page()
         self.assertTrue(p.lstrip().lower().startswith("<!doctype"))

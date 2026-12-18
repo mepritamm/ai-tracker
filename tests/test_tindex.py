@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -88,6 +89,149 @@ class IndexTest(unittest.TestCase):
         self.assertIsNone(tindex.shortlist('fixture:', ['omega']))
         tindex.sweep()
         self.assertEqual(set(), tindex.shortlist('fixture:', ['omega']))
+
+    def test_oversized_record_is_a_direct_scan_candidate_without_blocking_index(self):
+        large = self.file('00-big.txt', b'first\noversizedneedle and other text\n')
+        self.file('01-small.txt', b'alpha\n')
+        for _ in range(5):
+            tindex.sweep(budget_bytes=10)
+            candidates = tindex.shortlist('fixture:', ['alpha'])
+            if candidates is not None:
+                break
+        self.assertEqual({'fixture:00-big.txt', 'fixture:01-small.txt'}, candidates)
+        with open(large, encoding='utf-8') as f:
+            self.assertNotIn('alpha', f.read())
+        self.assertEqual({'fixture:00-big.txt'}, tindex.shortlist('fixture:', ['oversizedneedle']))
+        with open(large, 'ab') as f:
+            f.write(b'newly appended data\n')
+        # A changing skipped file is scanned directly, not a reason to abandon
+        # the indexed candidates for the rest of the provider.
+        self.assertEqual({'fixture:00-big.txt', 'fixture:01-small.txt'},
+                         tindex.shortlist('fixture:', ['alpha']))
+        self.file('00-big.txt', b'epsilon\n')
+        tindex.sweep(budget_bytes=10)
+        self.assertEqual({'fixture:01-small.txt'}, tindex.shortlist('fixture:', ['alpha']))
+        self.assertEqual({'fixture:00-big.txt'}, tindex.shortlist('fixture:', ['epsilon']))
+
+    def test_oversized_record_after_smaller_file_cannot_starve_later_files(self):
+        self.file('00-small.txt', b'alpha\n')
+        self.file('01-big.txt', b'oversizedneedle and other text\n')
+        self.file('02-last.txt', b'omega\n')
+        tindex.sweep(budget_bytes=10)
+        tindex.sweep(budget_bytes=10)
+        self.assertEqual({'fixture:01-big.txt', 'fixture:02-last.txt'},
+                         tindex.shortlist('fixture:', ['omega']))
+
+    def test_duplicate_document_ids_do_not_report_the_index_as_ready(self):
+        a = self.file('a.txt', b'alpha\n')
+        b = self.file('b.txt', b'beta\n')
+        with mock.patch.object(self.provider, 'index_docs', return_value=[('same', a), ('same', b)]):
+            result = tindex.sweep()
+            self.assertEqual('building', result['state'])
+            self.assertLess(result['built_pct'], 100)
+            self.assertIsNone(tindex.shortlist('fixture:', ['alpha']))
+
+    def test_malformed_provider_enumeration_falls_back_without_worker_crash(self):
+        with mock.patch.object(self.provider, 'index_docs', side_effect=ValueError('bad enumeration')):
+            self.assertEqual('unavailable', tindex.sweep()['state'])
+            self.assertIsNone(tindex.shortlist('fixture:', ['alpha']))
+
+    def test_concurrent_search_reports_are_isolated(self):
+        ready = threading.Barrier(2)
+        done = threading.Barrier(2)
+        reports = {}
+        def run(name, used):
+            with tindex.search_report() as report:
+                ready.wait(timeout=5)
+                tindex.note_search(used, truncated=used)
+                done.wait(timeout=5)
+                reports[name] = dict(report)
+        a = threading.Thread(target=run, args=('indexed', True))
+        b = threading.Thread(target=run, args=('scan', False))
+        a.start(); b.start(); a.join(timeout=10); b.join(timeout=10)
+        self.assertEqual({'used': True, 'scan': False, 'truncated': True}, reports['indexed'])
+        self.assertEqual({'used': False, 'scan': True, 'truncated': False}, reports['scan'])
+
+    def test_schema_bump_rebuild_keeps_independent_tables(self):
+        path = self.file('one.txt', b'alpha\n')
+        tindex.sweep()
+        before = os.stat(path)
+        with tindex.sqlite3.connect(self.db) as db:
+            db.execute('CREATE TABLE independent_usage (n INTEGER)')
+            db.execute('INSERT INTO independent_usage VALUES (7)')
+            db.execute('PRAGMA user_version=999')
+        self.file('one.txt', b'omega\n')
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertIsNone(tindex.shortlist('fixture:', ['alpha']))
+        tindex.sweep()
+        self.assertEqual(set(), tindex.shortlist('fixture:', ['alpha']))
+        self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['omega']))
+        with tindex.sqlite3.connect(self.db) as db:
+            self.assertEqual([(7,)], db.execute('SELECT n FROM independent_usage').fetchall())
+
+    def test_bytes_indexed_is_cumulative_across_sweeps(self):
+        self.file('one.txt', b'alpha\n')
+        first = tindex.sweep()
+        second = tindex.sweep()
+        self.assertEqual(6, first['bytes_indexed'])
+        self.assertEqual(6, second['bytes_indexed'])
+
+    def test_deadline_does_not_report_unvisited_documents_as_ready(self):
+        self.file('one.txt', b'alpha\n')
+        with mock.patch.object(tindex.time, 'monotonic', side_effect=[0.0, 3.0]):
+            result = tindex.sweep(budget_s=2)
+        self.assertEqual('building', result['state'])
+        self.assertLess(result['built_pct'], 100)
+
+    @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
+    def test_corrupt_database_is_quarantined_and_rebuilt(self):
+        self.file('one.txt', b'alpha\n')
+        with open(self.db, 'wb') as f:
+            f.write(b'not a sqlite database')
+        tindex.sweep()
+        self.assertTrue(os.path.isfile(self.db + '.bad'))
+        with open(self.db + '.bad', 'rb') as f:
+            self.assertEqual(b'not a sqlite database', f.read())
+        tindex.sweep()
+        self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['alpha']))
+        self.assertEqual(0o600, os.stat(self.db + '.bad').st_mode & 0o777)
+
+    def test_locked_database_is_not_quarantined(self):
+        self.file('one.txt', b'alpha\n')
+        tindex.sweep()
+        with mock.patch.object(tindex, '_writer', side_effect=tindex.sqlite3.OperationalError('database is locked')):
+            tindex.sweep()
+        self.assertFalse(os.path.exists(self.db + '.bad'))
+
+    @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
+    def test_another_writer_holding_directory_lock_defers_sweep(self):
+        self.file('one.txt', b'alpha\n')
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            tindex.fcntl.flock(fd, tindex.fcntl.LOCK_EX | tindex.fcntl.LOCK_NB)
+            tindex.sweep()
+            self.assertFalse(os.path.exists(self.db))
+        finally:
+            os.close(fd)
+        tindex.sweep()
+        self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['alpha']))
+
+    @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
+    def test_corruption_does_not_replace_a_bad_file_symlink(self):
+        target = os.path.join(self.root, 'target.txt')
+        with open(target, 'wb') as f:
+            f.write(b'sentinel')
+        with open(self.db, 'wb') as f:
+            f.write(b'not sqlite')
+        for suffix in ('.bad', '-wal', '-shm'):
+            with self.subTest(suffix=suffix):
+                os.symlink(target, self.db + suffix)
+                tindex.sweep()
+                self.assertTrue(os.path.islink(self.db + suffix))
+                with open(target, 'rb') as f:
+                    self.assertEqual(b'sentinel', f.read())
+                self.assertTrue(os.path.isfile(self.db))
+                os.unlink(self.db + suffix)
 
     def test_short_or_non_ascii_terms_and_default_provider_fall_back(self):
         self.file('one.txt', b'alpha\n')

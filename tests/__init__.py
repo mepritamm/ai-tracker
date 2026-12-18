@@ -54,6 +54,10 @@ _events.start = lambda: False
 from aitracker import notify as _notify
 _notify._real_start = _notify.start
 _notify.start = lambda: False
+# No integration server may index the user's real transcripts.
+from aitracker import tindex as _tindex
+_tindex._real_start = _tindex.start
+_tindex.start = lambda: False
 # Tests never read the REAL aitracker/config.json (a saved OpenRouter key there changes behaviour).
 _config.CONFIG_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-config-"), "config.json")
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.CONFIG_FILE), True)

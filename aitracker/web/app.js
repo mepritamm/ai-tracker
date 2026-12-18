@@ -1283,7 +1283,7 @@ const SRC={}; for(const k in SRC_TEXT) SRC[k]=ico(SRC_ICON[k])+" "+SRC_TEXT[k];
 const srcLabel=v=>SRC[v]||v||"";
 const CIRC=2*Math.PI*51; // progress-ring circumference
 
-let sessions=[], searchResults=null;
+let sessions=[], searchResults=null, searchTruncated=false;
 let liveOnly=uiState.get('liveOnly',false);   // thin accessor over uiState -- see the store above
 // The sidebar's clock: set from /api/list's X-Server-Now header on every poll, so
 // live/done here is computed from the SAME clock the detail pane uses (its `now`
@@ -1364,6 +1364,7 @@ function renderSide(){
         (s.snippet?`<div class=ssnip>${hl(s.snippet,q)}</div>`:"")+
         `</div>`;
     }).join(""):`<div class=empty>no sessions match “${esc(q)}”</div>`;
+    if(searchTruncated) $("slist").innerHTML += '<div class=empty>More results — refine your search.</div>';
     if(sl){ sl.scrollTop=sc; _saveSidebarScroll(sc); }
     return;
   }
@@ -1789,11 +1790,17 @@ async function doSearch(){
   uiState.set('query',q);   // shared with the control room's own search state
   $("qclear").style.display="";
   $("slist").innerHTML="<div class=empty>searching…</div>";
-  try{searchResults=await(await fetch("/api/search?q="+encodeURIComponent(q))).json()}
-  catch(e){searchResults=[]}
+  try{
+    const response=await fetch("/api/search?q="+encodeURIComponent(q));
+    const hits=await response.json();
+    if($("q").value.trim()!==q) return;
+    searchResults=hits;
+    searchTruncated=!!(response.headers && response.headers.get('X-Search-Truncated')==='1');
+  }
+  catch(e){if($("q").value.trim()!==q) return;searchResults=[];searchTruncated=false}
   renderSide();
 }
-function clearSearch(){searchResults=null;$("q").value="";$("qclear").style.display="none";uiState.set('query','');renderSide();}
+function clearSearch(){searchResults=null;searchTruncated=false;$("q").value="";$("qclear").style.display="none";uiState.set('query','');renderSide();}
 
 // in-session search — find text across THIS session's narration/prompts/files/commands/todos.
 // Server searches the full parsed detail (both providers, one endpoint); each hit carries full

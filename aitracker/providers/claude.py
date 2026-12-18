@@ -1,5 +1,5 @@
 import hashlib
-import calendar, glob, json, os, re, subprocess, threading, time
+import calendar, glob, json, os, re, subprocess, sys, threading, time
 import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
@@ -1875,8 +1875,26 @@ def search_sessions(q, limit=500):
     titles = load_titles()
     fs = glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))
     fs.sort(key=_mtime0, reverse=True)
+    ix = sys.modules.get('aitracker.tindex')
+    candidates = ix.shortlist('', terms) if ix else None
+    if candidates is None:
+        if ix:
+            ix.note_search(False)
+        fs = fs[:limit]
+    else:
+        selected = []
+        for f in fs:
+            sid = os.path.basename(f)[:-6]
+            if sid in candidates:
+                selected.append(f)
+            else:
+                title = titles.get(sid) or _session_meta(f).get('title') or ''
+                if all(t in title.lower() for t in terms):
+                    selected.append(f)
+        ix.note_search(True, len(selected) > 2000)
+        fs = selected[:2000]
     out = []
-    for f in fs[:limit]:
+    for f in fs:
         try:
             with open(f, encoding="utf-8", errors="ignore") as fh:
                 data = fh.read()

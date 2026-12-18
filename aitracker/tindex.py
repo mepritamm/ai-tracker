@@ -4,7 +4,9 @@ Providers opt in by enumerating documents without reading their contents and by
 extracting at most the supplied byte budget per call. Search remains a scan
 until every document for that provider has been indexed and is still current.
 """
+import contextlib
 import os
+import stat
 import threading
 import time
 
@@ -13,7 +15,13 @@ try:
 except ImportError:  # Python builds without sqlite must keep searching by scan.
     sqlite3 = None
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 from . import config
+from .providers.base import DirectScanRequired
 
 SCHEMA = 1
 _INTERVAL = 30
@@ -21,6 +29,27 @@ _LOCK = threading.Lock()
 _STARTED = False
 _PROBE = None
 _STATE = {"state": "idle", "docs": 0, "bytes_indexed": 0, "built_pct": 0, "reason": "not built"}
+_SEARCH = threading.local()
+
+
+@contextlib.contextmanager
+def search_report():
+    """Capture one request's index usage without crossing request threads."""
+    previous = getattr(_SEARCH, 'report', None)
+    report = {'used': False, 'scan': False, 'truncated': False}
+    _SEARCH.report = report
+    try:
+        yield report
+    finally:
+        _SEARCH.report = previous
+
+
+def note_search(used, truncated=False):
+    report = getattr(_SEARCH, 'report', None)
+    if report is not None:
+        report['used'] = report['used'] or used
+        report['scan'] = report['scan'] or not used
+        report['truncated'] = report['truncated'] or truncated
 
 
 def available():
@@ -48,18 +77,67 @@ def _writer():
     finally:
         os.close(fd)
     db = sqlite3.connect(path, timeout=1)
-    db.execute('PRAGMA journal_mode=WAL')
-    version = db.execute('PRAGMA user_version').fetchone()[0]
-    if version != SCHEMA:
-        db.execute('DROP TABLE IF EXISTS fts')
-        db.execute('DROP TABLE IF EXISTS chunk')
-        db.execute('DROP TABLE IF EXISTS docs')
-    db.execute('CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, sid TEXT NOT NULL UNIQUE, path TEXT NOT NULL, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL, complete INTEGER NOT NULL)')
-    db.execute('CREATE TABLE IF NOT EXISTS chunk (rowid INTEGER PRIMARY KEY, doc INTEGER NOT NULL)')
-    db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(body, content='', contentless_delete=1, tokenize='trigram remove_diacritics 1')")
-    db.execute('PRAGMA user_version=%d' % SCHEMA)
-    db.commit()
-    return db
+    try:
+        db.execute('PRAGMA journal_mode=WAL')
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if version != SCHEMA:
+            db.execute('DROP TABLE IF EXISTS fts')
+            db.execute('DROP TABLE IF EXISTS chunk')
+            db.execute('DROP TABLE IF EXISTS docs')
+        db.execute('CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, sid TEXT NOT NULL UNIQUE, path TEXT NOT NULL, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL, complete INTEGER NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS chunk (rowid INTEGER PRIMARY KEY, doc INTEGER NOT NULL)')
+        db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(body, content='', contentless_delete=1, tokenize='trigram remove_diacritics 1')")
+        db.execute('PRAGMA user_version=%d' % SCHEMA)
+        db.commit()
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _lock_dbfile():
+    """Serialize tracker writers on the parent directory, without an extra file.
+
+    Locking the database file itself conflicts with SQLite's locks on macOS.
+    """
+    if fcntl is None:
+        return None
+    directory = os.path.dirname(os.path.abspath(config.INDEX_DB))
+    lockfd = os.open(directory, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.open(config.INDEX_DB, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError('index is not a regular file')
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        return lockfd, info.st_dev, info.st_ino
+    except BaseException:
+        os.close(lockfd)
+        raise
+
+
+def _quarantine(lock):
+    """Quarantine only the corrupt file identified under the directory lock."""
+    if lock is None:
+        return False
+    path = config.INDEX_DB
+    current = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != lock[1:]:
+        return False
+    for suffix in ('.bad', '-wal', '-shm'):
+        if os.path.islink(path + suffix):
+            return False
+    for suffix in ('-wal', '-shm'):
+        try:
+            os.unlink(path + suffix)
+        except FileNotFoundError:
+            pass
+    os.replace(path, path + '.bad')
+    return True
 
 
 def _remove_chunks(db, doc):
@@ -81,19 +159,24 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
     if not _LOCK.acquire(blocking=False):
         return status()
     db = None
+    fd = None
     try:
         deadline = time.monotonic() + min(2.0, max(0, budget_s))
-        remaining = max(0, min(int(budget_bytes), 50 << 20))
+        budget = remaining = max(0, min(int(budget_bytes), 50 << 20))
+        fd = _lock_dbfile()
         db = _writer()
-        done = total = consumed = 0
+        done = total = 0
+        incomplete = False
         for provider in _providers():
             if time.monotonic() >= deadline:
+                incomplete = True
                 break
             docs = provider.index_docs()
             if docs is None:
                 continue
             docs = list(docs)
             if len({sid for sid, _ in docs}) != len(docs):
+                incomplete = True
                 continue
             current = {sid for sid, _ in docs}
             for doc_id, sid in db.execute('SELECT id,sid FROM docs WHERE provider=?', (provider.prefix,)).fetchall():
@@ -110,15 +193,20 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                     if old and old[1:5] == (path, st.st_ino, st.st_size, st.st_mtime_ns) and old[6]:
                         done += 1
                         continue
-                    restart = bool(old and (old[1] != path or old[2] != st.st_ino or st.st_size < old[5] or
+                    restart = bool(old and (old[6] == 2 or old[1] != path or old[2] != st.st_ino or st.st_size < old[5] or
                                             (old[3] == st.st_size and old[4] != st.st_mtime_ns)))
                     offset = 0 if restart or not old else old[5]
                     amount = min(remaining, max(0, st.st_size - offset))
                     if not amount and st.st_size:
                         continue
-                    new_offset, texts, provider_restart = provider.index_text(path, offset, st.st_ino, amount, deadline)
+                    forced_scan = False
+                    try:
+                        new_offset, texts, provider_restart = provider.index_text(path, offset, st.st_ino, amount, deadline)
+                    except DirectScanRequired:
+                        # Keep the path-derived ID so the matcher can read the file
+                        # and emit the actual session ID without losing coverage.
+                        new_offset, texts, provider_restart, forced_scan = offset, [], False, True
                     remaining -= amount  # charge even an incomplete line or a failed parse
-                    consumed += amount
                     if provider_restart:
                         if old:
                             _remove_chunks(db, old[0])
@@ -128,10 +216,16 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                         continue
                     end = os.stat(path)
                     stable = (st.st_ino, st.st_size, st.st_mtime_ns) == (end.st_ino, end.st_size, end.st_mtime_ns)
-                    complete = stable and new_offset == st.st_size
+                    # An unkeyable document or one that cannot fit in a sweep
+                    # must not stall its provider: scan it directly at query time.
+                    skipped = stable and (forced_scan or
+                                          (amount > 0 and new_offset == offset and st.st_size - offset >= budget))
+                    if skipped:
+                        new_offset, texts = st.st_size, []
+                    complete = 2 if skipped else int(stable and new_offset == st.st_size)
                     if old:
                         doc_id = old[0]
-                        if restart:
+                        if restart or skipped:
                             _remove_chunks(db, doc_id)
                         db.execute('UPDATE docs SET path=?,ino=?,size=?,mtime_ns=?,offset=?,complete=? WHERE id=?',
                                    (path, st.st_ino, st.st_size, st.st_mtime_ns, new_offset, int(complete), doc_id))
@@ -148,14 +242,33 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                 except (OSError, ValueError, TypeError):
                     continue
         db.commit()
-        _STATE.update(state='ready' if done == total else 'building', docs=done,
-                      bytes_indexed=consumed, built_pct=round(100 * done / total) if total else 100,
-                      reason='')
-    except (OSError, sqlite3.Error) as exc:
+        indexed_bytes = db.execute('SELECT COALESCE(SUM(offset), 0) FROM docs WHERE complete != 2').fetchone()[0]
+        pct = round(100 * done / total) if total else (0 if incomplete else 100)
+        if incomplete:
+            pct = min(pct, 99)
+        _STATE.update(state='ready' if done == total and not incomplete else 'building', docs=done,
+                      bytes_indexed=indexed_bytes, built_pct=pct, reason='')
+    except sqlite3.Error as exc:
+        if db is not None:
+            db.close()
+            db = None
+        code = getattr(exc, 'sqlite_errorcode', 0) & 0xff
+        corrupt = code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+        try:
+            recovered = corrupt and _quarantine(fd)
+        except OSError:
+            recovered = False
+        if recovered:
+            _STATE.update(state='building', docs=0, built_pct=0, reason='corrupt index quarantined')
+        else:
+            _STATE.update(state='unavailable', reason=type(exc).__name__)
+    except (OSError, ValueError, TypeError) as exc:
         _STATE.update(state='unavailable', reason=type(exc).__name__)
     finally:
         if db is not None:
             db.close()
+        if fd is not None:
+            os.close(fd[0])
         _LOCK.release()
     return status()
 
@@ -183,16 +296,20 @@ def shortlist(provider, terms):
                        db.execute('SELECT sid,path,ino,size,mtime_ns,complete FROM docs WHERE provider=?', (provider,))}
             if set(indexed) != {sid for sid, _ in paths}:
                 return None
+            skipped = set()
             for sid, path in paths:
                 st = os.stat(path)
-                if indexed[sid] != (path, st.st_ino, st.st_size, st.st_mtime_ns, 1):
+                if indexed[sid][4] == 2:
+                    # Always scan this file, even if it has grown or been replaced.
+                    skipped.add(sid)
+                elif indexed[sid] != (path, st.st_ino, st.st_size, st.st_mtime_ns, 1):
                     return None
             result = None
             for term in terms:
                 phrase = '"' + term.replace('"', '""') + '"'
                 ids = {r[0] for r in db.execute('SELECT DISTINCT docs.sid FROM fts JOIN chunk ON chunk.rowid=fts.rowid JOIN docs ON docs.id=chunk.doc WHERE fts MATCH ? AND docs.provider=?', (phrase, provider))}
                 result = ids if result is None else result & ids
-            return result or set()
+            return (result or set()) | skipped
         finally:
             db.close()
     except (OSError, sqlite3.Error, ValueError, TypeError):
