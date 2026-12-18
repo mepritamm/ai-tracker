@@ -398,6 +398,7 @@ window.CR = window.CR || {};
         if (cur) poll();
       });
       events.onerror = function () {
+        if (!eventStreamOpen) return;
         eventStreamOpen = false;
         applyStreamIntervals();
       };

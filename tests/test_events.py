@@ -83,13 +83,18 @@ class EventStreamTests(unittest.TestCase):
         watcher.start()
         try:
             for sid, path in (('one', Path(self.projects, 'project', 'one.jsonl')),
-                              ('auggie:two', Path(self.auggie, 'two.json'))):
+                              ('auggie:two', Path(self.auggie, 'two.json')),
+                              (None, Path(self.projects, 'project', 'new.jsonl')),
+                              (None, Path(self.auggie, 'new.json'))):
+                started = time.monotonic()
                 path.write_text('changed')
                 self.assertEqual(response.readline(), b'event: v\n')
                 data = json.loads(response.readline().decode()[6:])
                 self.assertEqual(response.readline(), b'\n')
+                self.assertLess(time.monotonic() - started, 3, 'stream notification exceeded 3 s')
                 self.assertEqual(set(data), {'list', 'sessions'})
-                self.assertIn(sid, data['sessions'])
+                if sid is not None:
+                    self.assertIn(sid, data['sessions'])
         finally:
             stop.set()
             watcher.join(2)
@@ -158,12 +163,22 @@ function EventSource(url){this.url=url;this.handlers={};globalThis.source=this;}
 EventSource.prototype.addEventListener=function(n,f){this.handlers[n]=f;};
 ''' + section + '''
 if(source.url!=='/api/events') throw Error('wrong URL');
+source.onerror();
+if(intervals.length) throw Error('initial error reset fallback');
 source.onopen();
 if(intervals.slice(-2).join(',')!=='15000,15000') throw Error('open interval');
 calls=[];source.handlers.v({data:'{"list":1,"sessions":["one"]}'});
 if(calls.join(',')!=='list,detail') throw Error('event fetches');
 source.onerror();
 if(intervals.slice(-2).join(',')!=='1000,5000') throw Error('fallback interval');
+var count=intervals.length;
+source.onerror();
+if(intervals.length!==count) throw Error('repeated errors postponed polling');
+source.onopen();
+if(intervals.slice(-2).join(',')!=='15000,15000') throw Error('reopen interval');
+localStorage.getItem=()=>JSON.stringify(5000);
+source.onerror();
+if(intervals.slice(-2).join(',')!=='5000,5000') throw Error('second fallback interval');
 '''
         result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
