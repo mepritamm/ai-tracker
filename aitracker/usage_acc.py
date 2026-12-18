@@ -1,0 +1,432 @@
+"""Incremental, rebuildable usage rollups in ordinary SQLite tables."""
+import contextlib
+import json
+import os
+import threading
+import time
+import zlib
+try:
+    import sqlite3
+except ImportError:
+    sqlite3 = None
+
+from . import config, tindex, util
+
+
+_SCHEMA = (
+    'CREATE TABLE IF NOT EXISTS ucur (doc TEXT PRIMARY KEY, sid TEXT NOT NULL, provider TEXT NOT NULL, who TEXT NOT NULL, path TEXT NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL, pending_json TEXT NOT NULL, hash_n INTEGER NOT NULL DEFAULT 0, head_crc INTEGER NOT NULL DEFAULT 0, tail_crc INTEGER NOT NULL DEFAULT 0, ctime_ns INTEGER NOT NULL DEFAULT 0)',
+    'CREATE TABLE IF NOT EXISTS oversized (doc TEXT NOT NULL, sid TEXT NOT NULL, offset INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(doc, offset))',
+    'CREATE TABLE IF NOT EXISTS minute (doc TEXT NOT NULL, minute INTEGER NOT NULL, model TEXT NOT NULL, who TEXT NOT NULL, uncached INTEGER NOT NULL DEFAULT 0, cw5m INTEGER NOT NULL DEFAULT 0, cw1h INTEGER NOT NULL DEFAULT 0, cache_created_total INTEGER NOT NULL DEFAULT 0, cread INTEGER NOT NULL DEFAULT 0, out INTEGER NOT NULL DEFAULT 0, think INTEGER NOT NULL DEFAULT 0, usd REAL NOT NULL DEFAULT 0, priced INTEGER NOT NULL DEFAULT 0, unpriced INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(doc, minute, model, who))',
+    'CREATE TABLE IF NOT EXISTS tools (doc TEXT NOT NULL, t REAL NOT NULL, name TEXT NOT NULL, server TEXT NOT NULL, n INTEGER NOT NULL, last_t REAL, PRIMARY KEY(doc, t, name, server))',
+    'CREATE TABLE IF NOT EXISTS cmds (doc TEXT NOT NULL, t REAL, dur_ms REAL, head TEXT, err INTEGER)',
+    'CREATE TABLE IF NOT EXISTS spans (doc TEXT NOT NULL, t0 REAL, t1 REAL, who TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS imgs (doc TEXT NOT NULL, t REAL, media TEXT, ref TEXT)',
+    'CREATE TABLE IF NOT EXISTS usage_latest (doc TEXT NOT NULL, mid TEXT NOT NULL, minute INTEGER NOT NULL, model TEXT NOT NULL, who TEXT NOT NULL, signature TEXT NOT NULL, rates_json TEXT NOT NULL, priced INTEGER NOT NULL, usd REAL NOT NULL, PRIMARY KEY(doc, mid))',
+    'CREATE TABLE IF NOT EXISTS usage_prices (doc TEXT NOT NULL, mid TEXT NOT NULL, model TEXT NOT NULL, speed TEXT NOT NULL, mode TEXT NOT NULL, rates_json TEXT NOT NULL, PRIMARY KEY(doc, mid, model, speed, mode))',
+)
+
+
+_SCHEMA_VERSION = '1'
+_TABLES = ('ucur', 'oversized', 'minute', 'tools', 'cmds', 'spans', 'imgs',
+           'usage_latest', 'usage_prices')
+
+
+def _ensure_schema(db):
+    row = db.execute("SELECT value FROM cache_meta WHERE key='usage_schema_version'").fetchone()
+    if row is None or row[0] != _SCHEMA_VERSION:
+        for table in _TABLES:
+            db.execute('DROP TABLE IF EXISTS ' + table)
+        db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('rebuilt_at', ?)", (str(time.time()),))
+        db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('usage_schema_version', ?)", (_SCHEMA_VERSION,))
+    for sql in _SCHEMA:
+        db.execute(sql)
+
+
+@contextlib.contextmanager
+def _transaction():
+    """Serialize with index recovery, without depending on FTS support."""
+    if sqlite3 is None:
+        raise RuntimeError('sqlite unavailable')
+    lock = tindex._lock_dbfile()
+    if lock is None:
+        raise tindex.NoFileLock(tindex.NO_FILE_LOCK)
+    db = None
+    try:
+        db = sqlite3.connect(config.INDEX_DB, timeout=1)
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('BEGIN IMMEDIATE')
+        tindex.ensure_cache_meta(db)
+        _ensure_schema(db)
+        yield db
+        db.commit()
+    except sqlite3.Error as exc:
+        if db is not None:
+            db.close()
+            db = None
+        code = getattr(exc, 'sqlite_errorcode', 0) & 0xff
+        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            try:
+                tindex._quarantine(lock)
+            except OSError:
+                pass
+        raise
+    except BaseException:
+        if db is not None:
+            db.rollback()
+        raise
+    finally:
+        if db is not None:
+            db.close()
+        if lock is not None:
+            os.close(lock[0])
+
+
+def _rates(model, speed):
+    if not util.real_model(model):
+        return {'valid': False, 'regular': None, 'long': None}
+    regular = None if speed not in (None, 'standard') else util._price_for(model)
+    version = util.model_version(util._COST_CTX_TAG_RE.sub('', model))
+    long = util.PRICE_HAIKU55_LONG if regular and version == ('haiku', (5, 5)) else None
+    return {'valid': True, 'regular': regular, 'long': long}
+
+
+def _stored_rates(db, doc, mid, model, speed, mode):
+    row = db.execute('SELECT rates_json FROM usage_prices WHERE doc=? AND mid=? AND model=? AND speed=? AND mode=?',
+                     (doc, mid, model, speed, mode)).fetchone()
+    if row:
+        return json.loads(row[0])
+    rates = _rates(model, speed) if mode == 'priced' else {'valid': False, 'regular': None, 'long': None}
+    rates['mode'] = mode
+    db.execute('INSERT INTO usage_prices(doc,mid,model,speed,mode,rates_json) VALUES(?,?,?,?,?,?)',
+               (doc, mid, model, speed, mode, json.dumps(rates)))
+    return rates
+
+
+def _cost(counts, rates):
+    if not rates['valid']:
+        return -1, 0.0
+    price = rates['regular']
+    if price is None:
+        return 0, 0.0
+    if rates['long'] is not None and sum(counts[:4]) > 100000:
+        price = rates['long']
+    return 1, sum(n * p for n, p in zip(counts, price)) / 1e6
+
+
+def _row(db, doc, minute, model, who):
+    db.execute('INSERT OR IGNORE INTO minute(doc,minute,model,who) VALUES(?,?,?,?)', (doc, minute, model, who))
+
+
+def _adjust_cost(db, doc, minute, model, who, priced, usd, direction):
+    _row(db, doc, minute, model, who)
+    db.execute('UPDATE minute SET usd=usd+?, priced=priced+?, unpriced=unpriced+? WHERE doc=? AND minute=? AND model=? AND who=?',
+               (direction * usd if priced == 1 else 0, direction if priced == 1 else 0,
+                direction if priced == 0 else 0, doc, minute, model, who))
+
+
+def _apply_usage(db, doc, mid, timestamp, model, who, usage, speed=None, cost_mode='priced'):
+    """Keep first token counts and replace the last cost for this message ID."""
+    if not isinstance(usage, dict):
+        return
+    model = model if isinstance(model, str) else ''
+    speed = 'standard' if speed in (None, 'standard') else 'fast'
+    model_key = model + ' (fast)' if speed != 'standard' else model
+    minute = int(timestamp // 60) * 60
+    counts = util.cost_usage(usage)
+    details = usage.get('output_tokens_details') or {}
+    thinking = details.get('thinking_tokens') if isinstance(details, dict) else 0
+    thinking = int(thinking) if isinstance(thinking, (int, float)) and not isinstance(thinking, bool) and thinking > 0 else 0
+    signature = json.dumps([model, speed, cost_mode, *counts], separators=(',', ':'))
+    old = db.execute('SELECT minute,model,who,signature,rates_json,priced,usd FROM usage_latest WHERE doc=? AND mid=?',
+                     (doc, mid)).fetchone()
+    if old and old[3] == signature and (old[0], old[1], old[2]) == (minute, model_key, who):
+        return
+    if old:
+        _adjust_cost(db, doc, old[0], old[1], old[2], old[5], old[6], -1)
+        old_base = old[1][:-7] if old[1].endswith(' (fast)') else old[1]
+        old_speed = 'fast' if old[1].endswith(' (fast)') else 'standard'
+        previous_rates = json.loads(old[4])
+        same_price_source = ((old_base, old_speed) == (model, 'fast' if speed != 'standard' else 'standard')
+                             and previous_rates.get('mode', 'priced') == cost_mode)
+        rates = previous_rates if same_price_source else _stored_rates(db, doc, mid, model, speed, cost_mode)
+    else:
+        rates = _stored_rates(db, doc, mid, model, speed, cost_mode)
+        _row(db, doc, minute, model_key, who)
+        raw_created = usage.get('cache_creation_input_tokens')
+        raw_created = int(raw_created) if isinstance(raw_created, (int, float)) and not isinstance(raw_created, bool) and raw_created > 0 else 0
+        db.execute('UPDATE minute SET uncached=uncached+?,cw5m=cw5m+?,cw1h=cw1h+?,cache_created_total=cache_created_total+?,cread=cread+?,out=out+?,think=think+? WHERE doc=? AND minute=? AND model=? AND who=?',
+                   (counts[0], counts[1], counts[2], raw_created, counts[3], counts[4], thinking, doc, minute, model_key, who))
+    rates['mode'] = cost_mode
+    priced, usd = _cost(counts, rates)
+    _adjust_cost(db, doc, minute, model_key, who, priced, usd, 1)
+    db.execute('INSERT OR REPLACE INTO usage_latest(doc,mid,minute,model,who,signature,rates_json,priced,usd) VALUES(?,?,?,?,?,?,?,?,?)',
+               (doc, mid, minute, model_key, who, signature, json.dumps(rates), priced, usd))
+
+
+_STATE = {'state': 'idle', 'docs': 0, 'oversized': 0, 'built_pct': 0, 'reason': ''}
+_SWEEP_LOCK = threading.Lock()
+_START_LOCK = threading.Lock()
+_STARTED = False
+_NEXT = 0
+
+
+def _cursor_crc(path, offset, n):
+    if not n:
+        return 0, 0
+    with open(path, 'rb') as f:
+        head = f.read(n)
+        f.seek(offset - n)
+        tail = f.read(n)
+    if len(head) != n or len(tail) != n:
+        raise OSError('usage cursor boundary changed')
+    return zlib.crc32(head), zlib.crc32(tail)
+
+
+def _clear_doc(db, doc, preserve_prices=False):
+    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur'):
+        db.execute('DELETE FROM %s WHERE doc=?' % table, (doc,))
+    if not preserve_prices:
+        db.execute('DELETE FROM usage_prices WHERE doc=?', (doc,))
+
+
+def _time(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and value not in (float('inf'), float('-inf')):
+        return float(value)
+    return 0.0
+
+
+def _apply_events(db, doc, sid, who, events):
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('kind')
+        if kind == 'identity':
+            value = event.get('sid')
+            if isinstance(value, str) and value:
+                sid = value
+        elif kind == 'usage':
+            _apply_usage(db, doc, str(event.get('mid') or ''), _time(event.get('time')),
+                         event.get('model') or '', who, event.get('usage'), event.get('speed'),
+                         event.get('cost_mode') or 'priced')
+        elif kind == 'billing':
+            minute = int(_time(event.get('time')) // 60) * 60
+            model = event.get('model') if isinstance(event.get('model'), str) else ''
+            usd = _time(event.get('usd'))
+            _row(db, doc, minute, model, who)
+            db.execute('UPDATE minute SET usd=usd+?,priced=priced+1 WHERE doc=? AND minute=? AND model=? AND who=?',
+                       (usd, doc, minute, model, who))
+        elif kind == 'tool':
+            name = event.get('name')
+            server = event.get('server') or ''
+            if isinstance(name, str) and isinstance(server, str):
+                at = _time(event.get('time'))
+                db.execute('INSERT INTO tools(doc,t,name,server,n,last_t) VALUES(?,?,?,?,1,?) '
+                           'ON CONFLICT(doc,t,name,server) DO UPDATE SET n=n+1,last_t=MAX(last_t,excluded.last_t)',
+                           (doc, at, name, server, at))
+        elif kind == 'command':
+            db.execute('INSERT INTO cmds(doc,t,dur_ms,head,err) VALUES(?,?,?,?,?)',
+                       (doc, _time(event.get('time')), event.get('dur_ms'), event.get('head'), int(bool(event.get('err')))))
+            db.execute('DELETE FROM cmds WHERE doc=? AND rowid IN '
+                       '(SELECT rowid FROM cmds WHERE doc=? ORDER BY t DESC, rowid DESC LIMIT -1 OFFSET 5000)', (doc, doc))
+        elif kind == 'span':
+            db.execute('INSERT INTO spans(doc,t0,t1,who) VALUES(?,?,?,?)',
+                       (doc, _time(event.get('t0')), _time(event.get('t1')), who))
+        elif kind == 'image':
+            db.execute('INSERT INTO imgs(doc,t,media,ref) VALUES(?,?,?,?)',
+                       (doc, _time(event.get('time')), event.get('media'), json.dumps(event.get('ref'))))
+        elif kind == 'oversized':
+            db.execute('INSERT OR REPLACE INTO oversized(doc,sid,offset,size) VALUES(?,?,?,?)',
+                       (doc, sid, int(event['offset']), int(event['size'])))
+    return sid
+
+
+def sweep(budget_bytes=50 << 20, budget_s=2.0):
+    """Accumulate one bounded pass; SQLite tables are independent of FTS."""
+    global _NEXT
+    if sqlite3 is None:
+        _STATE.update(state='unavailable', reason='sqlite unavailable')
+        return dict(_STATE)
+    if not _SWEEP_LOCK.acquire(blocking=False):
+        return dict(_STATE)
+    try:
+        from . import registry
+        budget = remaining = max(0, min(int(budget_bytes), 50 << 20))
+        window = min(128, budget // 16)
+        record_budget = max(1, budget - 4 * window)
+        deadline = time.monotonic() + max(0, min(float(budget_s), 2.0))
+        docs = []
+        for provider in registry.PROVIDERS:
+            rows = provider.usage_docs()
+            if rows is not None:
+                docs.extend((provider, *row) for row in rows)
+        if len({row[1] for row in docs}) != len(docs):
+            _STATE.update(state='unavailable', reason='duplicate document ids')
+            return dict(_STATE)
+        at = _NEXT % len(docs) if docs else 0
+        if docs:
+            docs = docs[at:] + docs[:at]
+        next_at = None
+        incomplete = False
+        with _transaction() as db:
+            current = {row[1] for row in docs}
+            for (doc,) in db.execute('SELECT doc FROM ucur UNION SELECT doc FROM usage_prices').fetchall():
+                if doc not in current:
+                    _clear_doc(db, doc)
+            for position, (provider, doc, sid, path, who) in enumerate(docs):
+                if time.monotonic() >= deadline or remaining <= 0:
+                    incomplete = True
+                    if next_at is None:
+                        next_at = (at + position) % len(docs)
+                    break
+                db.execute('SAVEPOINT usage_doc')
+                try:
+                    st = os.stat(path)
+                    old = db.execute('SELECT path,dev,ino,size,mtime_ns,offset,pending_json,hash_n,head_crc,tail_crc,ctime_ns FROM ucur WHERE doc=?', (doc,)).fetchone()
+                    if old and old[:5] == (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) and old[10] == st.st_ctime_ns and old[5] >= st.st_size:
+                        if 'skip_start' in json.loads(old[6]):
+                            incomplete = True
+                        continue
+                    rewrite = bool(old and (old[0] != path or old[1:3] != (st.st_dev, st.st_ino)
+                                   or st.st_size < old[5] or st.st_mtime_ns < old[4]
+                                   or (old[3] == st.st_size and (old[4] != st.st_mtime_ns or old[10] != st.st_ctime_ns))
+                                   or (getattr(provider, 'usage_rewrites', False) and old[3:5] != (st.st_size, st.st_mtime_ns))))
+                    if old and not rewrite and old[5]:
+                        n = old[7]
+                        if not n:
+                            rewrite = True  # no trustworthy saved boundary: rebuild safely
+                        elif remaining < 2 * n:
+                            incomplete = True
+                            if next_at is None:
+                                next_at = (at + position) % len(docs)
+                            continue
+                        else:
+                            remaining -= 2 * n
+                            rewrite = _cursor_crc(path, old[5], n) != (old[8], old[9])
+                    if rewrite:
+                        _clear_doc(db, doc, preserve_prices=True)
+                    offset = 0 if rewrite or not old else old[5]
+                    pending = {} if rewrite or not old else json.loads(old[6])
+                    reserve = min(remaining, 2 * window)
+                    amount = min(max(0, remaining - reserve), record_budget, max(0, st.st_size - offset))
+                    if not amount and st.st_size > offset:
+                        incomplete = True
+                        if next_at is None:
+                            next_at = (at + position) % len(docs)
+                        continue
+                    remaining -= amount  # failed reads still consume the sweep budget
+                    new_offset, pending, events, restart = provider.usage_events(
+                        path, offset, pending, max_bytes=amount, deadline=deadline, record_budget=record_budget)
+                    if restart:
+                        _clear_doc(db, doc, preserve_prices=True)
+                        incomplete = True
+                        continue
+                    jump = new_offset - offset
+                    if new_offset < offset or new_offset > st.st_size or (jump > amount and not getattr(provider, 'usage_rewrites', False)):
+                        incomplete = True
+                        continue
+                    n = min(window, new_offset)
+                    remaining -= 2 * n
+                    head_crc, tail_crc = _cursor_crc(path, new_offset, n)
+                    sid = _apply_events(db, doc, sid, who, events)
+                    db.execute('INSERT OR REPLACE INTO ucur(doc,sid,provider,who,path,dev,ino,size,mtime_ns,offset,pending_json,hash_n,head_crc,tail_crc,ctime_ns) '
+                               'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                               (doc, sid, provider.prefix, who, path, st.st_dev, st.st_ino, st.st_size,
+                                st.st_mtime_ns, new_offset, json.dumps(pending, separators=(',', ':')),
+                                n, head_crc, tail_crc, st.st_ctime_ns))
+                    if new_offset < st.st_size or 'skip_start' in pending:
+                        incomplete = True
+                        if next_at is None:
+                            next_at = (at + position) % len(docs)
+                except (OSError, ValueError, TypeError, KeyError):
+                    db.execute('ROLLBACK TO usage_doc')
+                    incomplete = True
+                finally:
+                    db.execute('RELEASE usage_doc')
+            if next_at is not None:
+                _NEXT = next_at
+            skipped = db.execute('SELECT COUNT(*) FROM oversized').fetchone()[0]
+            cursors = db.execute('SELECT size,offset,pending_json FROM ucur').fetchall()
+            count = len(cursors)
+            done = sum(offset >= size and 'skip_start' not in json.loads(pending)
+                       for size, offset, pending in cursors)
+        pct = round(100 * done / len(docs)) if docs else 100
+        if incomplete:
+            pct = min(pct, 99)
+        _STATE.update(state='building' if incomplete else 'ready', docs=count, oversized=skipped,
+                      built_pct=pct, reason='')
+    except tindex.NoFileLock:
+        _STATE.update(state='unavailable', reason=tindex.NO_FILE_LOCK)
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        _STATE.update(state='unavailable', reason=type(exc).__name__)
+    finally:
+        _SWEEP_LOCK.release()
+    return dict(_STATE)
+
+
+def rollups(since, until):
+    """Read the available rollups without creating a database or schema."""
+    result = {'minutes': [], 'tools': [], 'commands': [], 'spans': [], 'images': [],
+              'oversized': 0, 'rebuilt_at': None, 'built_pct': _STATE['built_pct'], 'note': '', 'sources': {}, 'series': []}
+    if tindex.fcntl is None or _STATE.get('reason') == tindex.NO_FILE_LOCK:
+        result['note'] = 'Usage cache unavailable: ' + tindex.NO_FILE_LOCK + '.'
+        return result
+    if sqlite3 is None or not os.path.isfile(config.INDEX_DB) or os.path.islink(config.INDEX_DB):
+        result['note'] = 'Usage cache is not available.'
+        return result
+    from urllib.parse import quote
+    try:
+        db = sqlite3.connect('file:' + quote(os.path.abspath(config.INDEX_DB)) + '?mode=ro', uri=True, timeout=1)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute('BEGIN')  # one snapshot across the schema check and all rollups
+            version = db.execute("SELECT value FROM cache_meta WHERE key='usage_schema_version'").fetchone()
+            if version is None or version[0] != _SCHEMA_VERSION:
+                raise ValueError('stale usage schema')
+            def rows(sql, args):
+                return [dict(row) for row in db.execute(sql, args)]
+            result['minutes'] = rows('SELECT u.sid,m.* FROM minute m JOIN ucur u ON u.doc=m.doc '
+                                     'WHERE m.minute>=? AND m.minute<=?', (since, until))
+            result['tools'] = rows('SELECT u.sid,t.name,t.server,SUM(t.n) AS n,MAX(t.last_t) AS last_t '
+                                   'FROM tools t JOIN ucur u ON u.doc=t.doc WHERE t.t>=? AND t.t<=? '
+                                   'GROUP BY u.sid,t.name,t.server', (since, until))
+            result['commands'] = rows('SELECT u.sid,c.t,c.dur_ms,c.head,c.err FROM cmds c JOIN ucur u ON u.doc=c.doc '
+                                      'WHERE c.t>=? AND c.t<=?', (since, until))
+            result['spans'] = rows('SELECT u.sid,s.t0,s.t1,s.who FROM spans s JOIN ucur u ON u.doc=s.doc '
+                                   'WHERE s.t1>=? AND s.t0<=?', (since, until))
+            result['images'] = rows('SELECT u.sid,i.t,i.media,i.ref FROM imgs i JOIN ucur u ON u.doc=i.doc '
+                                    'WHERE i.t>=? AND i.t<=?', (since, until))
+            result['oversized'] = db.execute('SELECT COUNT(*) FROM oversized').fetchone()[0]
+            result['sources'] = {row['sid']: {'provider': row['provider'], 'path': row['path']}
+                                 for row in db.execute("SELECT sid,provider,path FROM ucur WHERE who=''")}
+            result['series'] = [(row['model'], row['who']) for row in
+                                db.execute('SELECT DISTINCT model,who FROM minute ORDER BY model,who')]
+            marker = db.execute("SELECT value FROM cache_meta WHERE key='rebuilt_at'").fetchone()
+            result['rebuilt_at'] = float(marker[0]) if marker else None
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        result.update(minutes=[], tools=[], commands=[], spans=[], images=[], sources={}, series=[],
+                      oversized=0, rebuilt_at=None, note='Usage cache is not ready.')
+    return result
+
+
+def start():
+    """Start at most one background accumulator in this process."""
+    global _STARTED
+    if sqlite3 is None:
+        return False
+    with _START_LOCK:
+        if _STARTED:
+            return False
+        _STARTED = True
+    def run():
+        while True:
+            sweep()
+            time.sleep(30)
+    try:
+        threading.Thread(target=run, name='usage-acc', daemon=True).start()
+    except RuntimeError:
+        with _START_LOCK:
+            _STARTED = False
+        return False
+    return True

@@ -9,6 +9,16 @@ def is_tracker_line(text):
     return isinstance(text, str) and text.lstrip().startswith(TRACKER_LINE_PREFIX)
 
 
+def usage_identifier(value):
+    """Keep only bounded identifier-shaped metadata, never arbitrary text."""
+    return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_./:+\[\]-]{1,256}', value) else ''
+
+
+def usage_number(value):
+    """Keep finite nonnegative numeric usage within SQLite integer range."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= (1 << 63) - 1 else 0
+
+
 def safe_path_component(s):
     """Reject a URL-sourced id that could escape its intended directory once joined
     into a filesystem path (`../../etc/passwd`-style traversal, an absolute path or

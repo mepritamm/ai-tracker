@@ -30,6 +30,12 @@ class Provider:
     def index_text(self, path, offset, ino, max_bytes, deadline):
         raise NotImplementedError
 
+    def usage_docs(self):
+        return None
+
+    def usage_events(self, path, offset, pending, max_bytes=50 << 20, deadline=None, record_budget=50 << 20):
+        raise NotImplementedError
+
     def term_home(self, sid, meta=None):  # -> (raw run dir, branch) the terminal should resume in; ("", "") = none recorded
         return "", ""
 

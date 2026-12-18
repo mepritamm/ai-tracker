@@ -3,7 +3,7 @@ import calendar, glob, json, os, re, subprocess, sys, threading, time
 import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -3549,6 +3549,125 @@ def parse_session(path):
     return result
 
 
+def _usage_line_events(row, line_no, line_start, pending):
+    """Extract only usage, tool, duration and image metadata from one record."""
+    events = []
+    epoch = _ts_epoch(row.get('timestamp'))
+    msg = row.get('message')
+    if row.get('type') == 'system' and row.get('subtype') == 'turn_duration':
+        duration = row.get('durationMs')
+        if epoch and isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration >= 0:
+            events.append({'kind': 'span', 't0': epoch - duration / 1000, 't1': epoch})
+    if not isinstance(msg, dict):
+        return events
+    usage = msg.get('usage')
+    if isinstance(usage, dict) and usage:
+        safe = {key: usage_number(usage.get(key)) for key in ('input_tokens', 'output_tokens',
+                'cache_creation_input_tokens', 'cache_read_input_tokens')}
+        cache = usage.get('cache_creation')
+        if isinstance(cache, dict):
+            safe['cache_creation'] = {key: usage_number(cache.get(key)) for key in
+                                      ('ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens')}
+        details = usage.get('output_tokens_details')
+        if isinstance(details, dict):
+            safe['output_tokens_details'] = {'thinking_tokens': usage_number(details.get('thinking_tokens'))}
+        mid = usage_identifier(msg.get('id')) or '_%d' % line_no
+        speed = usage.get('speed')
+        speed = 'standard' if speed in (None, 'standard') else 'fast'
+        events.append({'kind': 'usage', 'mid': mid, 'time': epoch,
+                       'model': usage_identifier(msg.get('model')), 'speed': speed, 'usage': safe})
+    content = msg.get('content')
+    if not isinstance(content, list):
+        return events
+    uses = pending.setdefault('uses', {})
+    for index, block in enumerate(content):
+        if not isinstance(block, dict):
+            continue
+        typ = block.get('type')
+        if typ == 'image':
+            source = block.get('source') or {}
+            media = source.get('media_type') if isinstance(source, dict) else None
+            media = media if media in ('image/png', 'image/jpeg', 'image/gif', 'image/webp') else ''
+            events.append({'kind': 'image', 'time': epoch, 'media': media, 'ref': [line_start, index]})
+        elif typ == 'tool_use' and block.get('name'):
+            name = usage_identifier(block['name'])
+            if not name:
+                continue
+            server = name.split('__', 2)[1] if name.startswith('mcp__') and len(name.split('__', 2)) == 3 else ''
+            events.append({'kind': 'tool', 'name': name, 'server': server, 'time': epoch})
+            inp = block.get('input') or {}
+            identifier = usage_identifier(block.get('id'))
+            if name == 'Bash' and isinstance(inp, dict) and identifier:
+                command = inp.get('command')
+                uses[identifier] = {'time': epoch, 'head': cmd_kind(command if isinstance(command, str) else '')}
+        elif typ == 'tool_result':
+            start = uses.pop(usage_identifier(block.get('tool_use_id')), None)
+            if start is not None:
+                content_text = block.get('content')
+                text = content_text if isinstance(content_text, str) else (json.dumps(content_text) if content_text else '')
+                duration = (epoch - start['time']) * 1000 if epoch and start['time'] else None
+                events.append({'kind': 'command', 'time': start['time'], 'dur_ms': duration,
+                               'head': start['head'], 'err': bool(block.get('is_error') and _is_real_bash_error(text))})
+    return events
+
+
+def _usage_events_claude(path, offset, pending, max_bytes, deadline, record_budget):
+    """Advance over complete lines, or skip an oversized one by offsets only."""
+    st = os.stat(path)
+    if st.st_size < offset:
+        return 0, {}, [], True
+    pending = dict(pending or {})
+    pending['uses'] = dict(pending.get('uses') or {})
+    number = int(pending.get('line_no') or 0)
+    remaining = max(0, int(max_bytes))
+    deadline = deadline if deadline is not None else time.monotonic() + 2
+    events = []
+    with open(path, 'rb') as fh:
+        if 'skip_start' in pending:
+            fh.seek(offset)
+            while remaining > 0 and offset < st.st_size and time.monotonic() < deadline:
+                part = fh.read(min(remaining, st.st_size - offset, 1 << 20))
+                if not part:
+                    break
+                remaining -= len(part)
+                end = part.find(b'\n')
+                if end < 0:
+                    offset += len(part)
+                    continue
+                offset += end + 1
+                origin = pending.pop('skip_start')
+                events.append({'kind': 'oversized', 'offset': origin, 'size': offset - origin})
+                number += 1
+                break
+            if 'skip_start' in pending:
+                pending['line_no'] = number
+                return offset, pending, events, False
+        start = committed = offset
+        lines = complete_lines(fh, start, min(st.st_size, start + remaining))
+        fragment = None
+        while True:
+            try:
+                raw, end = next(lines)
+            except StopIteration as stop:
+                fragment = stop.value
+                break
+            if time.monotonic() >= deadline:
+                break
+            number += 1
+            try:
+                row = json.loads(raw.decode('utf-8'))
+                if isinstance(row, dict):
+                    events.extend(_usage_line_events(row, number, committed, pending))
+            except (ValueError, UnicodeError):
+                pass
+            committed = end
+        if fragment and len(fragment) >= record_budget and st.st_size - committed > record_budget:
+            pending['skip_start'] = committed
+            committed += len(fragment)
+        pending['line_no'] = number
+        return committed, pending, events, False
+
+
 class ClaudeProvider(Provider):
     prefix = ""
     agent_cli = {"id": "claude", "label": "Claude Code", "bin": "claude",
@@ -3601,6 +3720,21 @@ class ClaudeProvider(Provider):
             except (ValueError, UnicodeDecodeError):
                 continue
         return offset + pos, texts, False
+
+    def usage_docs(self):
+        docs = []
+        for sid, path in self.index_docs():
+            docs.append((sid, sid, path, ''))
+            base = path[:-6]
+            for agent in _agent_files(path):
+                name = os.path.basename(agent)
+                aid = name[6:-6] if name.startswith('agent-') and name.endswith('.jsonl') else name
+                rel = os.path.relpath(agent, base)
+                docs.append((sid + '/agent:' + rel, sid, agent, aid))
+        return docs
+
+    def usage_events(self, path, offset, pending, max_bytes=50 << 20, deadline=None, record_budget=50 << 20):
+        return _usage_events_claude(path, offset, pending, max_bytes, deadline, record_budget)
 
     def term_home(self, sid, meta=None):
         from .. import term_gate          # late: term_gate imports registry lazily

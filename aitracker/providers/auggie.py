@@ -1,7 +1,7 @@
 import glob, json, os, re, sys, time
 from ..config import NARRATION_CAP
 from .. import config
-from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, cost_add, cost_summary, is_tracker_line
+from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, usage_identifier, usage_number, cost_add, cost_summary, is_tracker_line
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
 from .base import Provider, DirectScanRequired
@@ -1029,8 +1029,95 @@ def file_diffs(session_id, target):
     return ops
 
 
+def _usage_events_auggie(path, offset, max_bytes, deadline, record_budget):
+    """Extract numeric usage and metadata from one rewritten Auggie document."""
+    if offset:
+        return 0, {}, [], True
+    size = os.stat(path).st_size
+    if size > record_budget:
+        # Auggie stores one whole JSON document rather than newline-delimited records.
+        return size, {}, [{'kind': 'oversized', 'offset': 0, 'size': size}], False
+    if size > max_bytes or (deadline is not None and time.monotonic() >= deadline):
+        return 0, {}, [], False
+    with open(path, 'rb') as fh:
+        data = fh.read(max_bytes)
+    doc = json.loads(data)
+    if not isinstance(doc, dict):
+        raise ValueError('not a session object')
+    actual = usage_identifier(doc.get('sessionId'))
+    actual = actual if actual and safe_path_component(actual) else usage_identifier(os.path.basename(path)[:-5])
+    events = [{'kind': 'identity', 'sid': 'auggie:' + actual}]
+    uses = {}
+    for exchange_no, row in enumerate(doc.get('chatHistory') or []):
+        if deadline is not None and time.monotonic() >= deadline:
+            return 0, {}, [], False
+        if not isinstance(row, dict):
+            raise ValueError('malformed exchange')
+        ex = row.get('exchange') or {}
+        if not isinstance(ex, dict):
+            raise ValueError('malformed exchange')
+        end = _ts_epoch(row.get('finishedAt'))
+        nodes = (ex.get('request_nodes') or []) + (ex.get('response_nodes') or [])
+        starts = [n.get('timestamp_ms') / 1000 for n in nodes if isinstance(n, dict)
+                  and isinstance(n.get('timestamp_ms'), (int, float)) and not isinstance(n.get('timestamp_ms'), bool)]
+        if starts and end:
+            events.append({'kind': 'span', 't0': min(starts), 't1': end})
+        for node_no, node in enumerate(ex.get('request_nodes') or []):
+            if not isinstance(node, dict):
+                continue
+            image = node.get('image_node')
+            if isinstance(image, dict):
+                media = image.get('format')
+                media = media if media in ('png', 'jpeg', 'jpg', 'gif', 'webp') else ''
+                events.append({'kind': 'image', 'time': end, 'media': media, 'ref': [exchange_no, node_no]})
+            result = node.get('tool_result_node')
+            if not isinstance(result, dict):
+                continue
+            prior = uses.pop(usage_identifier(result.get('tool_use_id')), None)
+            if prior is None:
+                continue
+            duration = result.get('duration_ms')
+            if not isinstance(duration, (int, float)) or isinstance(duration, bool):
+                duration = (end - prior['time']) * 1000 if end and prior['time'] else None
+            events.append({'kind': 'command', 'time': prior['time'], 'dur_ms': duration,
+                           'head': prior['head'],
+                           'err': bool(result.get('is_error') and _auggie_is_real_launch_error(result.get('content')))})
+        for node_no, node in enumerate(ex.get('response_nodes') or []):
+            if not isinstance(node, dict):
+                continue
+            token = node.get('token_usage')
+            if isinstance(token, dict):
+                safe = {key: usage_number(token.get(key)) for key in ('input_tokens', 'output_tokens',
+                        'cache_creation_input_tokens', 'cache_read_input_tokens')}
+                events.append({'kind': 'usage', 'mid': '%d:%d' % (exchange_no, node_no), 'time': end,
+                               'model': usage_identifier(ex.get('model_id')), 'speed': None, 'usage': safe, 'cost_mode': 'none'})
+            billing = node.get('billing_metadata')
+            if isinstance(billing, dict):
+                try:
+                    usd = float(billing.get('cost_usd') or 0)
+                    if usd != usd or usd in (float('inf'), float('-inf')):
+                        raise ValueError('invalid billed cost')
+                    events.append({'kind': 'billing', 'time': end, 'model': usage_identifier(ex.get('model_id')), 'usd': usd})
+                except (TypeError, ValueError):
+                    pass
+            call = node.get('tool_use')
+            if isinstance(call, dict) and call.get('tool_name'):
+                name = usage_identifier(call['tool_name'])
+                if not name:
+                    continue
+                start_ms = call.get('started_at_ms')
+                at = start_ms / 1000 if isinstance(start_ms, (int, float)) and not isinstance(start_ms, bool) else end
+                events.append({'kind': 'tool', 'name': name, 'server': 'auggie', 'time': at})
+                identifier = usage_identifier(call.get('tool_use_id'))
+                if name == 'launch-process' and identifier:
+                    command = _tool_input(call).get('command')
+                    uses[identifier] = {'time': at, 'head': cmd_kind(command if isinstance(command, str) else '')}
+    return size, {}, events, False
+
+
 class AuggieProvider(Provider):
     prefix = "auggie:"
+    usage_rewrites = True
     agent_cli = {"id": "auggie", "label": "Auggie", "bin": "auggie",
                  "version": ["--version"], "doctor": None, "update": ["upgrade", "--skip-confirmation"],
                  "update_timeout": 300, "restarts_sessions": False}
@@ -1082,6 +1169,12 @@ class AuggieProvider(Provider):
             if isinstance(response, str) and response.strip():
                 texts.append(response)
         return len(data), texts, False
+
+    def usage_docs(self):
+        return [(sid, sid, path, '') for sid, path in self.index_docs()]
+
+    def usage_events(self, path, offset, pending, max_bytes=50 << 20, deadline=None, record_budget=50 << 20):
+        return _usage_events_auggie(path, offset, max_bytes, deadline, record_budget)
 
     def exists(self, sid):
         # cheap: a sanitised file-existence check, not a full JSON parse

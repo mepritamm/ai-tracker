@@ -58,6 +58,9 @@ _notify.start = lambda: False
 from aitracker import tindex as _tindex
 _tindex._real_start = _tindex.start
 _tindex.start = lambda: False
+from aitracker import usage_acc as _usage_acc
+_usage_acc._real_start = _usage_acc.start
+_usage_acc.start = lambda: False
 # Tests never read the REAL aitracker/config.json (a saved OpenRouter key there changes behaviour).
 _config.CONFIG_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-config-"), "config.json")
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.CONFIG_FILE), True)

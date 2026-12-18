@@ -53,6 +53,15 @@ class IndexTest(unittest.TestCase):
             fh.write(data)
         return path
 
+    def test_no_directory_lock_disables_writer_and_falls_back_to_scan(self):
+        self.file('one.txt', b'alpha\n')
+        with mock.patch.object(tindex, '_STATE', dict(tindex._STATE)), \
+             mock.patch.object(tindex, '_lock_dbfile', return_value=None):
+            state = tindex.sweep()
+            self.assertEqual(('unavailable', 'no file locking on this platform'), (state['state'], state['reason']))
+            self.assertFalse(os.path.exists(self.db))
+            self.assertIsNone(tindex.shortlist('fixture:', ['alpha']))
+
     def test_different_chunks_are_intersected_and_content_not_stored(self):
         self.file('one.txt', b'first alpha entry\nsecond omega entry\n')
         self.file('two.txt', b'only alpha entry\n')

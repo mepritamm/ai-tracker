@@ -5,6 +5,7 @@ from . import config, store                # paths and AUTH are referenced live
 from .store import sweep_sending
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
 from . import tindex                       # indexed search; standalone bundle falls back to scanning
+from . import usage_acc                    # bounded background usage rollups
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, main_repo_root
 from .page import build_page
@@ -1428,6 +1429,9 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     ix = sys.modules.get("aitracker.tindex")
     if ix is not None:
         ix.start()
+    usage = sys.modules.get("aitracker.usage_acc")
+    if usage is not None:
+        usage.start()
     tv = sys.modules.get("aitracker.term_vt")     # literal module name (the bundler forbids package-relative lookups here)
     if tv is not None:
         tv.start_remember()                        # via the module attribute, so tests/__init__.py's stub applies

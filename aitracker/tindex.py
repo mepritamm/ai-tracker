@@ -24,6 +24,13 @@ from . import config
 from .providers.base import DirectScanRequired
 
 SCHEMA = 1
+NO_FILE_LOCK = 'no file locking on this platform'
+
+
+class NoFileLock(OSError):
+    pass
+
+
 _INTERVAL = 30
 _LOCK = threading.Lock()
 _STARTED = False
@@ -68,6 +75,13 @@ def available():
     return _PROBE
 
 
+def ensure_cache_meta(db):
+    """Mark cache initialization, including rebuilds that leave no quarantine file."""
+    db.execute('CREATE TABLE IF NOT EXISTS cache_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    # An empty cache cannot distinguish first use from deletion; mark both honestly.
+    db.execute("INSERT OR IGNORE INTO cache_meta(key,value) VALUES('rebuilt_at', ?)", (str(time.time()),))
+
+
 def _writer():
     path = config.INDEX_DB
     flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
@@ -79,6 +93,7 @@ def _writer():
     db = sqlite3.connect(path, timeout=1)
     try:
         db.execute('PRAGMA journal_mode=WAL')
+        ensure_cache_meta(db)
         version = db.execute('PRAGMA user_version').fetchone()[0]
         if version != SCHEMA:
             db.execute('DROP TABLE IF EXISTS fts')
@@ -164,6 +179,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         deadline = time.monotonic() + min(2.0, max(0, budget_s))
         budget = remaining = max(0, min(int(budget_bytes), 50 << 20))
         fd = _lock_dbfile()
+        if fd is None:
+            raise NoFileLock(NO_FILE_LOCK)
         db = _writer()
         done = total = 0
         incomplete = False
@@ -262,6 +279,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             _STATE.update(state='building', docs=0, built_pct=0, reason='corrupt index quarantined')
         else:
             _STATE.update(state='unavailable', reason=type(exc).__name__)
+    except NoFileLock:
+        _STATE.update(state='unavailable', reason=NO_FILE_LOCK)
     except (OSError, ValueError, TypeError) as exc:
         _STATE.update(state='unavailable', reason=type(exc).__name__)
     finally:
@@ -275,6 +294,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
 
 def shortlist(provider, terms):
     """Return safe candidate ids, or None when a complete index cannot be proved."""
+    if fcntl is None or _STATE.get('reason') == NO_FILE_LOCK:
+        return None
     if not available()[0] or not terms or any(len(t) < 3 or not t.isascii() for t in terms):
         return None
     p = next((p for p in _providers() if p.prefix == provider), None)
