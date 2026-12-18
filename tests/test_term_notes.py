@@ -3,6 +3,7 @@ import ast
 import json
 import os
 import select
+import shutil
 import subprocess
 import sys
 import tty
@@ -748,6 +749,411 @@ class TestNoteWriter(unittest.TestCase):
              mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42):
             r = term_vt._inject_argv(self.pt, ['echo', 'hi'])
         self.assertFalse(r[0]); self.assertEqual(self.received(), b'vim\r')
+
+class TestNoteWorker(unittest.TestCase):
+    def setUp(self):
+        from aitracker import term_notes
+        self.worker = term_notes
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(config, 'NOTES_FILE', os.path.join(self.tmp.name, 'notes.json'))
+        self.patch.start()
+        self.pid_patch = mock.patch.object(config, 'LIVE_SESSIONS_DIR', self.tmp.name)
+        self.pid_patch.start()
+        self.worker._ARMED.clear()
+        self.worker._HOLD.clear()
+        self.master, self.slave = os.openpty()
+        tty.setraw(self.slave)
+        self.pt = term_vt.Pty(pid=42, fd=self.master, screen=term_vt.Screen(100, 30))
+        self.pt.session = 's'
+        self.pt.last_active = 0
+        self.frame('')
+        self.state = {'id': 's', 'pid': 42, 'procStart': 'start', 'state': 'idle', 'status_raw': 'idle'}
+        self.pidfile = {'pid': 42, 'sessionId': 's', 'status': 'idle', 'procStart': 'start'}
+        self.write_pidfile()
+        self.turn = 'turn-1'
+
+    def tearDown(self):
+        self.pt.finish()
+        os.close(self.slave)
+        self.patch.stop()
+        self.pid_patch.stop()
+        self.tmp.cleanup()
+
+    def write_pidfile(self):
+        with open(os.path.join(self.tmp.name, '42.json'), 'w', encoding='utf-8') as f:
+            json.dump(self.pidfile, f)
+
+    def frame(self, text):
+        rule = '─' * 100
+        with self.pt.lock:
+            self.pt.screen.feed(('\x1b[2J\x1b[20;1H' + rule + '\x1b[21;1H❯ ' + text
+                                 + '\x1b[23;1H' + rule + '\x1b[21;%dH' % (3 + len(text))).encode())
+
+    def received(self):
+        out = b''
+        while select.select([self.slave], [], [], .02)[0]:
+            out += os.read(self.slave, 8192)
+        return out
+
+    def tick_patches(self):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(self.worker, '_targets', return_value=[('s', self.pt)]))
+        stack.enter_context(mock.patch.object(self.worker.claude, 'running_sessions', return_value=[self.state]))
+        stack.enter_context(mock.patch.object(self.worker.claude, 'turn_id', side_effect=lambda sid: self.turn))
+        stack.enter_context(mock.patch.object(self.worker.claude, 'transcript_size', return_value=0))
+        stack.enter_context(mock.patch.object(term_vt, '_claude_busy', return_value=False))
+        stack.enter_context(mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)))
+        stack.enter_context(mock.patch.object(term_vt, '_note_target_ok', return_value=True))
+        stack.enter_context(mock.patch.object(self.worker, 'CONFIRM_WAIT', 0))
+        return stack
+
+    def test_two_tick_arming_and_confirmed_delivery(self):
+        from aitracker import util
+        store.add_note('s', 'hello', True)
+        line = util.TRACKER_LINE_PREFIX + 'hello'
+        def sleep(delay):
+            self.frame(line if delay == term_vt.INJECT_KEY_GAP else '')
+        with self.tick_patches(), mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=line), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
+            self.assertEqual(self.worker.tick(), 0)
+            self.assertEqual(self.received(), b'')
+            self.assertEqual(self.worker.tick(), 1)
+        self.assertEqual(self.received(), line.encode() + b'\r')
+        self.assertEqual(store.load_notes().get('s', []), [])
+
+    def test_status_flips_after_arming_before_locked_write(self):
+        store.add_note('s', 'hello', True)
+        with self.tick_patches():
+            self.worker.tick()
+            self.pidfile['status'] = 'waiting'
+            self.write_pidfile()
+            self.worker.tick()
+        self.assertEqual(self.received(), b'')
+        self.assertTrue(store.load_notes()['s'][0]['pushed'])
+        self.assertNotIn('claim', store.load_notes()['s'][0])
+
+    def test_new_turn_after_arming_before_locked_write(self):
+        store.add_note('s', 'hello', True)
+        with self.tick_patches():
+            self.worker.tick()
+            with mock.patch.object(self.worker.claude, 'turn_id', side_effect=['turn-1', None]):
+                self.worker.tick()
+        self.assertEqual(self.received(), b'')
+        self.assertTrue(store.load_notes()['s'][0]['pushed'])
+        self.assertNotIn('claim', store.load_notes()['s'][0])
+
+    def test_unverifiable_text_held_with_reason(self):
+        for text in ('emoji 🚀', 'x' * 110):
+            with self.subTest(text=text):
+                store.save_notes({})
+                self.worker._ARMED.clear()
+                self.pt.last_active = 0
+                store.add_note('s', text, True)
+                with self.tick_patches():
+                    self.worker.tick()
+                    self.worker.tick()
+                self.assertEqual(self.received(), b'')
+                self.assertIn("can't verify on screen", self.worker.hold_reason('s'))
+                self.assertTrue(store.load_notes()['s'][0]['pushed'])
+
+    def test_sending_exception_swept_to_unconfirmed_on_next_tick(self):
+        store.add_note('s', 'hello', True)
+        def raises(pt, sid, line, snap, mark, unmark, guard=None):
+            self.assertTrue(mark())
+            raise RuntimeError('simulated')
+        with self.tick_patches(), mock.patch.object(term_vt, 'type_note', side_effect=raises):
+            self.worker.tick()
+            self.worker.tick()
+            self.assertIn('sending', store.load_notes()['s'][0])
+            self.worker.tick()
+        note = store.load_notes()['s'][0]
+        self.assertIn('unconfirmed', note)
+        self.assertFalse(note['pushed'])
+
+    def test_cr_failure_after_text_marks_unconfirmed(self):
+        from aitracker import util
+        text = 'hello'
+        store.add_note('s', text, True)
+        line = util.TRACKER_LINE_PREFIX + text
+        real_write = os.write
+        def write(fd, data):
+            if bytes(data) == b'\r':
+                raise OSError('simulated')
+            return real_write(fd, data)
+        def sleep(delay):
+            self.frame(line)
+        with self.tick_patches(), mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=None), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep), \
+             mock.patch.object(term_vt.os, 'write', side_effect=write):
+            self.worker.tick()
+            self.worker.tick()
+        self.assertEqual(self.received(), line.encode())
+        note = store.load_notes()['s'][0]
+        self.assertIn('unconfirmed', note)
+        self.assertFalse(note['pushed'])
+        self.assertIsNone(store.claim_next_note('s', 'other', time.time()))
+        self.assertIsNone(store.pop_next_note('s', time.time()))
+
+    def test_late_confirm_only_first_user_prompt_after_send(self):
+        from aitracker import util
+        path = os.path.join(self.tmp.name, 's.jsonl')
+        line = util.TRACKER_LINE_PREFIX + 'hello'
+        def append(role, text, uid):
+            record = {'type': role, 'uuid': uid, 'message': {'role': role, 'content': text}}
+            with open(path, 'ab') as f:
+                f.write((json.dumps(record) + '\n').encode())
+        open(path, 'wb').close()
+        off_a = os.path.getsize(path)
+        append('user', 'unrelated', 'u1')
+        append('assistant', 'ok', 'a1')
+        off_b = os.path.getsize(path)
+        append('user', line, 'u2')
+        with mock.patch.object(self.worker.claude, 'find_session', return_value=path):
+            self.assertEqual(self.worker.claude.first_prompt_after('s', off_a), 'unrelated')
+            self.assertEqual(self.worker.claude.first_prompt_after('s', off_b), line)
+            self.assertFalse(self.worker._seen('s', 'hello', off_a))
+            self.assertTrue(self.worker._seen('s', 'hello', off_b))
+            stamp = time.time()
+            store.save_notes({'s': [{'id': 'aaaaaaaaaaaa', 'text': 'hello', 'pushed': False, 'unconfirmed': stamp, 'sent_size': off_a},
+                                    {'id': 'bbbbbbbbbbbb', 'text': 'hello', 'pushed': False, 'unconfirmed': stamp, 'sent_size': off_b}]})
+            self.worker._late_confirm(stamp)
+            self.assertEqual([n['id'] for n in store.load_notes()['s']], ['aaaaaaaaaaaa'])
+            with open(path, 'wb') as f:
+                f.write(b'')
+            append('user', '<command-name>/status</command-name><command-args></command-args>', 'u3')
+            append('user', line, 'u4')
+            self.assertEqual(self.worker.claude.first_prompt_after('s', 0), '/status')
+            self.assertFalse(self.worker._seen('s', 'hello', 0))
+
+    def test_body_or_box_change_rearms(self):
+        for variant in ('body', 'box'):
+            with self.subTest(variant=variant):
+                store.save_notes({})
+                store.add_note('s', 'hello', True)
+                self.worker._ARMED.clear()
+                self.pt.last_active = 0
+                self.frame('')
+                with self.tick_patches(), mock.patch.object(term_vt, 'type_note') as writer:
+                    self.worker.tick()
+                    with self.pt.lock:
+                        if variant == 'body':
+                            self.pt.screen.feed(b'\x1b[1;1Houtput\x1b[21;3H')
+                        else:
+                            self.pt.screen.feed(b'\x1b[21;3H\x1b[2mTry "x"\x1b[0m\x1b[21;3H')
+                    self.worker.tick()
+                    writer.assert_not_called()
+
+    def test_unanswered_and_unconfirmed_turns_hold_next_note(self):
+        store.add_note('s', 'one', True)
+        self.turn = None
+        with self.tick_patches(), mock.patch.object(term_vt, 'type_note') as writer:
+            self.worker.tick()
+            self.worker.tick()
+            writer.assert_not_called()
+            self.assertEqual(self.worker.hold_reason('s'), 'last prompt has no reply yet')
+        self.turn = 'turn-1'
+        store.claim_next_note('s', 'old', time.time(), turn=self.turn)
+        store.mark_sending('s', 'old', time.time(), 0, self.turn)
+        store.finish_claim('s', 'old', False, time.time())
+        store.add_note('s', 'two', True)
+        with self.tick_patches(), mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=None), \
+             mock.patch.object(term_vt, 'type_note') as writer:
+            self.worker.tick()
+            writer.assert_not_called()
+            self.assertEqual(self.worker.hold_reason('s'), 'previous note not confirmed')
+
+    def test_tail_turn_compaction_and_out_of_window(self):
+        from aitracker.providers import claude
+        path = os.path.join(self.tmp.name, 's.jsonl')
+        def line(role, text, uid):
+            return json.dumps({'type': role, 'uuid': uid, 'message': {'role': role, 'content': text}}) + '\n'
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(line('user', 'question', 'u1'))
+        self.assertIsNone(claude._tail_scan_raw(path)['turn'])
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(line('assistant', [{'type': 'text', 'text': 'answer'}], 'a1'))
+        self.assertEqual(claude._tail_scan_raw(path)['turn'], 'a1')
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'type': 'system', 'subtype': 'compact_boundary'}) + '\n')
+        self.assertEqual(claude._tail_scan_raw(path)['turn'], '')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(line('user', 'question', 'u1'))
+            f.write(line('assistant', [{'type': 'text', 'text': 'a' * 100000}], 'a1'))
+            f.write(line('assistant', [{'type': 'text', 'text': 'answer'}], 'a2'))
+        self.assertEqual(claude._tail_scan_raw(path)['turn'], '')
+
+    def test_idle_hold_reasons_prevent_writes(self):
+        for variant, expected in (('working', 'working'), ('waiting', 'waiting on a question'),
+                                  ('absent', 'not running'), ('draft', 'draft in the input box'),
+                                  ('dialog', 'no input box on screen'), ('recent', "you're typing in it")):
+            with self.subTest(variant=variant):
+                store.save_notes({})
+                store.add_note('s', 'hello', True)
+                self.worker._ARMED.clear()
+                self.frame('draft' if variant == 'draft' else '')
+                if variant == 'dialog':
+                    with self.pt.lock:
+                        self.pt.screen.feed(b'\x1b[2J\x1b[Hdialog')
+                self.pt.last_active = time.time() if variant == 'recent' else 0
+                self.state['status_raw'] = 'waiting' if variant == 'waiting' else 'busy' if variant == 'working' else 'idle'
+                with self.tick_patches(), mock.patch.object(term_vt, 'type_note') as writer:
+                    if variant == 'absent':
+                        with mock.patch.object(self.worker.claude, 'running_sessions', return_value=[]):
+                            self.worker.tick()
+                    else:
+                        self.worker.tick()
+                    writer.assert_not_called()
+                self.assertEqual(self.worker.hold_reason('s'), expected)
+                self.assertEqual(self.received(), b'')
+    def test_changed_box_after_snapshot_never_writes(self):
+        from aitracker import util
+        snap = term_vt.input_snapshot(self.pt)
+        with self.pt.lock:
+            self.pt.screen.feed(b'\x1b[21;3H\x1b[2mTry "x"\x1b[0m\x1b[21;3H')
+        mark = mock.Mock(return_value=True)
+        unmark = mock.Mock()
+        with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
+             mock.patch.object(term_vt, '_note_target_ok', return_value=True):
+            result = term_vt.type_note(self.pt, 's', util.TRACKER_LINE_PREFIX + 'hello', snap, mark, unmark)
+        self.assertFalse(result['sent'])
+        self.assertEqual(self.received(), b'')
+        unmark.assert_called_once()
+
+    def test_startup_sweeps_orphan_before_worker_start(self):
+        from aitracker import server
+        store.add_note('s', 'hello', True)
+        store.claim_next_note('s', 'token', 1)
+        store.mark_sending('s', 'token', 2, 0, 'turn-1')
+        srv = mock.Mock()
+        srv.server_address = ('127.0.0.1', 9876)
+        with mock.patch.dict(os.environ, {'TRACKER_SCHEDULER_AUTOINSTALL': '0'}), \
+             mock.patch.object(server, 'bind', return_value=srv), \
+             mock.patch.object(server, 'publish_endpoint'), \
+             mock.patch.object(server, 'start_worker'), \
+             mock.patch.object(server.signal, 'signal'), \
+             mock.patch.object(server.tunnel, 'autostart'), \
+             mock.patch.object(server.tunnel, 'status', return_value={'on': False}), \
+             mock.patch.object(self.worker, 'start') as start:
+            server.run(open_browser=False)
+            start.assert_called_once()
+        note = store.load_notes()['s'][0]
+        self.assertIn('unconfirmed', note)
+        self.assertFalse(note['pushed'])
+    def test_shared_detail_delivery_policy(self):
+        from aitracker import registry
+        for provider_id, original, expected in [('s', 'turn', 'term'), ('s', 'wake', 'term'),
+                                                ('auggie:s', 'none', 'none')]:
+            provider = mock.Mock()
+            provider.parse.return_value = {'meta': None, 'push_when': original}
+            with self.subTest(source=provider_id, original=original), \
+                 mock.patch.object(registry, 'provider_for', return_value=provider), \
+                 mock.patch.object(registry, '_attached_pty', return_value=self.pt), \
+                 mock.patch.object(registry, 'resolve_fork_child', return_value=''), \
+                 mock.patch.object(registry, 'fork_parent_of', return_value=''), \
+                 mock.patch.object(self.worker, 'hold_reason', return_value='held for test'):
+                detail = registry.parse_any(provider_id)
+                self.assertEqual(detail['push_when'], expected)
+                self.assertEqual(detail['note_hold'], 'held for test')
+
+    @unittest.skipUnless(shutil.which('node'), 'node is needed for browser renderer tests')
+    def test_note_renderers_show_escaped_hold_reasons(self):
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web')
+        script = r'''const fs = require('fs');
+const vm = require('vm');
+const root = process.argv[1] + '/';
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const app = fs.readFileSync(root + 'app.js', 'utf8');
+const from = app.indexOf('const PUSH_SAYS={');
+const until = app.indexOf('async function addNote()', from);
+if (from < 0 || until < 0) throw Error('classic renderer not found');
+const nodes = { notes_list: {}, notec: {} };
+const context = { $: k => nodes[k], esc, md: esc, ico: () => '', lastData: { push_when: 'term', note_hold: 'cannot <verify>' } };
+vm.runInNewContext(app.slice(from, until) + '\nrenderNotes([{text:"hello",pushed:true}]); var firstHtml = $("notes_list").innerHTML; renderNotes([{text:"hello",unconfirmed:1}]);', context);
+if (!context.firstHtml.includes('queued · on idle') || !context.firstHtml.includes('cannot &lt;verify&gt;'))
+  throw Error('classic hold reason missing or unescaped');
+if (!nodes.notes_list.innerHTML.includes('sent · not confirmed')) throw Error('classic unconfirmed missing');
+const cr = fs.readFileSync(root + 'ext_cr_detail.js', 'utf8');
+const a = cr.indexOf('  function renderPlan('), b = cr.indexOf('  // ---- Evidence column panels ----', a);
+if (a < 0 || b < 0) throw Error('control-room renderer not found');
+const state = { output: '' };
+const ctx = { esc, setPanelCount: () => {}, setPanelBody: (_, html) => state.output = html,
+  mdHtml: (_, s) => esc(s), svgIcon: () => '', emptyHtml: () => '' };
+vm.runInNewContext(cr.slice(a, b) + '\nrenderPlan({}, {}, {push_when:"term",note_hold:"cannot <verify>",notes:[{text:"hello",pushed:true},{text:"draft"}]});', ctx);
+if (!state.output.includes('queued · on idle') || !state.output.includes('cannot &lt;verify&gt;')) throw Error('control-room hold reason missing or unescaped');
+if ((state.output.match(/queued · on idle/g) || []).length !== 1) throw Error('unqueued note marked queued');
+console.log('both note renderers show escaped hold reasons');
+'''
+        run = subprocess.run(['node', '-e', script, web], text=True, capture_output=True, timeout=10)
+        self.assertEqual(run.returncode, 0, run.stderr)
+    def test_baked_page_wires_queued_notes_and_hold_states(self):
+        from aitracker.page import build_page
+        page = build_page()
+        self.assertIn('queued · on idle', page)
+        self.assertIn('note_hold', page)
+        self.assertIn('text: text, pushed: true', page)
+        self.assertIn("'Note queued.'", page)
+    def test_unreadable_transcript_never_claims_finished_turn(self):
+        missing = os.path.join(self.tmp.name, 'missing.jsonl')
+        with mock.patch.object(self.worker.claude, 'find_session', return_value=missing):
+            self.assertIsNone(self.worker.claude.turn_id('s'))
+        with mock.patch.object(self.worker.claude, 'find_session', return_value=None):
+            self.assertEqual(self.worker.claude.turn_id('s'), '')
+    def test_incomplete_tail_cannot_prove_a_completed_turn(self):
+        path = os.path.join(self.tmp.name, 'incomplete.jsonl')
+        rows = [{'type': 'user', 'message': {'role': 'user', 'content': 'hello'}, 'uuid': 'u1'},
+                {'type': 'assistant', 'message': {'role': 'assistant', 'content': []}, 'uuid': 'a1'}]
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(json.dumps(row) for row in rows))
+        with mock.patch.object(self.worker.claude, 'find_session', return_value=path):
+            self.assertIsNone(self.worker.claude.turn_id('s'))
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write('\n')
+            self.assertEqual(self.worker.claude.turn_id('s'), 'a1')
+    def test_unparseable_tail_cannot_prove_a_completed_turn(self):
+        path = os.path.join(self.tmp.name, 'corrupt.jsonl')
+        rows = [{'type': 'user', 'message': {'role': 'user', 'content': 'hello'}, 'uuid': 'u1'},
+                {'type': 'assistant', 'message': {'role': 'assistant', 'content': []}, 'uuid': 'a1'}]
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(json.dumps(row) for row in rows) + '\n{bad json\n')
+        with mock.patch.object(self.worker.claude, 'find_session', return_value=path):
+            self.assertIsNone(self.worker.claude.turn_id('s'))
+    def test_malformed_unconfirmed_note_does_not_block_other_confirmations(self):
+        from aitracker import util
+        stamp = time.time()
+        store.save_notes({'s': [{'id': 'aaaaaaaaaaaa', 'text': 42, 'pushed': False, 'unconfirmed': stamp, 'sent_size': 0},
+                                {'id': 'bbbbbbbbbbbb', 'text': 'hello', 'pushed': False, 'unconfirmed': stamp, 'sent_size': 0}]})
+        with mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=util.TRACKER_LINE_PREFIX + 'hello'):
+            self.worker._late_confirm(stamp)
+        self.assertEqual([n['id'] for n in store.load_notes()['s']], ['aaaaaaaaaaaa'])
+    def test_lost_finish_claim_does_not_report_delivery(self):
+        from aitracker import util
+        store.add_note('s', 'hello', True)
+        line = util.TRACKER_LINE_PREFIX + 'hello'
+        def sleep(delay):
+            self.frame(line if delay == term_vt.INJECT_KEY_GAP else '')
+        with self.tick_patches(), mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=line), \
+             mock.patch.object(self.worker.store, 'finish_claim', return_value=False), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
+            self.worker.tick()
+            self.assertEqual(self.worker.tick(), 0)
+        self.assertIn('sending', store.load_notes()['s'][0])
+    def test_unanswered_slash_prompt_holds_the_next_note(self):
+        path = os.path.join(self.tmp.name, 'slash.jsonl')
+        rows = [{'type': 'user', 'message': {'role': 'user', 'content': 'hello'}, 'uuid': 'u1'},
+                {'type': 'assistant', 'message': {'role': 'assistant', 'content': []}, 'uuid': 'a1'},
+                {'type': 'user', 'message': {'role': 'user', 'content': '<command-name>/status</command-name>'}, 'uuid': 'u2'}]
+        with open(path, 'w', encoding='utf-8') as f:
+            for row in rows:
+                f.write(json.dumps(row) + '\n')
+        with mock.patch.object(self.worker.claude, 'find_session', return_value=path):
+            self.assertIsNone(self.worker.claude.turn_id('s'))
+
+    def test_worker_loader_and_test_stub(self):
+        from aitracker import server
+        self.assertIn('term_notes', server._term_modules())
+        self.assertFalse(self.worker._ON)
+        self.assertFalse(self.worker.start())
 
 
 if __name__ == "__main__":

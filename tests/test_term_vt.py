@@ -858,7 +858,7 @@ class TestNoteForegroundPrimitives(unittest.TestCase):
     def test_input_snapshot_captures_input_screen_and_retarget(self):
         pt = term_vt.Pty(fd=7, screen=Screen(cols=20, rows=12))
         first = term_vt.input_snapshot(pt)
-        self.assertEqual(first, (0, term_vt._body_rows_version(pt), 0))
+        self.assertEqual(first, (0, term_vt._body_rows_version(pt), 0, None))
         pt.input_seq += 1
         typed = term_vt.input_snapshot(pt)
         self.assertNotEqual(first, typed)

@@ -2,6 +2,7 @@ import json, os, re, sys, errno, socket, threading, webbrowser, base64, hmac, ha
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from . import config, store                # paths and AUTH are referenced live
+from .store import sweep_sending
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host
@@ -1249,6 +1250,10 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     actual = srv.server_address[1]
     publish_endpoint(actual)
     start_worker()
+    sweep_sending(time.time())
+    tn = sys.modules.get("aitracker.term_notes")
+    if tn is not None:
+        tn.start()
     tv = sys.modules.get("aitracker.term_vt")     # literal module name (the bundler forbids package-relative lookups here)
     if tv is not None:
         tv.start_remember()                        # via the module attribute, so tests/__init__.py's stub applies
@@ -1280,7 +1285,7 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
 # Ceiling: only a genuinely-absent module is swallowed; a real ImportError inside one still raises.
 def _term_modules():
     # the term modules import `pty` at top level, which Windows lacks (re-raised below otherwise)
-    return () if os.name == "nt" else ("term_launch", "term_run", "term_vt")
+    return () if os.name == "nt" else ("term_launch", "term_run", "term_vt", "term_notes")
 
 
 for _m in _term_modules():

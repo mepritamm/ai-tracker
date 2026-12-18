@@ -6056,18 +6056,24 @@ def _body_rows_version(pt):
         return tuple(row_v[:body])
 
 
+def _note_box_snapshot(screen):
+    frame = _note_box_frame(screen)
+    if frame is None:
+        return None
+    row, _, lower = frame
+    return (tuple(tuple(screen.grid[r]) for r in range(row - 1, lower + 1)),
+            screen.cur_r, screen.cur_c, screen.pending_wrap)
+
+
 def input_snapshot(pt):
-    """Capture the input counter, body version, and pane generation for two sweeps.
-
-    Call without holding _LOCK or pt.lock. _LOCK keeps a retarget from replacing
-    the screen while _body_rows_version takes pt.lock.
-    """
+    """Capture the input counter, stable body, box and pane generation for two sweeps."""
     with _LOCK:
-        return (pt.input_seq, _body_rows_version(pt) if pt.screen is not None else None,
-                pt.write_gen)
+        body = _body_rows_version(pt) if pt.screen is not None else None
+        with pt.lock:
+            box = _note_box_snapshot(pt.screen)
+        return pt.input_seq, body, pt.write_gen, box
 
-
-def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark) -> dict:
+def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark, guard=None) -> dict:
     """Type a pre-prefixed queued line into its verified idle pane, never clearing it.
 
     `sent` means a text write was attempted, including a failed or partial write;
@@ -6097,6 +6103,8 @@ def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark) -> dict:
         with pt.lock:
             box = _input_box_text(pt.screen)
             fits = _note_line_fits(pt.screen, line, _note_box_frame(pt.screen))
+            if _note_box_snapshot(pt.screen) != snap[3]:
+                return {"sent": False, "submitted": False, "reason": "input box changed"}
         if box is None:
             return {"sent": False, "submitted": False, "reason": "no input box on screen"}
         if box != "":
@@ -6106,6 +6114,8 @@ def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark) -> dict:
         ident = _fg_claude_ident(fd)
         if ident is None:
             return {"sent": False, "submitted": False, "reason": "claude not in foreground"}
+        if guard is not None and not guard(ident):
+            return {"sent": False, "submitted": False, "reason": "session no longer idle or turn changed"}
         data = memoryview(_bracket_if_needed(line))
         pt.input_seq += 1
         while data:

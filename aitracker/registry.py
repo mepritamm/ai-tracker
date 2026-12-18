@@ -390,6 +390,9 @@ def parse_any(sid):
     # Threaded into the SAME detail dict the client already polls every ~2s, rather than a
     # new per-panel route (a hard non-negotiable here).
     _pty = _attached_pty(sid)
+    if _pty is not None and d.get("push_when") in ("turn", "wake"):
+        d["push_when"] = "term"
+    d["note_hold"] = _note_hold(sid)
     d["term_attached"] = _pty is not None
     # ALWAYS present, honest None when nothing is attached — never omitted (an omitted key
     # is what made term_attached itself dead code twice in this codebase before it landed
@@ -482,6 +485,14 @@ def parse_any(sid):
             and load_title_sync().get(sid) != override
         )
     return d
+
+
+def _note_hold(sid):
+    try:
+        worker = __import__("%s.term_notes" % __package__, fromlist=["term_notes"])
+        return worker.hold_reason(sid)
+    except Exception:
+        return None
 
 
 def _attached_pty(sid):

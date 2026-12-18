@@ -504,6 +504,7 @@ def _tail_scan_raw(path, nbytes=96000):
     bash_cmds = {}   # tool_use_id -> command text[:60], Bash calls seen in this tail
     fail_cmd = None
     open_asks, last = set(), ""
+    turn, turn_seen_prompt, turn_read_failed = "", False, False
     shell_launches = {}   # tool_use_id -> True, Bash run_in_background calls seen in this tail
     shell_ids = {}        # tool_use_id -> harness shell id, from that launch's matching tool_result
     shell_done = set()    # harness shell/task ids marked done via <task-notification> in this tail
@@ -516,7 +517,9 @@ def _tail_scan_raw(path, nbytes=96000):
         with open(path, "rb") as fh:
             if sz > nbytes:
                 fh.seek(sz - nbytes)
-            lines = fh.read().decode("utf-8", "ignore").splitlines()
+            raw_tail = fh.read()
+            turn_read_failed = bool(raw_tail) and not raw_tail.endswith(b"\n")
+            lines = raw_tail.decode("utf-8", "ignore").splitlines()
         if sz > nbytes and lines:
             lines = lines[1:]  # drop the partial first line from mid-file seek
         for line in lines:
@@ -525,6 +528,7 @@ def _tail_scan_raw(path, nbytes=96000):
             try:
                 o = json.loads(line)
             except ValueError:
+                turn_read_failed = True
                 if "api-request-route" in line:
                     route_seen = route_latest_invalid = True
                 continue
@@ -545,11 +549,16 @@ def _tail_scan_raw(path, nbytes=96000):
             if o.get("type") == "worktree-state":
                 ws = o.get("worktreeSession")
                 wt, wt_seen = (ws if isinstance(ws, dict) else None), True
+            if o.get("type") == "system" and o.get("subtype") == "compact_boundary":
+                turn, turn_seen_prompt = "", False
             m = o.get("message")
             if not isinstance(m, dict):
                 continue
             c = m.get("content")
             if o.get("type") == "assistant":
+                if turn_seen_prompt:
+                    uid = o.get("uuid")
+                    turn = uid if isinstance(uid, str) and uid else None
                 mv = real_model(m.get("model"))
                 if mv:
                     model = mv
@@ -604,8 +613,10 @@ def _tail_scan_raw(path, nbytes=96000):
                         b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text").strip() if isinstance(c, list) else ""
                     if s and not s.startswith("<"):
                         last = "user_prompt"                 # user typed; assistant hasn't answered -> working
+                    if o.get("type") == "user" and s and (not s.startswith("<") or _slash_prompt(s)):
+                        turn_seen_prompt, turn = True, None
     except OSError:
-        pass
+        turn_read_failed = True
     waiting = bool(open_asks)
     ended = (not waiting) and last == "assistant_text"
     # See the docstring's `shells_running` section for the undercount-on-purpose rationale.
@@ -616,7 +627,7 @@ def _tail_scan_raw(path, nbytes=96000):
             cwds.append(d)
     return {"ai": ai, "custom": custom, "entry": entry, "waiting": waiting, "ended": ended,
             "last_text": last_text, "model": model, "fail_cmd": fail_cmd,
-            "shells_running": shells_running, "last": last,
+            "shells_running": shells_running, "last": last, "turn": turn, "turn_read_failed": turn_read_failed,
             "cwd": cwd, "cwds": cwds[:16], "wt": wt, "wt_seen": wt_seen, "gitBranch": branch,
             "route": route, "route_seen": route_seen, "route_latest_invalid": route_latest_invalid}
 
@@ -1390,6 +1401,69 @@ def user_line_has(sid, text, since=0):
         return any(b'"type":"user"' in ln and needle in ln for ln in tail.split(b"\n"))
     except Exception:
         return False
+
+
+
+def turn_id(sid):
+    """Newest answered real user turn's assistant uuid; None if unanswered.
+
+    No prompt in the bounded tail returns '' even if assistant records remain;
+    compact_boundary starts a fresh window. A missing transcript also returns ''.
+    """
+    path = find_session(sid)
+    if not path:
+        return ''
+    result = _tail_scan(path)
+    return None if result.get('turn_read_failed') else result.get('turn', '')
+
+
+def first_prompt_after(sid, since):
+    """First real user prompt after byte offset, or None if no complete prompt."""
+    try:
+        path = find_session(sid)
+        if not path:
+            return None
+        offset = max(0, int(since))
+        with open(path, 'rb') as fh:
+            if offset:
+                fh.seek(offset - 1)
+                preceding = fh.read(1)
+                if not preceding:
+                    return None
+            else:
+                preceding = b'\n'
+            data = fh.read(98304)
+        if preceding != b'\n':
+            nl = data.find(b'\n')
+            if nl < 0:
+                return None
+            data = data[nl + 1:]
+        for raw in data.splitlines(keepends=True):
+            if not raw.endswith(b'\n'):
+                return None
+            try:
+                record = json.loads(raw)
+            except (ValueError, UnicodeError):
+                return None
+            if record.get('type') != 'user' or record.get('isMeta'):
+                continue
+            message = record.get('message')
+            if not isinstance(message, dict) or message.get('role') != 'user':
+                continue
+            content = message.get('content')
+            if isinstance(content, list):
+                if any(isinstance(item, dict) and item.get('type') == 'tool_result' for item in content):
+                    continue
+                content = '\n'.join(item.get('text', '') for item in content
+                                    if isinstance(item, dict) and item.get('type') == 'text')
+            text = content.strip() if isinstance(content, str) else ''
+            if text.startswith('<'):
+                text = _slash_prompt(text)
+            if text:
+                return text
+    except (OSError, TypeError, ValueError, AttributeError):
+        pass
+    return None
 
 
 def session_label(sid):

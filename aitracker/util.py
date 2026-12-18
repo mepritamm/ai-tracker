@@ -3,6 +3,11 @@ from urllib.parse import unquote, urlparse
 
 from . import config
 
+TRACKER_LINE_PREFIX = "[ai-tracker note] "
+
+def is_tracker_line(text):
+    return isinstance(text, str) and text.lstrip().startswith(TRACKER_LINE_PREFIX)
+
 
 def safe_path_component(s):
     """Reject a URL-sourced id that could escape its intended directory once joined

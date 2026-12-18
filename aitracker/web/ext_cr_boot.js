@@ -699,9 +699,9 @@ window.CR = window.CR || {};
     if (!sid || !text || typeof fetch !== 'function') return;
     fetch('/api/notes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session: sid, text: text }),
+      body: JSON.stringify({ session: sid, text: text, pushed: true }),
     }).then(function (r) { return r.ok; }).then(function (ok) {
-      emit('notify', { text: ok ? 'Note added.' : 'Couldn’t add that note.' });
+      emit('notify', { text: ok ? 'Note queued.' : 'Couldn’t add that note.' });
       if (typeof loadSide === 'function') loadSide();
       if (ok && typeof cur !== 'undefined' && sid === cur && typeof poll === 'function') poll();
     }).catch(function () {

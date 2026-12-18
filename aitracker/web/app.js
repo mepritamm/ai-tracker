@@ -3184,6 +3184,9 @@ document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDiff();closeMs
 // "turn" = live, its next turn-end delivers; "wake" = idle, waits for the next prompt
 // or resume; "none" = this tool has no drain hook at all.
 const PUSH_SAYS={
+  term:{toast:"Queued — the tracker types it in when this session goes idle",
+        tip:"Queued — this session runs in a tracker terminal; the note is typed in when idle. Click to un-queue.",
+        chip:ico('hourglass')+" queued · on idle"},
   turn:{toast:"Queued — lands when the session finishes this turn",
         tip:"Queued — the session picks it up when it finishes this turn. Click to un-queue.",
         chip:ico('hourglass')+" queued"},
@@ -3203,9 +3206,12 @@ function renderNotes(notes){
   const rev=[...notes].reverse();
   el.innerHTML=rev.length?rev.map((n,ri)=>{
     const idx=notes.length-1-ri;   // actual index in the server's array (for delete)
+    const hold=n.pushed&&lastData&&lastData.note_hold?`<span class="grey"> held: ${esc(lastData.note_hold)}</span>`:"";
     const push=n.pushed
-      ?`<span class="link amber" onclick="pushNote(${idx})" title="${esc(says.tip)}">${says.chip}</span>`
-      :`<span class="link green" onclick="pushNote(${idx})" title="Send this into the live session">${ico('play')} push</span>`;
+      ?`<span class="link amber" onclick="pushNote(${idx})" title="${esc(says.tip)}">${says.chip}</span>${hold}`
+      :n.unconfirmed
+        ?`<span class="link grey" onclick="pushNote(${idx})" title="This may already have been sent; queuing types it again">sent · not confirmed — re-queue</span>`
+        :`<span class="link green" onclick="pushNote(${idx})" title="Send this into the live session">${ico('play')} push</span>`;
     return `<div class="noteitem${n.pushed?" queued":""}">`+
       // per-session notes are user-authored free text -- the control room already
       // renders these with mdHtml() (crd-note-row); same data, so md() here too.

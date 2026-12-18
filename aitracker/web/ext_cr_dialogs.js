@@ -558,7 +558,7 @@
     [41, 'Commands with pass/fail', 'detail'], [42, 'Pull requests, created only', 'detail'],
     [43, 'merged/closed badges', 'detail'], [44, 'Agent-opened PRs attributed', 'detail'],
     [45, 'Links, generated vs worked on (new panel)', 'detail'], [46, 'Plan on the go: add/copy/push/remove', 'detail'],
-    [47, 'Delivery chips (turn-end / on wake / copy it)', 'detail'], [48, 'Background agents & shells', 'detail'],
+    [47, 'Delivery chips (turn-end / on idle / on wake / copy it)', 'detail'], [48, 'Background agents & shells', 'detail'],
     [49, 'Re-run collapse', 'detail'], [50, 'Show N finished', 'detail'],
     [51, 'Toast + sound + desktop notification', 'dialogs'], [52, 'Fork lineage banner + back-link', 'detail'],
     [53, 'Search within the session', 'detail'], [54, 'Command runner + constraint stated', 'detail'],

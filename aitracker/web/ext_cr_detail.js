@@ -47,7 +47,7 @@
 //                   claude.py:1001-1009
 //   mtime, now      epoch seconds — claude.py:1010-1011
 //   notes[]         {text,pushed} — claude.py:1012, store.py:87-96
-//   push_when       "turn"|"wake"|"none" — util.py:240-251, claude.py:1015
+//   push_when       "turn"|"wake"|"term"|"none" — util.py:240-251, claude.py:1015
 //   overview        {where,goal,now,now_kind,sofar,commits[]} — overview.py:64-65
 //   continued_as / continued_from — fork lineage sid strings, "" when none — registry.py:106-107
 //
@@ -3007,13 +3007,16 @@
     var notes = session.notes || [];
     setPanelCount(wrap, notes.length || "—");
     var pushWhen = session.push_when || "none";
-    var chip = pushWhen === "turn" ? { text: "queued · lands at turn-end", cls: "crd-chip-quiet" } :
+    var chip = pushWhen === "term" ? { text: "queued · on idle", cls: "crd-chip-quiet" } :
+      pushWhen === "turn" ? { text: "queued · lands at turn-end", cls: "crd-chip-quiet" } :
       pushWhen === "wake" ? { text: "queued · on wake", cls: "crd-chip-sunken" } :
       { text: "queued · copy it", cls: "crd-chip-sunken" };
     var rows = notes.map(function (n, i) {
       // FIX 1 (capability #31: markdown rendering names "notes" explicitly).
+      var state = n.pushed ? chip : n.unconfirmed ? { text: "sent · not confirmed", cls: "crd-chip-sunken" } : null;
+      var hold = n.pushed && session.note_hold ? '<span class="crd-note-chip crd-chip-sunken">held: ' + esc(session.note_hold) + '</span>' : '';
       return '<div class="crd-note-row"><div class="crd-note-body">' + mdHtml(ctx, n.text) + "</div>" +
-        '<span class="crd-note-chip ' + chip.cls + '">' + chip.text + "</span>" +
+        (state ? '<span class="crd-note-chip ' + state.cls + '">' + state.text + "</span>" : '') + hold +
         '<span class="crd-note-actions">' +
           '<button data-act="note-copy" data-idx="' + i + '">copy</button>' +
           '<button data-act="note-remove" data-idx="' + i + '">remove</button>' +

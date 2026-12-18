@@ -28,7 +28,7 @@ class WindowsShims(unittest.TestCase):
         with mock.patch.object(server.os, "name", "nt"):
             self.assertEqual(server._term_modules(), ())
         with mock.patch.object(server.os, "name", "posix"):
-            self.assertEqual(server._term_modules(), ("term_launch", "term_run", "term_vt"))
+            self.assertEqual(server._term_modules(), ("term_launch", "term_run", "term_vt", "term_notes"))
 
 
 if __name__ == "__main__":
