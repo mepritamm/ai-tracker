@@ -569,10 +569,25 @@ window.CR = window.CR || {};
         var lines = lastOp ? parseDiffOpLines(lastOp.diff) : [];
         var adds = 0, dels = 0;
         lines.forEach(function (l) { if (l.type === 'add') adds++; else if (l.type === 'del') dels++; });
-        dialog(name, {
+        // The recorded op is only the edit's snippet. Fetch the real file too so the
+        // pop-out can anchor the after-text and offer GitHub-style up/down context
+        // expansion, exactly like classic openDiff (app.js). The file is a bonus:
+        // a tunnel 403 / error / stale selection still opens the diff, without bars.
+        var diffPayload = {
           path: d.file || arg, lines: lines, additions: adds, deletions: dels,
-          expandAboveLabel: false, belowCount: 0, sessionId: sid,
-        });
+          diff: lastOp ? lastOp.diff : '', fileText: null, sessionId: sid,
+        };
+        function openDiffPopout(ft) {
+          var p = {}; for (var k in diffPayload) p[k] = diffPayload[k];
+          p.fileText = ft;
+          dialog(name, p);
+        }
+        try {
+          sessJSON('/api/file?path=' + encodeURIComponent(d.file || arg)).then(function (r) {
+            if (r === STALE) return;
+            openDiffPopout(r && !r.error ? (r.content || '') : null);
+          }).catch(function () { openDiffPopout(null); });
+        } catch (e) { openDiffPopout(null); }
       } else if (kind === 'output' || kind === 'shell') {
         dialog(name, { text: d.out || '(no output captured)', sessionId: sid });
       } else { // agent

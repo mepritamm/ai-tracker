@@ -2583,12 +2583,16 @@ function _expBar(idx,dir,n){
   return `<div class=diffexp onclick="diffExpandMore(${idx},'${dir}')" title="show more of the file">`+
          `${dir==='up'?ico('arrow-up'):ico('arrow-down')} ${n} more line${n===1?'':'s'} ${dir==='up'?'above':'below'}</div>`;
 }
+function _ctxWindow(at,len,fileLen,st){
+  const end=at+len;
+  return {upStart:Math.max(0,at-st.up), end:end, downEnd:Math.min(fileLen,end+st.down)};
+}
 function renderOpDiff(op,idx,fileLines){
   const hunk=renderDiff(op.diff);
   const after=_afterLines(op), at=_anchorIdx(after,fileLines);
   if(at<0) return hunk;                              // no reliable anchor → snippet only
-  const st=diffExpand[idx]||{up:0,down:0}, end=at+after.length;
-  const upStart=Math.max(0,at-st.up), downEnd=Math.min(fileLines.length,end+st.down);
+  const st=diffExpand[idx]||{up:0,down:0}, w=_ctxWindow(at,after.length,fileLines.length,st);
+  const upStart=w.upStart, end=w.end, downEnd=w.downEnd;
   const ctx=(a,b)=>fileLines.slice(a,b).map(l=>`<span class="dl dctx">${esc(l)||" "}</span>`).join("");
   return (upStart>0?_expBar(idx,'up',upStart):"")+ctx(upStart,at)+hunk+
          ctx(end,downEnd)+(downEnd<fileLines.length?_expBar(idx,'down',fileLines.length-downEnd):"");
@@ -3075,21 +3079,30 @@ function _lnkCopyClick(e){
   copyText(href,()=>{b.classList.add("ok");setTimeout(()=>b.classList.remove("ok"),1200);});
 }
 document.addEventListener("click",_lnkCopyClick,true);
-function popOut(titleId,bodyId){
-  const body=$(bodyId); if(!body)return;
-  const title=($(titleId)&&$(titleId).textContent)||"Tracker";
+function popOutEl(title,el){
+  if(!el)return;
   const head=[...document.querySelectorAll("style, link[rel=stylesheet]")].map(e=>e.outerHTML).join("");
   const w=window.open("","_blank");
   if(!w){alert("Popup blocked — allow popups for this page to open in a new tab.");return;}
   const theme=document.documentElement.classList.contains("light")?" class=light":"";   // carry dark/light into the new tab
+  // Control Room scopes every rule under .tracker-next/.cr, so re-create that scope in
+  // the new tab; classic bodies have no such ancestor and stay byte-identical.
+  const scope=el.closest?el.closest(".tracker-next"):null;
+  const cls=String(el.className||"");
+  const bodyHtml=`<div class="${cls}" style="overflow:visible;max-height:none">${el.innerHTML}</div>`;
+  const wrapped=scope?`<div class="${String(scope.className||"").replace(/"/g,'&quot;')}">${bodyHtml}</div>`:bodyHtml;
   w.document.write(
     `<!doctype html><html${theme}><head><meta charset=utf-8>`+
     `<meta name=viewport content="width=device-width, initial-scale=1">`+   // else mobile renders the tab at desktop width
     `<title>${esc(title)}</title>${head}`+
     `</head>`+
-    `<body><div class=pw><h1>${esc(title)}</h1><div class="${body.className}" style="overflow:visible;max-height:none">${body.innerHTML}</div></div></body></html>`);
+    `<body><div class=pw><h1>${esc(title)}</h1>${wrapped}</div></body></html>`);
   w.document.close();
   w.focus();   // move keyboard focus to the popped-out tab, not the parent window
+}
+function popOut(titleId,bodyId){
+  const body=$(bodyId); if(!body)return;
+  popOutEl(($(titleId)&&$(titleId).textContent)||"Tracker",body);
 }
 function flashTo(id){
   const el=$(id); if(!el||el.style.display==="none")return;

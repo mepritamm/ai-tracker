@@ -2732,6 +2732,36 @@
     ]);
   }
 
+  // The recorded diff is one edit's snippet; anchor its after-text in the real file
+  // (fetched by ext_cr_boot.js's drill handler) so the pop-out can reveal the true
+  // surrounding lines GitHub-style, exactly like classic renderOpDiff. Pure (no DOM)
+  // so tests can run it in Node: keep braces out of string and regex literals here,
+  // because the tests brace-match this function out of the assembled page.
+  function diffPopoutRows(payload, st) {
+    var fileLines = payload.fileText != null ? String(payload.fileText).split('\n') : [];
+    var after = _afterLines({ diff: payload.diff || '' });
+    var at = _anchorIdx(after, fileLines);
+    if (at < 0) return { anchored: false, rows: payload.lines || [] };
+    var w = _ctxWindow(at, after.length, fileLines.length, st);
+    var rows = [];
+    if (w.upStart > 0) rows.push({ bar: 'up', n: w.upStart });
+    for (var i = w.upStart; i < at; i++) rows.push({ type: null, no: i + 1, text: fileLines[i] });
+    // Number context/add rows from the trimmed after-lines, not a free counter
+    // over payload.lines: parseDiffOpLines keeps the trailing "" a \n-terminated
+    // diff produces, while _afterLines strips it, so a raw counter runs one row
+    // past after.length (phantom blank row + duplicate number on the next line).
+    var ai = 0;
+    (payload.lines || []).forEach(function (l) {
+      if (l.type === 'del') { rows.push({ type: 'del', no: null, text: l.text }); return; }
+      if (ai >= after.length) return;
+      rows.push({ type: l.type, no: at + ai + 1, text: l.text });
+      ai += 1;
+    });
+    for (var j = w.end; j < w.downEnd; j++) rows.push({ type: null, no: j + 1, text: fileLines[j] });
+    if (w.downEnd < fileLines.length) rows.push({ bar: 'down', n: fileLines.length - w.downEnd });
+    return { anchored: true, total: fileLines.length, rows: rows };
+  }
+
   function renderDiffPopout(payload) {
     payload = payload || {};
     var mode = payload.mode || 'diff'; // 'diff' | 'output' | 'text'
@@ -2749,17 +2779,22 @@
       toolbar.appendChild(h('span', { class: 'cr-popout-stat cr-mono cr-minus' }, ['−' + (payload.deletions || 0)]));
     }
     var viewMode = 'diff'; // vs 'rendered'
+    var st = { up: 0, down: 0 };   // context-expansion state for this pop-out
     var body = h('div', { class: 'cr-popout-body cr-mono' });
     function paintBody() {
       body.innerHTML = '';
       if (mode === 'diff' && viewMode === 'diff') {
-        if (payload.expandAboveLabel !== false) {
-          body.appendChild(h('div', { class: 'cr-context-bar', onclick: function () { if (payload.onExpandAbove) payload.onExpandAbove(); } }, [icon('arrow-up'), ' expand ' + (payload.aboveCount || 0) + ' lines above']));
-        }
-        (payload.lines || []).forEach(function (l) { body.appendChild(diffLineRow(l)); });
-        if (payload.belowCount) {
-          body.appendChild(h('div', { class: 'cr-context-bar', onclick: function () { if (payload.onExpandBelow) payload.onExpandBelow(); } }, [icon('arrow-down'), ' expand ' + payload.belowCount + ' lines below']));
-        }
+        var model = diffPopoutRows(payload, st);
+        model.rows.forEach(function (r) {
+          if (r.bar) {
+            body.appendChild(h('div', { class: 'cr-context-bar', onclick: function () { st[r.bar] += 20; paintBody(); } }, [
+              icon(r.bar === 'up' ? 'arrow-up' : 'arrow-down'),
+              ' ' + r.n + ' more line' + (r.n === 1 ? '' : 's') + (r.bar === 'up' ? ' above' : ' below'),
+            ]));
+            return;
+          }
+          body.appendChild(diffLineRow(r));
+        });
       } else if (mode === 'diff' && viewMode === 'rendered') {
         // "Rendered" needs to be faithful for a .md file's diff — full document markup
         // (headings/lists/tables/fences), not just inline spans — so this calls app.js's
@@ -2769,8 +2804,20 @@
         // This used to fall back to this module's own local markdown-lite fork (since
         // deleted) that silently dropped italics/links/headings/lists/tables/fences —
         // same text, worse rendering, purely because of which dialog showed it.
+        // The whole current file is the document; when it can't be read (tunnel 403),
+        // fall back to the edit's after-text, then to the raw snippet lines — the same
+        // order classic renderMdView uses (curDiffText, then reconstructAfter).
+        var rendered;
+        if (typeof payload.fileText === 'string' && payload.fileText) {
+          rendered = mdBlock(payload.fileText, false, true);
+        } else {
+          var afterText = reconstructAfter([{ diff: payload.diff || '' }]);
+          rendered = afterText
+            ? mdBlock(afterText, false, true)
+            : mdBlock((payload.lines || []).map(function (l) { return l.text; }).join('\n'), false, true);
+        }
         var pre = h('div', { class: 'cr-rendered-md' });
-        pre.innerHTML = mdBlock((payload.lines || []).map(function (l) { return l.text; }).join('\n'), false, true);
+        pre.innerHTML = rendered;
         body.appendChild(pre);
       } else if (mode === 'output') {
         var pre2 = h('pre', { class: 'cr-outputtext' }, [payload.text || '']);
@@ -2787,11 +2834,30 @@
     if (mode === 'diff') {
       toolbar.appendChild(segmented([['diff', 'Diff'], ['rendered', 'Rendered']], viewMode, function (v) { viewMode = v; paintBody(); }));
     }
-    toolbar.appendChild(h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Expand all', onclick: function () { if (payload.onExpandAll) payload.onExpandAll(); } }));
+    if (mode === 'diff') {
+      // Expansion needs the edit anchored in the current file; when it isn't (no file,
+      // or the after-text is ambiguous) the bars never appear and this stays disabled.
+      var canExpand = diffPopoutRows(payload, st).anchored;
+      var allExpanded = false;
+      var expandBtn = h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Expand all', onclick: function () {
+        var model = diffPopoutRows(payload, st);
+        if (!model.anchored) return;
+        if (allExpanded) { st.up = 0; st.down = 0; allExpanded = false; expandBtn.textContent = 'Expand all'; }
+        else { st.up = model.total; st.down = model.total; allExpanded = true; expandBtn.textContent = 'Collapse'; }
+        paintBody();
+      } });
+      if (!canExpand) {
+        expandBtn.disabled = true;
+        expandBtn.title = 'the edit could not be located in the current file';
+      }
+      toolbar.appendChild(expandBtn);
+    }
     toolbar.appendChild(h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'New tab', onclick: function () {
       if (payload.onNewTab) { payload.onNewTab(); return; }
-      var w = window.open('', '_blank');
-      if (w) { w.document.title = title; w.document.body.style.cssText = 'font-family:monospace;white-space:pre-wrap;padding:16px'; w.document.body.textContent = payload.text || (payload.lines || []).map(function (l) { return l.text; }).join('\n'); }
+      // Copy whatever is on screen — rendered markdown in Rendered mode, the expanded
+      // diff in Diff mode — with the page's own styles (popOutEl re-creates the CR
+      // scope wrapper so the .cr rules still apply in the new tab).
+      popOutEl(title, body);
     } }));
     if (payload.index != null && payload.total != null) {
       toolbar.appendChild(h('span', { class: 'cr-popout-nav cr-mono' }, [
