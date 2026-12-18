@@ -199,6 +199,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                     amount = min(remaining, max(0, st.st_size - offset))
                     if not amount and st.st_size:
                         continue
+                    remaining -= amount  # failed extracts also consumed the read budget
                     forced_scan = False
                     try:
                         new_offset, texts, provider_restart = provider.index_text(path, offset, st.st_ino, amount, deadline)
@@ -206,7 +207,6 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                         # Keep the path-derived ID so the matcher can read the file
                         # and emit the actual session ID without losing coverage.
                         new_offset, texts, provider_restart, forced_scan = offset, [], False, True
-                    remaining -= amount  # charge even an incomplete line or a failed parse
                     if provider_restart:
                         if old:
                             _remove_chunks(db, old[0])

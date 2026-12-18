@@ -122,6 +122,19 @@ class IndexTest(unittest.TestCase):
         self.assertEqual({'fixture:01-big.txt', 'fixture:02-last.txt'},
                          tindex.shortlist('fixture:', ['omega']))
 
+    def test_failed_index_extractors_still_consume_read_budget(self):
+        self.file('a.txt', b'x' * 200)
+        self.file('b.txt', b'x' * 200)
+        calls = []
+        class Broken(FixtureProvider):
+            def index_text(self, path, offset, ino, max_bytes, deadline):
+                with open(path, 'rb') as f:
+                    calls.append(len(f.read(max_bytes)))
+                raise ValueError('malformed')
+        with mock.patch('aitracker.registry.PROVIDERS', [Broken(self.root)]):
+            tindex.sweep(budget_bytes=100)
+        self.assertEqual([100], calls)
+
     def test_duplicate_document_ids_do_not_report_the_index_as_ready(self):
         a = self.file('a.txt', b'alpha\n')
         b = self.file('b.txt', b'beta\n')
