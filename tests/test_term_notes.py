@@ -1475,6 +1475,7 @@ if (/data-act="note-cancel" data-id="bbbbbbbbbbbb" disabled/.test(state.output))
 const classicCss=fs.readFileSync(root+'/app.css','utf8'), crCss=fs.readFileSync(root+'/ext_cr_detail.css','utf8');
 if (!classicCss.includes('flex-wrap:wrap') || !classicCss.includes('.note-queue-toggle{min-height:44px}')) throw Error('classic queue controls do not wrap or meet phone touch sizing');
 if (!crCss.includes('.crd-plan-head button { min-height: 44px; }')) throw Error('control-room queue toggle lacks phone touch sizing');
+if (!crCss.includes('.cr .crd-note-actions button svg { width: calc(1em * var(--ico-scale)); height: calc(1em * var(--ico-scale)); }')) throw Error('control-room queue icons do not scale');
 console.log('both interfaces expose accessible queue controls');
 ''', r'''const fs = require('fs'), vm = require('vm');
 const root = process.argv[1];

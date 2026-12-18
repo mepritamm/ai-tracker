@@ -1230,6 +1230,7 @@
 .cr .crd-chip-quiet { background: var(--surface-agent-quiet); color: var(--text-thinking); }
 .cr .crd-chip-sunken { background: var(--surface-sunken); color: var(--text-muted); }
 .cr .crd-note-actions { margin-left: 10px; }
+.cr .crd-note-actions button svg { width: calc(1em * var(--ico-scale)); height: calc(1em * var(--ico-scale)); }
 .cr .crd-note-actions button:disabled { opacity: .5; cursor: not-allowed; }
 @media(max-width:600px) { .cr .crd-note-actions button, .cr .crd-plan-head button { min-height: 44px; } }
 .cr .crd-note-actions button {

@@ -97,7 +97,8 @@ def _late_confirm(now):
                 continue
             if (isinstance(n.get('text'), str) and isinstance(n.get('sent_size'), int)
                     and isinstance(n.get('id'), str) and _seen(sid, n['text'], n['sent_size'])):
-                store.confirm_unconfirmed(sid, n['id'], stamp)
+                if store.confirm_unconfirmed(sid, n['id'], stamp):
+                    store.record_delivery(sid, n['id'], n['text'], "term", now)
 
 
 def _deliver(sid, pt, state, turn, snapshot):
@@ -150,6 +151,8 @@ def _deliver(sid, pt, state, turn, snapshot):
         seen = _seen(sid, text, offset)
         finished = store.finish_claim(sid, token, seen, time.time())
         delivered = seen and finished
+        if delivered:
+            store.record_delivery(sid, claimed['id'], text, 'term', time.time())
         _hold(sid, None if delivered else 'sent · not confirmed')
         return delivered
     finally:

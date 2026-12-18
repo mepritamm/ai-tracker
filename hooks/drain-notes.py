@@ -99,7 +99,9 @@ elif token:
 
 try:
     # ponytail: short timeout — a wedged tracker must never stall a turn or a session start.
-    note = json.load(urllib.request.urlopen(req, timeout=2)).get("note")
+    payload = json.load(urllib.request.urlopen(req, timeout=2))
+    note = payload.get("note")
+    prefixed = payload.get("prefixed") or note
 except Exception as e:
     code = getattr(e, "code", None)
     if code == 401:
@@ -118,7 +120,7 @@ if not note:
 
 if event == "Stop":
     # `decision: block` hands the note back as the next instruction, so it's acted on now.
-    print(json.dumps({"decision": "block", "reason": note}))
+    print(json.dumps({"decision": "block", "reason": prefixed}))
 else:
     # UserPromptSubmit / SessionStart are context-only. Label it so the note reads as a queued
     # instruction from the dashboard rather than as something the user just typed.

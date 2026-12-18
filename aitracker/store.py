@@ -1,4 +1,4 @@
-import glob, json, os, re, secrets, stat, sys, time, uuid
+import glob, hashlib, json, os, re, secrets, stat, sys, time, uuid
 try:
     import fcntl
 except ImportError:   # Windows: the forks lock falls back to msvcrt.locking
@@ -280,6 +280,35 @@ def delete_note(sid, idx=None, want_text=None, want_pushed=None, note_id=None):
     return _edit_note(sid, idx, want_text, want_pushed, True, note_id)
 
 
+def ledger_row(sid, note_id, text, via, now):
+    return {"sid": sid, "id": note_id, "sha": hashlib.sha1(text.encode("utf-8")).hexdigest()[:16],
+            "head": text[:120], "at": now, "via": via}
+
+
+def append_ledger(row, blocking=True):
+    def mutate(data):
+        rows = data.get("delivered")
+        if rows is None and "delivered" not in data:
+            rows = []
+        elif not isinstance(rows, list):
+            raise ValueError("invalid ledger state")
+        data["delivered"] = (rows + [row])[-500:]
+    _update_json(config.NOTE_QUEUE_FILE, mutate, strict=True, blocking=blocking)
+
+
+def load_ledger():
+    data = _load_json(config.NOTE_QUEUE_FILE, {})
+    rows = data.get("delivered", []) if isinstance(data, dict) else []
+    return [dict(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def record_delivery(sid, note_id, text, via, now, blocking=True):
+    try:
+        append_ledger(ledger_row(sid, note_id, text, via, now), blocking=blocking)
+    except Exception as e:
+        print("ai-tracker: note ledger write failed: %s" % type(e).__name__, file=sys.stderr)
+
+
 def paused_sids():
     data = _load_json(config.NOTE_QUEUE_FILE, {})
     paused = data.get("paused", {}) if isinstance(data, dict) else {}
@@ -376,7 +405,8 @@ def claim_next_note(sid, token, now, turn=None, only_now=False):
                 for note in stack):
             return None, False
         for note in stack:
-            if (note.get("pushed") and not _in_flight(note) and "unconfirmed" not in note
+            if (isinstance(note.get("text"), str) and note.get("text") and note.get("pushed")
+                    and not _in_flight(note) and "unconfirmed" not in note
                     and not _fresh_claim(note, now) and (not only_now or note.get("now") is True)):
                 note["claim"], note["claimed_at"] = token, now
                 return note["text"], True
@@ -467,17 +497,26 @@ def confirm_unconfirmed(sid, note_id, want_unconfirmed):
     return _update_notes(sid, mutate)
 
 
-def pop_next_note(sid, now):
+def pop_next_note_record(sid, now, record=True):
     def mutate(stack):
         paused = _queue_is_paused(sid)
         for i, note in enumerate(stack):
             if paused and note.get("now") is not True:
                 continue
-            if (note.get("pushed") and not _in_flight(note) and "unconfirmed" not in note
+            if (isinstance(note.get("text"), str) and note.get("text") and note.get("pushed")
+                    and not _in_flight(note) and "unconfirmed" not in note
                     and not _fresh_claim(note, now)):
-                return stack.pop(i)["text"], True
+                return dict(stack.pop(i)), True
         return None, False
-    return _update_notes(sid, mutate)
+    note = _update_notes(sid, mutate)
+    if note and record:
+        record_delivery(sid, note["id"], note["text"], "hook", now)
+    return note
+
+
+def pop_next_note(sid, now):
+    note = pop_next_note_record(sid, now)
+    return note.get("text") if note else None
 
 
 def load_model_keep():
@@ -686,14 +725,15 @@ def load_forks():
 
 
 
-def _lock_fh(fh, acquire):
+def _lock_fh(fh, acquire, blocking=True):
     """Exclusive lock on fh's byte 0: fcntl.flock, or msvcrt.locking on Windows."""
     if fcntl is not None:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX if acquire else fcntl.LOCK_UN)
+        mode = (fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB) if acquire else fcntl.LOCK_UN
+        fcntl.flock(fh.fileno(), mode)
         return
     fh.seek(0)
     if acquire:
-        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)   # retries ~10s, then raises OSError
+        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
     else:
         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
@@ -702,7 +742,7 @@ def _update_forks(mutate):
     return _update_json(config.FORKS_FILE, mutate)
 
 
-def _update_json(path, mutate, strict=False):
+def _update_json(path, mutate, strict=False, blocking=True):
     """Read-modify-write a JSON file (forks.json, last_terms.json, ...) serialized behind an exclusive flock, so
     concurrent callers (record_fork for N different parents, resolve_fork_child
     memoizing a match or a give-up) don't lose each other's write. `_save_json`'s
@@ -720,7 +760,10 @@ def _update_json(path, mutate, strict=False):
     lock_path = path + ".lock"
     lockfh = open(lock_path, "a")
     try:
-        _lock_fh(lockfh, True)
+        if blocking:
+            _lock_fh(lockfh, True)
+        else:
+            _lock_fh(lockfh, True, blocking=False)
         try:
             # deliberately NOT _load_forks(): the whole point of holding the lock is to
             # read the true current on-disk state, and mutating a dict shared with

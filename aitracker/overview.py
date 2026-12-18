@@ -54,7 +54,7 @@ def build_overview(d, todos, files, cmds, commits, tests, agents, requests,
     if span:
         where += " · %s active" % span
 
-    goal = requests[-1]["text"] if requests else ""
+    goal = next((r["text"] for r in reversed(requests) if not r.get("from_tracker")), "")
 
     # what it's doing right now: running background agents win (the "shows idle"
     # bug was here), then in-progress task, then latest narration line

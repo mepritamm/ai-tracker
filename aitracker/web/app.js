@@ -2525,7 +2525,7 @@ function render(d){
   curReqs=[...(d.requests||[])].reverse();
   $("reqc").textContent=curReqs.length||"";
   winList("reqs", curReqs, (r,i)=>
-    `<div class="item clk" onclick="openReq(${i})"><div class="mdtext clamp3">${md(r.text)}</div><div class="muted mono" style=font-size:11px;margin-top:3px>${r.t?ago(d.now-Date.parse(r.t)/1000):""}</div></div>`, "—");
+    `<div class="item clk" onclick="openReq(${i})">${r.from_tracker?`<div class="muted">note delivered by tracker${r.at?' at '+esc(new Date(r.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})):''}</div>`:''}<div class="mdtext clamp3">${md(r.text)}</div><div class="muted mono" style=font-size:11px;margin-top:3px>${r.t?ago(d.now-Date.parse(r.t)/1000):""}</div></div>`, "—");
 
   // files
   const fs=d.files||[];

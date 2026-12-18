@@ -1,7 +1,7 @@
 import glob, json, os, re, time
 from ..config import NARRATION_CAP
 from .. import config
-from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, cost_add, cost_summary
+from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, cost_add, cost_summary, is_tracker_line
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
 from .base import Provider
@@ -132,7 +132,7 @@ _AUGGIE_LIST_CACHE = {}
 def _auggie_first_request(chat):
     for m in chat or []:
         r = (m.get("exchange") or {}).get("request_message")
-        if isinstance(r, str) and r.strip() and not r.lstrip().startswith("<"):
+        if isinstance(r, str) and r.strip() and not r.lstrip().startswith("<") and not is_tracker_line(r):
             return " ".join(r.split())[:200]
     return ""
 

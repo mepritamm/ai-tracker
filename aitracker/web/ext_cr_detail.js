@@ -695,7 +695,7 @@
       var t = parseT(r.t);
       if (t != null) markers.push({ t: t, kind: "prompt", glyph: "chat", label: "",
         // FIX (design-audit drift 7): 5b's prompt marker tooltip reads "You asked · <clock>".
-        title: "You asked · " + fmtClock(t) });
+        title: (r.from_tracker ? "Note delivered by tracker · " : "You asked · ") + fmtClock(t) });
     });
     (session.commands || []).forEach(function (c) {
       if (!c.ok) {
@@ -773,7 +773,7 @@
     var out = [];
     (session.requests || []).forEach(function (r, i) {
       var t = parseT(r.t);
-      out.push({ kind: "prompt", t: t == null ? 0 : t, text: r.text, key: "p" + i });
+      out.push({ kind: "prompt", t: t == null ? 0 : t, text: r.text, from_tracker: !!r.from_tracker, at: r.at, key: "p" + i });
     });
     (session.narrative || []).forEach(function (n, i) { // newest-first in the dict; order fixed by sort below
       var t = parseT(n.t);
@@ -3519,7 +3519,7 @@
   function entryHtml(e, ctx, diagram, ui) {
     if (e.kind === "prompt") {
       return '<div class="crd-entry crd-entry-prompt"' + entryOpenAttrs(e) + '><span class="crd-entry-ts mono">' + fmtClock(e.t) + "</span>" +
-        '<div class="crd-bubble crd-bubble-prompt">' + mdHtml(ctx, e.text) + "</div></div>";
+        '<div class="crd-bubble crd-bubble-prompt">' + (e.from_tracker ? '<div class="crd-note-chip">note delivered by tracker' + (e.at ? ' at ' + esc(new Date(e.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})) : '') + '</div>' : '') + mdHtml(ctx, e.text) + "</div></div>";
     }
     if (e.kind === "narration") {
       var agentClass = e.from ? ' crd-entry-agentmsg' : '';

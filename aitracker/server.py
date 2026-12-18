@@ -5,7 +5,7 @@ from . import config, store                # paths and AUTH are referenced live
 from .store import sweep_sending
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
 from .config import NARR_PAGE
-from .util import is_loopback_host, origin_matches_host
+from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
@@ -1147,7 +1147,16 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json({"ok": True, "notes": stack})
         elif p.path == "/api/notes/next":
-            self._json({"note": store.pop_next_note(body.get("session", ""), time.time())})
+            sid, now = body.get("session", ""), time.time()
+            record = store.pop_next_note_record(sid, now, record=False)
+            note = record.get("text") if record else None
+            self._json({"note": note, "prefixed": TRACKER_LINE_PREFIX + note if note else None})
+            try:
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            if record:
+                store.record_delivery(sid, record["id"], note, "hook", now, blocking=False)
         elif p.path in EXTRA_POST:
             EXTRA_POST[p.path](self, p, body)
         else:

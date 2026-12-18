@@ -25,7 +25,7 @@ from aitracker import gateway
 from aitracker.page import build_page
 from aitracker.registry import search_all
 from aitracker.overview import build_overview
-from aitracker.util import _first_line, _iso_epoch
+from aitracker.util import _first_line, _iso_epoch, TRACKER_LINE_PREFIX
 from aitracker.providers import auggie as _auggie
 from aitracker.providers import claude as _claude
 
@@ -535,7 +535,7 @@ class TestServerEndToEnd(unittest.TestCase):
         rc, out = self._hook({"session_id": "hooked", "hook_event_name": "Stop",
                               "stop_hook_active": False})
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out), {"decision": "block", "reason": "deliver me"})
+        self.assertEqual(json.loads(out), {"decision": "block", "reason": TRACKER_LINE_PREFIX + "deliver me"})
 
         # delivered once and only once — the next turn ends normally
         rc, out = self._hook({"session_id": "hooked", "stop_hook_active": False})
@@ -584,7 +584,7 @@ class TestServerEndToEnd(unittest.TestCase):
                                                  "hook_event_name": "Stop"}).encode(),
                                capture_output=True, env=env, timeout=20)
             self.assertEqual(json.loads(p.stdout.decode()),
-                             {"decision": "block", "reason": "found you"})
+                             {"decision": "block", "reason": TRACKER_LINE_PREFIX + "found you"})
         finally:
             if had:
                 open(real, "w").write(prev)
@@ -1765,7 +1765,9 @@ class TestTermIdleTtlEndToEnd(unittest.TestCase):
             json.dump({"S": [{"text": "n0", "pushed": True}, {"text": "n1", "pushed": False},
                              {"text": "n2", "pushed": False}]}, fh)
         st, data = self._req("POST", "/api/notes/next", {"session": "S"})
-        self.assertEqual(json.loads(data), {"note": "n0"})       # drains n0 -> [n1, n2]
+        response = json.loads(data)                           # drains n0 -> [n1, n2]
+        self.assertEqual(response["note"], "n0")
+        self.assertEqual(response["prefixed"], TRACKER_LINE_PREFIX + "n0")
         for route in ("/api/notes/push", "/api/notes/delete"):
             st, data = self._req("POST", route, {"session": "S", "index": 1, "text": "n1"})   # the position seen before the drain
             self.assertEqual(st, 409, route)

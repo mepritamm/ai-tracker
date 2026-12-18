@@ -1,10 +1,11 @@
+import hashlib
 import calendar, glob, json, os, re, subprocess, threading, time
 import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
 from ..overview import build_overview, build_heartbeat
-from ..store import load_titles, load_tasks, load_notes, _TSTATUS
+from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
 
 # TaskCreate's tool_result is a plain confirmation string, e.g. "Task #7 created
@@ -714,7 +715,7 @@ def _session_meta(path):
                     m = o.get("message")
                     if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
                         s = " ".join(m["content"].split())
-                        if s and not s.startswith("<") and not s.startswith("Caveat:"):
+                        if s and not s.startswith("<") and not s.startswith("Caveat:") and not is_tracker_line(s):
                             prompt = s[:140]
     except OSError:
         pass
@@ -3020,7 +3021,9 @@ def _transcript_pass(path):
                               "unknown": bool(o.get("hasUnknownModelCost"))}
             q = _queued_prompt(o)
             if q:
-                if _prompt_kept(q):
+                if is_tracker_line(q):
+                    requests.append({"t": ts, "text": q[:8000], "from_tracker": True})
+                elif _prompt_kept(q):
                     requests.append({"t": ts, "text": q[:8000]})
                     collect_prs(prs, q, ts)
                 continue
@@ -3080,7 +3083,9 @@ def _transcript_pass(path):
                         s = ""
                     if s.startswith("<") and "<command-name>" in s:   # slash command -> the "/foo args" typed
                         s = _slash_prompt(s)
-                    if _prompt_kept(s):
+                    if is_tracker_line(s):
+                        requests.append({"t": ts, "text": s[:8000], "from_tracker": True})
+                    elif _prompt_kept(s):
                         requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
                         collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
                     continue
@@ -3275,6 +3280,20 @@ def parse_session(path):
      task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out) = (
         _p[k] for k in _PASS_NAMES)
     sid = meta.get("sessionId") or os.path.basename(path)[:-6]
+    # Ledger is advisory and live, not part of the cached transcript pass. Avoid
+    # assigning a provenance when duplicate text makes a hash match ambiguous.
+    requests = [dict(r) for r in requests]
+    ledger = load_ledger()
+    for request in requests:
+        if not request.get("from_tracker"):
+            continue
+        text = request.get("text", "").lstrip()[len(TRACKER_LINE_PREFIX):]
+        sha = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+        matches = [r for r in ledger if r.get("sid") == sid and r.get("sha") == sha
+                   and r.get("head") == text[:120]]
+        if len(matches) == 1:
+            request["via"] = matches[0].get("via")
+            request["at"] = matches[0].get("at")
     tasks = load_tasks(sid)  # newer sessions use the task store, not in-transcript TodoWrite
     # Reconstructed from the TaskCreate/TaskUpdate calls just walked above — the fallback for
     # when the task store has been pruned (Claude Code deletes ~/.claude/tasks/<sid>/*.json
@@ -3371,7 +3390,7 @@ def parse_session(path):
         e["agent"] = True     # a background agent created/updated it — mark it even if the main session also touched it
     shells = parse_shells(path, hs, bg_tasks)
     meta["title"] = (load_titles().get(sid) or meta.get("customTitle") or meta.get("aiTitle")
-                     or (_short_title(requests[0]["text"]) if requests else ""))
+                     or next((_short_title(r["text"]) for r in requests if not r.get("from_tracker")), ""))
     # Anti-drift: the detail view's "is this session working" glow must agree with the
     # board/rail's, which reads list_sessions()'s `ended` (sidebar ✅). That field comes
     # from _session_meta -> _tail_scan's tail-based rule (last real turn was the assistant
