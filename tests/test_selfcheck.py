@@ -77,6 +77,7 @@ def _run():
         path = f.name
     assert first_route(path)["provider"] == "anthropic"
     d = parse_session(path)
+    assert d['parse_error'] == {'line': len(rows) + 1, 'parsed_before': len(rows)}, d['parse_error']
     # cost: the fixture's one usage block, priced at opus-5-5 list (100 in * $4 + 20 out * $20, per MTok)
     assert abs(d["cost"]["total_usd"] - 0.0008) < 1e-9 and d["cost"]["agents_usd"] is None, d["cost"]
     df = file_diffs(path, "/x/proj/foo.py")  # before unlink — reads the file again

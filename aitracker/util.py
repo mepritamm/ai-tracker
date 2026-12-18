@@ -1,4 +1,4 @@
-import datetime, difflib, json, os, pickle, re, subprocess, threading
+import collections, datetime, difflib, json, os, pickle, re, subprocess, threading
 from urllib.parse import unquote, urlparse
 
 from . import config
@@ -869,6 +869,53 @@ def cost_summary(main_acc, agent_acc, agent_costs, note=None, reported=None, rec
             "agents": [{"aid": a, "label": l, "usd": r4(u)} for a, l, u in ag],
             "unpriced": [{"model": m, "tokens": t} for m, t in unpriced.items()],
             "note": note}
+
+
+# A single line fold is shared by complete and incremental transcript readers.
+Fold = collections.namedtuple('Fold', 'init step finish')
+
+
+def complete_lines(fh, start, end, chunk=4 << 20):
+    """Yield complete byte lines and end offsets; return the final fragment."""
+    fh.seek(start)
+    buf = bytearray()
+    base = position = start
+    while position < end:
+        data = fh.read(min(chunk, end - position))
+        if not data:
+            break
+        position += len(data)
+        buf.extend(data)
+        consumed = 0
+        while True:
+            newline = buf.find(b'\n', consumed)
+            if newline < 0:
+                break
+            yield bytes(buf[consumed:newline]), base + newline + 1
+            consumed = newline + 1
+        if consumed:
+            del buf[:consumed]
+            base += consumed
+    return bytes(buf)
+
+
+def fold_full(path, fold):
+    """Run a fresh fold over one pre-read snapshot, including the final fragment."""
+    state = fold.init()
+    line_no = 0
+    with open(path, 'rb') as fh:
+        lines = complete_lines(fh, 0, os.fstat(fh.fileno()).st_size)
+        while True:
+            try:
+                raw, _offset = next(lines)
+            except StopIteration as end:
+                fragment = end.value
+                break
+            line_no += 1
+            fold.step(state, raw, line_no)
+        if fragment:
+            fold.step(state, fragment, line_no + 1)
+    return fold.finish(state)
 
 
 # --- pass cache: an in-process cache of the part of a parse that is a pure function of ONE file ---

@@ -3,7 +3,7 @@ import calendar, glob, json, os, re, subprocess, sys, threading, time
 import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -720,7 +720,7 @@ def _session_meta(path):
                         s = " ".join(m["content"].split())
                         if s and not s.startswith("<") and not s.startswith("Caveat:") and not is_tracker_line(s):
                             prompt = s[:140]
-    except OSError:
+    except (OSError, UnicodeError):
         pass
     ts = _tail_scan(path)
     meta = {
@@ -2485,7 +2485,7 @@ def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, rep
     if hs:
         try:
             mb = file_pass("claude.shells", path, _shells_pass)   # main transcript's own accumulator
-        except OSError:
+        except (OSError, UnicodeError):
             mb = _bg_acc()
         accs = [mb] + [e["bg"] for e in entries]
         stopped_u = set().union(*(a["stopped"] for a in accs))    # FRESH containers: never mutate a cached acc
@@ -2932,9 +2932,7 @@ _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_
                "tok_out")
 
 
-def _transcript_pass(path):
-    """The part of parse_session that is a pure function of ONE transcript file's bytes: no clock,
-    no config, no other file. Cached by util.file_pass; everything live is assembled in parse_session."""
+def _tp_init():
     mcp_seen = {"names": set(), "tools": set(), "delta": False, "cwd0": "",
                 "raw": {}, "connected": set(), "problem": {}, "gone": set()}
     todos = []
@@ -2985,18 +2983,6 @@ def _transcript_pass(path):
     hb_desc = {}   # agentId -> Agent-call description (from toolUseResult)
     agent_desc, report_seen = {}, set()
 
-    def add_agent_report(ts, text, aid, name, desc, via):
-        if not isinstance(text, str) or not text.strip() or _HANDBACK_POINTER_RE.search(text):
-            return
-        text = text.strip()
-        aid = aid if isinstance(aid, str) else ""
-        key = _agent_report_key(aid, text)
-        if key in report_seen:
-            return
-        report_seen.add(key)
-        narrative.append({"t": ts, "text": text[:NARRATION_CAP],
-                          "from_agent": {"aid": aid, "name": name if isinstance(name, str) else "",
-                                         "desc": desc if isinstance(desc, str) else "", "via": via}})
 
     hb_turns, hb_calls, hb_iv, use_t = [], [], {}, {}   # heartbeat inputs (see overview.build_heartbeat)
     n_search = 0
@@ -3011,289 +2997,332 @@ def _transcript_pass(path):
     parse_error = None
     parse_ok_count = 0
     line_no = 0
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            line_no += 1
-            line = line.strip()
-            if not line:
+    return locals()
+
+
+def _tp_add_agent_report(st, ts, text, aid, name, desc, via):
+    narrative, report_seen = st["narrative"], st["report_seen"]
+    if not isinstance(text, str) or not text.strip() or _HANDBACK_POINTER_RE.search(text):
+        return
+    text = text.strip()
+    aid = aid if isinstance(aid, str) else ""
+    key = _agent_report_key(aid, text)
+    if key in report_seen:
+        return
+    report_seen.add(key)
+    narrative.append({"t": ts, "text": text[:NARRATION_CAP],
+                      "from_agent": {"aid": aid, "name": name if isinstance(name, str) else "",
+                                     "desc": desc if isinstance(desc, str) else "", "via": via}})
+
+
+
+_TP_STATE_KEYS = ('agent_desc', 'agents', 'art_ids', 'arts', 'asks', 'bash_cmd_text', 'cmds', 'commits', 'cost_last', 'cost_state', 'ctx_current', 'errors_by_id', 'fail_cmd', 'files', 'hb_calls', 'hb_desc', 'hb_iv', 'hb_turns', 'mcp_seen', 'meta', 'n_search', 'narrative', 'parse_error', 'parse_ok_count', 'pr_create_ids', 'pr_states', 'prs', 'reads', 'report_seen', 'requests', 'seen_mid', 't_first', 't_last', 'task_creates', 'task_defs', 'task_order', 'task_status', 'task_times', 'text_last', 'todos', 'tok_in', 'tok_out', 'use_t')
+
+
+def _tp_step(state, raw, line_no):
+    agent_desc, agents, art_ids, arts, asks, bash_cmd_text, cmds, commits, cost_last, cost_state, ctx_current, errors_by_id, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns, mcp_seen, meta, n_search, narrative, parse_error, parse_ok_count, pr_create_ids, pr_states, prs, reads, report_seen, requests, seen_mid, t_first, t_last, task_creates, task_defs, task_order, task_status, task_times, text_last, todos, tok_in, tok_out, use_t = (state[k] for k in _TP_STATE_KEYS)
+    def add_agent_report(ts, text, aid, name, desc, via):
+        _tp_add_agent_report(state, ts, text, aid, name, desc, via)
+    try:
+        try:
+            line = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            if parse_error is None:
+                parse_error = {"line": line_no, "parsed_before": parse_ok_count}
+            return
+        line = line.strip()
+        if not line:
+            return
+        try:
+            o = json.loads(line)
+        except ValueError:
+            if parse_error is None:
+                parse_error = {"line": line_no, "parsed_before": parse_ok_count}
+            return
+        parse_ok_count += 1
+        _mcp_evidence(o, mcp_seen)
+        ts = o.get("timestamp")
+        if ts:
+            t_first = t_first or ts
+            t_last = ts
+        if isinstance(o.get("cwd"), str) and o["cwd"] and not meta.get("first_cwd"):
+            meta["first_cwd"] = o["cwd"]
+        for k in ("cwd", "gitBranch", "version", "sessionId",
+                  "entrypoint", "aiTitle", "customTitle"):
+            if o.get(k):
+                meta[k] = o[k]  # last value wins
+        r_ = o.get("toolUseResult")
+        if isinstance(r_, dict) and r_.get("agentId") and r_.get("description"):
+            hb_desc[r_["agentId"]] = r_["description"]   # the Agent call's short label (heartbeat by_agent)
+        if o.get("type") == "cost-state":
+            tc_ = o.get("totalCostUSD")
+            cost_state = {"usd": tc_ if isinstance(tc_, (int, float)) and not isinstance(tc_, bool) else None,
+                          "unknown": bool(o.get("hasUnknownModelCost"))}
+        q = _queued_prompt(o)
+        if q:
+            if is_tracker_line(q):
+                requests.append({"t": ts, "text": q[:8000], "from_tracker": True})
+            elif _prompt_kept(q):
+                requests.append({"t": ts, "text": q[:8000]})
+                collect_prs(prs, q, ts)
+            return
+        delivered = _agent_report(o)
+        if delivered:
+            aid, name, tid, report, via, report_ts, desc = delivered
+            aid = aid if isinstance(aid, str) else ""
+            tid = tid if isinstance(tid, str) else ""
+            if via != "notification" or (aid and (aid in hb_desc or desc)):
+                add_agent_report(report_ts, report, aid, name,
+                                 desc or agent_desc.get(tid) or hb_desc.get(aid, ""), via)
+            return
+        msg = o.get("message")
+        if not isinstance(msg, dict):
+            return
+        u = msg.get("usage") or {}
+        mid = msg.get("id")
+        if u:
+            cost_last[mid or ("_%d" % line_no)] = (msg.get("model"), u.get("speed"), u)
+            cost_state = None
+        ep = None     # this line's epoch, computed at most once and only when something needs it
+        if u and not (mid and mid in seen_mid):
+            if mid:
+                seen_mid.add(mid)
+            tok_in += ((u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
+                       + (u.get("cache_creation_input_tokens") or 0))
+            tok_out += u.get("output_tokens") or 0
+            ep = _ts_epoch(ts)
+            hb_turns.append((ep, real_model(msg.get("model")) or "") + _hb_usage(u) + ("",))
+        if u:  # a real usage block (not the {} default) -> this turn's occupancy; last one wins
+            ctx_current = _ctx_occupancy(u)
+        mv = real_model(msg.get("model"))   # latest real model wins; a client-side error's
+        if mv:                              # "<synthetic>" sentinel never overwrites (real_model)
+            meta["model"] = mv
+        if o.get("effort"):  # top-level sibling of "message", not nested in it; last value wins
+            meta["effort"] = o["effort"]
+        content = msg.get("content")
+        # user prompts arrive as a plain string, OR — when the message carries an
+        # image/paste/slash-command — as a LIST of blocks (text + maybe image).
+        # Skill/command expansions are separate user messages tagged isMeta; tool
+        # returns are tool_result blocks. Capture the real typed text from either
+        # shape; let tool_result lists fall through to the block loop below.
+        if msg.get("role") == "user":
+            is_toolresult = isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            if not is_toolresult:
+                # isMeta tags injected system text — skill reloads, /context output,
+                # command re-invocations — in EITHER string or list shape; never a prompt.
+                if o.get("isMeta"):
+                    s = ""
+                elif isinstance(content, str):
+                    s = content.strip()
+                elif isinstance(content, list):
+                    s = "\n".join(b.get("text", "") for b in content
+                                  if isinstance(b, dict) and b.get("type") == "text").strip()
+                else:
+                    s = ""
+                if s.startswith("<") and "<command-name>" in s:   # slash command -> the "/foo args" typed
+                    s = _slash_prompt(s)
+                if is_tracker_line(s):
+                    requests.append({"t": ts, "text": s[:8000], "from_tracker": True})
+                elif _prompt_kept(s):
+                    requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
+                    collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
+                return
+        if not isinstance(content, list):
+            return
+        for b in content:
+            if not isinstance(b, dict):
                 continue
-            try:
-                o = json.loads(line)
-            except ValueError:
-                if parse_error is None:
-                    parse_error = {"line": line_no, "parsed_before": parse_ok_count}
-                continue
-            parse_ok_count += 1
-            _mcp_evidence(o, mcp_seen)
-            ts = o.get("timestamp")
-            if ts:
-                t_first = t_first or ts
-                t_last = ts
-            if isinstance(o.get("cwd"), str) and o["cwd"] and not meta.get("first_cwd"):
-                meta["first_cwd"] = o["cwd"]
-            for k in ("cwd", "gitBranch", "version", "sessionId",
-                      "entrypoint", "aiTitle", "customTitle"):
-                if o.get(k):
-                    meta[k] = o[k]  # last value wins
-            r_ = o.get("toolUseResult")
-            if isinstance(r_, dict) and r_.get("agentId") and r_.get("description"):
-                hb_desc[r_["agentId"]] = r_["description"]   # the Agent call's short label (heartbeat by_agent)
-            if o.get("type") == "cost-state":
-                tc_ = o.get("totalCostUSD")
-                cost_state = {"usd": tc_ if isinstance(tc_, (int, float)) and not isinstance(tc_, bool) else None,
-                              "unknown": bool(o.get("hasUnknownModelCost"))}
-            q = _queued_prompt(o)
-            if q:
-                if is_tracker_line(q):
-                    requests.append({"t": ts, "text": q[:8000], "from_tracker": True})
-                elif _prompt_kept(q):
-                    requests.append({"t": ts, "text": q[:8000]})
-                    collect_prs(prs, q, ts)
-                continue
-            delivered = _agent_report(o)
-            if delivered:
-                aid, name, tid, report, via, report_ts, desc = delivered
-                aid = aid if isinstance(aid, str) else ""
-                tid = tid if isinstance(tid, str) else ""
-                if via != "notification" or (aid and (aid in hb_desc or desc)):
-                    add_agent_report(report_ts, report, aid, name,
-                                     desc or agent_desc.get(tid) or hb_desc.get(aid, ""), via)
-                continue
-            msg = o.get("message")
-            if not isinstance(msg, dict):
-                continue
-            u = msg.get("usage") or {}
-            mid = msg.get("id")
-            if u:
-                cost_last[mid or ("_%d" % line_no)] = (msg.get("model"), u.get("speed"), u)
-                cost_state = None
-            ep = None     # this line's epoch, computed at most once and only when something needs it
-            if u and not (mid and mid in seen_mid):
-                if mid:
-                    seen_mid.add(mid)
-                tok_in += ((u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
-                           + (u.get("cache_creation_input_tokens") or 0))
-                tok_out += u.get("output_tokens") or 0
-                ep = _ts_epoch(ts)
-                hb_turns.append((ep, real_model(msg.get("model")) or "") + _hb_usage(u) + ("",))
-            if u:  # a real usage block (not the {} default) -> this turn's occupancy; last one wins
-                ctx_current = _ctx_occupancy(u)
-            mv = real_model(msg.get("model"))   # latest real model wins; a client-side error's
-            if mv:                              # "<synthetic>" sentinel never overwrites (real_model)
-                meta["model"] = mv
-            if o.get("effort"):  # top-level sibling of "message", not nested in it; last value wins
-                meta["effort"] = o["effort"]
-            content = msg.get("content")
-            # user prompts arrive as a plain string, OR — when the message carries an
-            # image/paste/slash-command — as a LIST of blocks (text + maybe image).
-            # Skill/command expansions are separate user messages tagged isMeta; tool
-            # returns are tool_result blocks. Capture the real typed text from either
-            # shape; let tool_result lists fall through to the block loop below.
-            if msg.get("role") == "user":
-                is_toolresult = isinstance(content, list) and any(
-                    isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-                if not is_toolresult:
-                    # isMeta tags injected system text — skill reloads, /context output,
-                    # command re-invocations — in EITHER string or list shape; never a prompt.
-                    if o.get("isMeta"):
-                        s = ""
-                    elif isinstance(content, str):
-                        s = content.strip()
-                    elif isinstance(content, list):
-                        s = "\n".join(b.get("text", "") for b in content
-                                      if isinstance(b, dict) and b.get("type") == "text").strip()
-                    else:
-                        s = ""
-                    if s.startswith("<") and "<command-name>" in s:   # slash command -> the "/foo args" typed
-                        s = _slash_prompt(s)
-                    if is_tracker_line(s):
-                        requests.append({"t": ts, "text": s[:8000], "from_tracker": True})
-                    elif _prompt_kept(s):
-                        requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
-                        collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
-                    continue
-            if not isinstance(content, list):
-                continue
-            for b in content:
-                if not isinstance(b, dict):
-                    continue
-                bt = b.get("type")
-                # narration is the ASSISTANT's own words only — a user-role list carries
-                # injected skill/command/tool text ("Base directory for this skill: …"),
-                # which is not conversation and must not leak into the Narration panel.
-                if bt == "text" and b.get("text", "").strip() and o.get("type") == "assistant":
-                    txt = b["text"].strip()
-                    if not txt.startswith("<"):  # skip command/system echoes
-                        text_last = txt
-                        narrative.append({"t": ts, "text": txt[:NARRATION_CAP]})  # modal shows full; list clamps preview
-                        collect_prs(prs, txt, ts, narr=True)      # PR links Claude prints in its narration
-                elif bt == "tool_result":
-                    rid = b.get("tool_use_id")
-                    if o.get("type") == "user" and rid in agent_desc and isinstance(r_, dict) and r_.get("status") == "completed":
-                        report = _agent_result_report(r_)
-                        aid = r_.get("agentId") or ""
-                        add_agent_report(ts, report, aid, r_.get("agentType"), agent_desc[rid] or hb_desc.get(aid, ""), "result")
-                    if rid in use_t:                               # heartbeat: tool busy interval
-                        nm, e0 = use_t.pop(rid)
-                        if ep is None:
-                            ep = _ts_epoch(ts)
-                        if e0 > 0 and ep > 0:
-                            hb_iv.setdefault(nm, []).append((e0, ep))
+            bt = b.get("type")
+            # narration is the ASSISTANT's own words only — a user-role list carries
+            # injected skill/command/tool text ("Base directory for this skill: …"),
+            # which is not conversation and must not leak into the Narration panel.
+            if bt == "text" and b.get("text", "").strip() and o.get("type") == "assistant":
+                txt = b["text"].strip()
+                if not txt.startswith("<"):  # skip command/system echoes
+                    text_last = txt
+                    narrative.append({"t": ts, "text": txt[:NARRATION_CAP]})  # modal shows full; list clamps preview
+                    collect_prs(prs, txt, ts, narr=True)      # PR links Claude prints in its narration
+            elif bt == "tool_result":
+                rid = b.get("tool_use_id")
+                if o.get("type") == "user" and rid in agent_desc and isinstance(r_, dict) and r_.get("status") == "completed":
+                    report = _agent_result_report(r_)
+                    aid = r_.get("agentId") or ""
+                    add_agent_report(ts, report, aid, r_.get("agentType"), agent_desc[rid] or hb_desc.get(aid, ""), "result")
+                if rid in use_t:                               # heartbeat: tool busy interval
+                    nm, e0 = use_t.pop(rid)
+                    if ep is None:
+                        ep = _ts_epoch(ts)
+                    if e0 > 0 and ep > 0:
+                        hb_iv.setdefault(nm, []).append((e0, ep))
+                if b.get("is_error"):
+                    errors_by_id[rid] = True
+                cc = b.get("content")                          # command output: gh prints the PR URL here
+                rtext = cc if isinstance(cc, str) else (json.dumps(cc) if cc else "")
+                if rid in bash_cmd_text:                       # latest REAL Bash result wins, whole-file version
                     if b.get("is_error"):
-                        errors_by_id[rid] = True
-                    cc = b.get("content")                          # command output: gh prints the PR URL here
-                    rtext = cc if isinstance(cc, str) else (json.dumps(cc) if cc else "")
-                    if rid in bash_cmd_text:                       # latest REAL Bash result wins, whole-file version
-                        if b.get("is_error"):
-                            if _is_real_bash_error(rtext):
-                                fail_cmd = bash_cmd_text[rid]
-                            # else: Claude Code's own guard refused it -- not a real failure, see
-                            # _is_real_bash_error; leave fail_cmd as it was
-                        else:
-                            fail_cmd = None
-                    if rid in asks and o.get("type") not in _BLOB_TYPES:  # the user's answer to an AskUserQuestion
-                        if b.get("is_error"):                      # declined / interrupted: never show tool boilerplate
-                            m = re.search(r"the user said:\s*(.*?)(?:\n\s*\n|$)", rtext, re.S)
-                            asks[rid]["answer"] = (
-                                "Declined" + (" \u2014 " + m.group(1).strip()[:500] if m and m.group(1).strip() else "")
-                                if rtext.startswith("The user doesn't want to proceed") else "No answer recorded")
-                            asks[rid]["open"] = False
-                        else:
-                            a = re.sub(r"^(?:Your questions have been answered:|The user answered:)\s*", "", rtext)
-                            a = re.sub(r"\.?\s*(?:You can now continue with these answers in mind\.|Read the answers carefully\b.*)\s*$",
-                                       "", a, flags=re.S).strip()
-                            asks[rid]["answer"] = a[:2000]
-                            asks[rid]["open"] = False
-                            tur = o.get("toolUseResult")
-                            ans = tur.get("answers") if isinstance(tur, dict) else None
-                            ann = tur.get("annotations") if isinstance(tur, dict) else None
-                            by_q = {str(k)[:500]: v for k, v in ans.items()} if isinstance(ans, dict) else {}
-                            for q in asks[rid]["questions"]:
-                                v = by_q.get(q["q"])
-                                if isinstance(v, list):
-                                    v = ", ".join(str(x) for x in v)           # multiSelect
-                                if isinstance(v, str) and v:
-                                    n = (ann.get(q["q"]) if isinstance(ann, dict) else None) or {}
-                                    n = n.get("notes") if isinstance(n, dict) else None
-                                    if isinstance(n, str) and n.strip():
-                                        v = v + " \u2014 notes: " + n.strip()[:300]  # the user's own note
-                                    q["answer"] = v[:500]
-                            got = [q["answer"] for q in asks[rid]["questions"] if q.get("answer")]
-                            if got:                                        # show the answers, not the raw "q"="a" pair
-                                asks[rid]["answer"] = "; ".join(got)[:2000]
-                    if rid in task_creates:                    # resolve the id TaskCreate's own input never carries
-                        d = task_creates.pop(rid, None)
-                        m = _TASK_CREATE_ID_RE.search(rtext)
-                        if m and d and m.group(1) not in task_defs:
-                            task_defs[m.group(1)] = d
-                            task_order.append(m.group(1))
-                    if rid in art_ids and not b.get("is_error"):
-                        collect_artifacts(arts, b.get("content"), ts)
-                    collect_prs(prs, rtext, ts, rid in pr_create_ids)
-                    note_pr_states(pr_states, rtext)          # git-log "Merge pull request #N" etc.
-                elif bt == "tool_use":
-                    name = b.get("name")
-                    inp = b.get("input") or {}
-                    bid = b.get("id")
-                    if name:                                      # heartbeat: one call + its start time
-                        if ep is None:
-                            ep = _ts_epoch(ts)
-                        hb_calls.append((ep, name, ""))
-                        use_t[bid] = (name, ep)
-                    if name and "create_pull_request" in name:   # GitHub MCP: result URL is a created PR
+                        if _is_real_bash_error(rtext):
+                            fail_cmd = bash_cmd_text[rid]
+                        # else: Claude Code's own guard refused it -- not a real failure, see
+                        # _is_real_bash_error; leave fail_cmd as it was
+                    else:
+                        fail_cmd = None
+                if rid in asks and o.get("type") not in _BLOB_TYPES:  # the user's answer to an AskUserQuestion
+                    if b.get("is_error"):                      # declined / interrupted: never show tool boilerplate
+                        m = re.search(r"the user said:\s*(.*?)(?:\n\s*\n|$)", rtext, re.S)
+                        asks[rid]["answer"] = (
+                            "Declined" + (" \u2014 " + m.group(1).strip()[:500] if m and m.group(1).strip() else "")
+                            if rtext.startswith("The user doesn't want to proceed") else "No answer recorded")
+                        asks[rid]["open"] = False
+                    else:
+                        a = re.sub(r"^(?:Your questions have been answered:|The user answered:)\s*", "", rtext)
+                        a = re.sub(r"\.?\s*(?:You can now continue with these answers in mind\.|Read the answers carefully\b.*)\s*$",
+                                   "", a, flags=re.S).strip()
+                        asks[rid]["answer"] = a[:2000]
+                        asks[rid]["open"] = False
+                        tur = o.get("toolUseResult")
+                        ans = tur.get("answers") if isinstance(tur, dict) else None
+                        ann = tur.get("annotations") if isinstance(tur, dict) else None
+                        by_q = {str(k)[:500]: v for k, v in ans.items()} if isinstance(ans, dict) else {}
+                        for q in asks[rid]["questions"]:
+                            v = by_q.get(q["q"])
+                            if isinstance(v, list):
+                                v = ", ".join(str(x) for x in v)           # multiSelect
+                            if isinstance(v, str) and v:
+                                n = (ann.get(q["q"]) if isinstance(ann, dict) else None) or {}
+                                n = n.get("notes") if isinstance(n, dict) else None
+                                if isinstance(n, str) and n.strip():
+                                    v = v + " \u2014 notes: " + n.strip()[:300]  # the user's own note
+                                q["answer"] = v[:500]
+                        got = [q["answer"] for q in asks[rid]["questions"] if q.get("answer")]
+                        if got:                                        # show the answers, not the raw "q"="a" pair
+                            asks[rid]["answer"] = "; ".join(got)[:2000]
+                if rid in task_creates:                    # resolve the id TaskCreate's own input never carries
+                    d = task_creates.pop(rid, None)
+                    m = _TASK_CREATE_ID_RE.search(rtext)
+                    if m and d and m.group(1) not in task_defs:
+                        task_defs[m.group(1)] = d
+                        task_order.append(m.group(1))
+                if rid in art_ids and not b.get("is_error"):
+                    collect_artifacts(arts, b.get("content"), ts)
+                collect_prs(prs, rtext, ts, rid in pr_create_ids)
+                note_pr_states(pr_states, rtext)          # git-log "Merge pull request #N" etc.
+            elif bt == "tool_use":
+                name = b.get("name")
+                inp = b.get("input") or {}
+                bid = b.get("id")
+                if name:                                      # heartbeat: one call + its start time
+                    if ep is None:
+                        ep = _ts_epoch(ts)
+                    hb_calls.append((ep, name, ""))
+                    use_t[bid] = (name, ep)
+                if name and "create_pull_request" in name:   # GitHub MCP: result URL is a created PR
+                    pr_create_ids.add(bid)
+                if name and ART_TOOL_RE.match(name):
+                    art_ids.add(bid)
+                if name and "merge_pull_request" in name:     # GitHub MCP merge → that PR is merged
+                    pn = inp.get("pullNumber") or inp.get("pull_number")
+                    if pn:
+                        pr_states[str(pn)] = "merged"
+                if name == "TodoWrite":
+                    todos = inp.get("todos", todos)
+                elif name == "TaskCreate":
+                    # the assigned id isn't in this input at all — only in the tool_result
+                    # ("Task #N created successfully"), resolved in the tool_result branch above
+                    subj = inp.get("subject") or inp.get("content")
+                    af = inp.get("activeForm")
+                    desc = inp.get("description")
+                    subj = subj[:2000] if isinstance(subj, str) else ""
+                    if subj:  # a create with no usable subject can't be replayed as a todo
+                        task_creates[bid] = {
+                            "content": subj,
+                            "activeForm": af[:2000] if isinstance(af, str) else "",
+                            "desc": desc[:4000] if isinstance(desc, str) else "",
+                        }
+                elif name == "TaskUpdate":
+                    tid, st = str(inp.get("taskId") or ""), (inp.get("status") or "").lower()
+                    norm = _TSTATUS.get(st)
+                    if tid and norm:
+                        task_status[tid] = norm            # last TaskUpdate wins — reconstructed-todo status
+                    if tid and st in ("in_progress", "completed"):
+                        tt = task_times.setdefault(tid, {"started": None, "ended": None})
+                        if st == "in_progress" and tt["started"] is None:
+                            tt["started"] = ts             # first activation only
+                        elif st == "completed":
+                            tt["ended"] = ts               # latest completion wins
+                elif name == "Write":
+                    # isinstance guard on every file_path below: `inp` is model-authored
+                    # JSON, so a malformed `file_path` can be a list/dict. These paths are
+                    # used as DICT KEYS, and an unhashable one raised TypeError all the way
+                    # out to a 500 on /api/session. Drop the malformed entry at ingestion --
+                    # the trust boundary -- rather than letting it poison the shared shape.
+                    fp = inp.get("file_path")
+                    if fp and isinstance(fp, str):
+                        e = files.setdefault(fp, {"path": fp, "ops": 0, "created": True})
+                        e["ops"] += 1; e["last"] = ts; e["created"] = True
+                elif name in EDIT_TOOLS:
+                    fp = inp.get("file_path") or inp.get("notebook_path")
+                    if fp and isinstance(fp, str):
+                        e = files.setdefault(fp, {"path": fp, "ops": 0, "created": False})
+                        e["ops"] += 1; e["last"] = ts
+                elif name == "Read":
+                    fp = inp.get("file_path")
+                    if fp and isinstance(fp, str):
+                        reads[fp] = ts
+                elif name == "Bash":
+                    c = inp.get("command", "")
+                    k = cmd_kind(c)
+                    cmds.append({"id": bid, "t": ts, "cmd": c[:200], "kind": k})
+                    if c:
+                        bash_cmd_text[bid] = c[:60]  # for fail_cmd above, same [:60] as _tail_scan's
+                    if PR_CREATE_RE.search(c):       # its result URL is a created PR
                         pr_create_ids.add(bid)
-                    if name and ART_TOOL_RE.match(name):
-                        art_ids.add(bid)
-                    if name and "merge_pull_request" in name:     # GitHub MCP merge → that PR is merged
-                        pn = inp.get("pullNumber") or inp.get("pull_number")
-                        if pn:
-                            pr_states[str(pn)] = "merged"
-                    if name == "TodoWrite":
-                        todos = inp.get("todos", todos)
-                    elif name == "TaskCreate":
-                        # the assigned id isn't in this input at all — only in the tool_result
-                        # ("Task #N created successfully"), resolved in the tool_result branch above
-                        subj = inp.get("subject") or inp.get("content")
-                        af = inp.get("activeForm")
-                        desc = inp.get("description")
-                        subj = subj[:2000] if isinstance(subj, str) else ""
-                        if subj:  # a create with no usable subject can't be replayed as a todo
-                            task_creates[bid] = {
-                                "content": subj,
-                                "activeForm": af[:2000] if isinstance(af, str) else "",
-                                "desc": desc[:4000] if isinstance(desc, str) else "",
-                            }
-                    elif name == "TaskUpdate":
-                        tid, st = str(inp.get("taskId") or ""), (inp.get("status") or "").lower()
-                        norm = _TSTATUS.get(st)
-                        if tid and norm:
-                            task_status[tid] = norm            # last TaskUpdate wins — reconstructed-todo status
-                        if tid and st in ("in_progress", "completed"):
-                            tt = task_times.setdefault(tid, {"started": None, "ended": None})
-                            if st == "in_progress" and tt["started"] is None:
-                                tt["started"] = ts             # first activation only
-                            elif st == "completed":
-                                tt["ended"] = ts               # latest completion wins
-                    elif name == "Write":
-                        # isinstance guard on every file_path below: `inp` is model-authored
-                        # JSON, so a malformed `file_path` can be a list/dict. These paths are
-                        # used as DICT KEYS, and an unhashable one raised TypeError all the way
-                        # out to a 500 on /api/session. Drop the malformed entry at ingestion --
-                        # the trust boundary -- rather than letting it poison the shared shape.
-                        fp = inp.get("file_path")
-                        if fp and isinstance(fp, str):
-                            e = files.setdefault(fp, {"path": fp, "ops": 0, "created": True})
-                            e["ops"] += 1; e["last"] = ts; e["created"] = True
-                    elif name in EDIT_TOOLS:
-                        fp = inp.get("file_path") or inp.get("notebook_path")
-                        if fp and isinstance(fp, str):
-                            e = files.setdefault(fp, {"path": fp, "ops": 0, "created": False})
-                            e["ops"] += 1; e["last"] = ts
-                    elif name == "Read":
-                        fp = inp.get("file_path")
-                        if fp and isinstance(fp, str):
-                            reads[fp] = ts
-                    elif name == "Bash":
-                        c = inp.get("command", "")
-                        k = cmd_kind(c)
-                        cmds.append({"id": bid, "t": ts, "cmd": c[:200], "kind": k})
-                        if c:
-                            bash_cmd_text[bid] = c[:60]  # for fail_cmd above, same [:60] as _tail_scan's
-                        if PR_CREATE_RE.search(c):       # its result URL is a created PR
-                            pr_create_ids.add(bid)
-                        collect_prs(prs, c, ts)                    # a command's PR ref alone isn't "worked on"
-                        note_pr_states(pr_states, c)               # `gh pr merge/close N`
-                        if k == "commit":
-                            m = COMMIT_MSG_RE.search(c)
-                            commits.append({"t": ts, "msg": (m.group(2) if m else c)[:120]})
-                    elif name in ("Grep", "Glob"):
-                        n_search += 1
-                    elif name in ("Task", "Agent"):    # the tool was renamed Task -> Agent; both occur in logs
-                        if o.get("type") == "assistant" and bid:
-                            agent_desc[bid] = inp.get("description") or ""
-                        agents.append({"t": ts, "type": inp.get("subagent_type") or "agent",
-                                       "desc": (inp.get("description") or "")[:80],
-                                       "tool": name,
-                                       # this is a DISPATCH record (the Agent/Task tool_use itself),
-                                       # with no linkage to whichever transcript file the
-                                       # spawned subagent actually wrote (unlike agents_bg,
-                                       # which parses that file directly). Its input can carry a
-                                       # requested model ALIAS ("opus"), not a resolved model id --
-                                       # so `model` stays honestly "", never a guess (the agents_bg
-                                       # rows carry model_req / model_label for that).
-                                       "model": ""})
-                    elif name == "AskUserQuestion" and o.get("type") not in _BLOB_TYPES:                # a decision the session asked the user for
-                        qs = [{"q": (q.get("question") or "")[:500], "header": (q.get("header") or "")[:40],
-                               "options": [(o.get("label") or "")[:120] for o in (q.get("options") or [])
-                                           if isinstance(o, dict)]}
-                              for q in (inp.get("questions") or []) if isinstance(q, dict)]
-                        asks[bid] = {"t": ts, "open": True, "answer": "", "questions": qs}
-    # annotate commands with pass/fail from the error map
-    for c in cmds:
-        c["ok"] = not errors_by_id.get(c["id"], False)
-    tests = [c for c in cmds if c["kind"] == "test"]
-    cost_tok = _cost_acc(cost_last)
-    return {k: v for k, v in locals().items() if k in _PASS_NAMES}
+                    collect_prs(prs, c, ts)                    # a command's PR ref alone isn't "worked on"
+                    note_pr_states(pr_states, c)               # `gh pr merge/close N`
+                    if k == "commit":
+                        m = COMMIT_MSG_RE.search(c)
+                        commits.append({"t": ts, "msg": (m.group(2) if m else c)[:120]})
+                elif name in ("Grep", "Glob"):
+                    n_search += 1
+                elif name in ("Task", "Agent"):    # the tool was renamed Task -> Agent; both occur in logs
+                    if o.get("type") == "assistant" and bid:
+                        agent_desc[bid] = inp.get("description") or ""
+                    agents.append({"t": ts, "type": inp.get("subagent_type") or "agent",
+                                   "desc": (inp.get("description") or "")[:80],
+                                   "tool": name,
+                                   # this is a DISPATCH record (the Agent/Task tool_use itself),
+                                   # with no linkage to whichever transcript file the
+                                   # spawned subagent actually wrote (unlike agents_bg,
+                                   # which parses that file directly). Its input can carry a
+                                   # requested model ALIAS ("opus"), not a resolved model id --
+                                   # so `model` stays honestly "", never a guess (the agents_bg
+                                   # rows carry model_req / model_label for that).
+                                   "model": ""})
+                elif name == "AskUserQuestion" and o.get("type") not in _BLOB_TYPES:                # a decision the session asked the user for
+                    qs = [{"q": (q.get("question") or "")[:500], "header": (q.get("header") or "")[:40],
+                           "options": [(o.get("label") or "")[:120] for o in (q.get("options") or [])
+                                       if isinstance(o, dict)]}
+                          for q in (inp.get("questions") or []) if isinstance(q, dict)]
+                    asks[bid] = {"t": ts, "open": True, "answer": "", "questions": qs}
+    finally:
+        current = locals()
+        state.update({k: current[k] for k in _TP_STATE_KEYS})
+        state["line_no"] = line_no
+
+
+def _tp_finish(st):
+    for cmd in st["cmds"]:
+        cmd["ok"] = not st["errors_by_id"].get(cmd["id"], False)
+    st["tests"] = [cmd for cmd in st["cmds"] if cmd["kind"] == "test"]
+    st["cost_tok"] = _cost_acc(st["cost_last"])
+    return {k: st[k] for k in _PASS_NAMES}
+
+
+_TP_FOLD = Fold(_tp_init, _tp_step, _tp_finish)
+
+
+def _transcript_pass(path):
+    return fold_full(path, _TP_FOLD)
 
 
 def _profiled_transcript(path):
@@ -3380,7 +3409,7 @@ def parse_session(path):
     hs = _host_start(os.path.basename(path)[:-6])
     try:
         bg_tasks = _bg_tasks(path, hs)
-    except OSError:
+    except (OSError, UnicodeError):
         bg_tasks = []
     open_by = {}
     for t in bg_tasks:
