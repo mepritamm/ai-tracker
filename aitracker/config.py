@@ -161,6 +161,8 @@ CURSOR_WS_ROOT = os.environ.get(
 # wrapper's own process env (see the model-picker launch exception). TRACKER_AUTH stays env-only. Saving it may restart the wrapper
 # proxies, as the model-picker wrappers exception in .claude/rules/conventions.md allows.
 AUTH = os.environ.get("TRACKER_AUTH", "")
+# Opt-in diagnostics: emit only transcript-pass counts and elapsed times, not IDs or paths.
+TRACKER_PROFILE_PASS = os.environ.get("TRACKER_PROFILE_PASS") == "1"
 
 
 # Give each terminal tab its own "t<tty>.localhost" hostname so Chrome allocates it a separate

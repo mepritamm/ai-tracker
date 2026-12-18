@@ -3,6 +3,8 @@
 
 Fixture idiom from test_agent_cache.py. Each red-proof in the docstrings names the mutation that
 turns the test red (docs/session-switch-cache-plan.md, P7)."""
+import contextlib
+import io
 import json
 import os
 import runpy
@@ -58,6 +60,42 @@ class _Env(unittest.TestCase):
         with open(p, "w") as fh:
             fh.write(text)
         return p
+
+
+class TestTranscriptProfile(_Env):
+    def test_profile_environment_flag_is_opt_in(self):
+        command = [sys.executable, '-c', 'from aitracker import config; print(config.TRACKER_PROFILE_PASS)']
+        for value, expected in (('1', 'True'), ('0', 'False')):
+            with self.subTest(value=value):
+                env = os.environ.copy()
+                env['TRACKER_PROFILE_PASS'] = value
+                result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, result.stdout.strip())
+
+    def test_profile_counts_cold_warm_and_growing_passes_without_identifiers(self):
+        row = _asst('2026-07-13T12:00:00Z', [{'type': 'text', 'text': 'hello'}])
+        path = self._file(text=json.dumps(row) + '\n')
+        output = io.StringIO()
+        with mock.patch.object(config, 'TRACKER_PROFILE_PASS', True), contextlib.redirect_stderr(output):
+            claude._profiled_transcript(path)
+            claude._profiled_transcript(path)
+            _append(path)
+            claude._profiled_transcript(path)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(3, len(lines))
+        self.assertRegex(lines[0], r'^transcript-pass runs=1 elapsed_ms=\d+\.\d$')
+        self.assertRegex(lines[1], r'^transcript-pass runs=0 elapsed_ms=\d+\.\d$')
+        self.assertRegex(lines[2], r'^transcript-pass runs=1 elapsed_ms=\d+\.\d$')
+        self.assertNotIn(path, output.getvalue())
+
+    def test_profile_disabled_emits_nothing(self):
+        row = _asst('2026-07-13T12:00:00Z', [{'type': 'text', 'text': 'hello'}])
+        path = self._file(text=json.dumps(row) + '\n')
+        output = io.StringIO()
+        with mock.patch.object(config, 'TRACKER_PROFILE_PASS', False), contextlib.redirect_stderr(output):
+            claude._profiled_transcript(path)
+        self.assertEqual('', output.getvalue())
 
 
 class TestFilePass(_Env):

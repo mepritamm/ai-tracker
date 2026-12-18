@@ -3296,8 +3296,26 @@ def _transcript_pass(path):
     return {k: v for k, v in locals().items() if k in _PASS_NAMES}
 
 
+def _profiled_transcript(path):
+    if not config.TRACKER_PROFILE_PASS:
+        return file_pass("claude.transcript", path, _transcript_pass)
+    count = 0
+    start = time.perf_counter()
+
+    def counted(file_path):
+        nonlocal count
+        count += 1
+        return _transcript_pass(file_path)
+
+    try:
+        return file_pass("claude.transcript", path, counted)
+    finally:
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        print("transcript-pass runs=%d elapsed_ms=%.1f" % (count, elapsed_ms), file=sys.stderr)
+
+
 def parse_session(path):
-    _p = file_pass("claude.transcript", path, _transcript_pass)
+    _p = _profiled_transcript(path)
     (agents, arts, asks, cmds, commits, cost_state, cost_tok, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
      meta, mcp_seen, n_search, narrative, parse_error, report_seen, pr_states, prs, reads, requests, t_first, t_last,
      task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out) = (
