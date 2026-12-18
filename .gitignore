@@ -1,4 +1,5 @@
 # Personal / runtime data — do not share
+index.db*
 flags.json
 titles.json
 title_sync.json

@@ -9,6 +9,8 @@ CLAUDE_JSON = os.path.expanduser("~/.claude.json")
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+INDEX_DB = os.path.join(_HERE, "index.db")  # rebuildable search and usage cache
+
 FLAGS_FILE = os.path.join(_HERE, "flags.json")
 AUTO_MODE_TRUST_FILE = os.path.join(_HERE, "auto_mode_trust.json")   # user-written, gitignored: extra auto-mode trust entries
 GATEWAY_SETTINGS_DIR = os.path.join(_HERE, "gateway-settings")

@@ -19,6 +19,13 @@ class Provider:
     def search(self, q):     # -> [search result dicts] (optional)
         return []
 
+    def index_docs(self):
+        # None means this provider must keep scanning.
+        return None
+
+    def index_text(self, path, offset, ino, max_bytes, deadline):
+        raise NotImplementedError
+
     def term_home(self, sid, meta=None):  # -> (raw run dir, branch) the terminal should resume in; ("", "") = none recorded
         return "", ""
 

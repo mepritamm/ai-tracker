@@ -55,6 +55,23 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > latter used only to fill `{title}` and `{project}` (user-approved 2026-12-18) — writes nothing, and never signals any process but
 > its own child's group on timeout. Whatever the command does on the network is its own; the tracker opens no
 > socket.*
+> *Exception (search index and usage rollups, Decision 6 — GRANTED 2026-12-16): `aitracker/tindex.py` and `aitracker/usage_acc.py` —
+> and only they, on their own background threads, never inside a request handler (handlers only open short read
+> connections) — may create, write and delete the app-owned SQLite file `aitracker/index.db` and its
+> `index.db-wal`, `index.db-shm` and `index.db.bad` siblings (mode 0600, gitignored). It holds only data derived from
+> the session logs the tracker already reads — trigram postings of the text `search()` matches (contentless: the
+> text itself is not stored), per-file byte cursors, and token, cost, tool, command, turn-span and image-metadata
+> rollups. It is a cache: deleting it loses nothing; a schema-version mismatch drops and rebuilds it; a corrupt file is
+> renamed to `index.db.bad` (one kept) and rebuilt. Each sweep reads at most 50 MB and runs at most 2 s. It never
+> writes, moves or truncates a session log, opens no socket and starts no process.*
+> *Data note (setup health and retention): `aitracker/health.py` and `aitracker/retention.py` may read
+> `~/.claude/settings.json`, `/Library/Application Support/ClaudeCode/managed-settings.json`, and a session cwd's
+> `.claude/settings.json` and `.claude/settings.local.json` (each ≤ 1 MiB) and keep only the `cleanupPeriodDays` and
+> `desktopSessionCleanupPeriodDays` values and whether a `Stop`, `UserPromptSubmit` or `SessionStart` hook command
+> string contains `hooks/drain-notes.py`; no other value is copied into a returned object, cache, response, log or
+> file.*
+> *Data note (image gallery): `/api/image` decodes one base64 image block from one transcript line (or one Auggie
+> `image_node`) per request and returns it as png/jpeg/gif/webp with `nosniff` and `no-store`; nothing is written.*
 7. **Confirm the real log shape** — open an actual `~/.claude/projects/*.jsonl` or `~/.augment/sessions/*.json` — before writing or changing a parser. Guessing a schema is the #1 cause of bad fixes here.
 8. Keep the `BrokenPipeError`/`ConnectionResetError` guards — clients disconnect mid-poll every 2s.
 
