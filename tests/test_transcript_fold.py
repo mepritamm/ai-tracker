@@ -1,9 +1,12 @@
 """Transcript fold line semantics and cross-line state."""
+import contextlib
 import io
 import json
 import os
+import pickle
 import random
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -99,10 +102,17 @@ class TranscriptFoldIncremental(unittest.TestCase):
         self.env = mock.patch.dict(os.environ)
         self.env.start(); self.addCleanup(self.env.stop)
         os.environ.pop('AITRACKER_NO_PASS_CACHE', None)
+        os.environ.pop('TRACKER_FOLD', None)
+        os.environ['TRACKER_FOLD_VERIFY'] = '1'
         with util._FOLD_LOCK:
             util._FOLD_CACHE.clear()
             util._FOLD_CACHE_BYTES = 0
             util._FOLD_WARNED.clear()
+            util._FOLD_DISABLED.clear()
+            util._FOLD_LOGGED.clear()
+            util._FOLD_SAMPLED.clear()
+            util._FOLD_VERIFY_COUNT = 0
+            util._FOLD_VERIFY_INFLIGHT = False
             for key in util.FOLD_STATS:
                 util.FOLD_STATS[key] = 0
 
@@ -262,6 +272,90 @@ class TranscriptFoldIncremental(unittest.TestCase):
         self.assertIn(('test', self.path), util._FOLD_CACHE)
         self.assertNotIn(('test', second), util._FOLD_CACHE)
         self.assertIn(('test', third), util._FOLD_CACHE)
+
+    def test_kill_switch_keeps_hits_but_refolds_after_growth(self):
+        self.write(b'{}\n')
+        self.value()
+        with mock.patch.dict(os.environ, {'TRACKER_FOLD': '0'}):
+            self.value()
+            self.write(b'{}\n', 'ab')
+            self.value()
+        self.assertEqual(1, util.FOLD_STATS['hit'])
+        self.assertEqual(2, util.FOLD_STATS['full'])
+        self.assertEqual(0, util.FOLD_STATS['inc'])
+
+    def test_mismatch_returns_full_disables_kind_and_logs_once(self):
+        first = {'type': 'user', 'message': {'role': 'user', 'content': 'original'}}
+        second = {'type': 'user', 'message': {'role': 'user', 'content': 'later'}}
+        self.write((json.dumps(first) + '\n').encode()); self.value()
+        key = ('test', self.path)
+        with util._FOLD_LOCK:
+            entry = util._FOLD_CACHE[key]
+            state = pickle.loads(entry['state'])
+            state['requests'][0]['text'] = 'private content not for logs'
+            oldsize = entry['bytes']
+            entry['state'] = pickle.dumps(state, -1)
+            entry['bytes'] = len(entry['state']) + len(entry['result'])
+            util._FOLD_CACHE_BYTES += entry['bytes'] - oldsize
+        self.write((json.dumps(second) + '\n').encode(), 'ab')
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(util.fold_full(self.path, claude._TP_FOLD), self.value())
+            self.assertIn('test', util._FOLD_DISABLED)
+            self.assertEqual(util.fold_full(self.path, claude._TP_FOLD), self.value())
+        self.assertEqual(1, util.FOLD_STATS['mismatch'])
+        self.assertEqual(1, len(output.getvalue().splitlines()))
+        self.assertIn('keys=requests', output.getvalue())
+        self.assertNotIn(self.path, output.getvalue())
+        self.assertNotIn('private content', output.getvalue())
+
+    def test_advance_exception_disables_without_leaking_message(self):
+        self.write(b'{}\n'); self.value()
+        entry = util._FOLD_CACHE[('test', self.path)]
+        self.write(b'{}\n', 'ab')
+        output = io.StringIO()
+        with mock.patch.object(util, '_fold_crc', side_effect=[(entry['head_crc'], entry['tail_crc']), RuntimeError('private text')]), \
+             contextlib.redirect_stderr(output):
+            self.assertEqual(util.fold_full(self.path, claude._TP_FOLD), self.value())
+        self.assertIn('test', util._FOLD_DISABLED)
+        self.assertIn('reason=RuntimeError', output.getvalue())
+        self.assertNotIn('private text', output.getvalue())
+        self.assertNotIn(self.path, output.getvalue())
+
+    def test_background_verifier_samples_each_path_once(self):
+        done = threading.Event()
+        original = util._fold_verify
+        def verified(*args):
+            try:
+                return original(*args)
+            finally:
+                done.set()
+        with mock.patch.dict(os.environ, {'TRACKER_FOLD_VERIFY': '0'}), mock.patch.object(util, '_fold_verify', side_effect=verified):
+            self.write(b'{}\n'); self.value()
+            self.write(b'{}\n', 'ab'); self.value()
+            self.assertTrue(done.wait(10))
+            self.write(b'{}\n', 'ab'); self.value()
+        self.assertEqual(1, util.FOLD_STATS['verify'])
+        self.assertEqual(1, util._FOLD_VERIFY_COUNT)
+
+    def test_background_verifier_stops_after_eight_paths(self):
+        class ImmediateThread:
+            def __init__(self, target, **kwargs):
+                self.target = target
+            def start(self):
+                self.target()
+        with mock.patch.dict(os.environ, {'TRACKER_FOLD_VERIFY': '0'}), \
+             mock.patch.object(util.threading, 'Thread', ImmediateThread):
+            for i in range(9):
+                path = os.path.join(self.tmp.name, 'sample-%d' % i)
+                with open(path, 'wb') as f:
+                    f.write(b'{}\n')
+                util.file_fold('test', path, claude._TP_FOLD)
+                with open(path, 'ab') as f:
+                    f.write(b'{}\n')
+                util.file_fold('test', path, claude._TP_FOLD)
+        self.assertEqual(8, util._FOLD_VERIFY_COUNT)
+        self.assertEqual(8, util.FOLD_STATS['verify'])
 
     def test_exact_hit_returns_fresh_object(self):
         self.write(b'{}\n')

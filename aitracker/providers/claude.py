@@ -3332,9 +3332,10 @@ def _profiled_transcript(path):
     try:
         return file_fold("claude.transcript.v1", path, _TP_FOLD)
     finally:
-        count = int(fold_last_event() == 'full')
+        mode = fold_last_event() or 'unknown'
+        count = int(mode == 'full')
         elapsed_ms = (time.perf_counter() - start) * 1000
-        print("transcript-pass runs=%d elapsed_ms=%.1f" % (count, elapsed_ms), file=sys.stderr)
+        print("transcript-pass runs=%d mode=%s elapsed_ms=%.1f" % (count, mode, elapsed_ms), file=sys.stderr)
 
 
 def parse_session(path):

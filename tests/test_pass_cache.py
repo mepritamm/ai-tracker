@@ -33,6 +33,10 @@ def _clear():
     with util._FOLD_LOCK:
         util._FOLD_CACHE.clear()
         util._FOLD_CACHE_BYTES = 0
+        util._FOLD_DISABLED.clear()
+        util._FOLD_LOGGED.clear()
+        util._FOLD_SAMPLED.clear()
+        util._FOLD_VERIFY_COUNT = 0
         for key in util.FOLD_STATS:
             util.FOLD_STATS[key] = 0
 
@@ -54,6 +58,7 @@ class _Env(unittest.TestCase):
         self._env = mock.patch.dict(os.environ)
         self._env.start()
         os.environ.pop("AITRACKER_NO_PASS_CACHE", None)
+        os.environ['TRACKER_FOLD_VERIFY'] = '1'
 
     def tearDown(self):
         self._env.stop()
@@ -89,9 +94,9 @@ class TestTranscriptProfile(_Env):
             claude._profiled_transcript(path)
         lines = output.getvalue().splitlines()
         self.assertEqual(3, len(lines))
-        self.assertRegex(lines[0], r'^transcript-pass runs=1 elapsed_ms=\d+\.\d$')
-        self.assertRegex(lines[1], r'^transcript-pass runs=0 elapsed_ms=\d+\.\d$')
-        self.assertRegex(lines[2], r'^transcript-pass runs=0 elapsed_ms=\d+\.\d$')
+        self.assertRegex(lines[0], r'^transcript-pass runs=1 mode=full elapsed_ms=\d+\.\d$')
+        self.assertRegex(lines[1], r'^transcript-pass runs=0 mode=hit elapsed_ms=\d+\.\d$')
+        self.assertRegex(lines[2], r'^transcript-pass runs=0 mode=inc elapsed_ms=\d+\.\d$')
         self.assertEqual(1, util.FOLD_STATS['inc'])
         self.assertNotIn(path, output.getvalue())
 

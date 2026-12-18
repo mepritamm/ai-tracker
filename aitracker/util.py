@@ -923,6 +923,11 @@ _FOLD_CACHE = {}
 _FOLD_LOCK = threading.Lock()
 _FOLD_CACHE_BYTES = 0
 _FOLD_WARNED = set()
+_FOLD_DISABLED = set()
+_FOLD_LOGGED = set()
+_FOLD_SAMPLED = set()
+_FOLD_VERIFY_COUNT = 0
+_FOLD_VERIFY_INFLIGHT = False
 _FOLD_LAST = threading.local()
 FOLD_CACHE_MAX_BYTES = 48 * 1024 * 1024
 FOLD_ENTRY_MAX_BYTES = 8 * 1024 * 1024
@@ -932,6 +937,96 @@ FOLD_STATS = {'hit': 0, 'inc': 0, 'full': 0, 'verify': 0, 'mismatch': 0}
 def fold_last_event():
     """The latest fold outcome in this request thread, for opt-in profiling."""
     return getattr(_FOLD_LAST, 'event', None)
+
+
+_FOLD_LOG_KEYS = frozenset(('agents', 'arts', 'asks', 'cmds', 'commits', 'cost_state', 'cost_tok',
+                            'ctx_current', 'fail_cmd', 'files', 'hb_calls', 'hb_desc', 'hb_iv', 'hb_turns',
+                            'meta', 'mcp_seen', 'n_search', 'narrative', 'parse_error', 'report_seen',
+                            'pr_states', 'prs', 'reads', 'requests', 't_first', 't_last', 'task_defs',
+                            'task_order', 'task_status', 'task_times', 'tests', 'text_last', 'todos',
+                            'tok_in', 'tok_out'))
+
+
+def _fold_disable(kind, keys=None, reason=None):
+    """Disable one fold kind; logs carry only fixed field names or exception class."""
+    global _FOLD_CACHE_BYTES
+    with _FOLD_LOCK:
+        _FOLD_DISABLED.add(kind)
+        FOLD_STATS['mismatch'] += 1
+        for key in [key for key in _FOLD_CACHE if key[0] == kind]:
+            _FOLD_CACHE_BYTES -= _FOLD_CACHE.pop(key)['bytes']
+        log = kind not in _FOLD_LOGGED
+        _FOLD_LOGGED.add(kind)
+    if log:
+        detail = ('reason=' + reason) if reason else ('keys=' + ','.join(keys or ['<other>']))
+        print('fold mismatch kind=%s %s' % (kind, detail), file=sys.stderr)
+
+
+def _fold_full_at(path, fold, end, identity):
+    """Fold the same bounded snapshot; return None if it no longer exists."""
+    with open(path, 'rb') as fh:
+        st = os.fstat(fh.fileno())
+        if (st.st_dev, st.st_ino) != identity or st.st_size < end:
+            return None
+        state = fold.init()
+        number = 0
+        lines = complete_lines(fh, 0, end)
+        while True:
+            try:
+                raw, _offset = next(lines)
+            except StopIteration as stop:
+                fragment = stop.value
+                break
+            number += 1
+            fold.step(state, raw, number)
+        if fragment:
+            fold.step(state, fragment, number + 1)
+        return fold.finish(state)
+
+
+def _fold_verify(kind, path, fold, end, identity, result):
+    try:
+        full = _fold_full_at(path, fold, end, identity)
+    except Exception:
+        return None
+    if full is None:
+        return None
+    with _FOLD_LOCK:
+        FOLD_STATS['verify'] += 1
+    if full != result:
+        if isinstance(full, dict) and isinstance(result, dict):
+            changed = {k for k in set(full) | set(result) if full.get(k) != result.get(k)}
+            safe = sorted(k for k in changed if isinstance(k, str) and k in _FOLD_LOG_KEYS)
+            if len(safe) != len(changed):
+                safe.append('<other>')
+        else:
+            safe = ['<other>']
+        _fold_disable(kind, keys=safe)
+    return full
+
+
+def _fold_sample(kind, path, fold, end, identity, result_blob):
+    global _FOLD_VERIFY_COUNT, _FOLD_VERIFY_INFLIGHT
+    key = (kind, path)
+    with _FOLD_LOCK:
+        if key in _FOLD_SAMPLED or _FOLD_VERIFY_COUNT >= 8 or _FOLD_VERIFY_INFLIGHT:
+            return
+        _FOLD_SAMPLED.add(key)
+        _FOLD_VERIFY_COUNT += 1
+        _FOLD_VERIFY_INFLIGHT = True
+    def run():
+        global _FOLD_VERIFY_INFLIGHT
+        try:
+            _fold_verify(kind, path, fold, end, identity, pickle.loads(result_blob))
+        finally:
+            with _FOLD_LOCK:
+                _FOLD_VERIFY_INFLIGHT = False
+    try:
+        threading.Thread(target=run, name='fold-verify', daemon=True).start()
+    except Exception:
+        with _FOLD_LOCK:
+            _FOLD_VERIFY_INFLIGHT = False
+        raise
 
 
 def _fold_crc(fh, committed):
@@ -955,10 +1050,20 @@ def file_fold(kind, path, fold):
     """Return fresh folded data, advancing only over verified append-only bytes."""
     global _FOLD_CACHE_BYTES
     _FOLD_LAST.event = None
+    _FOLD_LAST.in_advance = False
+    with _FOLD_LOCK:
+        disabled = kind in _FOLD_DISABLED
+        if disabled:
+            FOLD_STATS['full'] += 1
+    if disabled:
+        _FOLD_LAST.event = 'full'
+        return fold_full(path, fold)
     try:
         return _file_fold(kind, path, fold)
-    except Exception:
-        # A concurrent rewrite or an uncacheable state must not break the detail route.
+    except Exception as exc:
+        # A broken advance disables this kind and falls back without logging data.
+        if _FOLD_LAST.in_advance:
+            _fold_disable(kind, reason=type(exc).__name__)
         with _FOLD_LOCK:
             old = _FOLD_CACHE.pop((kind, path), None)
             if old is not None:
@@ -995,13 +1100,15 @@ def _file_fold(kind, path, fold):
                 FOLD_STATS['full'] += 1
             _FOLD_LAST.event = 'full'
             return fold_full(path, fold)
-        advance = bool(entry and (entry['dev'], entry['ino']) == (st.st_dev, st.st_ino)
+        advance = bool(os.environ.get('TRACKER_FOLD') != '0' and entry
+                       and (entry['dev'], entry['ino']) == (st.st_dev, st.st_ino)
                        and st.st_size >= entry['committed'] and st.st_mtime_ns >= entry['mtime'])
         if advance:
             try:
                 advance = _fold_crc(fh, entry['committed']) == (entry['head_crc'], entry['tail_crc'])
             except OSError:
                 advance = False
+        _FOLD_LAST.in_advance = advance
         state = pickle.loads(entry['state']) if advance else fold.init()
         committed = entry['committed'] if advance else 0
         line_no = entry['line_no'] if advance else 0
@@ -1028,7 +1135,8 @@ def _file_fold(kind, path, fold):
     with _FOLD_LOCK:
         FOLD_STATS['inc' if advance else 'full'] += 1
         current = _FOLD_CACHE.get(key)
-        can_store = (current is None or (current['dev'], current['ino']) != (st.st_dev, st.st_ino)
+        can_store = kind not in _FOLD_DISABLED and (current is None
+                     or (current['dev'], current['ino']) != (st.st_dev, st.st_ino)
                      or current['committed'] <= committed)
         if can_store:
             if current is not None:
@@ -1043,7 +1151,22 @@ def _file_fold(kind, path, fold):
                 _FOLD_WARNED.add(kind)
                 print('fold entry exceeds cache cap kind=%s bytes=%d' % (kind, size), file=sys.stderr)
     _FOLD_LAST.event = 'inc' if advance else 'full'
-    return pickle.loads(result_blob)
+    result = pickle.loads(result_blob)
+    if advance:
+        identity = (st.st_dev, st.st_ino)
+        if os.environ.get('TRACKER_FOLD_VERIFY') == '1':
+            verified = _fold_verify(kind, path, fold, st.st_size, identity, result)
+            if verified is not None and verified != result:
+                _FOLD_LAST.event = 'full'
+                return verified
+        else:
+            _fold_sample(kind, path, fold, st.st_size, identity, result_blob)
+    with _FOLD_LOCK:
+        disabled = kind in _FOLD_DISABLED
+    if disabled:
+        _FOLD_LAST.event = 'full'
+        return fold_full(path, fold)
+    return result
 
 
 # --- pass cache: an in-process cache of the part of a parse that is a pure function of ONE file ---
