@@ -367,6 +367,51 @@ class _AugmentExtBase(Provider):
     def search(self, q):
         return _search(self.kind, self.prefix, self.src_label, q)
 
+    def index_docs(self):
+        # Enumerate names only: decoding the task belongs to the bounded extractor.
+        root = _ide_root(self.kind)
+        if not root or not os.path.isdir(root):
+            return []
+        docs = []
+        for ws in os.listdir(root):
+            tasks = _tasks_dir(os.path.join(root, ws, "Augment.vscode-augment"))
+            if not os.path.isdir(tasks):
+                continue
+            for name in os.listdir(tasks):
+                path = os.path.join(tasks, name)
+                if os.path.isfile(path):
+                    docs.append(("%s%s:%s" % (self.prefix, ws, name), path))
+        return docs
+
+    def index_text(self, path, offset, ino, max_bytes, deadline):
+        # Tasks are whole-file rewrites. Never index an identity we guessed wrong.
+        if offset:
+            return 0, [], True
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if ino and st.st_ino != ino:
+                return 0, [], True
+            if st.st_size > max_bytes or time.monotonic() >= deadline:
+                return 0, [], False
+            data = fh.read(max_bytes)
+        task = json.loads(data)
+        if not isinstance(task, dict):
+            raise ValueError("not a task object")
+        if task.get("uuid") and task["uuid"] != os.path.basename(path):
+            raise ValueError("task id differs from file name")
+        if time.monotonic() >= deadline:
+            return 0, [], False
+        name = task.get("name") or ""
+        description = task.get("description") or ""
+        if not isinstance(name, str) or not isinstance(description, str):
+            raise ValueError("invalid task text")
+        name = name.strip()
+        # The actual search substitutes a workspace title for this placeholder;
+        # that live title must be considered separately when shortlisting.
+        if name == "Current Task List":
+            name = ""
+        return len(data), [name, description], False
+
 
 class AugmentVscodeProvider(_AugmentExtBase):
     kind = "vscode"

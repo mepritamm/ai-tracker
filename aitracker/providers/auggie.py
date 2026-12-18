@@ -1024,6 +1024,42 @@ class AuggieProvider(Provider):
     def search(self, q):
         return search_auggie(q)
 
+    def index_docs(self):
+        return [(self.prefix + os.path.basename(path)[:-5], path)
+                for path in glob.glob(os.path.join(config.AUGGIE_SESSIONS, "*.json"))]
+
+    def index_text(self, path, offset, ino, max_bytes, deadline):
+        # Auggie rewrites its whole JSON document, rather than appending lines.
+        if offset:
+            return 0, [], True
+        size = os.stat(path).st_size
+        if size > max_bytes:
+            return 0, [], False
+        with open(path, "rb") as fh:
+            data = fh.read(max_bytes)
+        doc = json.loads(data)
+        if not isinstance(doc, dict):
+            raise ValueError("not a session object")
+        name = os.path.basename(path)[:-5]
+        if doc.get("sessionId") and doc["sessionId"] != name:
+            raise ValueError("session id differs from file name")
+        texts = [doc.get("customTitle") or ""]
+        for row in doc.get("chatHistory") or []:
+            if time.monotonic() >= deadline:
+                return 0, [], False
+            if not isinstance(row, dict):
+                raise ValueError("malformed exchange")
+            exchange = row.get("exchange") or {}
+            if not isinstance(exchange, dict):
+                raise ValueError("malformed exchange")
+            request = exchange.get("request_message")
+            if isinstance(request, str) and request.strip() and not request.lstrip().startswith("<"):
+                texts.append(request)
+            response = exchange.get("response_text")
+            if isinstance(response, str) and response.strip():
+                texts.append(response)
+        return len(data), texts, False
+
     def exists(self, sid):
         # cheap: a sanitised file-existence check, not a full JSON parse
         session_id = _safe_session_id(sid[len(self.prefix):])

@@ -3516,6 +3516,32 @@ class ClaudeProvider(Provider):
     def search(self, q):
         return search_sessions(q)
 
+    def index_docs(self):
+        return [(os.path.basename(path)[:-6], path)
+                for path in glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))]
+
+    def index_text(self, path, offset, ino, max_bytes, deadline):
+        with open(path, "rb") as fh:
+            current = os.fstat(fh.fileno())
+            if (ino and current.st_ino != ino) or current.st_size < offset:
+                return 0, [], True
+            fh.seek(offset)
+            data = fh.read(max_bytes)
+        # The last incomplete record must be re-read on the next sweep.
+        end = data.rfind(b"\n") + 1
+        pos, texts = 0, []
+        for line in data[:end].splitlines(keepends=True):
+            if time.monotonic() >= deadline:
+                break
+            pos += len(line)
+            try:
+                row = json.loads(line.decode("utf-8", errors="ignore"))
+                if isinstance(row, dict):
+                    texts.extend(text for text, _ in _searchable_texts(row))
+            except (ValueError, UnicodeDecodeError):
+                continue
+        return offset + pos, texts, False
+
     def term_home(self, sid, meta=None):
         from .. import term_gate          # late: term_gate imports registry lazily
         return term_gate.recorded_run_dir(sid, meta)
