@@ -235,11 +235,13 @@ class InjectArgvQuoting(unittest.TestCase):
         typed = []
         with mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
              mock.patch.object(term_vt, "_fg_pgid", return_value=555), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=555), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda p, d: typed.append(d) or True), \
              mock.patch.object(term_vt, "INJECT_KEY_GAP", 0):
             ok, why = term_vt._inject_argv(pt, ["claude", self.PROMPT])
         self.assertTrue(ok, why)
-        line = typed[0].decode()
+        self.assertEqual(typed[0], b"\x15")
+        line = typed[1].decode()
         self.assertEqual(shlex.split(line), ["claude", self.PROMPT])
         out = subprocess.run(["/bin/sh", "-c", "printf '%s\\0' " + line.replace("claude", "", 1)],
                              capture_output=True, text=True, timeout=10).stdout

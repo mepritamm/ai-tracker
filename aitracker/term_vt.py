@@ -2185,7 +2185,11 @@ def _inject_argv(pt, argv, deferred=False, sid=None):
         if not _wait_for_quiescence(pt, quiet_since=pt.last_output):
             return False, "folder shell never went quiet"
         deadline = time.time() + (0 if deferred else INJECT_MAX_WAIT)
-        while _fg_pgid(pt) != pt.pid:
+        while True:
+            # Sample before checking the prompt: a concurrent key must invalidate the check.
+            seq = pt.input_seq
+            if _fg_pgid(pt) == pt.pid:
+                break
             if pt.done or time.time() >= deadline:
                 return False, "folder shell never returned to its prompt"
             time.sleep(INJECT_POLL_INTERVAL)
@@ -2203,6 +2207,15 @@ def _inject_argv(pt, argv, deferred=False, sid=None):
         # worktree line would arrive mangled (row 2). `inject()` keeps its own bracketing.
         with _inject_guard(pt) as fd:
             if fd < 0:
+                return False, "write failed"
+            # _inject_guard increments input_seq once on acquiring the lock.
+            try:
+                at_prompt = os.tcgetpgrp(fd) == pt.pid
+            except OSError:
+                at_prompt = False
+            if not at_prompt or pt.input_seq != seq + 1:
+                return False, "folder shell never returned to its prompt"
+            if not _inject_write(pt, b"\x15"):
                 return False, "write failed"
             if not _inject_write(pt, line.encode()):
                 return False, "write failed"
@@ -5923,6 +5936,41 @@ def _footer_anchor_band(screen):
     return rows - rule_row
 
 
+def _input_box_text(screen):
+    """Read the current Claude prompt; the caller holds the screen lock.
+
+    Dim suggestion cells are not a draft. Unknown styling is treated as real text:
+    holding a queued note is safer than submitting a user's draft.
+    """
+    if screen is None:
+        return None
+    band = _footer_anchor_band(screen)
+    if band is None:
+        return None
+    row_index = screen.rows - band + 1
+    row = screen.grid[row_index]
+    marker = next((i for i, (ch, _) in enumerate(row) if not ch.isspace()), None)
+    if marker is None or row[marker][0] not in ("❯", ">"):
+        return None
+    def dim(code):
+        # Color parameters may themselves contain 2; only attributes before color count.
+        for part in code.split(";"):
+            if part == "2":
+                return True
+            if part.isdigit() and int(part) >= 30:
+                break
+        return False
+    lines = ["".join(ch for ch, code in row[marker + 1:] if not dim(code)).strip()]
+    # A draft can begin with a newline or wrap into following rows. Do not mistake
+    # its empty first row for an empty editor; stop at the lower input-box rule.
+    for cells in screen.grid[row_index + 1:]:
+        text = "".join(ch for ch, _ in cells)
+        if text.count("─") >= 4:
+            break
+        lines.append("".join(ch for ch, code in cells if not dim(code)).strip())
+    return "\n".join(line for line in lines if line)
+
+
 def _body_rows_version(pt):
     """`pt.screen.row_v`, minus a bottom band, as a tuple -- the quiescence signal
     `_wait_for_quiescence` and `inject()`'s post-CR submitted check compare across polls instead
@@ -5966,6 +6014,93 @@ def input_snapshot(pt):
     with _LOCK:
         return (pt.input_seq, _body_rows_version(pt) if pt.screen is not None else None,
                 pt.write_gen)
+
+
+def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark) -> dict:
+    """Type a pre-prefixed queued line into its verified idle pane, never clearing it.
+
+    `sent` means a text write was attempted, including a failed or partial write;
+    the caller must not automatically retry it. Callbacks take the notes flock
+    outside input_lock, before the first write or after a completely unsent attempt.
+    """
+    if not mark():
+        return {"sent": False, "submitted": False, "reason": "claim lost"}
+    sent = False
+    locked = False
+    fd = -1
+    try:
+        if not pt.input_lock.acquire(timeout=INPUT_LOCK_WAIT):
+            return {"sent": False, "submitted": False, "reason": "terminal busy"}
+        locked = True
+        with _LOCK:
+            if pt.done or pt.closing or not _pty_owned(pt, sid) or pt.write_gen != snap[2]:
+                return {"sent": False, "submitted": False, "reason": "terminal changed"}
+            fd = _pin_fd(pt)
+            gen = pt.write_gen
+        if fd < 0:
+            return {"sent": False, "submitted": False, "reason": "terminal changed"}
+        if pt.input_seq != snap[0]:
+            return {"sent": False, "submitted": False, "reason": "you typed in it"}
+        if (None if pt.screen is None else _body_rows_version(pt)) != snap[1]:
+            return {"sent": False, "submitted": False, "reason": "terminal output changed"}
+        with pt.lock:
+            box = _input_box_text(pt.screen)
+        if box is None:
+            return {"sent": False, "submitted": False, "reason": "no input box on screen"}
+        if box != "":
+            return {"sent": False, "submitted": False, "reason": "draft in the input box"}
+        ident = _fg_claude_ident(fd)
+        if ident is None:
+            return {"sent": False, "submitted": False, "reason": "claude not in foreground"}
+        data = memoryview(_bracket_if_needed(line))
+        pt.input_seq += 1
+        while data:
+            if not _note_target_ok(pt, fd, gen, ident):
+                return {"sent": sent, "submitted": False, "reason": "terminal changed mid-note" if sent else "terminal changed"}
+            sent = True  # an attempted write may have produced bytes even if it raises
+            try:
+                count = os.write(fd, data)
+            except OSError:
+                return {"sent": True, "submitted": False, "reason": "write failed"}
+            if count <= 0:
+                return {"sent": True, "submitted": False, "reason": "write failed"}
+            data = data[count:]
+        time.sleep(INJECT_KEY_GAP)
+        for _ in range(INJECT_RESEND_MAX_ATTEMPTS):
+            before = _body_rows_version(pt)
+            with pt.lock:
+                box = _input_box_text(pt.screen)
+            if box is None or box == "":
+                return {"sent": sent, "submitted": False, "reason": "terminal changed mid-note"}
+            if not _note_target_ok(pt, fd, gen, ident):
+                try:
+                    gone = not _claude_alive_in(ident[1], ident[0]) or os.tcgetpgrp(fd) != ident[0]
+                except OSError:
+                    gone = True
+                if gone:
+                    with pt.lock:
+                        pt.add_notice("[ai-tracker] note: Claude exited while a queued note was being typed -- the terminal's line may hold its text; clear it before pressing Enter")
+                return {"sent": sent, "submitted": False, "reason": "terminal changed mid-note"}
+            try:
+                if os.write(fd, b"\r") != 1:
+                    return {"sent": sent, "submitted": False, "reason": "write failed"}
+            except OSError:
+                return {"sent": sent, "submitted": False, "reason": "write failed"}
+            time.sleep(INJECT_RESEND_DELAY)
+            with pt.lock:
+                box = _input_box_text(pt.screen)
+            if _body_rows_version(pt) != before or box == "":
+                return {"sent": sent, "submitted": True, "reason": None}
+        return {"sent": sent, "submitted": False, "reason": "submission not confirmed"}
+    finally:
+        if fd >= 0:
+            with _LOCK:
+                _unpin_fd(pt, fd)
+        if locked:
+            pt.touch()
+            pt.input_lock.release()
+        if not sent:
+            unmark()
 
 
 def _wait_for_quiescence(pt, quiet_since=None):

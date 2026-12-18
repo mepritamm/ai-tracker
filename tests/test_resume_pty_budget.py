@@ -103,7 +103,8 @@ class TestColdResume(_Budget):
         self.assertEqual(code, 200, obj)
         self.assertEqual(self.spawns, [(self.root, self.shell_argv)])
         self.assertTrue(obj["folder"])
-        argv = shlex.split(b"".join(typed).decode().strip())
+        self.assertEqual(typed[0], b"\x15")
+        argv = shlex.split(b"".join(typed[1:]).decode().strip())
         self.assertEqual(argv[:2], ["claude", "--session-id"])
         sid = argv[2]
         self.assertEqual(str(uuid.UUID(sid, version=4)), sid)

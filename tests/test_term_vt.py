@@ -1655,6 +1655,7 @@ class TestRoutes(unittest.TestCase):
 
         try:
             with mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=0), \
                  mock.patch.object(term_vt, "_inject_write", side_effect=_capture):
                 term_vt.open_pty(h, None, {"session": "claude-sid", "mode": "new", "cols": 80, "rows": 24})
                 _join_deferred_starts()    # the fresh shell's start is deferred (settle, then type)
@@ -1753,6 +1754,7 @@ class TestRoutes(unittest.TestCase):
                 return True
 
             with mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=0), \
                  mock.patch.object(term_vt, "_inject_write", side_effect=_capture):
                 term_vt.open_pty(h, None, {"cwd": d, "mode": "new"})
                 _join_deferred_starts()    # the fresh shell's start is deferred (settle, then type)
@@ -3583,7 +3585,8 @@ class TestInject(unittest.TestCase):
                     done.set()
 
                 with mock.patch.object(term_vt, "_wait_for_quiescence", side_effect=quiet), \
-                     mock.patch.object(term_vt, "_fg_pgid", return_value=self.pt.pid):
+                     mock.patch.object(term_vt, "_fg_pgid", return_value=self.pt.pid), \
+                     mock.patch.object(term_vt.os, "tcgetpgrp", return_value=self.pt.pid):
                     self.pt.input_lock.acquire()
                     worker = threading.Thread(target=run)
                     worker.start()
@@ -6703,6 +6706,7 @@ class TestGatewayLaunch(_ResumeModeRoutes):
         with mock.patch.object(term_vt, "spawn", side_effect=lambda cwd, argv, c, r: spawned.append(argv)
                                or term_vt.Pty(tid="gw-%d" % len(spawned), fd=999999)), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=0), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda pt, d: injected.append(d) or True):
             term_vt.open_pty(h, None, dict(body, cwd=self.tmpd))
             # A fresh folder shell is started by a background thread (one terminal per session),
@@ -6741,10 +6745,11 @@ class TestGatewayLaunch(_ResumeModeRoutes):
         inj2 = []
         with mock.patch.object(term_vt, "spawn", side_effect=lambda *a: term_vt.Pty(tid="gw-an", fd=999999)), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=0), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda pt, d: inj2.append(d) or True):
             term_vt.open_pty(h2, None, {"mode": "new", "cwd": d2})
             self._await_typed(h2, inj2)
-        self.assertRegex(b"".join(inj2), rb"(^|\s)claude(\s|\r|$)")
+        self.assertRegex(b"".join(inj2), rb"(^|\s|\x15)claude(\s|\r|$)")
         self.assertNotIn(self.launcher.encode(), b"".join(inj2))
 
     def test_pty_new_body_gateway_overrides_and_invalid_ignored(self):
@@ -6756,6 +6761,7 @@ class TestGatewayLaunch(_ResumeModeRoutes):
         h2, inj2 = _FakeHandler(), []
         with mock.patch.object(term_vt, "spawn", side_effect=lambda *a: term_vt.Pty(tid="gw-bad", fd=999999)), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
+             mock.patch.object(term_vt.os, "tcgetpgrp", return_value=0), \
              mock.patch.object(term_vt, "_inject_write", side_effect=lambda pt, d: inj2.append(d) or True):
             term_vt.open_pty(h2, None, {"mode": "new", "cwd": d2, "gateway": "bedrock"})   # ignored -> config
             self._await_typed(h2, inj2)

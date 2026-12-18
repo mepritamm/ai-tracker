@@ -122,7 +122,8 @@ class TestOpenPtyAtRoot(_Base):
         typed = []
         obj, code = self.run_open("S", "resume", typed)
         self.assertEqual(code, 200, obj)
-        self.assertEqual(typed[0].decode(),
+        self.assertEqual(typed[0], b"\x15")
+        self.assertEqual(typed[1].decode(),
                          "sh -c 'cd \"$0\" && exec \"$@\"' %s claude --resume S" % shlex.quote(self.top))
         self.assertEqual(fp.run_dirs["S"], self.top)
 
@@ -154,7 +155,8 @@ class TestOpenPtyAtRoot(_Base):
         fp.fg = None
         o2, _ = self.run_open("B", "resume", t2)
         self.assertEqual((o1["tty"], o2["tty"]), ("root1", "root1"))
-        self.assertIn(shlex.quote(self.top2).encode(), t2[0])
+        self.assertEqual(t2[0], b"\x15")
+        self.assertIn(shlex.quote(self.top2).encode(), t2[1])
 
     def test_deleted_worktree_all_modes_409_with_recreate(self):
         gone = os.path.join(self.root, ".claude", "worktrees", "gone")
@@ -186,16 +188,18 @@ class TestInjectArgv(_Base):
         long_top = os.path.join(self.tmp, "x" * 260)
         (ok, _), typed = self.inject(["claude", "--resume", "S"], run_dir=long_top)
         self.assertTrue(ok)
-        self.assertGreater(len(typed[0]), 250)
+        self.assertEqual(typed[0], b"\x15")
+        self.assertGreater(len(typed[1]), 250)
         self.assertNotIn(b"\x1b[200~", b"".join(typed))
 
     def test_199_201_golden_pair(self):
         for n in (199, 201):
             argv = ["claude", "x" * (n - 7)]
             (ok, _), typed = self.inject(argv)
-            self.assertEqual(typed[0].decode(), shlex.join(argv))
-            self.assertEqual(len(typed[0]), n)
-            self.assertNotIn(b"\x1b[200~", typed[0])
+            self.assertEqual(typed[0], b"\x15")
+            self.assertEqual(typed[1].decode(), shlex.join(argv))
+            self.assertEqual(len(typed[1]), n)
+            self.assertNotIn(b"\x1b[200~", typed[1])
 
     def test_refuses_newline_path(self):
         (ok, why), typed = self.inject(["claude", "--resume", "S"], run_dir=self.top + "\nrm -rf x")
@@ -232,7 +236,7 @@ class TestRetryAndSwap(_Base):
         fp.ident = {"pgid": 777, "state": "parked", "sid": "", "parked_sid": "OLD"}
         cand = {"fg": old, "pg": 777, "kind": "parked", "shown": "S"}
         typed = []
-        with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=777), \
+        with mock.patch.object(term_vt.os, "tcgetpgrp", return_value=SHELL), \
              mock.patch.object(term_vt.os, "killpg"), \
              mock.patch.object(term_vt, "_folder_wait_prompt", return_value=True), \
              mock.patch.object(term_vt, "_wait_for_quiescence", return_value=True), \
