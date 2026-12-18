@@ -1,5 +1,6 @@
 """Locked note claims shared by terminal delivery and the hook drain."""
 import ast
+import json
 import os
 import select
 import subprocess
@@ -250,7 +251,10 @@ class TestNoteWriter(unittest.TestCase):
             if text is None:
                 self.pt.screen.feed(b'\x1b[2J\x1b[Hdialog')
             else:
-                self.pt.screen.feed(('\x1b[2J\x1b[15;1H──────\x1b[16;1H❯ ' + text).encode())
+                cursor = 3 if text.startswith('\x1b') else 3 + len(text)
+                rule = '─' * self.pt.screen.cols
+                self.pt.screen.feed(('\x1b[2J\x1b[15;1H' + rule + '\x1b[16;1H❯ ' + text
+                                     + '\x1b[19;1H' + rule + '\x1b[16;%dH' % cursor).encode())
 
     def received(self):
         out = b''
@@ -263,11 +267,112 @@ class TestNoteWriter(unittest.TestCase):
 
     def run_note(self, sleep=None, gate=None):
         def default_sleep(delay):
-            self.frame('x' if delay == term_vt.INJECT_KEY_GAP else '')
+            self.frame('[ai-tracker note] hello' if delay == term_vt.INJECT_KEY_GAP else '')
         with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
              mock.patch.object(term_vt, '_note_target_ok', side_effect=gate or (lambda *a: True)), \
              mock.patch.object(term_vt.time, 'sleep', side_effect=sleep or default_sleep):
             return term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+
+    def test_captured_empty_box_is_empty(self):
+        path = os.path.join(os.path.dirname(__file__), 'fixtures', 'claude-empty-input-box.json')
+        with open(path, encoding='utf-8') as f:
+            capture = json.load(f)
+        screen = term_vt.Screen(100, 30)
+        for r, data in enumerate(capture['rows'], start=25):
+            screen.grid[r] = [(c, '') for c in data['text']]
+            for col, ch, code in data['styles']:
+                screen.grid[r][col] = (ch, code)
+        screen.cur_r, screen.cur_c = 26, capture['cursor'][1]
+        self.assertEqual(term_vt._input_box_text(screen), '')
+
+    def test_unsafe_input_boxes_never_receive_note(self):
+        rule = '─' * 80
+        cases = {
+            'dash continuation': (rule, '❯ ', '────', rule, (16, 2)),
+            'embedded dashes': (rule, '❯ ', 'a ──── b', rule, (16, 2)),
+            'full rule continuation': (rule, '❯ ', rule, rule, (16, 2)),
+            'dim draft': (rule, '❯ \x1b[2mdraft\x1b[0m', '', rule, (16, 2)),
+            'missing lower': (rule, '❯ ', '', '', (16, 2)),
+            'noncontiguous upper': ('a─b─c─d─', '❯ ', '', rule, (16, 2)),
+            'mismatched lower': (rule, '❯ ', '', '─' * 79, (16, 2)),
+            'noncontiguous lower': (rule, '❯ ', '', '─' * 38 + ' ' + '─' * 41, (16, 2)),
+            'plain placeholder': (rule, '❯ Try "x"', '', rule, (16, 9)),
+            'truecolor placeholder': (rule, '❯ \x1b[38;2;20;20;20mTry "x"\x1b[0m', '', rule, (16, 2)),
+            'dim placeholder with moved cursor': (rule, '❯ \x1b[2mTry "x"\x1b[0m', '', rule, (16, 9)),
+            'grey placeholder': (rule, '❯ \x1b[90mTry "x"\x1b[0m', '', rule, (16, 2)),
+            'cursor moved': (rule, '❯ ', '', rule, (16, 3)),
+        }
+        for name, (upper, prompt, continuation, lower, cursor) in cases.items():
+            with self.subTest(name=name):
+                with self.pt.lock:
+                    self.pt.screen.feed(('\x1b[2J\x1b[15;1H' + upper + '\x1b[16;1H' + prompt
+                                         + '\x1b[17;1H' + continuation + '\x1b[19;1H' + lower
+                                         + '\x1b[%d;%dH' % (cursor[0], cursor[1] + 1)).encode())
+                self.snap = term_vt.input_snapshot(self.pt)
+                self.assertNotEqual(term_vt._input_box_text(self.pt.screen), '')
+                result = self.run_note()
+                self.assertFalse(result['sent'])
+                self.assertEqual(self.received(), b'')
+
+    def test_nested_prompt_frame_is_ambiguous(self):
+        rule = '─' * 80
+        for upper in (4, 14):
+            with self.subTest(upper=upper):
+                with self.pt.lock:
+                    self.pt.screen.feed(('\x1b[2J\x1b[%d;1H' % upper + rule
+                                         + '\x1b[%d;1H❯ draft' % (upper + 1)
+                                         + '\x1b[16;1H' + rule + '\x1b[17;1H❯ '
+                                         + '\x1b[19;1H' + rule + '\x1b[17;3H').encode())
+                self.snap = term_vt.input_snapshot(self.pt)
+                self.assertNotEqual(term_vt._input_box_text(self.pt.screen), '')
+                self.assertFalse(self.run_note()['sent'])
+                self.assertEqual(self.received(), b'')
+
+    def test_nested_different_width_prompt_frame_is_ambiguous(self):
+        wide, narrow = '─' * 80, '─' * 40
+        with self.pt.lock:
+            self.pt.screen.feed(('\x1b[2J\x1b[4;1H' + narrow + '\x1b[5;1H❯ draft'
+                                 + '\x1b[16;1H' + wide + '\x1b[17;1H❯ '
+                                 + '\x1b[19;1H' + wide + '\x1b[20;1H' + narrow
+                                 + '\x1b[17;3H').encode())
+        self.snap = term_vt.input_snapshot(self.pt)
+        self.assertNotEqual(term_vt._input_box_text(self.pt.screen), '')
+        self.assertFalse(self.run_note()['sent'])
+        self.assertEqual(self.received(), b'')
+
+    def test_pre_enter_mismatch_sends_no_carriage_return(self):
+        rule = '─' * 80
+        def frame(text):
+            with self.pt.lock:
+                self.pt.screen.feed(('\x1b[2J\x1b[15;1H' + rule + '\x1b[16;1H❯ ' + text
+                                     + '\x1b[19;1H' + rule + '\x1b[16;%dH' % (3 + len(text))).encode())
+        frame('')
+        self.snap = term_vt.input_snapshot(self.pt)
+        result = self.run_note(sleep=lambda delay: frame('different'))
+        self.assertTrue(result['sent'])
+        self.assertFalse(result['submitted'])
+        self.assertEqual(self.received(), b'[ai-tracker note] hello')
+
+    def test_unverifiable_line_never_typed(self):
+        for line in ('note café', 'note 🚀', 'note\nsecond line', 'x' * 90):
+            with self.subTest(line=line):
+                self.frame('')
+                self.snap = term_vt.input_snapshot(self.pt)
+                with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
+                     mock.patch.object(term_vt, '_note_target_ok', return_value=True):
+                    result = term_vt.type_note(self.pt, 's', line, self.snap, self.mark, self.unmark)
+                self.assertFalse(result['sent'])
+                self.assertIn("can't verify on screen", result['reason'])
+                self.assertEqual(self.received(), b'')
+        self.frame('')
+        with self.pt.lock:
+            self.pt.screen.feed(('\x1b[15;1H\x1b[2K──────\x1b[19;1H\x1b[2K──────'
+                                 '\x1b[16;3H').encode())
+        self.snap = term_vt.input_snapshot(self.pt)
+        result = self.run_note()
+        self.assertFalse(result['sent'])
+        self.assertIn("can't verify on screen", result['reason'])
+        self.assertEqual(self.received(), b'')
 
     def test_input_box_text(self):  # plan 9
         self.assertEqual(term_vt._input_box_text(self.pt.screen), '')
@@ -289,7 +394,7 @@ class TestNoteWriter(unittest.TestCase):
 
     def test_status_below_bottom_rule_is_not_draft(self):
         with self.pt.lock:
-            self.pt.screen.feed('\x1b[17;1H──────\x1b[18;1Hstatus'.encode())
+            self.pt.screen.feed('\x1b[20;1Hstatus\x1b[16;3H'.encode())
         self.assertEqual(term_vt._input_box_text(self.pt.screen), '')
 
     def test_type_note_aborts_on_keystroke_after_snapshot(self):  # 22
@@ -325,7 +430,7 @@ class TestNoteWriter(unittest.TestCase):
             written.set()
         def sleep(delay):
             if delay == term_vt.INJECT_KEY_GAP:
-                self.frame('x')
+                self.frame('[ai-tracker note] hello')
                 t = threading.Thread(target=write_key)
                 worker.append(t); t.start()
                 self.assertTrue(started.wait(3))
@@ -360,7 +465,7 @@ class TestNoteWriter(unittest.TestCase):
             finished.set()
         def sleep(delay):
             if delay == term_vt.INJECT_KEY_GAP:
-                self.frame('x')
+                self.frame('[ai-tracker note] hello')
                 t = threading.Thread(target=swap)
                 threads.append(t); t.start()
                 self.assertTrue(entered.wait(3))
@@ -389,7 +494,7 @@ class TestNoteWriter(unittest.TestCase):
             started.set(); self.pt.finish(); finished.set()
         def sleep(delay):
             if delay == term_vt.INJECT_KEY_GAP:
-                self.frame('x')
+                self.frame('[ai-tracker note] hello')
                 t = threading.Thread(target=finish); threads.append(t); t.start()
                 self.assertTrue(started.wait(3))
                 self.assertFalse(finished.wait(.05))
@@ -407,7 +512,7 @@ class TestNoteWriter(unittest.TestCase):
 
     def test_note_refuses_retarget_after_text(self):  # 47
         def sleep(delay):
-            self.frame('x')
+            self.frame('[ai-tracker note] hello')
             with term_vt._LOCK:
                 term_vt._retarget(self.pt)
         with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
@@ -423,7 +528,7 @@ class TestNoteWriter(unittest.TestCase):
              mock.patch.object(term_vt, '_claude_alive_in', side_effect=[True, False, False]), \
              mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
              mock.patch.object(term_vt, '_foreground_is_claude', return_value=True), \
-             mock.patch.object(term_vt.time, 'sleep', side_effect=lambda delay: self.frame('x')):
+             mock.patch.object(term_vt.time, 'sleep', side_effect=lambda delay: self.frame('[ai-tracker note] hello')):
             r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
         self.assertEqual((r['sent'], r['submitted']), (True, False))
         self.assertNotIn(b'\r', self.received())
@@ -443,7 +548,7 @@ class TestNoteWriter(unittest.TestCase):
                         if (phase == 'before text' and count[0] == 1) or (phase == 'before enter' and count[0] == 2):
                             child.kill(); child.wait(timeout=3)
                         return real_gate(*args)
-                    def sleep(delay): self.frame('x')
+                    def sleep(delay): self.frame('[ai-tracker note] hello')
                     with mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=child.pid), \
                          mock.patch.object(term_vt, '_claude_in_pgid', return_value=child.pid), \
                          mock.patch.object(term_vt, '_note_target_ok', side_effect=gate), \
@@ -471,7 +576,7 @@ class TestNoteWriter(unittest.TestCase):
         class ForbiddenCache(dict):
             def get(self, *args): raise AssertionError('foreground cache read')
         def sleep(delay):
-            self.frame('x' if delay == term_vt.INJECT_KEY_GAP else '')
+            self.frame('[ai-tracker note] hello' if delay == term_vt.INJECT_KEY_GAP else '')
         with mock.patch.object(term_vt, '_FG_CACHE', ForbiddenCache()), \
              mock.patch.object(term_vt, '_fg_claude_pid', side_effect=AssertionError('cached')), \
              mock.patch.object(term_vt, '_foreground_is_claude', side_effect=AssertionError('cached')), \

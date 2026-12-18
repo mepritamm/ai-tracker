@@ -5936,39 +5936,90 @@ def _footer_anchor_band(screen):
     return rows - rule_row
 
 
-def _input_box_text(screen):
-    """Read the current Claude prompt; the caller holds the screen lock.
-
-    Dim suggestion cells are not a draft. Unknown styling is treated as real text:
-    holding a queued note is safer than submitting a user's draft.
-    """
+def _note_box_frame(screen):
+    """Return (prompt row, marker, lower row), or None for ambiguous geometry."""
     if screen is None:
         return None
     band = _footer_anchor_band(screen)
     if band is None:
         return None
     row_index = screen.rows - band + 1
-    row = screen.grid[row_index]
-    marker = next((i for i, (ch, _) in enumerate(row) if not ch.isspace()), None)
-    if marker is None or row[marker][0] not in ("❯", ">"):
+    upper = ''.join(ch for ch, _ in screen.grid[row_index - 1])
+    start = len(upper) - len(upper.lstrip())
+    border = upper.strip()
+    if len(border) < 4 or border != '─' * len(border):
         return None
-    def dim(code):
-        # Color parameters may themselves contain 2; only attributes before color count.
-        for part in code.split(";"):
-            if part == "2":
-                return True
-            if part.isdigit() and int(part) >= 30:
-                break
-        return False
-    lines = ["".join(ch for ch, code in row[marker + 1:] if not dim(code)).strip()]
-    # A draft can begin with a newline or wrap into following rows. Do not mistake
-    # its empty first row for an empty editor; stop at the lower input-box rule.
-    for cells in screen.grid[row_index + 1:]:
-        text = "".join(ch for ch, _ in cells)
-        if text.count("─") >= 4:
+    marker = next((i for i, (ch, _) in enumerate(screen.grid[row_index]) if not ch.isspace()), None)
+    if (marker is None or screen.grid[row_index][marker][0] != '❯'
+            or marker + 1 >= screen.cols or not screen.grid[row_index][marker + 1][0].isspace()
+            or not start <= marker < start + len(border)):
+        return None
+    # A full-width draft row followed by a prompt-looking continuation could
+    # otherwise masquerade as the upper border of a second empty box.
+    for r in range(row_index - 1):
+        previous = ''.join(ch for ch, _ in screen.grid[r]).strip()
+        if (len(previous) >= 4 and previous == '─' * len(previous)
+                and ''.join(ch for ch, _ in screen.grid[r + 1]).lstrip().startswith('❯')):
+            return None
+    # A second full-width row can be a draft, not a border. Never guess which.
+    bounds = [r for r in range(row_index + 1, screen.rows)
+              if ''.join(ch for ch, _ in screen.grid[r]) == upper]
+    if len(bounds) != 1:
+        return None
+    return row_index, marker, bounds[0]
+
+
+def _note_dim(code):
+    # Color parameters can contain 2; only attributes before the color count.
+    for part in code.split(';'):
+        if part == '2':
+            return True
+        if part.isdigit() and int(part) >= 30:
             break
-        lines.append("".join(ch for ch, code in cells if not dim(code)).strip())
-    return "\n".join(line for line in lines if line)
+    return False
+
+
+def _input_box_text(screen):
+    """Read a note target's prompt, failing closed on unknown geometry or cursor."""
+    frame = _note_box_frame(screen)
+    if frame is None:
+        return None
+    row, marker, lower = frame
+    cells = screen.grid[row][marker + 2:] + [cell for r in screen.grid[row + 1:lower] for cell in r]
+    raw = ''.join(ch for ch, _ in cells).rstrip()
+    if screen.cur_r == row and screen.cur_c == marker + 2 and not screen.pending_wrap:
+        # Blank cells or the observed dim suggestion are the only accepted empty state.
+        if not raw:
+            return ''
+        if re.fullmatch(r'Try ".*"', raw) and all(ch.isspace() or _note_dim(code) for ch, code in cells):
+            return ''
+    return raw or None
+
+
+def _note_line_fits(screen, line, frame):
+    # The emulator maps each code point to one cell; it cannot prove wide or
+    # combining glyphs or wrapping. Do not write a note we cannot later verify.
+    if frame is None or not line or not all(' ' <= ch <= '~' for ch in line):
+        return False
+    upper = ''.join(ch for ch, _ in screen.grid[frame[0] - 1])
+    right = len(upper.rstrip())
+    return frame[1] + 2 + len(line) < right
+
+
+def _note_box_matches(screen, line):
+    """Prove exactly this note is present at the cursor before sending Enter."""
+    frame = _note_box_frame(screen)
+    if not _note_line_fits(screen, line, frame):
+        return False
+    row, marker, lower = frame
+    end = marker + 2 + len(line)
+    if (screen.pending_wrap or screen.cur_r != row or screen.cur_c != end
+            or any(not ch.isspace() for cells in screen.grid[row + 1:lower] for ch, _ in cells)):
+        return False
+    cells = screen.grid[row][marker + 2:]
+    return (''.join(ch for ch, _ in cells[:len(line)]) == line
+            and all(not _note_dim(code) for _, code in cells[:len(line)])
+            and all(ch.isspace() for ch, _ in cells[len(line):]))
 
 
 def _body_rows_version(pt):
@@ -6045,10 +6096,13 @@ def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark) -> dict:
             return {"sent": False, "submitted": False, "reason": "terminal output changed"}
         with pt.lock:
             box = _input_box_text(pt.screen)
+            fits = _note_line_fits(pt.screen, line, _note_box_frame(pt.screen))
         if box is None:
             return {"sent": False, "submitted": False, "reason": "no input box on screen"}
         if box != "":
             return {"sent": False, "submitted": False, "reason": "draft in the input box"}
+        if not fits:
+            return {"sent": False, "submitted": False, "reason": "can't verify on screen — non-ASCII or longer than one line; delivered by the hook on wake, or copy it"}
         ident = _fg_claude_ident(fd)
         if ident is None:
             return {"sent": False, "submitted": False, "reason": "claude not in foreground"}
@@ -6069,8 +6123,8 @@ def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark) -> dict:
         for _ in range(INJECT_RESEND_MAX_ATTEMPTS):
             before = _body_rows_version(pt)
             with pt.lock:
-                box = _input_box_text(pt.screen)
-            if box is None or box == "":
+                matches = _note_box_matches(pt.screen, line)
+            if not matches:
                 return {"sent": sent, "submitted": False, "reason": "terminal changed mid-note"}
             if not _note_target_ok(pt, fd, gen, ident):
                 try:
