@@ -1,12 +1,17 @@
 """Locked note claims shared by terminal delivery and the hook drain."""
+import ast
 import os
+import select
+import subprocess
+import sys
+import tty
 import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
-from aitracker import config, store
+from aitracker import config, store, term_vt
 
 
 class TestNoteClaims(unittest.TestCase):
@@ -220,6 +225,424 @@ class TestNoteClaims(unittest.TestCase):
         store.claim_next_note('s', 't', 1)
         self.assertIsNone(store.toggle_note_pushed('s', note_id=note_id)[1])
         self.assertFalse(store.mark_sending('s', 't', 2, 0, ''))
+
+
+class TestNoteWriter(unittest.TestCase):
+    """Note delivery's write-ahead and PTY identity contract, on a real raw PTY."""
+
+    def setUp(self):
+        self.master, self.slave = os.openpty()
+        tty.setraw(self.slave)
+        self.pt = term_vt.Pty(pid=42, fd=self.master, screen=term_vt.Screen(80, 24))
+        self.pt.session = 's'
+        self.frame('')
+        self.mark = mock.Mock(return_value=True)
+        self.unmark = mock.Mock()
+        self.snap = term_vt.input_snapshot(self.pt)
+
+    def tearDown(self):
+        if self.pt.fd >= 0:
+            self.pt.finish()
+        os.close(self.slave)
+
+    def frame(self, text=None):
+        with self.pt.lock:
+            if text is None:
+                self.pt.screen.feed(b'\x1b[2J\x1b[Hdialog')
+            else:
+                self.pt.screen.feed(('\x1b[2J\x1b[15;1H──────\x1b[16;1H❯ ' + text).encode())
+
+    def received(self):
+        out = b''
+        while select.select([self.slave], [], [], .02)[0]:
+            chunk = os.read(self.slave, 8192)
+            if not chunk:
+                break
+            out += chunk
+        return out
+
+    def run_note(self, sleep=None, gate=None):
+        def default_sleep(delay):
+            self.frame('x' if delay == term_vt.INJECT_KEY_GAP else '')
+        with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
+             mock.patch.object(term_vt, '_note_target_ok', side_effect=gate or (lambda *a: True)), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep or default_sleep):
+            return term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+
+    def test_input_box_text(self):  # plan 9
+        self.assertEqual(term_vt._input_box_text(self.pt.screen), '')
+        self.frame('hello')
+        self.assertEqual(term_vt._input_box_text(self.pt.screen), 'hello')
+        self.frame('\x1b[2mTry "x"\x1b[0m')
+        self.assertEqual(term_vt._input_box_text(self.pt.screen), '')
+        self.frame(None)
+        self.assertIsNone(term_vt._input_box_text(self.pt.screen))
+
+    def test_multiline_draft_below_empty_first_prompt_row_is_not_submitted(self):
+        with self.pt.lock:
+            self.pt.screen.feed('\x1b[17;1Hsecond line'.encode())
+        self.snap = term_vt.input_snapshot(self.pt)
+        r = self.run_note()
+        self.assertEqual((r['sent'], r['reason']), (False, 'draft in the input box'))
+        self.assertEqual(self.received(), b'')
+        self.unmark.assert_called_once()
+
+    def test_status_below_bottom_rule_is_not_draft(self):
+        with self.pt.lock:
+            self.pt.screen.feed('\x1b[17;1H──────\x1b[18;1Hstatus'.encode())
+        self.assertEqual(term_vt._input_box_text(self.pt.screen), '')
+
+    def test_type_note_aborts_on_keystroke_after_snapshot(self):  # 22
+        self.assertTrue(term_vt._user_write(self.pt, b'x'))
+        r = self.run_note()
+        self.assertEqual((r['sent'], r['reason']), (False, 'you typed in it'))
+        self.assertEqual(self.received(), b'x')
+        self.unmark.assert_called_once()
+
+    def test_type_note_aborts_on_body_output_change(self):
+        with self.pt.lock:
+            self.pt.screen.feed(b'\x1b[1;1Hnew output')
+        r = self.run_note()
+        self.assertEqual((r['sent'], r['reason']), (False, 'terminal output changed'))
+        self.assertEqual(self.received(), b'')
+        self.unmark.assert_called_once()
+
+    def test_type_note_aborts_on_dialog_after_snapshot(self):  # 23
+        self.frame(None)
+        # Isolate the box test, rather than the earlier output-version guard.
+        self.snap = term_vt.input_snapshot(self.pt)
+        r = self.run_note()
+        self.assertEqual((r['sent'], r['reason']), (False, 'no input box on screen'))
+        self.assertEqual(self.received(), b'')
+        self.unmark.assert_called_once()
+
+    def test_keystroke_during_note_lands_after_submit(self):  # 24
+        worker = []
+        started, written = threading.Event(), threading.Event()
+        def write_key():
+            started.set()
+            term_vt._user_write(self.pt, b'y')
+            written.set()
+        def sleep(delay):
+            if delay == term_vt.INJECT_KEY_GAP:
+                self.frame('x')
+                t = threading.Thread(target=write_key)
+                worker.append(t); t.start()
+                self.assertTrue(started.wait(3))
+                self.assertFalse(written.wait(.05), 'key bypassed note lock')
+            else:
+                self.frame('')
+        r = self.run_note(sleep=sleep)
+        worker[0].join(3)
+        self.assertFalse(worker[0].is_alive())
+        self.assertTrue(r['submitted'])
+        self.assertEqual(self.received(), b'[ai-tracker note] hello\ry')
+        self.unmark.assert_not_called()
+
+    def test_no_cr_when_box_gone_before_submit(self):  # 25
+        r = self.run_note(sleep=lambda delay: self.frame(None))
+        self.assertTrue(r['sent']); self.assertFalse(r['submitted'])
+        self.assertEqual(self.received(), b'[ai-tracker note] hello')
+        self.unmark.assert_not_called()
+
+    def test_type_note_swap_waits_for_input_lock(self):  # 46
+        new, peer = os.openpty()
+        tty.setraw(peer)
+        entered, finished = threading.Event(), threading.Event()
+        results, writes = [], []
+        real_write = os.write
+        def write(fd, data):
+            writes.append((fd, bytes(data)))
+            return real_write(fd, data)
+        def swap():
+            entered.set()
+            results.append(term_vt._install_child(self.pt, 77, new, term_vt.Screen(), 'new'))
+            finished.set()
+        def sleep(delay):
+            if delay == term_vt.INJECT_KEY_GAP:
+                self.frame('x')
+                t = threading.Thread(target=swap)
+                threads.append(t); t.start()
+                self.assertTrue(entered.wait(3))
+                self.assertFalse(finished.wait(.05))
+            else:
+                self.frame('')
+        threads = []
+        try:
+            with mock.patch.object(term_vt.os, 'write', side_effect=write):
+                r = self.run_note(sleep=sleep)
+            threads[0].join(3)
+            self.assertEqual(results, [True])
+            self.assertTrue(r['submitted'])
+            self.assertEqual(writes, [(self.master, b'[ai-tracker note] hello'), (self.master, b'\r')])
+            self.assertEqual(self.pt.fd, new)
+            self.assertEqual(self.pt.write_gen, 1)
+            self.assertFalse(select.select([peer], [], [], .02)[0])
+        finally:
+            if threads: threads[0].join(3)
+            os.close(peer)
+
+    def test_finish_waits_for_note_input_lock(self):  # 49
+        started, finished = threading.Event(), threading.Event()
+        threads = []
+        def finish():
+            started.set(); self.pt.finish(); finished.set()
+        def sleep(delay):
+            if delay == term_vt.INJECT_KEY_GAP:
+                self.frame('x')
+                t = threading.Thread(target=finish); threads.append(t); t.start()
+                self.assertTrue(started.wait(3))
+                self.assertFalse(finished.wait(.05))
+                os.fstat(self.master)
+            else:
+                self.frame('')
+        self.pt.pid = 0
+        r = self.run_note(sleep=sleep)
+        threads[0].join(3)
+        self.assertTrue(r['submitted'])
+        self.assertTrue(finished.is_set())
+        self.assertEqual(self.pt.fd, -1)
+        self.assertEqual(self.pt.write_gen, 1)
+        self.assertFalse(term_vt._user_write(self.pt, b'x'))
+
+    def test_note_refuses_retarget_after_text(self):  # 47
+        def sleep(delay):
+            self.frame('x')
+            with term_vt._LOCK:
+                term_vt._retarget(self.pt)
+        with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
+             mock.patch.object(term_vt, '_claude_alive_in', return_value=True), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
+            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+        self.assertEqual((r['sent'], r['submitted']), (True, False))
+        self.assertNotIn(b'\r', self.received())
+
+    def test_claude_exit_between_checks_sends_no_enter(self):  # 48
+        with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
+             mock.patch.object(term_vt, '_claude_alive_in', side_effect=[True, False, False]), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
+             mock.patch.object(term_vt, '_foreground_is_claude', return_value=True), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=lambda delay: self.frame('x')):
+            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+        self.assertEqual((r['sent'], r['submitted']), (True, False))
+        self.assertNotIn(b'\r', self.received())
+        self.assertIn('Claude exited', self.pt.notices[-1]['text'])
+
+    def test_wrapper_keeps_pgid_after_claude_exit_no_write(self):  # 52
+        for phase in ('before text', 'before enter'):
+            with self.subTest(phase=phase):
+                self.frame(''); self.snap = term_vt.input_snapshot(self.pt)
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                         start_new_session=True)
+                try:
+                    real_gate = term_vt._note_target_ok
+                    count = [0]
+                    def gate(*args):
+                        count[0] += 1
+                        if (phase == 'before text' and count[0] == 1) or (phase == 'before enter' and count[0] == 2):
+                            child.kill(); child.wait(timeout=3)
+                        return real_gate(*args)
+                    def sleep(delay): self.frame('x')
+                    with mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=child.pid), \
+                         mock.patch.object(term_vt, '_claude_in_pgid', return_value=child.pid), \
+                         mock.patch.object(term_vt, '_note_target_ok', side_effect=gate), \
+                         mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
+                        r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+                    self.assertEqual(r['sent'], phase == 'before enter')
+                    self.assertFalse(r['submitted'])
+                    output = self.received()
+                    self.assertEqual(output, b'[ai-tracker note] hello' if r['sent'] else b'')
+                    if r['sent']: self.assertIn('Claude exited', self.pt.notices[-1]['text'])
+                finally:
+                    if child.poll() is None:
+                        child.kill(); child.wait(timeout=3)
+
+    def test_foreground_switch_between_reads_blesses_no_note(self):  # 53
+        with mock.patch.object(term_vt.os, 'tcgetpgrp', side_effect=[42, 99]), \
+             mock.patch.object(term_vt, '_claude_in_pgid', return_value=42), \
+             mock.patch.object(term_vt, '_claude_alive_in', return_value=True):
+            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+        self.assertEqual((r['sent'], r['reason']), (False, 'claude not in foreground'))
+        self.assertEqual(self.received(), b'')
+        self.unmark.assert_called_once()
+
+    def test_note_path_never_reads_fg_cache(self):  # 54, 55
+        class ForbiddenCache(dict):
+            def get(self, *args): raise AssertionError('foreground cache read')
+        def sleep(delay):
+            self.frame('x' if delay == term_vt.INJECT_KEY_GAP else '')
+        with mock.patch.object(term_vt, '_FG_CACHE', ForbiddenCache()), \
+             mock.patch.object(term_vt, '_fg_claude_pid', side_effect=AssertionError('cached')), \
+             mock.patch.object(term_vt, '_foreground_is_claude', side_effect=AssertionError('cached')), \
+             mock.patch.object(term_vt, '_claude_in_pgid', return_value=42), \
+             mock.patch.object(term_vt, '_claude_alive_in', return_value=True), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
+            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+        self.assertTrue(r['submitted'])
+        self.assertEqual(self.received(), b'[ai-tracker note] hello\r')
+
+    def test_failed_first_write_keeps_claim_marked(self):
+        with mock.patch.object(term_vt.os, 'write', side_effect=OSError('failed')):
+            r = self.run_note()
+        self.assertTrue(r['sent']); self.assertFalse(r['submitted'])
+        self.unmark.assert_not_called()
+
+    def test_note_short_write_rechecks_target(self):
+        real = os.write
+        calls = []
+        def short(fd, data):
+            calls.append(bytes(data))
+            return real(fd, data[:1])
+        with mock.patch.object(term_vt.os, 'write', side_effect=short):
+            r = self.run_note(gate=mock.Mock(side_effect=[True, False]))
+        self.assertTrue(r['sent']); self.assertFalse(r['submitted'])
+        self.assertEqual(self.received(), b'[')
+        self.unmark.assert_not_called()
+
+    def test_finish_parks_pinned_fd_until_writer_unpins(self):  # 56
+        checked, resume = threading.Event(), threading.Event()
+        written, unpin = threading.Event(), threading.Event()
+        real_write = os.write
+        def delayed_write(fd, data):
+            n = real_write(fd, data)
+            if fd == self.master:
+                written.set()
+                if not unpin.wait(3):
+                    raise OSError("test timeout")
+            return n
+        def gate(*args):
+            if not checked.is_set():
+                checked.set(); self.assertTrue(resume.wait(3)); return True
+            return False
+        result, pipes = [], []
+        try:
+            with mock.patch.object(term_vt, 'INPUT_LOCK_WAIT', .05), \
+                 mock.patch.object(term_vt.os, 'write', side_effect=delayed_write):
+                t = threading.Thread(target=lambda: result.append(self.run_note(gate=gate)))
+                t.start(); self.assertTrue(checked.wait(3))
+                self.pt.pid = 0
+                self.pt.finish()
+                self.assertIn(self.master, self.pt.fd_parked)
+                os.fstat(self.master)
+                for _ in range(8): pipes.extend(os.pipe())
+                self.assertNotIn(self.master, pipes)
+                resume.set(); self.assertTrue(written.wait(3))
+                self.assertEqual(self.received(), b'[ai-tracker note] hello')
+                unpin.set(); t.join(3)
+                self.assertFalse(t.is_alive())
+                self.assertFalse(result[0]['submitted'])
+                self.assertFalse(self.pt.fd_parked)
+                with self.assertRaises(OSError): os.fstat(self.master)
+        finally:
+            resume.set(); unpin.set()
+            if 't' in locals(): t.join(3)
+            for fd in pipes: os.close(fd)
+
+    def test_notes_flock_never_held_under_input_lock(self):  # 60
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(config, 'NOTES_FILE', os.path.join(tmp, 'notes.json')):
+            seen, orig = [], store._lock_fh
+            def flock(fh, acquire):
+                if acquire: seen.append(self.pt.input_lock.locked())
+                return orig(fh, acquire)
+            def prepare():
+                store.save_notes({'s': [{'text': 'x', 'pushed': True}]})
+                store.claim_next_note('s', 't', 1)
+            def mark(): return store.mark_sending('s', 't', 2, 0, 'turn')
+            def unmark(): return store.unmark_sending('s', 't')
+            self.mark, self.unmark = mark, unmark
+            for mode in ('send', 'draft', 'timeout'):
+                prepare(); self.frame('x' if mode == 'draft' else '')
+                self.snap = term_vt.input_snapshot(self.pt)
+                seen.clear()
+                old_lock = self.pt.input_lock
+                if mode == 'timeout':
+                    self.pt.input_lock = mock.Mock()
+                    self.pt.input_lock.acquire.return_value = False
+                    self.pt.input_lock.locked.return_value = False
+                try:
+                    with mock.patch.object(store, '_lock_fh', side_effect=flock), \
+                         mock.patch.object(term_vt, 'INPUT_LOCK_WAIT', .01):
+                        r = self.run_note()
+                    self.assertTrue(seen)
+                    self.assertEqual(seen, [False] * len(seen), mode)
+                    self.assertEqual(r['sent'], mode == 'send')
+                finally:
+                    self.pt.input_lock = old_lock
+
+    def test_park_decided_by_pins_not_lock(self):  # 57
+        for release_after_timeout in (False, True):
+            with self.subTest(release_after_timeout=release_after_timeout):
+                master, peer = os.openpty()
+                pane = term_vt.Pty(pid=0, fd=master)
+                original_retarget = term_vt._retarget
+                try:
+                    if release_after_timeout:
+                        pane.input_lock.acquire()
+                        with term_vt._LOCK: term_vt._pin_fd(pane)
+                    def retarget(pt):
+                        if release_after_timeout:
+                            term_vt._unpin_fd(pt, master)
+                            pt.input_lock.release()
+                        original_retarget(pt)
+                    with mock.patch.object(term_vt, 'INPUT_LOCK_WAIT', .01), \
+                         mock.patch.object(term_vt, '_retarget', side_effect=retarget):
+                        pane.finish()
+                    self.assertFalse(pane.fd_parked)
+                    with self.assertRaises(OSError): os.fstat(master)
+                finally:
+                    if pane.input_lock.locked(): pane.input_lock.release()
+                    try: os.close(master)
+                    except OSError: pass
+                    os.close(peer)
+
+    def test_fd_close_and_write_sites(self):  # 58
+        with open(term_vt.__file__, encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+        methods = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                methods[node.name] = node
+        close_sites, attr_writes, park_sites = set(), set(), set()
+        for name, method in methods.items():
+            for node in ast.walk(method):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                    continue
+                if isinstance(node.func.value, ast.Name) and node.func.value.id == 'os':
+                    if node.func.attr == 'close': close_sites.add(name)
+                    if node.func.attr == 'write' and node.args and isinstance(node.args[0], ast.Attribute) and node.args[0].attr == 'fd':
+                        attr_writes.add(name)
+                if isinstance(node.func.value, ast.Attribute) and node.func.value.attr == 'fd_parked':
+                    park_sites.add(name)
+        self.assertEqual(close_sites, {'finish', '_install_child', '_retry_with_fork', '_retry_with_attach', '_unpin_fd'})
+        self.assertEqual(attr_writes, {'_reader'})
+        self.assertEqual(park_sites, {'finish', '_install_child', '_unpin_fd'})
+        for name in ('type_note', '_user_write', '_inject_guard'):
+            calls = {n.func.id for n in ast.walk(methods[name]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+            self.assertTrue({'_pin_fd', '_pinned_fd'} & calls, name)
+
+    def test_inject_argv_kills_line_first(self):  # 51
+        with mock.patch.object(term_vt, '_wait_for_quiescence', return_value=True), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
+             mock.patch.object(term_vt.time, 'sleep'):
+            self.assertTrue(term_vt._inject_argv(self.pt, ['echo', 'hi'])[0])
+        self.assertEqual(self.received(), b'\x15echo hi\r')
+
+    def test_inject_argv_rechecks_shell_foreground_under_lock(self):  # 63
+        with mock.patch.object(term_vt, '_wait_for_quiescence', return_value=True), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', side_effect=[42, 99]):
+            r = term_vt._inject_argv(self.pt, ['echo', 'hi'])
+        self.assertFalse(r[0]); self.assertEqual(self.received(), b'')
+        def prompt(pt):
+            term_vt._user_write(pt, b'vim\r')
+            return 42
+        with mock.patch.object(term_vt, '_wait_for_quiescence', return_value=True), \
+             mock.patch.object(term_vt, '_fg_pgid', side_effect=prompt), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42):
+            r = term_vt._inject_argv(self.pt, ['echo', 'hi'])
+        self.assertFalse(r[0]); self.assertEqual(self.received(), b'vim\r')
 
 
 if __name__ == "__main__":

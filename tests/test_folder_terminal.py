@@ -1174,6 +1174,7 @@ class TestFreshFolderShellQueuesInsteadOfOverflow(unittest.TestCase):
             "pgid": mock.patch.object(term_vt, "_fg_pgid",
                                       side_effect=phases if callable(phases) else
                                       _timeline_pgid(t0, phases, self.SHELL)),
+            "real_foreground": mock.patch.object(term_vt.os, "tcgetpgrp", return_value=self.SHELL),
             "quiet_window": mock.patch.object(term_vt, "INJECT_QUIET_WINDOW", 0.2),
             "max_wait": mock.patch.object(term_vt, "INJECT_MAX_WAIT", 0.3),
             "poll": mock.patch.object(term_vt, "FOLDER_STARTUP_POLL", 0.01),
@@ -1488,6 +1489,7 @@ class TestUnsettledFolderShellDefersInsteadOfOverflow(_OpenFixtureBase):
             mock.patch.object(term_vt, "spawn", return_value=spawn_ret),
             mock.patch.object(term_vt, "_fg_pgid",
                               side_effect=_timeline_pgid(t0, phases, self.SHELL)),
+            mock.patch.object(term_vt.os, "tcgetpgrp", return_value=self.SHELL),
             mock.patch.object(term_vt, "INJECT_QUIET_WINDOW", 0.2),
             mock.patch.object(term_vt, "INJECT_MAX_WAIT", 0.1),
             mock.patch.object(term_vt, "FOLDER_STARTUP_POLL", 0.01),
