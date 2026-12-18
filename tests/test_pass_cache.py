@@ -30,6 +30,11 @@ def _clear():
     with util._PASS_CACHE_LOCK:
         util._PASS_CACHE.clear()
         util._PASS_CACHE_BYTES = 0
+    with util._FOLD_LOCK:
+        util._FOLD_CACHE.clear()
+        util._FOLD_CACHE_BYTES = 0
+        for key in util.FOLD_STATS:
+            util.FOLD_STATS[key] = 0
 
 
 def _append(path, text="more"):
@@ -86,7 +91,8 @@ class TestTranscriptProfile(_Env):
         self.assertEqual(3, len(lines))
         self.assertRegex(lines[0], r'^transcript-pass runs=1 elapsed_ms=\d+\.\d$')
         self.assertRegex(lines[1], r'^transcript-pass runs=0 elapsed_ms=\d+\.\d$')
-        self.assertRegex(lines[2], r'^transcript-pass runs=1 elapsed_ms=\d+\.\d$')
+        self.assertRegex(lines[2], r'^transcript-pass runs=0 elapsed_ms=\d+\.\d$')
+        self.assertEqual(1, util.FOLD_STATS['inc'])
         self.assertNotIn(path, output.getvalue())
 
     def test_profile_disabled_emits_nothing(self):
@@ -333,7 +339,7 @@ class TestParseSessionCache(_Env):
         def counting(path, *a, **k):
             opened.append(str(path))
             return real_open(path, *a, **k)
-        with mock.patch("aitracker.providers.claude.open", counting, create=True):
+        with mock.patch("aitracker.util.open", counting, create=True):
             self._detail()
         self.assertNotIn(self.main, opened)
 
@@ -410,6 +416,7 @@ class TestParseSessionCache(_Env):
         b = self._detail()
         self.assertIn("appended narration", json.dumps(b["narrative"]))
         self.assertNotIn("appended narration", json.dumps(a["narrative"]))
+        self.assertGreaterEqual(util.FOLD_STATS['inc'], 1)
 
     def test_identical_bytes_two_paths_have_own_id_and_meta(self):
         pdir = os.path.dirname(self.main)
@@ -420,7 +427,7 @@ class TestParseSessionCache(_Env):
         a, b = parse_any("sess"), parse_any("sess2")
         self.assertEqual(a["id"], "sess")
         self.assertEqual(b["id"], "sess2")
-        self.assertTrue({("claude.transcript", self.main), ("claude.transcript", other)} <= set(util._PASS_CACHE))
+        self.assertTrue({("claude.transcript.v1", self.main), ("claude.transcript.v1", other)} <= set(util._FOLD_CACHE))
 
     def test_shells_pass_cached_and_output_stays_live(self):
         s1 = parse_shells(self.main)

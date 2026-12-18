@@ -1,4 +1,4 @@
-import collections, datetime, difflib, json, os, pickle, re, subprocess, threading
+import collections, datetime, difflib, json, os, pickle, re, subprocess, sys, threading, zlib
 from urllib.parse import unquote, urlparse
 
 from . import config
@@ -916,6 +916,134 @@ def fold_full(path, fold):
         if fragment:
             fold.step(state, fragment, line_no + 1)
     return fold.finish(state)
+
+
+# Incremental folds keep running state and the finished result as separate immutable blobs.
+_FOLD_CACHE = {}
+_FOLD_LOCK = threading.Lock()
+_FOLD_CACHE_BYTES = 0
+_FOLD_WARNED = set()
+_FOLD_LAST = threading.local()
+FOLD_CACHE_MAX_BYTES = 48 * 1024 * 1024
+FOLD_ENTRY_MAX_BYTES = 8 * 1024 * 1024
+FOLD_STATS = {'hit': 0, 'inc': 0, 'full': 0, 'verify': 0, 'mismatch': 0}
+
+
+def fold_last_event():
+    """The latest fold outcome in this request thread, for opt-in profiling."""
+    return getattr(_FOLD_LAST, 'event', None)
+
+
+def _fold_crc(fh, committed):
+    size = min(256, committed)
+    if not size:
+        return 0, 0
+    fh.seek(0)
+    head = fh.read(size)
+    fh.seek(committed - size)
+    tail = fh.read(size)
+    if len(head) != size or len(tail) != size or tail[-1:] != b'\n':
+        raise OSError('fold boundary changed')
+    return zlib.crc32(head), zlib.crc32(tail)
+
+
+def _fold_stat(st):
+    return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+
+
+def file_fold(kind, path, fold):
+    """Return fresh folded data, advancing only over verified append-only bytes."""
+    global _FOLD_CACHE_BYTES
+    _FOLD_LAST.event = None
+    try:
+        return _file_fold(kind, path, fold)
+    except Exception:
+        # A concurrent rewrite or an uncacheable state must not break the detail route.
+        with _FOLD_LOCK:
+            old = _FOLD_CACHE.pop((kind, path), None)
+            if old is not None:
+                _FOLD_CACHE_BYTES -= old['bytes']
+            FOLD_STATS['full'] += 1
+        _FOLD_LAST.event = 'full'
+        return fold_full(path, fold)
+
+
+def _file_fold(kind, path, fold):
+    global _FOLD_CACHE_BYTES
+    if not _pass_cache_on():
+        with _FOLD_LOCK:
+            FOLD_STATS['full'] += 1
+        _FOLD_LAST.event = 'full'
+        return fold_full(path, fold)
+    st = os.stat(path)
+    key = (kind, path)
+    with _FOLD_LOCK:
+        entry = _FOLD_CACHE.get(key)
+        if entry is not None and entry['stat'] == _fold_stat(st):
+            _FOLD_CACHE[key] = _FOLD_CACHE.pop(key)
+            FOLD_STATS['hit'] += 1
+            result_blob = entry['result']
+        else:
+            result_blob = None
+    if result_blob is not None:
+        _FOLD_LAST.event = 'hit'
+        return pickle.loads(result_blob)
+    with open(path, 'rb') as fh:
+        opened = os.fstat(fh.fileno())
+        if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+            with _FOLD_LOCK:
+                FOLD_STATS['full'] += 1
+            _FOLD_LAST.event = 'full'
+            return fold_full(path, fold)
+        advance = bool(entry and (entry['dev'], entry['ino']) == (st.st_dev, st.st_ino)
+                       and st.st_size >= entry['committed'] and st.st_mtime_ns >= entry['mtime'])
+        if advance:
+            try:
+                advance = _fold_crc(fh, entry['committed']) == (entry['head_crc'], entry['tail_crc'])
+            except OSError:
+                advance = False
+        state = pickle.loads(entry['state']) if advance else fold.init()
+        committed = entry['committed'] if advance else 0
+        line_no = entry['line_no'] if advance else 0
+        lines = complete_lines(fh, committed, st.st_size)
+        while True:
+            try:
+                raw, next_offset = next(lines)
+            except StopIteration as end:
+                fragment = end.value
+                break
+            line_no += 1
+            fold.step(state, raw, line_no)
+            committed = next_offset
+        state_blob = pickle.dumps(state, -1)
+        result_state = pickle.loads(state_blob)
+        if fragment:
+            fold.step(result_state, fragment, line_no + 1)
+        result_blob = pickle.dumps(fold.finish(result_state), -1)
+        head_crc, tail_crc = _fold_crc(fh, committed)
+    size = len(state_blob) + len(result_blob)
+    new = {'dev': st.st_dev, 'ino': st.st_ino, 'mtime': st.st_mtime_ns, 'stat': _fold_stat(st),
+           'committed': committed, 'line_no': line_no, 'head_crc': head_crc, 'tail_crc': tail_crc,
+           'state': state_blob, 'result': result_blob, 'bytes': size}
+    with _FOLD_LOCK:
+        FOLD_STATS['inc' if advance else 'full'] += 1
+        current = _FOLD_CACHE.get(key)
+        can_store = (current is None or (current['dev'], current['ino']) != (st.st_dev, st.st_ino)
+                     or current['committed'] <= committed)
+        if can_store:
+            if current is not None:
+                _FOLD_CACHE_BYTES -= _FOLD_CACHE.pop(key)['bytes']
+            if size <= FOLD_ENTRY_MAX_BYTES and size <= FOLD_CACHE_MAX_BYTES:
+                while _FOLD_CACHE and _FOLD_CACHE_BYTES + size > FOLD_CACHE_MAX_BYTES:
+                    oldest = next(iter(_FOLD_CACHE))
+                    _FOLD_CACHE_BYTES -= _FOLD_CACHE.pop(oldest)['bytes']
+                _FOLD_CACHE[key] = new
+                _FOLD_CACHE_BYTES += size
+            elif kind not in _FOLD_WARNED:
+                _FOLD_WARNED.add(kind)
+                print('fold entry exceeds cache cap kind=%s bytes=%d' % (kind, size), file=sys.stderr)
+    _FOLD_LAST.event = 'inc' if advance else 'full'
+    return pickle.loads(result_blob)
 
 
 # --- pass cache: an in-process cache of the part of a parse that is a pure function of ONE file ---

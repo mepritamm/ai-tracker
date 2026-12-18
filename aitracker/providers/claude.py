@@ -3,7 +3,7 @@ import calendar, glob, json, os, re, subprocess, sys, threading, time
 import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -3327,18 +3327,12 @@ def _transcript_pass(path):
 
 def _profiled_transcript(path):
     if not config.TRACKER_PROFILE_PASS:
-        return file_pass("claude.transcript", path, _transcript_pass)
-    count = 0
+        return file_fold("claude.transcript.v1", path, _TP_FOLD)
     start = time.perf_counter()
-
-    def counted(file_path):
-        nonlocal count
-        count += 1
-        return _transcript_pass(file_path)
-
     try:
-        return file_pass("claude.transcript", path, counted)
+        return file_fold("claude.transcript.v1", path, _TP_FOLD)
     finally:
+        count = int(fold_last_event() == 'full')
         elapsed_ms = (time.perf_counter() - start) * 1000
         print("transcript-pass runs=%d elapsed_ms=%.1f" % (count, elapsed_ms), file=sys.stderr)
 
