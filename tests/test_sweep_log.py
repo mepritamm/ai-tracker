@@ -236,6 +236,10 @@ class SweepLogTests(unittest.TestCase):
         self.assertEqual(["budget", "done", "done", "lock-busy", "off"],
                          [util.sweep_stop(s) for s in ("building", "ready", "idle", "busy", "off")])
 
+    def test_stale_index_is_work_not_error(self):
+        # 'stale' (was ready, new data still to index) is unfinished work, like 'building'.
+        self.assertEqual("budget", util.sweep_stop("stale"))
+
 
 class WorkerWiringTests(unittest.TestCase):
     def _capture_target(self, module, start):

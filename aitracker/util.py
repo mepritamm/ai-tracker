@@ -1472,7 +1472,7 @@ def stamp_streams():
 SWEEP_LOG_EVERY = 600.0   # while a worker is busy or making progress: at most one line per 10 min
 SWEEP_LOG_GAP = 60.0      # never more than one line per worker per minute, even on state changes
 
-_SWEEP_STOP = {"building": "budget", "ready": "done", "idle": "done", "busy": "lock-busy", "off": "off"}
+_SWEEP_STOP = {"building": "budget", "stale": "budget", "ready": "done", "idle": "done", "busy": "lock-busy", "off": "off"}
 
 
 def sweep_stop(state, reason=""):
