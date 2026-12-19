@@ -407,6 +407,8 @@ def _run():
     with open(os.path.join(d1, "bg_real.jsonl"), "w") as f:
         f.write(json.dumps(bg_line) + "\n")
 
+    with open(os.path.join(d3, "orchR.jsonl"), "a") as f:
+        f.write(json.dumps({"type": "system", "subtype": "turn_duration", "timestamp": "2026-01-01T00:00:05Z"}) + "\n")
     ls = {s["id"]: s for s in list_sessions()}
     assert ls["ag_late"]["agent"] and ls["ag_late"]["parentId"] == "orchB", ls["ag_late"]
     assert ls["ag_mid"]["parentId"] == "orchA", ls["ag_mid"]
@@ -531,6 +533,13 @@ def _run():
                                                                            "content": "<return-code>\n1\n</return-code>\n1 failed"}}]}}]}, fh)
     al = list_auggie()
     assert len(al) == 1 and al[0]["id"] == "auggie:sess1", al
+    seen_fixture = os.path.join(config.AUGGIE_SESSIONS, "completed.json")
+    with open(seen_fixture, "w") as fh:
+        json.dump({"sessionId": "completed", "chatHistory": [{"completed": True, "finishedAt": "2026-01-01T00:00:05Z", "exchange": {}}]}, fh)
+    completed = {s["id"]: s for s in list_auggie()}["auggie:completed"]
+    assert ls["orchR"]["turn_end"] == completed["turn_end"] == 1767225605, "both provider list shapes expose turn_end"
+    os.unlink(seen_fixture)
+    _AUGGIE_LIST_CACHE.clear()
     # real IDE cwd wins over the indexed-root/changed-file fallback (matches Claude's per-session cwd)
     assert al[0]["source"] == "auggie" and al[0]["project"] == "dw-stack" and al[0]["cwd"] == "/work/dw-stack", al
     # the todo summary rides the session-LIST shape too (todo_total/todo_done/todo_current) — a

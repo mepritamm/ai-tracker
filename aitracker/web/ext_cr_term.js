@@ -1266,7 +1266,12 @@
           .then(function (r) { return r.ok ? r.json() : { claude_attached: false }; })
           .then(function (jj) {
             if (gen !== pollGen) return;
+            var wasAttached = st.attached;
             st.attached = !!(jj && jj.claude_attached);
+            if (!wasAttached && st.attached && window.ExtVT && typeof window.ExtVT.ttySession === "function" && window.ExtVT.ttySession(st.tty) === st.sessionId && typeof window.scheduleSeen === "function") {
+              var seenSid = st.sessionId;
+              window.scheduleSeen(seenSid, function () { return st.open && st.attached && st.sessionId === seenSid && window.ExtVT.ttySession(st.tty) === seenSid; });
+            }
             st.loginOk = !!(jj && jj.login_ok);
             _syncStatusBar();
           }).catch(function () { if (gen === pollGen) { st.attached = false; st.loginOk = false; _syncStatusBar(); } });

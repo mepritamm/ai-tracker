@@ -1357,6 +1357,8 @@ function renderSide(){
       const live=now-s.mtime<LIVE;
       return `<div class="sitem ${s.id===cur?'active':''}" data-sid="${esc(s.id)}" onclick="pick('${s.id}')" title="${esc(s.title||'')}">`+
         `<div class=srow1><span class="dot ${live?'live':''}"></span><span class=nm>${s.agent?ico('agent')+' ':''}${esc(s.title||s.project||s.id.slice(0,8))}</span>`+
+        `${(byId.get(s.id)||{}).unread?'<span class="unread-mark" title="Unread" aria-label="Unread"></span>':''}`+
+        `<button type="button" class="ren unread-action" onclick="markSessionUnread(event,'${s.id}')" title="Mark unread" aria-label="Mark unread">${ico('note')}</button>`+
         `<span class=ren onclick="renameSession(event,'${s.id}')" title="Rename">${ico('edit')}</span></div>`+
         `<div class=smeta><span class=proj>${esc(s.project)}</span>${s.inQuery?' · <span class=smatch>your query</span>':''} · <span>${s.matches}×</span>${wrapperChipHtml((byId.get(s.id)||{}).wrapper)}</div>`+
         (s.snippet?`<div class=ssnip>${hl(s.snippet,q)}</div>`:"")+
@@ -1508,9 +1510,10 @@ function sessionRow(s,now,ex){
     :status==="done"?`<span class="statusbadge done" title="completed its last run">${ico('check')} done</span>`:"";
   return `<div class="sitem ${s.id===cur?'active':''}${s.pinned?' pinned':''}${s.agent?' agentrow':''}${ex?' hasagents':''}${status?' '+status:''}${s.open_flags?' flagged':''}" data-sid="${esc(s.id)}" onclick="${onclick}" title="${esc((s.prompt||s.title||'(no prompt)')+'\n'+(s.cwd||''))}">`+
     `<div class=srow1>${chev}<span class="dot ${live?'live':''}"></span><span class=nm>${s.agent?ico('agent')+' ':''}${esc(label)}</span>`+
-    `${statusBadge}${failBadge}${flagBadge}${noteBadge}${todoBadge}`+
+    `${s.unread?'<span class="unread-mark" title="Unread" aria-label="Unread"></span>':''}${statusBadge}${failBadge}${flagBadge}${noteBadge}${todoBadge}`+
     (s._runs>1?`<span class="agentbadge runs" title="ran ${s._runs}× — collapsed; opens the latest">×${s._runs}</span>`:"")+
     `<span class="pin${s.pinned?' on':''}" onclick="togglePin(event,'${s.id}')" title="${s.pinned?'Unpin':'Pin to top'}">${ico('pin')}</span>`+
+    `<button type="button" class="ren unread-action" onclick="markSessionUnread(event,'${s.id}')" title="Mark unread" aria-label="Mark unread">${ico('note')}</button>`+
     `<span class=ren onclick="renameSession(event,'${s.id}')" title="Rename this session">${ico('edit')}</span></div>`+
     `${s.headline?'<div class=shline>'+hlHtml(s.headline,true)+'</div>':''}`+
     `<div class=smeta>${s.agent?'<span class=agentbadge>'+ico('agent')+' Agent</span> · ':''}${bits.join(" · ")}${kidchip}${bgchip}${shchip}</div></div>`;
@@ -1692,7 +1695,30 @@ function sideMarkActive(id){
   if(searchResults===null) autoExpandedFor=id;
   return true;
 }
-function pick(id){$("sid").value=id;track();sideMarkActive(id)||renderSide();closeDrawer();}   // renderSide auto-expands the selected agent's container; closeDrawer no-ops off-phone
+let seenTimer=null, seenTarget=null;
+function scheduleSeen(id, eligible){
+  seenTarget=id?{id,eligible}:null;
+  if(seenTimer!==null)clearTimeout(seenTimer);
+  seenTimer=null;
+  if(!id||trackerReadOnly||document.visibilityState!=="visible")return;
+  seenTimer=setTimeout(async()=>{
+    seenTimer=null;
+    if(trackerReadOnly||document.visibilityState!=="visible"||!eligible())return;
+    try{const res=await fetch("/api/seen",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:id,read:true})});if(res.ok)loadSide();}catch(e){}
+  },2000);
+}
+async function markSessionUnread(e,id){
+  if(e)e.stopPropagation();
+  if(trackerReadOnly)return;
+  if(seenTimer!==null){clearTimeout(seenTimer);seenTimer=null;}
+  try{const res=await fetch("/api/seen",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({session:id,read:false})});if(res.ok)loadSide();}catch(e){}
+}
+window.scheduleSeen=scheduleSeen; window.markSessionUnread=markSessionUnread;
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible"&&seenTarget&&seenTarget.eligible())scheduleSeen(seenTarget.id,seenTarget.eligible);});
+function pick(id){$("sid").value=id;track();sideMarkActive(id)||renderSide();closeDrawer();
+  const classic=document.querySelector(".app");
+  if(classic&&!classic.hidden&&typeof window.scheduleSeen==="function")window.scheduleSeen(id,()=>cur===id&&!classic.hidden);
+}   // renderSide auto-expands the selected agent's container; closeDrawer no-ops off-phone
 // mobile Sessions drawer (phones only; CSS gates the affordances to ≤600px)
 function toggleDrawer(){document.querySelector(".app").classList.toggle("draweropen");}
 function closeDrawer(){document.querySelector(".app").classList.remove("draweropen");}
@@ -1788,7 +1814,7 @@ async function start(){
   await loadSide();
   // fall back to the newest session if nothing is stored or the stored id is stale
   if((!cur||!sessions.some(s=>s.id===cur))&&sessions[0])cur=sessions[0].id;
-  if(cur){$("sid").value=cur;track();renderSide();}
+  if(cur){$("sid").value=cur;track();renderSide(); if(!document.querySelector(".app").hidden)scheduleSeen(cur,()=>cur=== $("sid").value&&!document.querySelector(".app").hidden);}
   const savedQ=uiState.get('query','');   // resume a search started from the other view
   if(savedQ){ $("q").value=savedQ; doSearch(); }
   sideTimer=setInterval(loadSide,eventStreamOpen?15000:5000);

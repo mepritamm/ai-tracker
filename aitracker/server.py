@@ -797,6 +797,15 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             self._json({"error": "bad body"}, 400)
             return
+        if p.path == "/api/seen":
+            if not isinstance(body, dict) or not isinstance(body.get("session"), str) or not body["session"] or len(body["session"]) > 300 or not isinstance(body.get("read"), bool):
+                return self._json({"error": "session and boolean read required"}, 400)
+            sid = body["session"]
+            if body["read"]:
+                store.mark_seen(sid)
+            else:
+                store.mark_unread(sid)
+            return self._json({"ok": True})
         if p.path == "/api/title":
             sid, t = body.get("session", ""), _sanitize_rename_text(body.get("title") or "")  # stored == what Claude gets
             titles = load_titles()

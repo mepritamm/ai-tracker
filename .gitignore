@@ -11,6 +11,8 @@ note_queue.json
 note_queue.json.lock
 prompts.json
 prompts.json.lock
+seen.json
+seen.json.lock
 model_keep.json
 forks.json
 forks.json.lock

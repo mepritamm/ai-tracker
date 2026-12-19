@@ -373,6 +373,13 @@ def month_cost(since):
     return {"usd": usd, "sessions": sessions, "unpriced": unpriced, "sources": ["~/.augment/sessions"]}
 
 
+def _auggie_turn_end(history):
+    if not isinstance(history, list) or not history or not isinstance(history[-1], dict):
+        return None
+    last = history[-1]
+    return (_ts_epoch(last.get("finishedAt")) or None) if last.get("completed") is True else None
+
+
 def list_auggie():
     """Auggie CLI sessions live at ~/.augment/sessions/<id>.json (the local transcripts)."""
     titles = load_titles()
@@ -399,7 +406,7 @@ def list_auggie():
                  "title": d.get("customTitle") or (_short_title(req) if req else "Auggie session"),
                  "prompt": req,
                  "cwd": _auggie_ide_cwd(d),   # real per-session working dir (like Claude)
-                 "waiting": waiting, "ended": ended,
+                 "waiting": waiting, "ended": ended, "turn_end": _auggie_turn_end(d.get("chatHistory")),
                  "root": d.get("rootTaskUuid"),
                  # narration fallback for now_line -- free here, see _auggie_last_narration
                  "last_text": _auggie_last_narration(d.get("chatHistory")),
@@ -435,7 +442,7 @@ def list_auggie():
             "prompt": e["prompt"], "source": "auggie", "mtime": e["mtime"],
             "agent": False, "group": "", "groupLabel": "", "parentId": "", "bg": 0, "first": 0, "agent_files_n": 0,   # Auggie has no background-agent/SDK model
             "shells_running": 0,   # Auggie has no background-shell concept either -- honest 0, not omitted
-            "waiting": e.get("waiting", False), "ended": e.get("ended", False),
+            "waiting": e.get("waiting", False), "ended": e.get("ended", False), "turn_end": e.get("turn_end"),
             "todo_total": todo_total, "todo_done": todo_done, "todo_current": todo_current,
             "todo_current_index": todo_current_index,
             "pr_num": None, "pr_url": None, "pr_repo": None, "pr_state": "",  # Auggie has no PR extraction

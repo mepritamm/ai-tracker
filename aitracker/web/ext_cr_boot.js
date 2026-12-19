@@ -311,6 +311,10 @@ window.CR = window.CR || {};
       emit('session:selected', { id: sessionId });
     }
     showView(view);
+    if (typeof window.scheduleSeen === 'function') {
+      var visibleSid = view === 'detail' ? state.sid : null;
+      window.scheduleSeen(visibleSid, function () { return getUiMode() === 'next' && state.view === 'detail' && state.sid === visibleSid; });
+    }
     if (view === 'board' || view === 'sessions') {
       if (typeof loadSide === 'function') loadSide();
     } else if (state.sid && typeof poll === 'function') {

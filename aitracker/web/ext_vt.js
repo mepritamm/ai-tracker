@@ -2595,6 +2595,12 @@
   ContextBar.prototype._setAttached = function (attached) {
     if (this._destroyed || this.attached === attached) return;
     this.attached = attached;
+    if (attached && ttySession(this.ttyId) === this.sid && typeof window.scheduleSeen === "function") {
+      var bar = this, sid = this.sid;
+      window.scheduleSeen(sid, function () {
+        return !bar._destroyed && bar.attached && ttySession(bar.ttyId) === sid && !!bar.el && bar.el.isConnected && bar.el.getClientRects().length > 0;
+      });
+    }
     if (this.switchersEl) this.switchersEl.style.display = attached ? "" : "none";
     // A stale open dropdown pointing at a pty that no longer has Claude listening would let a
     // queued click type into whatever's there now instead — close both defensively.

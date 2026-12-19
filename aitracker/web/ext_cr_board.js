@@ -1990,6 +1990,9 @@ window.CR = window.CR || {};
       }, [glyph('agent', '')]) : null;
       var actions = h('div', { class: 'cr-rail-actions' }, [
         mapBtn,
+        !isReadOnly() ? h('button', { class: 'cr-rail-rename', type: 'button', title: 'Mark unread', 'aria-label': 'Mark unread',
+          onclick: function (e) { if (typeof window.markSessionUnread === 'function') window.markSessionUnread(e, s.id); }
+        }, [glyph('note', '')]) : null,
         h('button', {
           class: 'cr-rail-pin' + (s.pinned ? ' cr-rail-pin--on' : ''), type: 'button',
           title: s.pinned ? 'Unpin' : 'Pin to top', 'aria-label': s.pinned ? 'Unpin' : 'Pin to top',
@@ -2027,6 +2030,7 @@ window.CR = window.CR || {};
         // dropped, only re-laid out.
         h('div', { class: 'cr-rail-r1' }, [
           h('span', { class: 'cr-rail-dot ' + dotClass }),
+          s.unread ? h('span', { class: 'unread-mark', title: 'Unread', 'aria-label': 'Unread' }) : null,
           h('span', { class: 'cr-rail-title' + (s.agent ? ' cr-rail-title--agent' : '') }, titleChildren),
           // The badge has a THIRD kind, 'failing'. Without it a live session whose
           // last command failed fell into the else-branch and reported "done" with
@@ -2901,6 +2905,7 @@ window.CR = window.CR || {};
         glyph(ew[0], ew[1]),
         h('span', { class: 'cr-tile-state', title: flagTitle }, [stateWord(state, s) + (state === 'awaiting' ? ' · ' + ago(now - (s.mtime || 0)) : '')]),
       ];
+      if (s.unread) kids.push(h('span', { class: 'unread-mark', title: 'Unread', 'aria-label': 'Unread' }));
       if (s.pinned) kids.push(glyph('pin', '', 'Pinned'));
       var head = h('div', { class: 'cr-tile-head', 'data-state': state }, kids);
       if (state === 'working') {
@@ -3049,7 +3054,12 @@ window.CR = window.CR || {};
           onclick: function (e) { e.stopPropagation(); openMap(ctx, s); }
         }, [glyph('agent', '')]));
       }
-      if (!readOnly) head.appendChild(removeBtn(s, 'cr-tile-map cr-tile-remove'));
+      if (!readOnly) {
+        head.appendChild(h('button', { class: 'cr-tile-map', type: 'button', title: 'Mark unread', 'aria-label': 'Mark unread',
+          onclick: function (e) { if (typeof window.markSessionUnread === 'function') window.markSessionUnread(e, s.id); }
+        }, [glyph('note', '')]));
+        head.appendChild(removeBtn(s, 'cr-tile-map cr-tile-remove'));
+      }
       var body = [
         head,
         h('div', { class: 'cr-tile-title' }, [tileTitleText(s, state)]),

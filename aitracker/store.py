@@ -928,6 +928,32 @@ def _update_json(path, mutate, strict=False, blocking=True, root_type=dict):
         lockfh.close()
 
 
+def load_seen():
+    data = _load_json(config.SEEN_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _mark_seen(sid, now, manual):
+    def update(data):
+        data[sid] = {"at": now, "manual": manual}
+        if len(data) > 2000:
+            def age(item):
+                v = item[1]
+                at = v.get("at", 0) if isinstance(v, dict) else 0
+                return at if isinstance(at, (int, float)) else 0
+            for key, _ in sorted(data.items(), key=age)[:len(data) - 2000]:
+                del data[key]
+    _update_json(config.SEEN_FILE, update)
+
+
+def mark_seen(sid, now=None):
+    _mark_seen(sid, time.time() if now is None else now, False)
+
+
+def mark_unread(sid, now=None):
+    _mark_seen(sid, time.time() if now is None else now, True)
+
+
 # The only thing a Config login leaves behind: when it ended and how (see term_vt._login_finished).
 LOGIN_OUTCOMES = {"ok": "logged in", "failed": "login failed", "closed": "login cancelled",
                   "timeout": "login timed out"}

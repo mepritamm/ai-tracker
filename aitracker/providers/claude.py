@@ -502,6 +502,7 @@ def _tail_scan_raw(path, nbytes=96000):
     ai = custom = entry = None
     last_text = ""
     model = ""
+    turn_end = None
     bash_cmds = {}   # tool_use_id -> command text[:60], Bash calls seen in this tail
     fail_cmd = None
     open_asks, last = set(), ""
@@ -533,6 +534,8 @@ def _tail_scan_raw(path, nbytes=96000):
                 if "api-request-route" in line:
                     route_seen = route_latest_invalid = True
                 continue
+            if o.get("type") == "system" and o.get("subtype") == "turn_duration":
+                turn_end = _ts_epoch(o.get("timestamp")) or turn_end
             if o.get("type") == "api-request-route":
                 route_seen = True
                 pair = _route_pair(o)
@@ -627,7 +630,7 @@ def _tail_scan_raw(path, nbytes=96000):
         if d not in cwds:
             cwds.append(d)
     return {"ai": ai, "custom": custom, "entry": entry, "waiting": waiting, "ended": ended,
-            "last_text": last_text, "model": model, "fail_cmd": fail_cmd,
+            "last_text": last_text, "model": model, "fail_cmd": fail_cmd, "turn_end": turn_end,
             "shells_running": shells_running, "last": last, "turn": turn, "turn_read_failed": turn_read_failed,
             "cwd": cwd, "cwds": cwds[:16], "wt": wt, "wt_seen": wt_seen, "gitBranch": branch,
             "route": route, "route_seen": route_seen, "route_latest_invalid": route_latest_invalid}
@@ -728,6 +731,7 @@ def _session_meta(path):
         "first": _ts_epoch(first_ts),   # sub-second so same-second orchestrator/agent starts still order
         "waiting": ts["waiting"],       # an AskUserQuestion is unanswered -> sidebar ⏳
         "ended": ts["ended"],           # last real turn was the assistant finishing -> sidebar ✅ (completed)
+        "turn_end": ts.get("turn_end"),
         "sessionKind": session_kind,    # "bg" for real background agents (claude --bg)
         # Most recent assistant narration text seen in the SAME bounded tail read above (no
         # extra file access) -- the session-list `now_line` field's narration fallback when
@@ -1755,6 +1759,7 @@ def list_sessions(limit=200):
             "shells_running": shells_running,        # background shell(s) still going -> same treatment as bg
             "waiting": sm["waiting"] or job_waiting,  # unanswered AskUserQuestion / blocked job -> ⏳ sidebar highlight
             "ended": sm["ended"],                    # last turn was the assistant finishing -> ✅ completed
+            "turn_end": sm.get("turn_end") or (_mtime0(f) if sm["ended"] else None),
             "mtime": mt,  # counts background-agent activity too
             "todo_total": todo_total, "todo_done": todo_done, "todo_current": todo_current,
             "todo_current_index": todo_current_index,

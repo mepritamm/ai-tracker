@@ -10,7 +10,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
 # `make bundle` emits a file that won't parse.
 from .store import paused_sids, notes_for
-from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync
+from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync, load_seen
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase
 from .overview import empty_heartbeat, headline, list_headline
@@ -47,6 +47,7 @@ def all_sessions(include_hidden=True):
         hidden = load_hidden()
         if hidden:
             out = [s for s in out if s.get("id") not in hidden]
+    seen = load_seen()                           # one read for the shared list
     pins = set(load_pins())                       # user-pinned ids, read live
     notes = load_notes()                          # per-session note stacks, read live
     open_flags = {}                               # session id -> unresolved 🚩 count, read live
@@ -105,6 +106,13 @@ def all_sessions(include_hidden=True):
     for s in out:
         sid = s.get("id", "")
         s.setdefault("wrapper", None)
+        s.setdefault("turn_end", None)
+        mark = seen.get(sid)
+        mark = mark if isinstance(mark, dict) else {}
+        at = mark.get("at", 0)
+        at = at if isinstance(at, (int, float)) else 0
+        end = s["turn_end"]
+        s["unread"] = bool(mark.get("manual") or (isinstance(end, (int, float)) and end > at))
         s["pinned"] = sid in pins
         s["gateway"] = gateway_of(s.get("model"))
         s["model_label"] = model_label(s.get("model"))
