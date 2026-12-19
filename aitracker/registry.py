@@ -1,10 +1,12 @@
 import os
+import glob
+import collections
 import shlex
 import sys
 from . import config
 import time
 
-from .providers.claude import ClaudeProvider, job_short, job_settings_path, _live_workers
+from .providers.claude import ClaudeProvider, job_short, job_settings_path, _live_workers, find_session, _continued_in, _job_fields, _session_meta, _mtime0
 from .providers.auggie import AuggieProvider
 from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
@@ -13,7 +15,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 from .store import paused_sids, notes_for
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync, load_seen
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
-from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase
+from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component
 from .overview import empty_heartbeat, headline, list_headline
 
 
@@ -220,6 +222,83 @@ def provider_for(sid):
         if p.prefix == "":
             return p
     return None
+
+
+def lineage(sid):
+    """Read recorded fork and daemon-continuation relationships, without resolving or writing forks.
+
+    Walk the connected component in both directions, up to 20 edges from the
+    requested session. Other providers have no recorded lineage and return one node.
+    """
+    if not isinstance(sid, str) or not sid:
+        return None
+    provider = provider_for(sid)
+    if provider is None:
+        return None
+    if provider.prefix:
+        data = provider.parse(sid)
+        if not data:
+            return None
+        meta = data.get('meta') or {}
+        return {'nodes': [{'id': sid, 'title': meta.get('title') or sid,
+                           'mtime': data.get('mtime', 0), 'rel': 'current'}], 'edges': [],
+                'truncated': False, 'note': 'No fork or continuation data recorded for this provider.'}
+    if not safe_path_component(sid) or not find_session(sid):
+        return None
+
+    paths = {}
+    for path in glob.glob(os.path.join(config.PROJECTS, '*', '*.jsonl')):
+        key = os.path.basename(path)[:-6]
+        if safe_path_component(key):
+            paths.setdefault(key, path)
+    edges = set()
+    def add(a, b, kind):
+        if isinstance(a, str) and isinstance(b, str) and safe_path_component(a) and safe_path_component(b):
+            edges.add((a, b, kind))
+    for parent, record in load_forks().items():
+        if isinstance(record, dict):
+            add(parent, record.get('child'), 'fork')
+    for key, path in paths.items():
+        add(key, _continued_in(path), 'continued')
+    for path in glob.glob(os.path.join(config.JOBS_DIR, '*', 'state.json')):
+        short = os.path.basename(os.path.dirname(path))
+        if len(short) < 4 or len(short) > 64 or any(c not in '0123456789abcdef' for c in short):
+            continue
+        try:
+            fields = _job_fields(path) or {}
+        except (OSError, ValueError, TypeError):
+            continue
+        add(fields.get('moved_from'), fields.get('session_id'), 'continued')
+    adjacency = {}
+    for a, b, kind in sorted(edges):
+        adjacency.setdefault(a, set()).add(b)
+        adjacency.setdefault(b, set()).add(a)
+    distance = {sid: 0}
+    todo = collections.deque([sid])
+    truncated = False
+    while todo:
+        current = todo.popleft()
+        for other in sorted(adjacency.get(current, ())):
+            if other in distance:
+                continue
+            if distance[current] >= 20 or len(distance) >= 2000:
+                truncated = True
+                continue
+            distance[other] = distance[current] + 1
+            todo.append(other)
+    titles = load_titles()
+    nodes = []
+    for key in distance:
+        path = paths.get(key)
+        try:
+            parsed_title = _session_meta(path).get('title') if path else ''
+        except (OSError, ValueError, TypeError, AttributeError):
+            parsed_title = ''
+        title = titles.get(key) or parsed_title or key
+        nodes.append({'id': key, 'title': title, 'mtime': _mtime0(path) if path else 0,
+                      'rel': 'current' if key == sid else 'related'})
+    return {'nodes': nodes, 'edges': [{'from': a, 'to': b, 'kind': kind} for a, b, kind in sorted(edges)
+                                    if a in distance and b in distance], 'truncated': truncated}
 
 
 def _models():

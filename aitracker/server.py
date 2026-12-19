@@ -13,7 +13,7 @@ from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, ma
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
-from .registry import all_sessions, parse_any, search_all, search_session, drill, _attached_pty, provider_for
+from .registry import all_sessions, parse_any, search_all, search_session, drill, _attached_pty, provider_for, lineage
 from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, SVC_WAIT, SVC_GRACE
@@ -358,7 +358,7 @@ def _load_config_strict():
 # Read-only (tunnel) mode: GET paths a remote caller may still reach. Exact allow-list -- anything
 # else (incl. /api/file, /api/tunnel/reveal, /api/term/*, and any future route) is refused.
 _RO_GET_ALLOW = frozenset((
-    "/", "/api/list", "/api/session", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
+    "/", "/api/list", "/api/session", "/api/lineage", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/image", "/api/flags", "/api/tunnel",
     "/api/config", "/api/events", "/api/retention",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
@@ -799,6 +799,15 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 traceback.print_exc()
                 self._json({"error": str(e)}, 500)
+        elif p.path == "/api/lineage":
+            sid = parse_qs(p.query).get("id", [""])[0]
+            try:
+                data = lineage(sid)
+            except Exception:
+                traceback.print_exc()
+                return self._json({"error": "Could not load lineage"}, 500)
+            return self._json(data if data else {"error": "session not found", "id": sid},
+                              200 if data else 404, etag=True)
         elif p.path == "/api/session":
             sid = parse_qs(p.query).get("id", [""])[0]
             try:

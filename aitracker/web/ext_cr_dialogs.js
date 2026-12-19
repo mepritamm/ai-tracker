@@ -3630,26 +3630,43 @@
     payload = payload || {};
     var chrome = buildChrome('fork-lineage', 'Fork lineage', 'branch', payload.sid || '', false);
     var body = chrome.body;
-    // FIX 5: the header subtitle is only the raw id (buildChrome's 4th arg) -- colour/id
-    // never carries meaning alone (doc 04's own rule), so say in words which session this
-    // is, resolving a human title the same way every other identity lookup in this file
-    // does (sessionTitleFor, added above for FIX 2).
-    if (payload.sid) {
-      var here = sessionTitleFor(payload.sid) || payload.sid.slice(0, 8);
-      body.appendChild(h('p', { class: 'cr-help-note' }, ['You are currently on ', h('strong', {}, [here]), '.']));
+    var graph = payload.lineage || {}, nodes = graph.nodes || [], edges = graph.edges || [];
+    var byId = Object.create(null), incoming = Object.create(null), children = Object.create(null);
+    nodes.forEach(function (n) { byId[n.id] = n; incoming[n.id] = 0; children[n.id] = []; });
+    edges.forEach(function (e) {
+      if (!byId[e.from] || !byId[e.to]) return;
+      children[e.from].push(e); incoming[e.to]++;
+    });
+    var list = h('div', { class: 'cr-lineage-tree', role: 'list', 'aria-label': 'Session lineage' });
+    body.appendChild(list);
+    var seen = Object.create(null);
+    function row(id, depth, relation) {
+      var n = byId[id], repeat = !!seen[id];
+      var line = h('div', { class: 'cr-lineage-row' + (id === payload.sid ? ' is-current' : ''), role: 'listitem' });
+      line.style.paddingLeft = (depth * 20) + 'px';
+      if (depth) {
+        var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 16 20'); svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('class', 'cr-lineage-connector');
+        var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'M2 0 V10 H15'); path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor'); svg.appendChild(path); line.appendChild(svg);
+      }
+      var label = n.title || id;
+      if (id === payload.sid) line.appendChild(h('strong', { text: label + ' (current)' }));
+      else line.appendChild(h('button', { class: 'cr-link cr-linklike', type: 'button', text: label,
+        onclick: function () { if (typeof payload.onOpen === 'function') payload.onOpen(id); close(); } }));
+      if (relation) line.appendChild(h('span', { class: 'cr-lineage-relation', text: relation === 'fork' ? 'Fork' : 'Continuation' }));
+      if (repeat) line.appendChild(h('span', { class: 'cr-lineage-relation', text: 'Already shown' }));
+      list.appendChild(line);
+      if (repeat) return;
+      seen[id] = true;
+      children[id].forEach(function (e) { row(e.to, depth + 1, e.kind); });
     }
-    function linkRow(label, targetSid) {
-      body.appendChild(h('p', {}, [
-        label + ' ',
-        h('button', { class: 'cr-link cr-linklike', type: 'button', text: targetSid, onclick: function () { if (payload.onOpen) payload.onOpen(targetSid); close(); } }),
-        '.',
-      ]));
-    }
-    if (payload.continuedAs) linkRow('This session continues as', payload.continuedAs);
-    if (payload.continuedFrom) linkRow('Continued from', payload.continuedFrom);
-    if (!payload.continuedAs && !payload.continuedFrom) {
-      body.appendChild(emptyState({ title: 'No fork lineage', body: 'This session was not forked and has no known continuation.' }));
-    }
+    nodes.forEach(function (n) { if (!incoming[n.id] && !seen[n.id]) row(n.id, 0, ''); });
+    nodes.forEach(function (n) { if (!seen[n.id]) row(n.id, 0, ''); });
+    if (graph.note) body.appendChild(h('p', { class: 'cr-help-note', text: graph.note }));
+    if (graph.truncated) body.appendChild(h('p', { class: 'cr-help-note', text: 'Lineage is limited to nearby sessions.' }));
     return { backdrop: chrome.backdrop, panel: chrome.panel };
   }
 

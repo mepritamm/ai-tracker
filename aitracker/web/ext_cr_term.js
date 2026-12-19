@@ -168,6 +168,7 @@
       '</div>' +
       '<div class="cr-term-divider"></div>' +
       '<div class="cr-term-group" data-group="manage">' +
+        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="lineage">Lineage</button>' +
         '<button type="button" class="cr-term-btn cr-term-btn-ghost cr-term-btn-manage" data-action="manage">' +
           '<span class="cr-emo" aria-hidden="true">' + ico('menu') + '</span> Manage terminals' +
           '<span class="cr-term-badge" data-el="badge" hidden>0</span>' +
@@ -1110,24 +1111,22 @@
     });
   }
 
-  // ===== fork lineage — reads the SAME d.continued_as/d.continued_from fields app.js's own
-  // renderForkLinks() already reads off GET /api/session (registry.py, every provider). No new
-  // endpoint: this is exactly the shared session-detail dict conventions rule 3/4 already ships.
+  // The server provides the complete connected lineage, not just one fork hop.
   function _openLineageDialog() {
     if (!st.sessionId) return;
-    fetch("/api/session?id=" + encodeURIComponent(st.sessionId)).then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!d || d.error) return;
-        ctx.dialog("fork-lineage", {
-          sid: st.sessionId,
-          continuedAs: d.continued_as || null,
-          continuedFrom: d.continued_from || null,
-          onOpen: function (targetSid) { if (ctx.go) ctx.go("detail", targetSid); },
-        });
-      }).catch(function (e) {
-        // never fail silently — the convention both files follow elsewhere.
-        showToast("Couldn’t load session lineage — " + e);
+    var sid = st.sessionId;
+    fetch("/api/lineage?id=" + encodeURIComponent(sid)).then(function (r) {
+      if (!r.ok) throw new Error('request failed');
+      return r.json();
+    }).then(function (d) {
+      if (!d || d.error || st.sessionId !== sid) return;
+      if (ctx && typeof ctx.dialog === 'function') ctx.dialog("fork-lineage", {
+        sid: sid, lineage: d,
+        onOpen: function (targetSid) { if (ctx && typeof ctx.go === 'function') ctx.go("detail", targetSid); },
       });
+    }).catch(function (e) {
+      showToast("Couldn’t load session lineage — " + e);
+    });
   }
 
   // ===== header info: cwd + resume command, from the session-detail dict =====================
