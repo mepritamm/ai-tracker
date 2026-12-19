@@ -66,7 +66,7 @@ concurrent sessions sharing one checkout, so it may hold another session's WIP. 
 `git fetch personal`, then cut a worktree on its own branch from the freshest base (no `origin` remote,
 only `personal`): `git worktree add -b <branch> .claude/worktrees/<name> personal/main` (or EnterWorktree,
 then reset onto `personal/main`). Do **all** edits and `make check` there. Ship via `/tracker-push`, which
-commits in the worktree, runs `/branch-sync`, and pushes. Step 5 covers the sync and push. Mirrors bug-smasher's `smasher-gap`
+commits in the worktree, runs `/branch-sync`, and pushes. Step 5 covers the sync and push. Mirrors another local tool's `smasher-gap`
 Worktree-discipline thesis.
 
 **Branch from the latest default branch, sync before every push.** Cut the worktree's branch from the latest `main` (this repo's default; remote `personal`, no `origin`) — never implement on `main` or in the primary checkout. **Run the `branch-sync` skill (`/branch-sync`) in that worktree right before every push** (including the push `/tracker-push` makes), so the branch carries the latest `main` and `make check` ran on it.

@@ -87,9 +87,9 @@ cleanly, when actually a brand-new (uninitialized) session is now sitting open.
 
 | Label | Session id | mtime | How classified | cwd |
 |---|---|---|---|---|
-| Background agent (bg, done) | `eb5db9b4-4c93-41ab-9b2d-1b7c08518dc8` | 2026-08-24 17:56 (~20 min before testing) | `"sessionKind":"bg"` in the `.jsonl`; `claude agents --json` shows `"kind":"background", "state":"done", "status":"idle"` | `.../VIDA20/dw-vida-stack` |
-| Background agent (bg, blocked/awaiting input) | `e4e6bdd6-937b-4b4a-ac2f-9a8c7789e5b7` | 2026-08-24 18:08 (~8 min before testing) | same as above; `claude agents --json` shows `"state":"blocked"` | `.../VIDA20/dw-vida-stack/.claude/worktrees/vida-audit-bot-handover` |
-| Interactive, most-recently-touched non-bg | `01e1d3a3-f1ed-4e88-9858-0256c0a51bee` | 2026-08-24 15:28 (~2h48m before testing) | `claude agents --json` `"kind":"interactive"`, no `sessionKind:"bg"` field in the jsonl | `.../VIDA20` |
+| Background agent (bg, done) | `eb5db9b4-4c93-41ab-9b2d-1b7c08518dc8` | 2026-08-24 17:56 (~20 min before testing) | `"sessionKind":"bg"` in the `.jsonl`; `claude agents --json` shows `"kind":"background", "state":"done", "status":"idle"` | `.../workspace/example-service` |
+| Background agent (bg, blocked/awaiting input) | `e4e6bdd6-937b-4b4a-ac2f-9a8c7789e5b7` | 2026-08-24 18:08 (~8 min before testing) | same as above; `claude agents --json` shows `"state":"blocked"` | `.../workspace/example-service/.claude/worktrees/assistant-audit-bot-handover` |
+| Interactive, most-recently-touched non-bg | `01e1d3a3-f1ed-4e88-9858-0256c0a51bee` | 2026-08-24 15:28 (~2h48m before testing) | `claude agents --json` `"kind":"interactive"`, no `sessionKind:"bg"` field in the jsonl | `.../workspace` |
 | Interactive, stale (weeks old) | `5bf2fba9-987a-4c1f-b3ee-e88460321543` | 2026-07-27 13:21 (~4 weeks before testing) | no `sessionKind` field; ordinary `entrypoint:"cli"` | `.../ai-tracker` |
 | Non-existent (control) | `00000000-0000-0000-0000-000000000000` | n/a | doesn't exist | n/a |
 
@@ -119,7 +119,7 @@ glossed over.
   actual marker distinguishing them is a *different* field, `"sessionKind":"bg"`.
 - Every session found with `entrypoint:"sdk-cli"` on this machine was either a pytest
   fixture under `/private/var/folders/.../pytest-of-pritammondal/...` or a session in
-  an old, now-abandoned `bug-smasher` worktree — none had `"sessionKind":"bg"`, and
+  an old, now-abandoned `another local tool` worktree — none had `"sessionKind":"bg"`, and
   none triggered the "currently running as a background agent" refusal when resumed
   (not individually re-tested for all of them, but the field pattern strongly suggests
   `sdk-cli` entrypoint means "this session was launched by some Claude Agent SDK
@@ -224,7 +224,7 @@ Ready for review
 
 Needs input
 ✻ audit-bot          choose: wrap all git/g…            #7801   d
-✻ AIO-2925           say the word and I'll…             ⧉      15d
+✻ PROJ-2925           say the word and I'll…             ⧉      15d
 ... [17 more rows, real session names/ids from this machine] ...
 
 Completed

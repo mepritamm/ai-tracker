@@ -15,7 +15,7 @@ Evidence came from read-only disk inspection (file reads and Python over `~/.cla
 - It calls `ClaudeProvider.list()` → `list_sessions(limit=200)` (`providers/claude.py:849,880`). Only the 200 newest of 238 transcripts are included.
 - Each row's `cwd` is the transcript's **first** cwd only (`_session_meta`, `claude.py:269` `if not cwd and o.get("cwd")`).
 
-148 of 238 transcripts change cwd mid-session. Orchestrators start in non-repo parent dirs (`.../AIengg`, `.../VIDA20`) and then `cd` into repos.
+148 of 238 transcripts change cwd mid-session. Orchestrators start in non-repo parent dirs (`.../AIengg`, `.../workspace`) and then `cd` into repos.
 
 **Repro (measured).**
 
@@ -24,7 +24,7 @@ Evidence came from read-only disk inspection (file reads and Python over `~/.cla
 | Top-200 first cwds | 5 |
 | Every cwd in every transcript | 23 |
 
-The 18 missed repos are all of `VIDA20/repos/dw-*`, `theAppWorkspace/*`, `dw-vida-chat-ai`, and others. Expected: every repo with a worktree is listed.
+The 18 missed repos are all of `workspace/repos/dw-*`, `theAppWorkspace/*`, `example-service`, and others. Expected: every repo with a worktree is listed.
 
 A second miss: Claude Code prunes transcripts after 30 days (`cleanupPeriodDays` is unset, so the default applies). With an interval of up to 12 months, a repo whose sessions have aged out disappears.
 
@@ -89,7 +89,7 @@ Red-proof: drop the idle term, and the fresh worktree is removed by `run_once("s
 ### B4. `git worktree remove` without `--force` silently deletes gitignored files (C6)
 **Defect.** Plan §3 measures cleanliness with `status --porcelain=v1 --untracked-files=normal`, which hides ignored files. Plan §5.2 relies on `worktree remove` refusing unclean trees. Git's definition of clean is "no untracked files and no modification in tracked files", and ignored files are not "untracked". So they are deleted with no refusal.
 
-**Repro (measured).** 36 of the 54 `dw-vida-ai` worktrees hold a gitignored `.env`. Memory notes say vida worktrees boot from their own `.env`, and some carry creds or config. The same applies to local eval outputs, `config.json`/`flags.json` in tracker checkouts, and similar files. If such a worktree is otherwise reclaimable, actual: `.env` is gone. Expected: listed, kept.
+**Repro (measured).** 36 of the 54 `example-service` worktrees hold a gitignored `.env`. Memory notes say the assistant's worktrees boot from their own `.env`, and some carry creds or config. The same applies to local eval outputs, `config.json`/`flags.json` in tracker checkouts, and similar files. If such a worktree is otherwise reclaimable, actual: `.env` is gone. Expected: listed, kept.
 
 **Fix direction.** Ignored, non-regenerable files make a worktree pending, not reclaimable. Do not add `--force` anywhere, and do not delete ignored files selectively.
 
@@ -98,7 +98,7 @@ Red-proof: drop the idle term, and the fresh worktree is removed by `run_once("s
 2. Store `ignored: n` and `ignored_files: [first 20]`.
 3. `pending` if `ignored > 0`, with the label `"1 local ignored file (.env)"`. `reclaimable` requires `ignored == 0`.
 
-*Note.* The 36 vida worktrees then never auto-delete; Resume is the route. That is the correct fail-closed state, and the user may choose to widen the allowlist.
+*Note.* The 36 assistant worktrees then never auto-delete; Resume is the route. That is the correct fail-closed state, and the user may choose to widen the allowlist.
 
 **Test.** Fixture A (merged, clean) plus `.gitignore` with `.env`, plus `A/.env`. `classify` returns `pending`. After `run_once("safe")`, `A/.env` is byte-identical. Red-proof: drop the ignored term, and `.env` is gone.
 
@@ -174,7 +174,7 @@ Missing items also never report the branch's unpushed commits, which is a C1 gap
 **Test.** Point `SCRATCH_ROOT` at a **symlink** to a temp dir. A done-job tree is removed. A sibling `<root>0/x` is kept.
 
 ### S5. Git trees inside tmp are kept but never listed (C1), and pin their job tmp forever (C6)
-**Defect.** §5.3 keeps any tmp tree containing `.git`, which is right, but nothing feeds those repos into discovery. Measured: **50** git trees under `JOBS_DIR/*/tmp`. Most are linked worktrees, e.g. `jobs/84ee6941/tmp/ctrl` → `dw-vida-ai/.git/worktrees/ctrl`. **9 standalone repos** are reachable from no other source: `jobs/495e16aa/tmp/orpoc`, `c711bfa2/tmp/{a360-kb,oppapi,…}`, `ffd3fc52/tmp/gitproof/{up,down}`, `1974901a/tmp/base`, `aab75f6e/tmp/ac`. Scratch also has one: `/tmp/claude-501/.../scratchpad/ortest`.
+**Defect.** §5.3 keeps any tmp tree containing `.git`, which is right, but nothing feeds those repos into discovery. Measured: **50** git trees under `JOBS_DIR/*/tmp`. Most are linked worktrees, e.g. `jobs/84ee6941/tmp/ctrl` → `example-service/.git/worktrees/ctrl`. **9 standalone repos** are reachable from no other source: `jobs/495e16aa/tmp/orpoc`, `c711bfa2/tmp/{work-kb,oppapi,…}`, `ffd3fc52/tmp/gitproof/{up,down}`, `1974901a/tmp/base`, `aab75f6e/tmp/ac`. Scratch also has one: `/tmp/claude-501/.../scratchpad/ortest`.
 
 The result:
 - unpushed work in those trees is invisible (C1);

@@ -32,9 +32,9 @@ Severity count: **0 high, 1 medium, 5 low, 3 info/no-change.**
   to the `$HOME` branch of `util.py:396-402`.
 - **Repro (real data, 400 most recent transcripts on this machine).** 197 of 400 sessions record more than one cwd.
   In 67 of them the last cwd is a non-worktree subdirectory of the first. Of the 15 such sessions with edits, 4 show
-  files unshortened. Example: first cwd `~/…/VIDA20/dw-vida-stack`, last cwd `…/dw-vida-stack/analytics/trace-readout`;
-  the file `…/dw-vida-stack/reports/foundry-prod-replacement-dev.md` displays as
-  `~/Documents/Projects/AIengg/VIDA20/dw-vida-stack/reports/foundry-prod-replacement-dev.md`, but the expected
+  files unshortened. Example: first cwd `~/…/workspace/example-service`, last cwd `…/example-service/analytics/trace-readout`;
+  the file `…/example-service/reports/foundry-prod-replacement-dev.md` displays as
+  `~/Documents/Projects/AIengg/workspace/example-service/reports/foundry-prod-replacement-dev.md`, but the expected
   narration-style display is `reports/foundry-prod-replacement-dev.md`. That is exactly the screenshot symptom the
   plan sets out to fix. The `./` group also changes meaning each time the session `cd`s, so rows jump between groups
   from one ~2 s poll to the next.

@@ -10,7 +10,7 @@ Status: PLAN (no code yet). Author: opus plan agent, 2026-12-16. Shape: `tracker
 
 Screenshot context: control-room detail → EVIDENCE → FILES lists rows like
 `/Users/pritammondal/Documents/Projects/AIeng…  +4  AGENT  md` — the absolute path is ellipsised from the
-right, so every row looks identical. The narration in the same session reads `reports/aio-4874/technical-plan.md`.
+right, so every row looks identical. The narration in the same session reads `reports/PROJ-4874/technical-plan.md`.
 
 ## Step 1 — Frame the gap
 
@@ -60,16 +60,16 @@ one-token change in `mergeTimeline`).
 
 ```
 {path, ops, created, last, agent?, alive,          # existing
- rel:  "reports/aio-4874/technical-plan.md",       # NEW display path
- dir:  "reports/aio-4874" | "" | null,             # NEW folder group key ("" = project root, null = not a local path)
+ rel:  "reports/PROJ-4874/technical-plan.md",       # NEW display path
+ dir:  "reports/PROJ-4874" | "" | null,             # NEW folder group key ("" = project root, null = not a local path)
  ext:  "md" | ""}                                  # NEW lowercase extension, no dot ("" = none / dotfile)
 ```
 
 `rel` rules (the "don't shorten too much" contract — only prefixes are collapsed, never the tail):
 1. Under the session cwd (`local == cwd` or startswith `cwd + os.sep`) → `os.path.relpath(local, cwd)`
-   e.g. `reports/aio-4874/technical-plan.md`, `.claude/worktrees/foo/aitracker/web/app.js`.
+   e.g. `reports/PROJ-4874/technical-plan.md`, `.claude/worktrees/foo/aitracker/web/app.js`.
 2. Else under `$HOME` → `"~" + local[len(home):]` e.g. `~/.claude/plans/x.md`,
-   `~/Documents/Projects/AIengg/dw-vida-stack/src/a.py`.
+   `~/Documents/Projects/AIengg/example-service/src/a.py`.
 3. Else → the normalized absolute path (`/tmp/x.py`, `/abs/new.py`).
 4. Not a local path (`http(s)://…`, or relative with no cwd) → `rel = path` unchanged, `dir = None`.
 5. Non-string `path` (malformed model JSON; annotate_liveness already passes it through) → no new keys;
@@ -109,7 +109,7 @@ function filesHtml(files, mode) { ... }   // the whole panel body string, pure, 
 ```
 Group keys / labels:
 - `folder`: key `f.dir`; label `"./"` for `""` (project root), `"links & other"` for `null`/missing, else
-  the `dir` string itself (`reports/aio-4874`, `~/.claude/plans`). Row text = `f.rel` minus the
+  the `dir` string itself (`reports/PROJ-4874`, `~/.claude/plans`). Row text = `f.rel` minus the
   `dir + "/"` prefix (i.e. the file name, or `name` for root) — see Decision 2.
 - `type`: key `f.ext`; label `ext.toUpperCase()` or `"no extension"`. Row text = full `f.rel`.
 - `who`: key `f.agent ? "agent" : "main"`; labels `"main session"` / `"background agents"`. Row text = full `f.rel`.
@@ -175,7 +175,7 @@ either renderer. That keeps "one implementation" without pretending this change 
 {url, group, verb, agent, count, t,             # existing
  kind:  "pr" | "jira" | "confluence" | "slack" | "github" | "local" | "file" | "web",
  host:  "github.com" | "example-org.atlassian.net" | "localhost:8790" | "" (local file),
- label: "github.com/o/r/pull/12" | "reports/aio-4874/p.md" | "localhost:8790/api/x"}
+ label: "github.com/o/r/pull/12" | "reports/PROJ-4874/p.md" | "localhost:8790/api/x"}
 ```
 - `kind` (new `_dlKind(url)` next to `_dlHostOf`, `app.js:2031`): PR = came from `prs[]` or matches the
   existing `/(pull|pull-requests|merge_requests)\/\d+/`; `atlassian.net/browse/` or `/jira/` → jira;
@@ -221,9 +221,9 @@ var GROUP_MODES = {
 - `tests/test_cr_files_grouping.py` (rename to `tests/test_cr_group_by.py`, one file for both panels):
   - `window.deriveLinks` over a session with `prs:[{url:"https://github.com/o/r/pull/12",created:true}]`,
     a created file `{path:"/w/p/reports/a.md", rel:"reports/a.md", alive:true}`, narration citing
-    `https://example-org.atlassian.net/browse/AIO-1`, `https://x.slack.com/archives/C1/p2`,
+    `https://example-org.atlassian.net/browse/PROJ-1`, `https://x.slack.com/archives/C1/p2`,
     `http://localhost:8790/api/session` → kinds `pr, file, jira, slack, local`; labels
-    `github.com/o/r/pull/12`, `reports/a.md`, `example-org.atlassian.net/browse/AIO-1`, …
+    `github.com/o/r/pull/12`, `reports/a.md`, `example-org.atlassian.net/browse/PROJ-1`, …
   - `linksHtml(links,"kind")` → headers in first-appearance order; each `<a>` has `href` and `title` =
     full URL and visible text = label (no `https://`). `linksHtml(links,"source")` reproduces today's two
     headers `GENERATED HERE` / `WORKED ON` (regression guard for the current default view).
@@ -320,8 +320,8 @@ Second risk: localStorage unavailable (private mode) → try/catch, default `fol
    relevant pieces". Cheaper alternative: folder-only headers, no toggle (type is already visible via the
    `md`/extension in the name, agent via the AGENT tag) — saves ~25 lines of JS + CSS.
 2. **Row text inside a folder group.** Plan shows only the part after the group's folder (`p.md` under
-   header `reports/aio-4874`), with the full narration-style path in type/who modes and the absolute path
-   in the tooltip. Alternative: always show the full cwd-relative path (`reports/aio-4874/p.md`) even under
+   header `reports/PROJ-4874`), with the full narration-style path in type/who modes and the absolute path
+   in the tooltip. Alternative: always show the full cwd-relative path (`reports/PROJ-4874/p.md`) even under
    its folder header — redundant but identical to the narration text in every mode.
 3. **Links default grouping.** Plan keeps today's `source` view (GENERATED HERE / WORKED ON) as the Links
    default, with `kind · host · who` on the toggle, so nothing moves until you click. Alternative: default

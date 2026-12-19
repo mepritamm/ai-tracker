@@ -45,7 +45,7 @@ job items → `agentWatchJob` toast and `onDone`.
   Before this change, `upgrade_candidates()` ran only when someone pressed Upgrade. Now it runs in the background
   whenever any pane is open, which is the normal state.
 - **Repro.** Open 3 Claude panes on sessions whose transcripts are 20 to 60 MB (this machine has several, for example
-  the VIDA stack sessions). Let them work.
+  the assistant stack sessions). Let them work.
   - Expected: a recorder tick costs milliseconds.
   - Actual: each tick costs about 1.3 to 10 s of pure-Python parse per active pane (probe 3), holding the GIL against
     the dashboard's 2-second polls.

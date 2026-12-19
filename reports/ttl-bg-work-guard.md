@@ -7,7 +7,7 @@ Shaped by `/tracker-gap`: one shared seam, both reap paths, a test that goes red
 
 > "why this session was closed by the ttl when it was running 2 monitors for 2 different shell, please fix this issue"
 
-Screenshot: `~/.claude/jobs/217d27f0/tmp/pasted-394a264c6983.png`, session "aio-4120 root cause investigation (3)", CC 2.1.329.
+Screenshot: `~/.claude/jobs/217d27f0/tmp/pasted-394a264c6983.png`, session "PROJ-4120 root cause investigation (3)", CC 2.1.329.
 
 | Clause | Plan verdict |
 |---|---|
@@ -32,13 +32,13 @@ Screenshot: `~/.claude/jobs/217d27f0/tmp/pasted-394a264c6983.png`, session "aio-
 
 Facts, all read-only:
 
-- **The session.** `820623c5-2616-4ee6-9998-e90ad4a66637` (`~/.claude/projects/-Users-…-VIDA20-repos-dw-vida-ai/820623c5….jsonl`, customTitle "aio-4120 root cause investigation (3)").
+- **The session.** `820623c5-2616-4ee6-9998-e90ad4a66637` (`~/.claude/projects/-Users-…-workspace-repos-example-service/820623c5….jsonl`, customTitle "PROJ-4120 root cause investigation (3)").
   - It is a **Claude daemon background job**. `~/.claude/sessions/8967.json` has `kind:"bg"`, `jobId:"820623c5"`, REPL pid 8967, alive since Nov 20.
   - The tracker pane only *displays* it. Pane `ae33640752a1` has cmd `claude --resume 820623c5…`. Its foreground is actually `/Users/…/.local/bin/claude attach 820623c5` (pid 92623), which is the bg-refusal → attach swap.
   - **Closing the pane did not stop the session.** REPL 8967 kept running.
 - **TTL.** `config.json` sets `TERM_IDLE_TTL_MIN: 10`, so the window is `max(300, 600)` = 600 s.
 - **Timeline** (`~/.claude/jobs/820623c5/timeline.jsonl`, UTC; IST = UTC+5:30):
-  - `13:49:19` → `state:"blocked"`, "recreate `~/.a360-aio4120-session.env` … so the Platform API field inventory can run."
+  - `13:49:19` → `state:"blocked"`, "recreate `~/.work-aio4120-session.env` … so the Platform API field inventory can run."
   - `13:51:22` → still `blocked` ("needs input"). The last transcript line is `13:51:23` (the task-notification for the agent "drop brain fallback", which had already finished at 13:51:16).
   - `14:39:43` → the user typed "continue please" in a **new** pane (`ae33640752a1`, started 14:39:24 UTC = 20:09 IST). The screenshot is this re-attached pane, taken at 20:11 IST.
 - **Background work in the 13:51 → 14:39 UTC window: none.**

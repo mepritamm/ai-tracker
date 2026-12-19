@@ -258,7 +258,7 @@ Facts: F1 holds (gated by remote flag `tengu_resume_open_live_bg`, default true)
 
 1. HIGH: Step 4's recycled-pid check rejects every holder on this machine (procStart is UTC, `ps` prints IST). Mocked test stays green. Fix: use `TZ=UTC` (moot if Step 4 is cut).
 2. HIGH: `live_repl_pid` treats a parked REPL (`parkedJobId` present) as a holder; `hxe` skips those. Fix: skip them (moot if cut).
-3. HIGH: on this machine the feature fires for nothing identified. 3 terminals, 3 folders. The likely real case (dw-vida-ai pane 7137c766afb2, pid 48357, parked) is misclassified as standalone; a parked pane's session has moved to a daemon job. Whether killing a parked TUI is safe is unmeasured. Fix: new E7, then decide.
+3. HIGH: on this machine the feature fires for nothing identified. 3 terminals, 3 folders. The likely real case (example-service pane 7137c766afb2, pid 48357, parked) is misclassified as standalone; a parked pane's session has moved to a daemon job. Whether killing a parked TUI is safe is unmeasured. Fix: new E7, then decide.
 4. HIGH: Step 2 can hang a fresh terminal for 120s and then not start Claude (a key or unmatched reply during rc marks dirty; `_inject_argv(deferred=True)` keeps failing). Fix: cut Step 2, file F4 separately.
 5. MEDIUM: false dirty on the primary shell (arrow, backspace, Ctrl-U, Ctrl-L, Tab, mouse, ESC, DCS). One stray arrow means every later open gets a new terminal. Fix: same as 4.
 6. HIGH overengineered: Step 3 has near-zero value (0 live overflow rows; spares come from a picker tab with a viewer) and a regression (`folder=True` routes spares into `_session_ptys`' folder branch, which ignores `spawned`, so a hand-typed Claude stops matching and `registry._attached_pty` loses it). Fix: cut.
@@ -297,7 +297,7 @@ Mapping: the original's transcript holds `{"type":"continued-in","sessionId":O,"
 
 | Question | Answer |
 |---|---|
-| Which row does the dashboard show? | Both: `5c109d81` "vida-sprint-board" and `48a30864` "vida-sprint-board (2)"; not linked today |
+| Which row does the dashboard show? | Both: `5c109d81` "assistant-sprint-board" and `48a30864` "assistant-sprint-board (2)"; not linked today |
 | What to type for a moved session? | `claude --resume <J>` (CLI converts to attach; if J ended it resumes J normally) |
 | How does an original id find its job? | New `background_id(sid)`: `sid` if `daemon_repl_pid(sid)>0`, else J if the tail's `continued-in` names J and `daemon_repl_pid(J)>0`, else "" |
 | Is a target known only by its original id "background"? | Yes, via that mapping; it runs as J |

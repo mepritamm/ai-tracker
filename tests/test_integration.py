@@ -1645,7 +1645,7 @@ class TestNarrationBareUrlsAreLinks(unittest.TestCase):
         d = os.path.join(config.PROJECTS, "proj"); os.makedirs(d, exist_ok=True)
         lines = [{"type": "user", "cwd": "/x", "message": {"role": "user", "content": "go"}},
                  {"type": "assistant", "timestamp": "2026-06-22T10:00:00Z", "message": {"content": [
-                     {"type": "text", "text": "| Ticket | PR |\n|---|---|\n| AIO-1 | %s |" % self.PR}]}}]
+                     {"type": "text", "text": "| Ticket | PR |\n|---|---|\n| PROJ-1 | %s |" % self.PR}]}}]
         with open(os.path.join(d, "surl.jsonl"), "w") as fh:
             fh.write("\n".join(json.dumps(o) for o in lines) + "\n")
         _write_auggie("aurl", "t", resp="opened %s." % self.PR)

@@ -23,7 +23,7 @@ full-file parse or any O(file size) work to the cheap list path (`list_sessions(
     the SAME join `parse_session()`'s `errors_by_id` does over the whole file
     (`providers/claude.py` ~line 1077), just narrower. Confirmed against a real
     session with an errored Bash call
-    (`.../VIDA20-dw-vida-stack/ba87da7f-....jsonl`, `tool_use_id
+    (`.../workspace-example-service/ba87da7f-....jsonl`, `tool_use_id
     toolu_01M2984CDHxvjZjm6XG7o6ac`, `is_error:true`).
   - **Auggie** (`providers/auggie.py`): even better — `list_auggie()`'s cache-miss
     path already `json.load()`s the **entire** session file into memory (comment at

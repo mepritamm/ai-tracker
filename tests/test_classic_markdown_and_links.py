@@ -610,7 +610,7 @@ class TestMdAutolinksBareUrls(unittest.TestCase):
     def setUpClass(cls):
         driver = _APP_JS_STUB_PREAMBLE + _read_app_js() + r"""
 var OUT = {};
-OUT["table"] = mdBlock("| Ticket | PR |\n|---|---|\n| AIO-1 | https://github.com/o/r/pull/1106 |");
+OUT["table"] = mdBlock("| Ticket | PR |\n|---|---|\n| PROJ-1 | https://github.com/o/r/pull/1106 |");
 OUT["trailing"] = md("see https://example.com/a?x=1&y=2.");
 OUT["mdlink"] = md("[PR](https://example.com/p)");
 OUT["code"] = md("`https://example.com/c`");

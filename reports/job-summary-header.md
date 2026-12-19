@@ -26,7 +26,7 @@ Branch: `worktree-job-summary-header` (worktree `.claude/worktrees/job-summary-h
 | C9 | Clicking the cost chip shows $ saved by prompt caching | implemented + final review fixed (test_session_cost: PriceTests.test_cache_savings_gross_premium_net, AuggieCostTests.test_auggie_recorded_cost_and_subagents; test_header_and_cost_ui: test_cr_cost_chip_is_button_and_opens_modal, test_cost_modal_reported_line) |
 | C10 | Clicking the cost chip shows $ burned by the session's agents (sub-agents) | implemented + final review fixed (test_session_cost: ClaudeCostTests.test_agents_cost_split_and_rows, AuggieCostTests.test_auggie_recorded_cost_and_subagents; test_header_and_cost_ui: test_cr_cost_chip_is_button_and_opens_modal) |
 
-### Contract addendum 2 (verbatim, mid-turn; screenshot: Narration modal with a "**Draft reply for Bharadwaj** (not posted): > No direct ViDA impact. …" paragraph)
+### Contract addendum 2 (verbatim, mid-turn; screenshot: Narration modal with a "**Draft reply for Bharadwaj** (not posted): > No direct impact on the assistant. …" paragraph)
 
 > this kind of draft reply should always come up with a copy option like we show it for the code copy such that it can easily be copy and pasted into the slack or any other places
 
@@ -188,11 +188,11 @@ scanned for a lead label (a line starting `**…draft…**` or a `#` heading con
 13 hits. **All 7 genuine drafts are a label line followed (optionally after one blank line) by a
 `>` blockquote run**: "**Draft reply for Bharadwaj** (not posted):", "**Draft 1: reply to Manu**
 (Slack DM…)", "**Draft 2: your section for the POC results doc**", "## 3. Slack message draft (for
-review — not posted)", "## Ticket draft for the `dw-vida-ai` fixes", "**Draft post**, to go out
-after…", "**Draft Jira comment for AIO-4183.** Posting it…". The 6 non-drafts are a label followed by
+review — not posted)", "## Ticket draft for the `example-service` fixes", "**Draft post**, to go out
+after…", "**Draft Jira comment for PROJ-4183.** Posting it…". The 6 non-drafts are a label followed by
 a list, a bold paragraph or a mermaid fence ("**Draft plan:**" + numbered list, "**P2 is green… the
 PR stays draft.**", "**What BT's item #3 changed in the draft:**", "## 4. What the saved draft task
-looked like…" + mermaid, "**AIO-4258 + AIO-4282: both real, two draft comments written.**" + list,
+looked like…" + mermaid, "**PROJ-4258 + PROJ-4282: both real, two draft comments written.**" + list,
 a bold PR link). 427 further blocks mention "draft" only in prose; 62 contain some `>` line (quoted
 prompts etc., no draft label). **Why the screenshot showed an inline "> ":** `mdBlock()` has no
 blockquote branch at all — the paragraph loop (`app.js:218-220`) swallows the label line and the `>`

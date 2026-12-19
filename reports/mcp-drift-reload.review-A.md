@@ -38,7 +38,7 @@ over the 25 newest real transcripts and printed only server names / counts.
   `failedMcpServers`), a server that FAILED at start is indistinguishable from one ADDED after start.
 - Repro (real data, names only): live session `eee5cde2` (entrypoint cli; transcript has only
   `mcp_instructions_delta`×7 + `api-request-shape`×6, no deferred delta) → `stale: True`,
-  `missing: ['dynatrace-nonprod', 'vida-ops']` (user / local scope). Neither was added after start as
+  `missing: ['dynatrace-nonprod', 'assistant-ops']` (user / local scope). Neither was added after start as
   far as the evidence shows; expected: no "config changed" claim. For a bg job the same state offers
   Reload, which stops the running turn and cannot fix a server that is down.
 - Fix direction: (a) honest, server-owned wording; (b) only assert `stale` (and offer Reload) when the

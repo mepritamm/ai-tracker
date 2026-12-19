@@ -33,7 +33,7 @@ LEGACY_MESSAGE = (
 machine may still emit exactly this (see term_gate.REFUSAL_MARKER's docstring)."""
 
 
-MXE_MESSAGE = ("vida-sprint-board is running in the background (48a30864). Run `claude attach "
+MXE_MESSAGE = ("assistant-sprint-board is running in the background (48a30864). Run `claude attach "
                "48a30864` to open it, or `claude stop 48a30864` first to resume it here.")
 """The third wording (CLI 2.1.318's `mxe`, from its binary): `${title} is running in the background
 (${jobId}).` -- the title is free text, so only the tail is matched."""

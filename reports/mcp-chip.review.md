@@ -55,10 +55,10 @@ plan's evidence pass missed: auth-stub tools, and snapshot semantics plus `mcp_i
   - `pendingMcpServers`, `needsAuthMcpServers` and `failedMcpServers` are full snapshots in every delta. The observed
     sequence `[a,b] → [] → [a,b] → []` appears as each server connects, drops and reconnects. The code only ever adds
     with last-write-wins and never clears.
-- **Repro (shape from real transcript `0f59d72f…`, bug-smasher, mid-session):**
-  1. delta P=`[a360-knowledge-mcp]`.
-  2. delta add `mcp__a360-knowledge-mcp__*`, then instructions I+ `a360-knowledge-mcp`.
-  3. delta P=`[a360-knowledge-mcp]` with removedNames of all its tools, then instructions I- `a360-knowledge-mcp`.
+- **Repro (shape from real transcript `0f59d72f…`, another local tool, mid-session):**
+  1. delta P=`[work-knowledge-mcp]`.
+  2. delta add `mcp__work-knowledge-mcp__*`, then instructions I+ `work-knowledge-mcp`.
+  3. delta P=`[work-knowledge-mcp]` with removedNames of all its tools, then instructions I- `work-knowledge-mcp`.
 
   Actual after step 3: `active` (because `norm in connected`). Expected: `pending` ("still connecting when last
   seen"). The mirror case is also wrong. A server that was pending at start, connected, and later dropped with no
@@ -80,7 +80,7 @@ plan's evidence pass missed: auth-stub tools, and snapshot semantics plus `mcp_i
   - In `mcp_state`, use the status ladder from F1 (the `missing_norms` test for `not-loaded`, else `disconnected`).
   - Leave the transcript-pass cache alone. It is in-memory only (`util.file_pass`), so a restart rebuilds it.
 - **Test (red before fix):** add `test_servers_snapshot_disconnect_reconnect` to `tests/test_mcp_drift.py`.
-  - Run the 3-step sequence above with `mcp_configured` mocked to `[{'name':'a360-knowledge-mcp','scope':'user','type':'stdio'}]`.
+  - Run the 3-step sequence above with `mcp_configured` mocked to `[{'name':'work-knowledge-mcp','scope':'user','type':'stdio'}]`.
   - Assert `pending` after step 3, then `active` after a 4th step (P=`[]`, tools re-added, I+).
   - Second case: `failedMcpServers=[{'name':'plugin:x:y','error':'boom'}]`, then a delta with `failedMcpServers=[]`.
     Assert the row is `disconnected`, not `not-loaded`, and that no row note contains "Reload" unless the row is a

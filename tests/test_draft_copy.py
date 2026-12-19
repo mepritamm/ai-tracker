@@ -13,14 +13,14 @@ LOOK_CASES = [PASTE, "## h", "- a\n- b", "1. a\n2. b", "a | b\n|---|---|", "x\n`
               "plain prose", "done - that's it", "- just one", "#1 priority", "a | b no sep", "", None]
 LOOK_EXPECT = [True, True, True, True, True, True, True, False, False, False, False, False, False, False]
 
-BHARADWAJ = ("**Draft reply for Bharadwaj** (not posted):\n\n> No direct ViDA impact. The change touches "
-             "`dw-vida-ai` only.\n> Happy to pair on it.")
+BHARADWAJ = ("**Draft reply for Bharadwaj** (not posted):\n\n> No direct impact on the assistant. The change touches "
+             "`example-service` only.\n> Happy to pair on it.")
 
 DRIVER = r"""
 var OUT = {};
 var BHARADWAJ = %(bharadwaj)s;
 OUT["bharadwaj"] = mdBlock(BHARADWAJ);
-OUT["heading"] = mdBlock("## 3. Slack message draft (for review — not posted)\n\n> *AIO-4183* :mag: looks good\n> second line");
+OUT["heading"] = mdBlock("## 3. Slack message draft (for review — not posted)\n\n> *PROJ-4183* :mag: looks good\n> second line");
 OUT["neg_list"] = mdBlock("**Draft plan:**\n1. one\n2. two");
 OUT["neg_prose"] = mdBlock("**P2 is green — the PR stays draft.**\n\nSome words.\n\n> a quoted prompt");
 OUT["neg_mermaid"] = mdBlock("## 4. What the saved draft task looked like\n```mermaid\nflowchart LR\n A-->B\n```");
@@ -62,7 +62,7 @@ function fakeBtn(srcValue, codeText) {
 }
 var copied = [];
 window.navigator.clipboard = { writeText: function (t) { copied.push(t); return Promise.resolve(); } };
-copyCode(fakeBtn("No direct ViDA impact.\nHappy to pair.", "ignored"));
+copyCode(fakeBtn("No direct impact on the assistant.\nHappy to pair.", "ignored"));
 copyCode(fakeBtn(null, "plain code"));
 OUT["copied_clipboard"] = copied.slice();
 // non-secure context: no navigator.clipboard -> execCommand("copy") on a FRESH, non-readonly off-screen
@@ -106,8 +106,8 @@ class DraftCopyTests(unittest.TestCase):
         o = self.OUT["bharadwaj"]
         self.assertEqual(self.n("bharadwaj", 'class="cblock dq"'), 1)
         self.assertEqual(self.n("bharadwaj", "codecopy"), 1)
-        self.assertIn("<textarea class=cpsrc hidden readonly>No direct ViDA impact. The change touches "
-                      "`dw-vida-ai` only.\nHappy to pair on it.</textarea>", o)   # `> ` stripped, markdown kept
+        self.assertIn("<textarea class=cpsrc hidden readonly>No direct impact on the assistant. The change touches "
+                      "`example-service` only.\nHappy to pair on it.</textarea>", o)   # `> ` stripped, markdown kept
         self.assertIn("<p class=mdp><strong>Draft reply for Bharadwaj</strong> (not posted):</p>", o)   # label above
         self.assertNotIn("&gt;", o)                                                # no more inline "> "
         self.assertIn("<blockquote class=mdq>", o)
@@ -134,7 +134,7 @@ class DraftCopyTests(unittest.TestCase):
     def test_heading_label_then_blank_then_quote(self):
         o = self.OUT["heading"]
         self.assertEqual(self.n("heading", "cblock dq"), 1)
-        self.assertIn("<textarea class=cpsrc hidden readonly>*AIO-4183* :mag: looks good\nsecond line</textarea>", o)
+        self.assertIn("<textarea class=cpsrc hidden readonly>*PROJ-4183* :mag: looks good\nsecond line</textarea>", o)
 
     def test_negatives_no_button(self):
         for k in ("neg_list", "neg_mermaid"):
@@ -190,7 +190,7 @@ class DraftCopyTests(unittest.TestCase):
         self.assertLess(o.index('<div class=cblock><button'), o.index("</blockquote>"))
 
     def test_copycode_uses_cpsrc_and_textarea_fallback(self):
-        self.assertEqual(self.OUT["copied_clipboard"], ["No direct ViDA impact.\nHappy to pair.", "plain code"])
+        self.assertEqual(self.OUT["copied_clipboard"], ["No direct impact on the assistant.\nHappy to pair.", "plain code"])
         # no clipboard API: a fresh NON-readonly textarea is selected + copied, then removed (CF5)
         self.assertEqual(self.OUT["fallback"], ["append", "select", "copy", "remove"])
         self.assertEqual(self.OUT["fallback_value"], "draft text")

@@ -7,7 +7,7 @@ Builds on `reports/job-summary-header.md` (the session-detail `headline` + `HEAD
 
 > can we please have the summary header in the board room view when each session is a card (session card) and the summary header into the 2nd line in the session sidepanel as well, both in the boardroom view and also in the classic dashboard view
 
-(Screenshot: the Control Room Board view — tiles show state, title, project/source line, a goal/prompt line, a progress bar; the left rail "Sessions — newest first" rows show title, then a meta line `Agent · 4/5 · dw-vida-stack · claude cli · just now · 3 running`, then cwd · model.)
+(Screenshot: the Control Room Board view — tiles show state, title, project/source line, a goal/prompt line, a progress bar; the left rail "Sessions — newest first" rows show title, then a meta line `Agent · 4/5 · example-service · claude cli · just now · 3 running`, then cwd · model.)
 
 | # | Clause | Status |
 |---|---|---|

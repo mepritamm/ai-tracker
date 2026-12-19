@@ -110,7 +110,7 @@ Adversarial review of cf7b214 (parent 41bfce3), opus. Started from the assumptio
   `slug`, `title`, `url` (`https://claude.ai/artifact/<short>`) and `updated_at`. The 2 error results are a
   plain `str` with `is_error: true`. All of this matches `collect_artifacts`.
 - **Live path.** I ran `claude.parse_session` from this worktree on two real sessions.
-  - Session 7fb3a088 (VIDA) has the same slug published three times across two subagents, plus a failed
+  - Session 7fb3a088 (assistant) has the same slug published three times across two subagents, plus a failed
     publish and a `get_artifact` call. Result: 1 entry with the latest at=05:50:02.
   - Session cfac9151 has a publish after a failed one. Result: 1 entry.
   - In both, the title, url and newest-wins dedupe are correct.
@@ -178,7 +178,7 @@ Adversarial review of cf7b214 (parent 41bfce3), opus. Started from the assumptio
   later ts. Expect `["slug-b"]`.
 
 ### F3 (nit, test gap): same-slug dedupe across transcripts is never asserted
-- **Defect.** The fixture uses different slugs for the main transcript and the subagent. The real shape (VIDA
+- **Defect.** The fixture uses different slugs for the main transcript and the subagent. The real shape (the assistant
   7fb3a088) is one slug republished from two agents. If parse_agents were changed to append instead of
   `_art_put`, the result would be duplicate chips and the gate would stay green.
 - **Fix.** Test only; no code change.

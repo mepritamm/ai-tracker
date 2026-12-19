@@ -2,7 +2,7 @@
 
 Reviewer C (opus), 2026-11-15. Scope: only what v3 changed from v2 for U1/U6/U7/U8, plus whether v3 silently dropped a reconciled fix. Assumed v3 is wrong.
 
-How I checked: grep/sed ranges at the worktree HEAD. Evidence: `scripts/bundle.py:11-16,19-23,38-50`, `aitracker/tunnel.py:309`, `aitracker/server.py:437,248-253`, `aitracker/config.py:7,202`, `aitracker/page.py:20`, `aitracker/web/app.js:1055,1315-1334`, `aitracker/web/ext_cr_boot.js:228-237`, and `tests/test_page_bundle.py:206` (a JS-page test, not the Python bundle). I also read live machine state: `git remote -v` (one remote, `personal` = `git@github-personal:…`, an SSH alias); the env `launchctl print gui/<uid>/com.vida.stacksync` reports for an existing, working agent (no `TMPDIR`; PATH is explicit); and that agent's log path (`~/Library/Logs/…`).
+How I checked: grep/sed ranges at the worktree HEAD. Evidence: `scripts/bundle.py:11-16,19-23,38-50`, `aitracker/tunnel.py:309`, `aitracker/server.py:437,248-253`, `aitracker/config.py:7,202`, `aitracker/page.py:20`, `aitracker/web/app.js:1055,1315-1334`, `aitracker/web/ext_cr_boot.js:228-237`, and `tests/test_page_bundle.py:206` (a JS-page test, not the Python bundle). I also read live machine state: `git remote -v` (one remote, `personal` = `git@github-personal:…`, an SSH alias); the env `launchctl print gui/<uid>/com.assistant.stacksync` reports for an existing, working agent (no `TMPDIR`; PATH is explicit); and that agent's log path (`~/Library/Logs/…`).
 
 Severity: **2 blockers, 7 should-fix, 10 nits.**
 
@@ -93,7 +93,7 @@ Severity: **2 blockers, 7 should-fix, 10 nits.**
 - **Defect.** §7 step 16 runs `make pending-install` from the feature worktree. §3b's guard refuses installs from a linked worktree, and the primary checkout has no `schedule.py` until the branch lands. Even if install succeeded, `launchctl print` only proves the job is *loaded*, not that it *ran*.
 
   Unproven risks:
-  - TCC on `~/Documents`, where both WorkingDirectory and `StandardOutPath` live (`config._HERE/pending-scheduler.log`). The working agent `com.vida.stacksync` here logs to `~/Library/Logs` and runs `/bin/bash`; Python is a different TCC subject.
+  - TCC on `~/Documents`, where both WorkingDirectory and `StandardOutPath` live (`config._HERE/pending-scheduler.log`). The working agent `com.assistant.stacksync` here logs to `~/Library/Logs` and runs `/bin/bash`; Python is a different TCC subject.
   - gh keychain access under launchd.
 - **Fix direction.** Move the live proof to after landing, run it from the primary checkout, and require evidence that a run actually happened. Put the scheduler log where this machine's working agents put theirs.
 - **The way.**

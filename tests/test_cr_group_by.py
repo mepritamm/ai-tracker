@@ -31,7 +31,7 @@ const assert = require('assert');
 const d = window.deriveLinks({prs:[{url:'https://github.com/o/r/pull/12',created:true}],
  files:[{path:'/w/p/reports/a.md',rel:'reports/a.md',created:true,alive:true},
         {path:'/w/p/reports/pull/12-review.md',created:true,alive:true}],
- narrative:[{text:'https://example-org.atlassian.net/browse/AIO-1 https://x.slack.com/archives/C1/p2 http://localhost:8790/api/session https://example-org.atlassian.net/wiki/spaces/X https://github.com/o/r https://example.org/x'}]});
+ narrative:[{text:'https://example-org.atlassian.net/browse/PROJ-1 https://x.slack.com/archives/C1/p2 http://localhost:8790/api/session https://example-org.atlassian.net/wiki/spaces/X https://github.com/o/r https://example.org/x'}]});
 const all=d.generated.concat(d.worked), by=Object.fromEntries(all.map(x=>[x.kind,x]));
 for(const kind of ['pr','file','jira','slack','local','confluence','github','web']) assert(by[kind],kind);
 assert.equal(by.pr.label,'github.com/o/r/pull/12');

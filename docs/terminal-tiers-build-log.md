@@ -255,13 +255,13 @@ with that password can `cat ~/.ssh/id_rsa`. Neither tier is wrong on its own; th
 
 **Branches are pushed. PRs are not created, and I cannot create them.**
 
-Both credentials available to this session resolve to `pmondal_a360`, an **Enterprise Managed
+Both credentials available to this session resolve to `pmondal_work`, an **Enterprise Managed
 User**, which GitHub refuses to let open a PR on the personal `mepritamm/ai-tracker`:
 
     GraphQL: Unauthorized: As an Enterprise Managed User, you cannot access this content
     (createPullRequest)
 
-That covers the `gh` keyring login AND the `GITHUB_TOKEN` in `bug-smasher/.env` — they are the
+That covers the `gh` keyring login AND the `GITHUB_TOKEN` in another local tool's `.env` — they are the
 same account. `git push` still works because it goes over SSH under the `github-personal` host
 alias, which uses a different key.
 
@@ -505,8 +505,8 @@ The suites were not wrong; they tested what was written. The adversarial passes 
 
 ## PARKED — needs you
 
-1. **PR creation.** Both available credentials (`gh` keyring and `bug-smasher/.env`) resolve to
-   `pmondal_a360`, an Enterprise Managed User GitHub forbids from opening PRs on
+1. **PR creation.** Both available credentials (`gh` keyring and another local tool's `.env`) resolve to
+   `pmondal_work`, an Enterprise Managed User GitHub forbids from opening PRs on
    `mepritamm/ai-tracker`. Authorize a `mepritamm` token and this finishes in one step.
 2. **Overrule candidates:** assumptions 6, 7, 8 above.
 3. **Tier 3.** Held. Do not build against §5 rule 4 — see the ERRATA in `terminal-tiers-plan.md`.
@@ -543,7 +543,7 @@ this is the first proof they are green together.
 
     POST /api/term/run {"cmd":"git status"}  -> {"job":"9da73a53667f"}
     GET  /api/term/stream?job=...
-      data: {"b": "On branch AIO-3628/disclosure-and-checkpoint-binding\r\n..."}
+      data: {"b": "On branch PROJ-3628/disclosure-and-checkpoint-binding\r\n..."}
       event: end
       data: {"rc": 0, "truncated": false}
 
@@ -562,7 +562,7 @@ this is the first proof they are green together.
 
     POST /api/term/open {"mode":"cwd"} -> {"ok": true}
     -> Terminal opened at
-       /Users/…/VIDA20/repos/dw-vida-ai/.claude/worktrees/AIO-3605
+       /Users/…/workspace/repos/example-service/.claude/worktrees/PROJ-3605
 
 Both tiers work end-to-end on the merged tree.
 
@@ -597,7 +597,7 @@ clone. **User's call: leave it ignored.** `tracker-gap` IS tracked.
   removing the block removed the hook's entire purpose. Backup: `scratchpad/pre-push.backup`.
 - the former work-org remote was removed (`git remote remove <name>`), with all its `refs/remotes/<name>/*`.
 - `.git/hooks/pre-commit` (the `make check` gate) deliberately PRESERVED.
-- **10 local `a360/*` branches LEFT ALONE** — now ordinary local branches with no upstream.
+- **10 local `work/*` branches LEFT ALONE** — now ordinary local branches with no upstream.
   Deleting branches is destructive and was not asked for; `git branch -d` will refuse any holding
   unmerged work.
 
@@ -1765,7 +1765,7 @@ repeated.
     const chip=(n,v,cls,tgt)=> v ? `<span class="chip …">…</span>` : "";
 
 A chip renders only when its value is truthy, so a count of `0` renders nothing.
-`vida-contact-validators` shows only `done 0/0`, `read 5`, `errors 1` because it genuinely created
+`assistant-contact-validators` shows only `done 0/0`, `read 5`, `errors 1` because it genuinely created
 nothing, edited nothing, committed nothing, ran no tests and spawned no agents.
 
 Long-standing behaviour, not a regression from any of this work. One quirk worth knowing: `done`

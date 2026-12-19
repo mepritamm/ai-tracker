@@ -172,7 +172,7 @@ class TestMcpDrift(unittest.TestCase):
 
     def test_servers_snapshot_disconnect_reconnect(self):
         seen = {'names': set(), 'cwd0': self.cwd}
-        configured = [{'name': 'a360-knowledge-mcp', 'scope': 'user', 'type': 'stdio'}]
+        configured = [{'name': 'work-knowledge-mcp', 'scope': 'user', 'type': 'stdio'}]
         def delta(**kw):
             claude._mcp_evidence({'attachment': {'type': 'deferred_tools_delta', **kw}}, seen)
         def instruction(**kw):
@@ -182,19 +182,19 @@ class TestMcpDrift(unittest.TestCase):
         def status(name):
             return next(r['status'] for r in state()['servers'] if r['name'] == name)
         with mock.patch.object(claude, 'mcp_configured', return_value=configured):
-            delta(pendingMcpServers=['a360-knowledge-mcp'])
-            delta(addedNames=['mcp__a360-knowledge-mcp__run'], pendingMcpServers=[])
-            instruction(addedNames=['a360-knowledge-mcp'])
-            self.assertEqual(status('a360-knowledge-mcp'), 'active')
+            delta(pendingMcpServers=['work-knowledge-mcp'])
+            delta(addedNames=['mcp__work-knowledge-mcp__run'], pendingMcpServers=[])
+            instruction(addedNames=['work-knowledge-mcp'])
+            self.assertEqual(status('work-knowledge-mcp'), 'active')
             before = state()
-            delta(pendingMcpServers=['a360-knowledge-mcp'], removedNames=['mcp__a360-knowledge-mcp__run'])
-            instruction(removedNames=['a360-knowledge-mcp'])
-            self.assertEqual(status('a360-knowledge-mcp'), 'pending')
+            delta(pendingMcpServers=['work-knowledge-mcp'], removedNames=['mcp__work-knowledge-mcp__run'])
+            instruction(removedNames=['work-knowledge-mcp'])
+            self.assertEqual(status('work-knowledge-mcp'), 'pending')
             self.assertEqual([state()[k] for k in ('loaded', 'missing', 'stale')],
                              [before[k] for k in ('loaded', 'missing', 'stale')])
-            delta(pendingMcpServers=[], readdedNames=['mcp__a360-knowledge-mcp__run'])
-            instruction(addedNames=['a360-knowledge-mcp'])
-            self.assertEqual(status('a360-knowledge-mcp'), 'active')
+            delta(pendingMcpServers=[], readdedNames=['mcp__work-knowledge-mcp__run'])
+            instruction(addedNames=['work-knowledge-mcp'])
+            self.assertEqual(status('work-knowledge-mcp'), 'active')
             delta(failedMcpServers=[{'name': 'plugin:x:y', 'error': 'ignored'}])
             self.assertEqual(status('plugin:x:y'), 'failed')
             delta(failedMcpServers=[])

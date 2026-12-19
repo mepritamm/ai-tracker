@@ -14,7 +14,7 @@ Scope: `aitracker/pending.py`, `aitracker/schedule.py`, `registry.all_cwds`, `Cl
 | Can it reach outside its roots (symlinks, `..`, `/tmp` vs `/private/tmp`)? | Inner symlinks, slug escapes and `..` are handled because realpath is applied to both sides. **The root itself is trusted (F6):** if `/tmp/claude-<uid>` is a symlink planted by another local user, deletion follows it. `test_L_*` writes that behaviour in as expected. |
 | Does dry-run truly delete nothing? | **Yes.** I checked every path. `clean` only appends to lists. `_prune_repo` returns before `worktree prune`. Every scan-stage git call is read-only (`--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`). The only writes are `pending.json` and the lock file. |
 | Can a gh MERGED answer alone make something deletable? | **No.** MERGED stands in only for the ancestor/unpushed term, and only when `headRefOid == head`. Every other guard still applies, and the re-inspection checks that `head` is unchanged. The test that claims to prove this is weak (F13). |
-| Does a scan miss pending work (C1)? | **Yes, two real misses on this machine.** (F3) Session cwds that are parent folders, not repos, are dropped, so 12 child repos under `VIDA20/` and `AIengg/` are never scanned. (F2) A repo with no commits yet reads as `unknown` and is left out of the card. Example: `VIDA20/theAppWorkspace` has 8 untracked entries and does not show. |
+| Does a scan miss pending work (C1)? | **Yes, two real misses on this machine.** (F3) Session cwds that are parent folders, not repos, are dropped, so 12 child repos under `workspace/` and `AIengg/` are never scanned. (F2) A repo with no commits yet reads as `unknown` and is left out of the card. Example: `workspace/theAppWorkspace` has 8 untracked entries and does not show. |
 | Is "134 would delete" plausible? | **Yes.** It is 64 worktrees plus 70 tmp trees (69 job `tmp` dirs and 1 scratch dir). I re-checked all 64 worktrees independently against every guard: 0 violations. Minimum idle is 8 days. 56 are ancestors of the base and 8 are gh-merged. 1 gh-merged item has `unpushed>0` and keeps its branch ref, because `branch -d` refuses. 275 of the 279 "clean but not deletable" items are blocked by ignored files. |
 | Do the tests exercise the guards? | Mostly. Two TOCTOU tests pass because of the idle grace, not the guard they name. The N3 test never puts a MERGED state on a guarded item. The scratch transcript and live guards have no test (F13, F14). |
 | Can autoinstall run from a worktree checkout, a test run or the bundle? | Worktree checkout: no (the `.git`-file check and the `.claude/worktrees` substring check). Bundle: no (no `__init__.py`). `make check` and `python -m unittest`: no. **A direct `python3 tests/test_pending_routes.py` run from the primary checkout: yes (F8).** |
@@ -43,7 +43,7 @@ Every finding below has four parts: (1) the defect and a repro, (2) the fix dire
 
 ### F2 [should-fix]: a repo with no commits hides its uncommitted files (C1/C3)
 1. **Defect.** `inspect_worktree` (pending.py:409) runs `rev-list --count HEAD`, which exits 128 on an unborn HEAD. That raises `_GitErr`, so the verdict becomes `unknown`. `build_card` (:633) counts only `pending` and `missing`, so the item never reaches the card.
-   - Real case: `VIDA20/theAppWorkspace` has untracked=8 and ignored=9, but reads "unknown (git error; kept)".
+   - Real case: `workspace/theAppWorkspace` has untracked=8 and ignored=9, but reads "unknown (git error; kept)".
    - `~/.claude/jobs/1974901a/tmp/base` is the same case.
 2. **Direction.** An unborn HEAD should read as `pending` with the reason "no commits yet" plus the file counts. Separately, the card should count `unknown` items, because unverifiable work must not be invisible. Neither change may make anything deletable.
 3. **The way.**
@@ -57,8 +57,8 @@ Every finding below has four parts: (1) the defect and a repro, (2) the fix dire
 
 ### F3 [should-fix]: child repos of a parent-folder session cwd are never discovered (C1)
 1. **Defect.** In `discover_repos` (pending.py:286–288), a seed whose `rev-parse --git-common-dir` fails is skipped.
-   - Five distinct first cwds on this machine are not inside any repo. Two of them are parent folders: `AIengg/VIDA20` (11 child repos) and `AIengg` (7 child repos).
-   - 12 of those 18 child repos are missing from `pending.json` `repos[]` (33 repos in total). Examples: `VIDA20/dw-IntegrationLayerAPI`, which has a linked worktree, `dw-VidaAdmin`, `bug-fixer`, `security-smasher`.
+   - Five distinct first cwds on this machine are not inside any repo. Two of them are parent folders: `AIengg/workspace` (11 child repos) and `AIengg` (7 child repos).
+   - 12 of those 18 child repos are missing from `pending.json` `repos[]` (33 repos in total). Examples: `workspace/dw-IntegrationLayerAPI`, which has a linked worktree, `example-service-admin`, `bug-fixer`, `security-smasher`.
    - Any dirty or unpushed work in them is never listed.
 2. **Direction.** When an existing cwd seed is not a repo, also try its immediate child directories as seeds. Go only one level deep, never follow symlinks, and keep it bounded. Do not walk the whole home directory.
 3. **The way.** In `discover_repos`, inside the loop where `rc != 0` and `is_cwd` and `os.path.isdir(d)`:

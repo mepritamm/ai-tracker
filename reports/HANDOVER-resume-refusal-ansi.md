@@ -119,7 +119,7 @@ defaults: `cli.py:37` (`PORT` env fallback), `server.py:425/468` (`bind()`/`run(
 ## Push identity — resolved, worth knowing
 
 `git remote personal` is `git@github-personal:mepritamm/ai-tracker.git`. The **active** `gh` account
-is `pmondal_a360`, which has only **READ** on that repo — `gh pr create` / `gh pr merge` fail under
+is `pmondal_work`, which has only **READ** on that repo — `gh pr create` / `gh pr merge` fail under
 it. A second `gh` account, `mepritamm`, is authenticated but inactive, and the `github-personal` SSH
 host alias already resolves to `mepritamm`, so `git push` itself is fine.
 
