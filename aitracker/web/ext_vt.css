@@ -573,3 +573,11 @@ html.light, html[data-term-theme="light"] #ext_vt.vtfull {
 html[data-term-theme="black"] .vttermwrap, html[data-term-theme="black"] .vtmodal, html[data-term-theme="black"] #ext_vt.vtfull { color-scheme: dark; color: var(--text); }
 html[data-term-theme="black"]:not(.vt-standalone) .vtthemebtn { display: none; }
 html[data-term-theme="light"] #ext_vt.vtfull { color: var(--text); }
+
+/* Terminal find controls follow the terminal theme declarations. */
+.vtfindbar { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--app); color: var(--text); }
+.vtfindbar[hidden] { display:none; }
+.vtfindbar input { min-width: 0; flex: 1 1 auto; color: inherit; background: var(--chipbg); border: 1px solid var(--line3); border-radius: 4px; padding: 4px 6px; }
+.vtfindbar button { color: inherit; background: var(--chipbg); border: 1px solid var(--line3); border-radius: 4px; cursor: pointer; padding: 4px 6px; }
+.vtfindcount { white-space: nowrap; font-size: 11px; }
+.vtrow .vtfindhit { background: var(--amber); color: var(--app); }

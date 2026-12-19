@@ -524,6 +524,156 @@
     document.documentElement.setAttribute("data-term-theme", next);
     document.dispatchEvent(new CustomEvent("termthemechange", { detail: { termTheme: next } }));
   }
+  // ===== shared terminal find bar =====
+  function _vtFindKey(ev) {
+    return ev.metaKey && !ev.ctrlKey && !ev.altKey && !ev.shiftKey &&
+      (ev.key === "f" || ev.key === "F");
+  }
+  function _vtFindRanges(text, query) {
+    var out = [], from = 0, source = text.toLowerCase(), needle = query.toLowerCase();
+    if (!needle) return out;
+    while ((from = source.indexOf(needle, from)) !== -1) {
+      out.push([from, from + needle.length]);
+      from += needle.length;
+    }
+    return out;
+  }
+  // Highlight only text, never markup; matches can cross SGR run boundaries.
+  function _vtFindHighlight(text, start, end, query) {
+    var ranges = _vtFindRanges(text, query), html = "", at = start;
+    for (var i = 0; i < ranges.length; i++) {
+      var a = Math.max(start, ranges[i][0]), b = Math.min(end, ranges[i][1]);
+      if (a >= b) continue;
+      html += esc(text.slice(at, a)) + '<span class="vtfindhit">' + esc(text.slice(a, b)) + '</span>';
+      at = b;
+    }
+    return html + esc(text.slice(at, end));
+  }
+  function _vtFindColumn(line, index) {
+    if (typeof line.getCell !== "function") return index;
+    var pos = 0;
+    for (var c = 0; c < line.length; c++) {
+      var cell = line.getCell(c), width = cell && cell.getWidth();
+      if (!width) continue;
+      if (pos >= index) return c;
+      pos += (cell.getChars() || " ").length;
+      if (pos > index) return c;
+    }
+    return line.length;
+  }
+  function _createFindBar(toolbar, pane, owner, isXterm) {
+    var button = document.createElement("button");
+    button.type = "button"; button.className = "vtzoombtn vtfindbutton";
+    button.title = "Find in terminal (Command+F)";
+    button.setAttribute("aria-label", "Find in terminal");
+    _iconThenText(button, "search", " Find");
+    toolbar.appendChild(button);
+    var bar = document.createElement("div"); bar.className = "vtfindbar"; bar.hidden = true;
+    var input = document.createElement("input"); input.type = "search";
+    input.setAttribute("aria-label", "Find terminal text");
+    var count = document.createElement("span"); count.className = "vtfindcount";
+    count.setAttribute("aria-live", "polite"); count.textContent = "0 of 0";
+    function control(label, icon) {
+      var b = document.createElement("button"); b.type = "button";
+      b.setAttribute("aria-label", label); b.title = label; _iconOnly(b, icon); return b;
+    }
+    var previous = control("Previous match", "chevron-left"), next = control("Next match", "chevron-down");
+    var close = control("Close terminal find", "close");
+    bar.appendChild(input); bar.appendChild(count); bar.appendChild(previous); bar.appendChild(next); bar.appendChild(close);
+    toolbar.parentNode.insertBefore(bar, pane);
+    var state = { query: "", matches: [], index: -1, serial: 0, loading: false, queued: [], selected: false };
+    owner._find = state;
+    function repaint() {
+      if (isXterm || !owner.rowEls || (owner.viewingHistory && !owner.historyGrid)) return;
+      for (var i = 0; i < owner.rowEls.length; i++) owner._paintRow(i);
+    }
+    function showCount() { count.textContent = (state.index + 1) + " of " + state.matches.length; }
+    function select(delta) {
+      if (!state.matches.length) { state.index = -1; showCount(); return; }
+      state.index = state.index < 0 ? (delta < 0 ? state.matches.length - 1 : 0) :
+        (state.index + delta + state.matches.length) % state.matches.length;
+      var hit = state.matches[state.index]; showCount();
+      if (isXterm) {
+        if (!owner.term) return;
+        var line = owner.term.buffer.active.getLine(hit.row);
+        if (!line) return;
+        var start = _vtFindColumn(line, hit.start), end = _vtFindColumn(line, hit.end);
+        owner.term.select(start, hit.row, Math.max(1, end - start)); state.selected = true;
+        owner.term.scrollToLine(hit.row);
+      } else if (hit.history) {
+        owner._scrollHistory(hit.offset);
+      } else {
+        owner._scrollToBottom(); repaint();
+      }
+    }
+    function scan(delta) {
+      var query = input.value, seq = ++state.serial;
+      if (isXterm && owner.term && state.selected && query !== state.query) {
+        owner.term.clearSelection(); state.selected = false;
+      }
+      state.query = query; state.index = -1; state.matches = []; state.queued = [];
+      repaint();
+      if (!query) { state.loading = false; showCount(); if (isXterm && owner.term && state.selected) { owner.term.clearSelection(); state.selected = false; } return; }
+      function add(text, row, history, offset) {
+        _vtFindRanges(text, query).forEach(function (r) {
+          state.matches.push({ row: row, start: r[0], end: r[1], history: history, offset: offset });
+        });
+      }
+      if (isXterm) {
+        var term = owner.term, buffer = term && term.buffer && term.buffer.active;
+        if (buffer) for (var i = 0; i < buffer.length; i++) {
+          var line = buffer.getLine(i); if (line) add(line.translateToString(true), i, false, 0);
+        }
+        state.loading = false; showCount(); if (delta) select(delta); return;
+      }
+      state.loading = true; showCount();
+      var history = owner.alt ? Promise.resolve({rows: [], total: 0}) : fetchScrollback(owner.ttyId, 1, 5000);
+      history.then(function (data) {
+        if (seq !== state.serial || bar.hidden || owner._destroyed) return;
+        data = data || {}; var rows = data.rows || [], total = data.total || 0;
+        var base = Math.max(0, total - rows.length);
+        rows.forEach(function (r, n) { add(String(r[1] || ""), n, true, total - (base + n)); });
+        (owner.grid || []).forEach(function (r, n) { add(String(r.text || ""), n, false, 0); });
+        state.loading = false; showCount();
+        var queued = state.queued; state.queued = [];
+        if (delta) select(delta);
+        queued.forEach(select);
+      }).catch(function () {
+        if (seq !== state.serial) return;
+        state.loading = false; count.textContent = "Search unavailable";
+      });
+    }
+    function step(delta) {
+      if (state.loading) { state.queued.push(delta); return; }
+      if (input.value !== state.query) { scan(delta); return; }
+      select(delta);
+    }
+    function open() { bar.hidden = false; input.focus(); if (input.select) input.select(); scan(0); }
+    function dismiss() {
+      bar.hidden = true; ++state.serial; state.query = ""; state.loading = false;
+      state.matches = []; state.queued = []; state.index = -1; repaint();
+      if (isXterm && owner.term && state.selected) owner.term.clearSelection();
+      state.selected = false;
+      if (isXterm) owner.focus(); else if (owner.input) owner.input.focus();
+    }
+    button.addEventListener("click", open);
+    previous.addEventListener("click", function () { step(-1); });
+    next.addEventListener("click", function () { step(1); });
+    close.addEventListener("click", dismiss);
+    input.addEventListener("input", function () { scan(0); });
+    bar.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); dismiss(); }
+      else if (ev.key === "Enter" && ev.target === input) {
+        ev.preventDefault(); ev.stopPropagation(); step(ev.shiftKey ? -1 : 1);
+      }
+    });
+    pane.addEventListener("keydown", function (ev) {
+      if (_vtFindKey(ev)) { ev.preventDefault(); ev.stopPropagation(); open(); }
+    }, true);
+    return { open: open, close: dismiss, input: input, count: count, next: next, previous: previous, bar: bar };
+  }
+  // ===== end shared terminal find bar =====
+
   function buildToolbar(onZoomOut, onZoomIn, onAfterZoom, mouseToggle, rendererSwitch) {
     var bar = document.createElement("div");
     bar.className = "vttoolbar";
@@ -862,6 +1012,7 @@
     if (typeof addComposeButton === "function") addComposeButton(toolbarEl, container, ttyId);
 
     this.pane = pane; this.rowsEl = rowsEl; this.cursorEl = cursorEl; this.input = input;
+    if (typeof _createFindBar === "function") _createFindBar(toolbarEl, pane, this, false);
     this.newOutEl = newOutEl; this.scrollbarEl = scrollbarEl; this.scrollThumbEl = scrollThumbEl;
 
     // Re-measure whenever the pane's OWN box changes for a reason none of this class's other
@@ -1069,19 +1220,27 @@
     var text = row.text || "";
     var cols = this.cols;
     var runs = (row.runs && row.runs.length) ? row.runs : [[0, text.length, ""]];
-    var html = "", pos = 0;
+    var html = "", pos = 0, findQuery = this._find && this._find.query;
+    // Screen._encode_row emits only styled runs; the gaps and tail are real unstyled text.
+    function plain(start, end) {
+      var textEnd = Math.min(end, text.length), part = "";
+      if (start < textEnd) part = findQuery && typeof _vtFindHighlight === "function"
+        ? _vtFindHighlight(text, start, textEnd, findQuery) : esc(text.slice(start, textEnd));
+      return part + esc(_padSpaces(end - Math.max(start, textEnd)));
+    }
     for (var i = 0; i < runs.length; i++) {
       var run = runs[i];
       var s = Math.max(0, run[0] | 0), e = Math.max(0, run[1] | 0);   // NOT clamped to text.length —
       if (e <= s) continue;                                          // a run may extend past it
-      if (s > pos) { html += esc(_padSpaces(s - pos)); pos = s; }     // gap before this run: default blank
+      if (s > pos) { html += plain(pos, s); pos = s; }     // unstyled text before this run
       var sgrOut = sgrRunClass(run[2]);
       var cls = sgrOut.cls, style = sgrOut.style;   // style: built ONLY from validated integers by
                                                      // sgrRunClass (never from raw SGR text) --
                                                      // safe to place verbatim in the attribute below.
       var glyphs = s < text.length ? text.slice(s, Math.min(e, text.length)) : "";
       var tailPad = Math.max(0, e - Math.max(s, text.length));        // the part of this run past text.length
-      var chunk = esc(glyphs) + esc(_padSpaces(tailPad));
+      var chunk = (this._find && this._find.query && typeof _vtFindHighlight === "function"
+        ? _vtFindHighlight(text, s, Math.min(e, text.length), this._find.query) : esc(glyphs)) + esc(_padSpaces(tailPad));
       if (cls || style) {
         html += "<span" + (cls ? ' class="' + cls + '"' : "") + (style ? ' style="' + style + '"' : "") + ">" + chunk + "</span>";
       } else {
@@ -1089,6 +1248,7 @@
       }
       pos = e;
     }
+    if (pos < text.length) { html += plain(pos, text.length); pos = text.length; }
     if (pos < cols) html += esc(_padSpaces(cols - pos));   // pad the rest of the row width, unstyled
     el.innerHTML = html;
   };
@@ -1817,6 +1977,7 @@
     if (typeof addComposeButton === "function") addComposeButton(toolbarEl, container, ttyId);
     this.pane = pane;
     this.container = container;
+    if (typeof _createFindBar === "function") _createFindBar(toolbarEl, pane, this, true);
     // Live re-theme: _xtermTheme() is only read ONCE, by _build() below, at construction time --
     // xterm.js takes an explicit JS colour object, not CSS, so an already-open pane has no other
     // way to pick up a theme flip (from this toolbar's own button, the top-bar button, or another
