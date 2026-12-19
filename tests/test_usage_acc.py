@@ -47,6 +47,22 @@ class UsageAccumulatorTests(unittest.TestCase):
             self.assertEqual([('duplicate', 10), ('duplicate', 20), ('unique', 30)],
                              sorted((row['sid'], row['uncached']) for row in result['minutes']))
 
+    def test_status_reports_swept_at_and_no_lock(self):
+        projects = os.path.join(self.tmp.name, 'projects')
+        os.makedirs(projects)
+        before = time.time()
+        with mock.patch.object(usage_acc, '_STATE', dict(usage_acc._STATE)), \
+             mock.patch.object(config, 'PROJECTS', projects), \
+             mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider()]):
+            usage_acc.sweep()
+            status = usage_acc.status()
+            self.assertIn(status['state'], ('ready', 'building'))
+            self.assertIsInstance(status['swept_at'], float)
+            self.assertGreaterEqual(status['swept_at'], before)
+            with mock.patch.object(tindex, 'fcntl', None):
+                status = usage_acc.status()
+            self.assertEqual(('unavailable', tindex.NO_FILE_LOCK), (status['state'], status['reason']))
+
     def test_legacy_cursor_migrates_without_losing_frozen_prices(self):
         project = os.path.join(self.tmp.name, 'projects', 'one')
         os.makedirs(project)

@@ -173,7 +173,7 @@ def _apply_usage(db, doc, mid, timestamp, model, who, usage, speed=None, cost_mo
                (doc, mid, minute, model_key, who, signature, json.dumps(rates), priced, usd))
 
 
-_STATE = {'state': 'idle', 'docs': 0, 'oversized': 0, 'built_pct': 0, 'reason': ''}
+_STATE = {'state': 'idle', 'docs': 0, 'oversized': 0, 'built_pct': 0, 'reason': '', 'swept_at': None}
 _SWEEP_LOCK = threading.Lock()
 _START_LOCK = threading.Lock()
 _STARTED = False
@@ -372,7 +372,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         if incomplete:
             pct = min(pct, 99)
         _STATE.update(state='building' if incomplete else 'ready', docs=count, oversized=skipped,
-                      built_pct=pct, reason='')
+                      built_pct=pct, reason='', swept_at=time.time())
     except tindex.NoFileLock:
         _STATE.update(state='unavailable', reason=tindex.NO_FILE_LOCK)
     except BlockingIOError:
@@ -381,6 +381,13 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         _STATE.update(state='unavailable', reason=type(exc).__name__)
     finally:
         _SWEEP_LOCK.release()
+    return dict(_STATE)
+
+
+def status():
+    """The cache's last sweep result, for setup health; never opens the database."""
+    if tindex.fcntl is None:
+        return dict(_STATE, state='unavailable', reason=tindex.NO_FILE_LOCK)
     return dict(_STATE)
 
 

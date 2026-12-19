@@ -1,6 +1,7 @@
 import os
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -292,6 +293,99 @@ class IndexTest(unittest.TestCase):
             result = tindex.sweep(budget_s=2)
         self.assertEqual('building', result['state'])
         self.assertLess(result['built_pct'], 100)
+
+    def _append(self, name, data):
+        with open(os.path.join(self.root, name), 'ab') as fh:
+            fh.write(data)
+
+    def _ready_marker(self):
+        with tindex.sqlite3.connect(self.db) as db:
+            return db.execute("SELECT value FROM cache_meta WHERE key='index_ready_at'").fetchone()
+
+    def test_complete_docs_behind_exhausted_budget_still_ready(self):
+        self.file('00-a.txt', b'alpha\n')
+        self.file('01-b.txt', b'bravo\n')
+        self.assertEqual('ready', tindex.sweep()['state'])
+        self._append('00-a.txt', b'grown\n')
+        # a is re-read and spends the whole budget; b, still complete, is never reached.
+        result = tindex.sweep(budget_bytes=6)
+        self.assertEqual('ready', result['state'])
+        self.assertEqual((2, 2, 0, 100), (result['docs'], result['total'], result['pending'], result['built_pct']))
+
+    def test_complete_docs_behind_deadline_still_ready(self):
+        self.file('00-a.txt', b'alpha\n')
+        self.file('01-b.txt', b'bravo\n')
+        self.assertEqual('ready', tindex.sweep()['state'])
+        self._append('00-a.txt', b'grown\n')
+        clock = {'now': 0.0}
+
+        class ClockProvider(FixtureProvider):
+            def index_text(self, path, offset, ino, max_bytes, deadline):
+                clock['now'] = 10.0  # the deadline passes while a is read
+                return FixtureProvider.index_text(self, path, offset, ino, max_bytes, deadline)
+
+        with mock.patch('aitracker.registry.PROVIDERS', [ClockProvider(self.root)]), \
+             mock.patch.object(tindex.time, 'monotonic', side_effect=lambda: clock['now']):
+            result = tindex.sweep(budget_s=2)
+        self.assertEqual('ready', result['state'])
+        self.assertEqual((2, 2, 0), (result['docs'], result['total'], result['pending']))
+
+    def test_new_file_after_ready_is_stale_not_building(self):
+        self.file('00-a.txt', b'alpha\n')
+        self.file('01-b.txt', b'bravo\n')
+        self.assertEqual('ready', tindex.sweep()['state'])
+        self.file('02-new.txt', b'novel\n')
+        self._append('00-a.txt', b'grown\n')
+        result = tindex.sweep(budget_bytes=6)
+        self.assertEqual('stale', result['state'])
+        self.assertEqual((2, 3, 1), (result['docs'], result['total'], result['pending']))
+        self.assertLess(result['built_pct'], 100)
+        result = tindex.sweep()
+        self.assertEqual('ready', result['state'])
+        self.assertEqual((3, 3, 0, 100), (result['docs'], result['total'], result['pending'], result['built_pct']))
+
+    def test_first_build_cut_short_is_building_not_stale(self):
+        self.file('00-a.txt', b'alpha\n')
+        self.file('01-b.txt', b'bravo\n')
+        result = tindex.sweep(budget_bytes=6)
+        self.assertEqual('building', result['state'])
+        self.assertEqual((1, 2, 1), (result['docs'], result['total'], result['pending']))
+        self.assertLess(result['built_pct'], 100)
+        self.assertIsNone(self._ready_marker())
+
+    def test_schema_bump_clears_ready_marker(self):
+        self.file('00-a.txt', b'alpha\n')
+        self.file('01-b.txt', b'bravo\n')
+        self.assertEqual('ready', tindex.sweep()['state'])
+        self.assertIsNotNone(self._ready_marker())
+        with tindex.sqlite3.connect(self.db) as db:
+            db.execute('PRAGMA user_version=0')
+        result = tindex.sweep(budget_bytes=6)
+        self.assertEqual('building', result['state'])
+        self.assertIsNone(self._ready_marker())
+
+    def test_swept_at_set_on_completed_sweep(self):
+        self.file('00-a.txt', b'alpha\n')
+        before = time.time()
+        result = tindex.sweep()
+        self.assertIsInstance(result['swept_at'], float)
+        self.assertGreaterEqual(result['swept_at'], before)
+        busy_lock = mock.Mock()
+        busy_lock.acquire.return_value = False
+        with mock.patch.object(tindex, 'DB_LOCK', busy_lock):
+            busy = tindex.sweep()
+        self.assertEqual('busy', busy['state'])
+        self.assertEqual(result['swept_at'], busy['swept_at'])
+
+    def test_readiness_unenumerated_provider_counts_existing_rows_only_after_ready(self):
+        rows = {'a:': {'a:1': 1}, 'b:': {'b:1': 1, 'b:2': 0}}
+        enumerated = {'a:': {'a:1'}}
+        self.assertEqual(('building', 1, 1, 0), tindex._readiness(rows, enumerated, 0, False)[:4])
+        self.assertEqual(('stale', 2, 3, 1), tindex._readiness(rows, enumerated, 0, True)[:4])
+        rows['b:']['b:2'] = 2
+        self.assertEqual(('ready', 3, 3, 0), tindex._readiness(rows, enumerated, 0, True)[:4])
+        # Ambiguous ids count done, and an enumerated id with no row is pending.
+        self.assertEqual(('building', 2, 3, 1), tindex._readiness({'a:': {}}, {'a:': {'a:9'}}, 2, False)[:4])
 
     @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
     def test_corrupt_database_is_quarantined_and_rebuilt(self):

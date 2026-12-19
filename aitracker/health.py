@@ -94,6 +94,67 @@ def _item(key, ok, title, detail, section, optional=False):
             'fix': {'kind': 'dialog', 'target': section} if section else None}
 
 
+_PROGRESS_STATES = ('ready', 'stale', 'building')
+
+
+def _progress_row(key, title, st, texts):
+    """One shape for the background caches' rows: state, neutral and progress are server-owned.
+
+    texts maps a state to (ok, neutral, detail); detail is formatted with the status dict.
+    """
+    st = st or {}
+    state = st.get('state')
+    reason = st.get('reason')
+    if state == 'busy' or reason == 'BlockingIOError':
+        state = 'updating'
+    elif reason == tindex.NO_FILE_LOCK:
+        state = 'unavailable-lock'
+    elif state not in texts:
+        state = 'idle' if state in (None, 'idle') else 'unavailable'
+    ok, neutral, detail = texts[state]
+    values = {k: st.get(k) for k in ('docs', 'total', 'pending', 'built_pct', 'reason')}
+    values = {k: (v if v is not None else 0) for k, v in values.items()}
+    row = _item(key, ok, title, detail.format(**values), None)
+    row['state'] = 'unavailable' if state == 'unavailable-lock' else state
+    row['neutral'] = neutral
+    row['progress'] = ({k: st.get(k) for k in ('docs', 'total', 'pending', 'built_pct', 'swept_at')}
+                       if state in _PROGRESS_STATES else None)
+    return row
+
+
+_DIRECT = 'The index rebuilds in the background when possible; search uses a direct scan meanwhile.'
+_INDEX_TEXTS = {
+    'updating': (None, True, 'Updating in the background; search may use a direct scan meanwhile.'),
+    'unavailable-lock': (False, False, 'Unavailable on this platform (no file locking); search uses a direct scan.'),
+    'idle': (None, False, 'Not checked yet. ' + _DIRECT),
+    'unavailable': (False, False, _DIRECT),
+    'building': (None, True, 'Building: {docs:,} of {total:,} documents indexed ({built_pct}%); '
+                             'search uses a direct scan for the rest meanwhile.'),
+    'ready': (True, False, 'Up to date: {docs:,} of {total:,} documents indexed.'),
+    'stale': (True, True, '{pending:,} new or changed documents are searched directly until the next sweep '
+                          'indexes them ({docs:,} of {total:,} indexed).'),
+}
+_USAGE_TEXTS = {
+    'updating': (None, True, 'Updating in the background.'),
+    'unavailable-lock': (False, False, 'Unavailable on this platform (no file locking).'),
+    'idle': (None, False, 'Not checked yet.'),
+    'unavailable': (False, False, 'Unavailable: {reason}.'),
+    'building': (None, True, 'Building: {built_pct}% processed ({docs:,} documents).'),
+    'ready': (True, False, 'Up to date ({docs:,} documents).'),
+}
+
+
+def _index_row(st):
+    return _progress_row('index', 'Search index', st, _INDEX_TEXTS)
+
+
+def _usage_row(st):
+    row = _progress_row('usage', 'Usage cache', st, _USAGE_TEXTS)
+    if row['progress'] is not None:
+        row['progress'].update(total=None, pending=None)  # the usage cache tracks neither
+    return row
+
+
 def checks(now=None):
     """Return a cached, deliberately small health snapshot; unknown is not failure."""
     global _CACHE
@@ -141,17 +202,8 @@ def checks(now=None):
         if risk == 0 and unknown:
             retention_row['detail'] = '%d sessions have unknown retention.' % unknown
         rows.append(retention_row)
-        state = idx.get('state')
-        busy = state == 'busy' or idx.get('reason') == 'BlockingIOError'
-        index_detail = ('Updating in the background; search may use a direct scan meanwhile.' if busy else
-                        'Unavailable on this platform (no file locking); search uses a direct scan.'
-                        if idx.get('reason') == tindex.NO_FILE_LOCK else
-                        ('Not checked yet. ' if state in (None, 'idle') else '') +
-                        'The index rebuilds in the background when possible; search uses a direct scan meanwhile.')
-        index_row = _item('index', None if busy or state in (None, 'idle', 'building') else state != 'unavailable',
-                          'Search index', index_detail, None)
-        if busy:
-            index_row['state'] = 'updating'
-        rows.append(index_row)
+        rows.append(_index_row(idx))
+        usage = sys.modules.get('aitracker.usage_acc')
+        rows.append(_usage_row(usage.status() if usage is not None else None))
         _CACHE = {'at': now, 'value': rows}
         return [dict(x, fix=dict(x['fix']) if x['fix'] else None) for x in rows]

@@ -1,6 +1,13 @@
 // Setup health is local-only; failures and their remedies are server-owned.
 (function () {
   var last = [], dismissed = false;
+  // Only formats the server's sweep time; the state and its text are the server's.
+  function lastSweep(progress) {
+    if (!progress || typeof progress.swept_at !== 'number') return '';
+    var ago = Math.max(0, Date.now() / 1000 - progress.swept_at);
+    var rel = ago < 60 ? 'just now' : ago < 3600 ? Math.floor(ago / 60) + ' min ago' : Math.floor(ago / 3600) + ' h ago';
+    return ' (last sweep ' + rel + ')';
+  }
   function mount() {
     [document.querySelector('main > .hd'), document.querySelector('.cr-topbar')].forEach(function (header) {
       if (!header || !header.parentNode) return;
@@ -20,9 +27,9 @@
       root.appendChild(heading);
       items.forEach(function (item) {
         var row = document.createElement('div');
-        if (item.optional === true || item.state === 'updating') row.className = 'setup-health-neutral';
+        if (item.neutral === true || item.optional === true || item.state === 'updating') row.className = 'setup-health-neutral';
         var text = document.createElement('span');
-        text.textContent = item.title + ': ' + item.detail;
+        text.textContent = item.title + ': ' + item.detail + lastSweep(item.progress);
         row.appendChild(text);
         if (item.fix && item.fix.kind === 'dialog') {
           var button = document.createElement('button');

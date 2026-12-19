@@ -38,7 +38,8 @@ _LOCK = threading.Lock()
 DB_LOCK = threading.Lock()
 _STARTED = False
 _PROBE = None
-_STATE = {"state": "idle", "docs": 0, "bytes_indexed": 0, "built_pct": 0, "reason": "not built"}
+_STATE = {"state": "idle", "docs": 0, "total": 0, "pending": 0, "bytes_indexed": 0, "built_pct": 0,
+          "reason": "not built", "swept_at": None}
 _SEARCH = threading.local()
 
 
@@ -102,6 +103,8 @@ def _writer():
             db.execute('DROP TABLE IF EXISTS fts')
             db.execute('DROP TABLE IF EXISTS chunk')
             db.execute('DROP TABLE IF EXISTS docs')
+            # The rebuilt index has never been complete; a cut-short sweep is a first build again.
+            db.execute("DELETE FROM cache_meta WHERE key='index_ready_at'")
         db.execute('CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, sid TEXT NOT NULL UNIQUE, path TEXT NOT NULL, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL, complete INTEGER NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS chunk (rowid INTEGER PRIMARY KEY, doc INTEGER NOT NULL)')
         db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(body, content='', contentless_delete=1, tokenize='trigram remove_diacritics 1')")
@@ -177,6 +180,48 @@ def _providers():
     return registry.PROVIDERS
 
 
+def _readiness(rows_by_provider, enumerated, ambiguous, ready_before):
+    """Ready means every known document is complete as of the last sweep that touched it.
+
+    rows_by_provider: {prefix: {sid: complete}} for every provider that counts this sweep;
+    enumerated: {prefix: set(unique sid)} for the providers listed this sweep; ambiguous: the
+    number of duplicate ids (always scanned, so always done). A provider in rows_by_provider but
+    not in enumerated was never reached: its document set is known only from its existing rows,
+    which count only once the index has been ready before. Returns
+    (state, done, total, pending, built_pct).
+    """
+    done = total = ambiguous
+    pending = 0
+    unreached = False
+    for prefix, rows in rows_by_provider.items():
+        if prefix in enumerated:
+            sids = enumerated[prefix]
+            values = [rows.get(sid) for sid in sids]
+        else:
+            unreached = True
+            if not ready_before:
+                continue
+            values = list(rows.values())
+        for complete in values:
+            total += 1
+            if complete:
+                done += 1
+            else:
+                pending += 1
+    if unreached and not ready_before:
+        state = 'building'
+    elif pending == 0:
+        state = 'ready'
+    elif ready_before:
+        state = 'stale'
+    else:
+        state = 'building'
+    pct = round(100 * done / total) if total else (0 if state == 'building' else 100)
+    if state != 'ready':
+        pct = min(pct, 99)
+    return state, done, total, pending, pct
+
+
 def sweep(budget_bytes=50 << 20, budget_s=2.0):
     """Index one bounded pass. This is called by the worker, never a handler."""
     ok, reason = available()
@@ -198,11 +243,13 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         if fd is None:
             raise NoFileLock(NO_FILE_LOCK)
         db = _writer()
-        done = total = 0
-        incomplete = False
-        for provider in _providers():
+        counted = []  # providers whose documents count toward readiness
+        enumerated = {}
+        ambiguous = 0
+        providers = list(_providers())
+        for index, provider in enumerate(providers):
             if time.monotonic() >= deadline:
-                incomplete = True
+                counted.extend(providers[index:])  # unreached: known only by their existing rows
                 break
             docs = provider.index_docs()
             if docs is None:
@@ -210,22 +257,22 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             docs = list(docs)
             counts = Counter(sid for sid, _ in docs)
             current = {sid for sid in counts if counts[sid] == 1}
+            counted.append(provider)
+            enumerated[provider.prefix] = current
+            ambiguous += sum(n for n in counts.values() if n > 1)
             for doc_id, sid in db.execute('SELECT id,sid FROM docs WHERE provider=?', (provider.prefix,)).fetchall():
                 if sid not in current:
                     _remove_chunks(db, doc_id)
                     db.execute('DELETE FROM docs WHERE id=?', (doc_id,))
             for sid, path in docs:
-                total += 1
                 if counts[sid] > 1:
-                    done += 1  # ambiguous IDs are always scanned, never indexed
-                    continue
+                    continue  # ambiguous IDs are always scanned, never indexed
                 if time.monotonic() >= deadline or remaining <= 0:
                     continue
                 try:
                     st = os.stat(path)
                     old = db.execute('SELECT id,path,ino,size,mtime_ns,offset,complete FROM docs WHERE sid=? AND provider=?', (sid, provider.prefix)).fetchone()
                     if old and old[1:5] == (path, st.st_ino, st.st_size, st.st_mtime_ns) and old[6]:
-                        done += 1
                         continue
                     restart = bool(old and (old[6] == 2 or old[1] != path or old[2] != st.st_ino or st.st_size < old[5] or
                                             (old[3] == st.st_size and old[4] != st.st_mtime_ns)))
@@ -271,17 +318,21 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                         if isinstance(text, str) and text:
                             row = db.execute('INSERT INTO chunk(doc) VALUES(?)', (doc_id,)).lastrowid
                             db.execute('INSERT INTO fts(rowid,body) VALUES(?,?)', (row, text.lower()))
-                    if complete:
-                        done += 1
                 except (OSError, ValueError, TypeError):
                     continue
+        # Count from the docs table, not from what this sweep happened to reach before its
+        # deadline or byte budget ran out: an unvisited complete row is still complete.
+        rows_by_provider = {
+            p.prefix: dict(db.execute('SELECT sid, complete FROM docs WHERE provider=?', (p.prefix,)).fetchall())
+            for p in counted}
+        ready_before = db.execute("SELECT 1 FROM cache_meta WHERE key='index_ready_at'").fetchone() is not None
+        state, done, total, pending, pct = _readiness(rows_by_provider, enumerated, ambiguous, ready_before)
+        if state == 'ready':
+            db.execute("INSERT OR IGNORE INTO cache_meta(key,value) VALUES('index_ready_at', ?)", (str(time.time()),))
         db.commit()
         indexed_bytes = db.execute('SELECT COALESCE(SUM(offset), 0) FROM docs WHERE complete != 2').fetchone()[0]
-        pct = round(100 * done / total) if total else (0 if incomplete else 100)
-        if incomplete:
-            pct = min(pct, 99)
-        _STATE.update(state='ready' if done == total and not incomplete else 'building', docs=done,
-                      bytes_indexed=indexed_bytes, built_pct=pct, reason='')
+        _STATE.update(state=state, docs=done, total=total, pending=pending,
+                      bytes_indexed=indexed_bytes, built_pct=pct, reason='', swept_at=time.time())
     except sqlite3.Error as exc:
         if db is not None:
             db.close()

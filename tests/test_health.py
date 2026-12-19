@@ -61,7 +61,9 @@ class HealthChecks(unittest.TestCase):
         health.note_retention({'at_risk': 3, 'summary': 'three at risk', 'unknown': 0})
         agent = types.SimpleNamespace(_AGENT_VERSIONS={'claude': {'version': '1'}, 'auggie': {'error': 'bad'}})
         model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [])
-        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model}), \
+        usage = types.SimpleNamespace(status=lambda: {'state': 'idle'})
+        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model,
+                                             'aitracker.usage_acc': usage}), \
              mock.patch.object(health, '_hook', return_value=False), \
              mock.patch.object(health.gateway, 'claude_auth_cached', return_value={'logged_in': False}), \
              mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': False}), \
@@ -123,8 +125,66 @@ class HealthChecks(unittest.TestCase):
                     row = next(x for x in health.checks(100) if x['id'] == 'index')
                 self.assertIsNone(row['ok'])
                 self.assertEqual(row['state'], 'updating')
+                self.assertIs(row['neutral'], True)
                 self.assertIn('updating', row['detail'].lower())
                 self.assertIsNone(row['fix'])
+
+    def test_index_row_states_and_counts(self):
+        base = {'docs': 1250, 'total': 1250, 'pending': 0, 'built_pct': 100, 'swept_at': 1000.5, 'reason': ''}
+        cases = {
+            'ready': (dict(base, state='ready'), True, False),
+            'stale': (dict(base, state='stale', docs=1247, pending=3, built_pct=99), True, True),
+            'building': (dict(base, state='building', docs=600, pending=650, built_pct=48), None, True),
+        }
+        with mock.patch.object(health, '_hook', return_value=True):
+            for state, (status, ok, neutral) in cases.items():
+                health._CACHE = {'at': 0, 'value': None}
+                with mock.patch.object(health.tindex, 'status', return_value=status):
+                    row = next(x for x in health.checks(100) if x['id'] == 'index')
+                self.assertIs(row['ok'], ok, state)
+                self.assertEqual(row['state'], state)
+                self.assertIs(row['neutral'], neutral, state)
+                self.assertIsNone(row['fix'])
+                self.assertEqual(row['progress'], {k: status[k] for k in ('docs', 'total', 'pending', 'built_pct', 'swept_at')})
+                if state == 'ready':
+                    self.assertNotIn('direct scan', row['detail'])
+                    self.assertIn('1,250 of 1,250', row['detail'])
+                elif state == 'stale':
+                    self.assertIn('3 new or changed documents', row['detail'])
+                else:
+                    self.assertIn('600 of 1,250', row['detail'])
+                    self.assertIn('48%', row['detail'])
+
+    def test_usage_row_progress_and_absent_module(self):
+        def usage(status):
+            return types.SimpleNamespace(status=lambda: dict(status))
+        cases = [
+            (usage({'state': 'building', 'docs': 175, 'built_pct': 14, 'swept_at': 50.0, 'reason': ''}),
+             None, 'building', True, '14%'),
+            (usage({'state': 'ready', 'docs': 1250, 'built_pct': 100, 'swept_at': 60.0, 'reason': ''}),
+             True, 'ready', False, '1,250 documents'),
+            (usage({'state': 'busy', 'reason': 'busy'}), None, 'updating', True, 'Updating'),
+            (usage({'state': 'unavailable', 'reason': health.tindex.NO_FILE_LOCK}), False, 'unavailable', False, 'no file locking'),
+            (usage({'state': 'unavailable', 'reason': 'OperationalError'}), False, 'unavailable', False, 'OperationalError'),
+            (None, None, 'idle', False, 'Not checked yet'),
+        ]
+        with mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
+            for module, ok, state, neutral, text in cases:
+                health._CACHE = {'at': 0, 'value': None}
+                with mock.patch.dict('sys.modules', {'aitracker.usage_acc': module}):
+                    row = next(x for x in health.checks(100) if x['id'] == 'usage')
+                self.assertEqual(row['title'], 'Usage cache')
+                self.assertIs(row['ok'], ok, state)
+                self.assertEqual(row['state'], state)
+                self.assertIs(row['neutral'], neutral, state)
+                self.assertIn(text, row['detail'])
+                self.assertIsNone(row['fix'])
+                if state in ('building', 'ready'):
+                    self.assertEqual(row['progress']['swept_at'], module.status()['swept_at'])
+                    self.assertIsNone(row['progress']['total'])
+                else:
+                    self.assertIsNone(row['progress'])
 
     def test_index_unavailable_has_no_fake_fix(self):
         with mock.patch.object(health, '_hook', return_value=True), \
@@ -152,7 +212,9 @@ class HealthChecks(unittest.TestCase):
         health.note_retention({'at_risk': 0, 'summary': 'safe', 'unknown': 0})
         agent = types.SimpleNamespace(_AGENT_VERSIONS={'claude': {'version': '1'}, 'auggie': {'version': '1'}})
         model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [{'kind': 'mix'}])
-        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model}), \
+        usage = types.SimpleNamespace(status=lambda: {'state': 'ready', 'docs': 5, 'built_pct': 100})
+        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model,
+                                             'aitracker.usage_acc': usage}), \
              mock.patch.object(health, '_hook', return_value=True), \
              mock.patch.object(health.gateway, 'claude_auth_cached', return_value={'logged_in': True}), \
              mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
@@ -223,8 +285,12 @@ setImmediate(()=>{
         global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([{id:'x',ok:true,optional:true,title:'Auggie',detail:'Not set up (optional).',fix:null}])}); ticker();
         setImmediate(()=>{
           for(const h of [a,b]) { const root=h.nextElementSibling; if(root.hidden || root.children[1].className !== 'setup-health-neutral') throw Error('optional state is not neutral'); if(!root.children[1].children[0].textContent.includes('Not set up (optional)')) throw Error('optional text missing'); }
-          a.nextElementSibling.children[2].events.click();
-          if(!a.nextElementSibling.hidden || !b.nextElementSibling.hidden) throw Error('dismiss failed');
+          global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([{id:'index',ok:null,neutral:true,state:'building',title:'Search index',detail:'Building.',fix:null,progress:{docs:1,total:2,pending:1,built_pct:50,swept_at:Date.now()/1000-120}}])}); ticker();
+          setImmediate(()=>{
+            for(const h of [a,b]) { const root=h.nextElementSibling; if(root.hidden || root.children[1].className !== 'setup-health-neutral') throw Error('building state is not neutral'); if(!root.children[1].children[0].textContent.includes('last sweep 2 min ago')) throw Error('last sweep missing: '+root.children[1].children[0].textContent); }
+            a.nextElementSibling.children[2].events.click();
+            if(!a.nextElementSibling.hidden || !b.nextElementSibling.hidden) throw Error('dismiss failed');
+          });
         });
       });
     });
