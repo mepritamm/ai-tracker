@@ -3288,9 +3288,13 @@ def parse_session(path):
         if not request.get("from_tracker"):
             continue
         text = request.get("text", "").lstrip()[len(TRACKER_LINE_PREFIX):]
-        sha = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
-        matches = [r for r in ledger if r.get("sid") == sid and r.get("sha") == sha
-                   and r.get("head") == text[:120]]
+        # Stop-hook notes carry a queue-count suffix; it was not part of the
+        # original note hashed in the ledger. Consider both interpretations and
+        # only report provenance when exactly one ledger entry matches.
+        variants = {text, re.sub(r" \(\d+ more queued\)$", "", text)}
+        matches = [r for r in ledger if r.get("sid") == sid and any(
+            r.get("sha") == hashlib.sha1(v.encode("utf-8")).hexdigest()[:16]
+            and r.get("head") == v[:120] for v in variants)]
         if len(matches) == 1:
             request["via"] = matches[0].get("via")
             request["at"] = matches[0].get("at")

@@ -171,6 +171,8 @@
         <div class=flagwrap id=notes_list><div class=empty>no notes yet</div></div>
         <div class=noteadd>
           <textarea id=noteinput placeholder="Plan ahead — type a note for this session…" rows=2></textarea>
+          <select id=note-scope aria-label="Note scope"><option value=session>This session</option><option value=repo>This repo</option><option value=global>All sessions</option></select>
+          <input type=date id=note-expiry aria-label="Note expiry date">
           <button class=addnote onclick=addNote()><svg class=ico data-ico=note viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-note"/> Add note</button>
         </div>
       </div>

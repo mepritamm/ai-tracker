@@ -352,6 +352,10 @@
 }
 .cr .cr-cfg-nav-btn.is-active { background: var(--surface-sunken, #F4F1E8); color: var(--text-primary, #1E1B17); }
 .cr .cr-cfg-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.cr .cr-cfg-prompts { display:flex; flex-wrap:wrap; gap:8px; padding:10px 0; }
+.cr .cr-cfg-prompts h3, .cr .cr-cfg-prompts textarea, .cr .cr-cfg-prompts div { flex:1 1 100%; }
+.cr .cr-cfg-prompts textarea { min-height:70px; resize:vertical; }
+@media(max-width:600px) { .cr .cr-cfg-prompts button { min-height:44px; } }
 
 .cr .cr-cfg-row {
   display: flex; align-items: center; flex-wrap: wrap; gap: 12px;

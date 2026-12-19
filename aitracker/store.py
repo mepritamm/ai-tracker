@@ -5,6 +5,7 @@ except ImportError:   # Windows: the forks lock falls back to msvcrt.locking
     fcntl = None
     import msvcrt
 from . import config
+from .util import main_repo_root
 
 
 def _load_json(path, default):
@@ -186,6 +187,48 @@ def load_notes():
     return result
 
 
+def notes_for(sid, cwd, now, stacks=None):
+    """Visible session, repository and global notes, tagged with their scope."""
+    stacks = load_notes() if stacks is None else stacks
+    repo = main_repo_root(cwd)
+    keys = [(sid, "session")]
+    if repo:
+        keys.append(("scope:repo:" + repo, "repo"))
+    keys.append(("scope:global", "global"))
+    result = []
+    for key, scope in keys:
+        for note in stacks.get(key, []):
+            expires = note.get("expires")
+            if (isinstance(expires, (int, float)) and not isinstance(expires, bool) and expires < now
+                    and "sending" not in note and "unconfirmed" not in note):
+                continue
+            view = dict(note, scope=scope)
+            if isinstance(expires, (int, float)) and not isinstance(expires, bool):
+                try:
+                    view["expires_label"] = time.strftime("%d %b", time.localtime(expires))
+                except (OverflowError, OSError, ValueError):
+                    pass
+            result.append(view)
+    return result
+
+
+def _expire_notes(data, now):
+    changed = False
+    for key, stack in list(data.items()):
+        if not isinstance(stack, list):
+            continue
+        kept = [n for n in stack if not (isinstance(n, dict) and isinstance(n.get("expires"), (int, float))
+                  and not isinstance(n.get("expires"), bool) and n["expires"] < now
+                  and "sending" not in n and "unconfirmed" not in n)]
+        if len(kept) != len(stack):
+            changed = True
+            if kept:
+                data[key] = kept
+            else:
+                data.pop(key, None)
+    return changed
+
+
 def save_notes(notes):
     _save_json(config.NOTES_FILE, notes)
 
@@ -238,10 +281,12 @@ def _in_flight(note):
     return "sending" in note
 
 
-def add_note(sid, text, pushed=False):
+def add_note(sid, text, pushed=False, expires=None):
     def mutate(stack):
-        stack.append({"id": _new_note_id({n["id"] for n in stack}),
-                      "text": text, "pushed": bool(pushed)})
+        note = {"id": _new_note_id({n["id"] for n in stack}), "text": text, "pushed": bool(pushed)}
+        if expires is not None:
+            note["expires"] = expires
+        stack.append(note)
         return stack, True
     return _update_notes(sid, mutate)
 
@@ -265,6 +310,11 @@ def _edit_note(sid, idx, want_text, want_pushed, delete, note_id=None):
         if delete:
             stack.pop(index)
         else:
+            expires = note.get("expires")
+            if ("unconfirmed" in note and not note.get("pushed")
+                    and isinstance(expires, (int, float)) and not isinstance(expires, bool)
+                    and expires < time.time()):
+                note.pop("expires", None)
             note["pushed"] = not note.get("pushed", False)
             for key in ("claim", "claimed_at", "unconfirmed", "sent_size", "turn", "now"):
                 note.pop(key, None)
@@ -278,6 +328,82 @@ def toggle_note_pushed(sid, idx=None, want_text=None, want_pushed=None, note_id=
 
 def delete_note(sid, idx=None, want_text=None, want_pushed=None, note_id=None):
     return _edit_note(sid, idx, want_text, want_pushed, True, note_id)
+
+
+PROMPT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+PROMPT_LIMIT = 200
+
+
+def _prompt_validate(name, body=None):
+    if not isinstance(name, str) or not PROMPT_NAME_RE.fullmatch(name):
+        raise ValueError("invalid prompt name")
+    if body is not None and (not isinstance(body, str) or len(body) > 4000):
+        raise ValueError("invalid prompt body")
+
+
+def load_prompts():
+    data = _load_json(config.PROMPTS_FILE, [])
+    if not isinstance(data, list):
+        return []
+    rows = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        try:
+            _prompt_validate(item.get("name"), item.get("body"))
+            if not isinstance(item.get("body"), str):
+                continue
+        except ValueError:
+            continue
+        uses, last = item.get("uses"), item.get("last")
+        row = dict(item)
+        row["uses"] = uses if type(uses) is int and uses >= 0 else 0
+        row["last"] = last if isinstance(last, (int, float)) and not isinstance(last, bool) else 0
+        rows.append(row)
+    return sorted(rows, key=lambda row: (-row["uses"], -row["last"], row["name"]))
+
+
+def save_prompt(name, body):
+    _prompt_validate(name, body)
+    if not isinstance(body, str):
+        raise ValueError("invalid prompt body")
+    def mutate(data):
+        current = next((r for r in data if isinstance(r, dict) and r.get("name") == name), None)
+        if current is not None:
+            current["body"] = body
+        else:
+            if len(data) >= PROMPT_LIMIT:
+                raise ValueError("prompt library full")
+            data.append({"name": name, "body": body, "uses": 0, "last": 0})
+    _update_json(config.PROMPTS_FILE, mutate, strict=True, root_type=list)
+
+
+def delete_prompt(name):
+    _prompt_validate(name)
+    changed = [False]
+    def mutate(data):
+        kept = [r for r in data if not isinstance(r, dict) or r.get("name") != name]
+        changed[0] = len(kept) != len(data)
+        if not changed[0]:
+            return False
+        data[:] = kept
+    _update_json(config.PROMPTS_FILE, mutate, strict=True, root_type=list)
+    return changed[0]
+
+
+def use_prompt(name, now):
+    _prompt_validate(name)
+    changed = [False]
+    def mutate(data):
+        row = next((r for r in data if isinstance(r, dict) and r.get("name") == name), None)
+        if row is None:
+            return False
+        uses = row.get("uses")
+        row["uses"] = (uses if type(uses) is int and uses >= 0 else 0) + 1
+        row["last"] = now
+        changed[0] = True
+    _update_json(config.PROMPTS_FILE, mutate, strict=True, root_type=list)
+    return changed[0]
 
 
 def ledger_row(sid, note_id, text, via, now):
@@ -398,6 +524,8 @@ def send_now_note(sid, note_id):
 
 
 def claim_next_note(sid, token, now, turn=None, only_now=False):
+    if isinstance(sid, str) and sid.startswith("scope:"):
+        return None
     def mutate(stack):
         if turn is not None and any(
                 _in_flight(note) or _fresh_claim(note, now)
@@ -497,21 +625,28 @@ def confirm_unconfirmed(sid, note_id, want_unconfirmed):
     return _update_notes(sid, mutate)
 
 
-def pop_next_note_record(sid, now, record=True):
+def pop_next_note_record(sid, now, record=True, include_remaining=False):
+    if isinstance(sid, str) and sid.startswith("scope:"):
+        return (None, 0) if include_remaining else None
     def mutate(stack):
         paused = _queue_is_paused(sid)
+        selected = None
         for i, note in enumerate(stack):
             if paused and note.get("now") is not True:
                 continue
             if (isinstance(note.get("text"), str) and note.get("text") and note.get("pushed")
                     and not _in_flight(note) and "unconfirmed" not in note
                     and not _fresh_claim(note, now)):
-                return dict(stack.pop(i)), True
-        return None, False
-    note = _update_notes(sid, mutate)
+                selected = dict(stack.pop(i))
+                break
+        remaining = sum(1 for n in stack if n.get("pushed") and not _in_flight(n)
+                        and "unconfirmed" not in n)
+        return ((selected, remaining) if include_remaining else selected), bool(selected)
+    result = _update_notes(sid, mutate)
+    note = result[0] if include_remaining else result
     if note and record:
         record_delivery(sid, note["id"], note["text"], "hook", now)
-    return note
+    return result
 
 
 def pop_next_note(sid, now):
@@ -742,7 +877,7 @@ def _update_forks(mutate):
     return _update_json(config.FORKS_FILE, mutate)
 
 
-def _update_json(path, mutate, strict=False, blocking=True):
+def _update_json(path, mutate, strict=False, blocking=True, root_type=dict):
     """Read-modify-write a JSON file (forks.json, last_terms.json, ...) serialized behind an exclusive flock, so
     concurrent callers (record_fork for N different parents, resolve_fork_child
     memoizing a match or a give-up) don't lose each other's write. `_save_json`'s
@@ -778,12 +913,14 @@ def _update_json(path, mutate, strict=False, blocking=True):
                         pass
                     else:
                         raise ValueError("unreadable JSON state")
-                forks = {}
-            elif not isinstance(forks, dict):
+                forks = root_type()
+            elif not isinstance(forks, root_type):
                 if strict:
                     raise ValueError("invalid JSON state")
-                forks = {}
-            if mutate(forks) is not False:
+                forks = root_type()
+            expired = _expire_notes(forks, time.time()) if path == config.NOTES_FILE else False
+            changed = mutate(forks)
+            if changed is not False or expired:
                 _save_json(path, forks)
         finally:
             _lock_fh(lockfh, False)

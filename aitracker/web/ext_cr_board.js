@@ -30,6 +30,7 @@ window.CR = window.CR || {};
   // awaiting/flagged keep their original 0/1 values (no reshuffle above 'failing'),
   // working/landed/idle each shift down by one to make room.
   var RANK = { awaiting: 0, flagged: 1, failing: 2, working: 3, landed: 4, idle: 5 };
+  function noteTotal(s) { return s.note_total == null ? (s.note_count || 0) : s.note_total; }
 
   // ----------------------------------------------------------------------
   // Pure derivations — no DOM, no ctx. Easy to unit-test in isolation.
@@ -1883,7 +1884,7 @@ window.CR = window.CR || {};
         (todoLabel ? '\n' + (s.todo_done || 0) + ' of ' + s.todo_total + ' todos done' +
           (s.todo_current ? ' — in progress: ' + s.todo_current : '') : '') +
         (s.flag_text ? '\nFlags: ' + s.flag_text : '') +
-        (s.note_count ? '\nNotes: ' + s.note_count + ' note' + (s.note_count === 1 ? '' : 's') : '');
+        (noteTotal(s) ? '\nNotes: ' + noteTotal(s) + ' note' + (noteTotal(s) === 1 ? '' : 's') : '');
       // Colour never carries meaning alone: the state word (and, for a pinned
       // session, "(pinned)") rides along in aria-label (title keeps the fuller
       // prompt/cwd/snippet tooltip it already had).
@@ -1974,12 +1975,12 @@ window.CR = window.CR || {};
         },
       }, [glyph('flag', ''), ' ' + s.open_flags]) : null;
       // Notes live in the session's own detail view, so the note badge opens it.
-      var noteBadge = s.note_count ? h('button', {
+      var noteBadge = noteTotal(s) ? h('button', {
         class: 'cr-rail-badge cr-rail-badge--note', type: 'button',
-        title: s.note_count + ' note' + (s.note_count === 1 ? '' : 's') + ' \u2014 click to open the session',
-        'aria-label': s.note_count + ' note' + (s.note_count === 1 ? '' : 's') + ', open the session',
+        title: noteTotal(s) + ' note' + (noteTotal(s) === 1 ? '' : 's') + ' \u2014 click to open the session',
+        'aria-label': noteTotal(s) + ' note' + (noteTotal(s) === 1 ? '' : 's') + ', open the session',
         onclick: function (e) { e.stopPropagation(); openSession(s.id); },
-      }, [glyph('note', ''), ' ' + s.note_count]) : null;
+      }, [glyph('note', ''), ' ' + noteTotal(s)]) : null;
       // Agent map shortcut: only when the session has agent files AND no running-agent chip
       // (that chip already carries the agent glyph and opens the map).
       var mapBtn = (s.agent_map_n > 0 && !s.bg) ? h('button', {
@@ -3078,7 +3079,7 @@ window.CR = window.CR || {};
         // Rendered honestly with what exists rather than fabricating the
         // other two counters — REQUIRED ADDITION in the report.
         var sidebar = h('div', { class: 'cr-tile-sidebar' }, [
-          h('div', { class: 'cr-tile-counts' }, [glyph('note', 'tn-emo-n'), (s.note_count || 0) + ' notes']),
+          h('div', { class: 'cr-tile-counts' }, [glyph('note', 'tn-emo-n'), noteTotal(s) + ' notes']),
           readOnly ? null : heroSplit(s, canResume),
         ]);
         var inner = h('div', { class: 'cr-tile-inner' }, [main, sidebar]);

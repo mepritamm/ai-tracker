@@ -1091,7 +1091,7 @@ console.log('both note renderers show escaped hold reasons');
         page = build_page()
         self.assertIn('queued · on idle', page)
         self.assertIn('note_hold', page)
-        self.assertIn('text: text, pushed: true', page)
+        self.assertIn("pushed: !payload.scope || payload.scope === 'session'", page)
         self.assertIn("'Note queued.'", page)
     def test_unreadable_transcript_never_claims_finished_turn(self):
         missing = os.path.join(self.tmp.name, 'missing.jsonl')
@@ -1429,6 +1429,7 @@ class TestQueueRoutes(unittest.TestCase):
         provider.parse.return_value = {'meta': None, 'push_when': 'none',
                                        'notes': [{'id': 'aaaaaaaaaaaa', 'sending': 1}]}
         store.set_paused('s', True, 1)
+        store.save_notes({'s': [{'id': 'aaaaaaaaaaaa', 'text': 'one', 'pushed': True, 'sending': 1}]})
         with mock.patch.object(registry, 'provider_for', return_value=provider), \
              mock.patch.object(registry, '_attached_pty', return_value=None), \
              mock.patch.object(registry, 'resolve_fork_child', return_value=''), \

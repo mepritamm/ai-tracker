@@ -164,6 +164,7 @@
         '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="new-tab" disabled>' + ico('expand') + ' New tab</button>' +
         '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="new-terminal">' + ico('plus') + ' New terminal</button>' +
         '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="new-claude">' + ico('plus') + ' New Claude session</button>' +
+        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="compose">Compose</button>' +
       '</div>' +
       '<div class="cr-term-divider"></div>' +
       '<div class="cr-term-group" data-group="manage">' +
@@ -309,6 +310,12 @@
       case "new-terminal": _openDirectoryPicker("cwd"); return;
       case "new-claude": _openDirectoryPicker("new"); return;
       case "manage": _openManageDialog(); return;
+      case "compose": {
+        var sid = window.ExtVT && st.tty ? window.ExtVT.ttySession(st.tty) : null;
+        if (!sid) { showToast("No session is attached to this terminal"); return; }
+        if (window.ComposeCard) window.ComposeCard.open(el.pane, {sid:sid, tid:st.tty});
+        return;
+      }
       case "theme": _cycleTheme(); return;
       case "model": _openModelDialog(); return;
       case "effort": _openEffortDialog(); return;

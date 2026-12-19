@@ -546,7 +546,7 @@ removeNote(1); pushNote(1);
 console.log(JSON.stringify(__fetches.map(function (f) { return [f.url, JSON.parse(f.opts.body)]; })));
 """)
         expected = {"session": "A", "id": "abcdef012346", "index": 1, "text": "n1", "pushed": True}
-        self.assertEqual(r[0], ["/api/notes/delete", expected])
+        self.assertEqual(r[0], ["/api/notes/delete", {**expected, "scope": "session"}])
         self.assertEqual(r[1], ["/api/notes/push", expected])
 
     def test_missing_note_never_falls_back_to_index(self):

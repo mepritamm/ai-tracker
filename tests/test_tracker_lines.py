@@ -257,6 +257,13 @@ console.log('both request views label delivered notes');
             store._lock_fh(fh, True, blocking=False)
             fake.locking.assert_called_once_with(fh.fileno(), 5, 1)
 
+    def test_hook_count_suffix_preserves_ledger_provenance(self):
+        self.write_rows([util.TRACKER_LINE_PREFIX + 'queued task (1 more queued)'])
+        store.append_ledger(store.ledger_row('sample', 'aaaaaaaaaaaa', 'queued task', 'hook', 1))
+        parsed = claude.parse_session(self.path)
+        self.assertTrue(parsed['requests'][-1]['from_tracker'])
+        self.assertEqual(parsed['requests'][-1]['via'], 'hook')
+
 
 from tests import test_term_notes as _note_tests
 

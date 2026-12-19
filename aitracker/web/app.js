@@ -1477,7 +1477,8 @@ function sessionRow(s,now,ex){
   const shchip=s.shells_running?` · <span class="agentbadge live" title="${s.shells_running} background shell${s.shells_running==1?'':'s'} running now">${ico('keyboard')} ${s.shells_running} running</span>`:"";
   // a parent row: clicking the title toggles its agents too (not just the agent-toggle button) while still opening it
   const onclick=ex?`pickToggle('${s.id}','${encodeURIComponent(ex.gk)}')`:`pick('${s.id}')`;
-  const noteBadge=s.note_count?`<span class=notebadge title="${s.note_count} note${s.note_count==1?'':'s'}">${ico('note')}${s.note_count}</span>`:"";
+  const noteTotal=s.note_total == null ? (s.note_count||0) : s.note_total;
+  const noteBadge=noteTotal?`<span class=notebadge title="${noteTotal} note${noteTotal==1?'':'s'}">${ico('note')}${noteTotal}</span>`:"";
   // open flag count (server-owned, from flags.json) — without it a flag on a session you aren't
   // looking at is invisible, which is how two of them sat unnoticed.
   const flagBadge=s.open_flags?`<span class=flagbadge title="${s.open_flags} open flag${s.open_flags==1?'':'s'}">${ico('flag')}${s.open_flags}</span>`:"";
@@ -3053,6 +3054,8 @@ onSessionReset(function(){
   narrState={id:null,items:[],total:0}; _win={};
   clearDetailSearch(); dSid=null; const c=$("dsearchcard"); if(c)c.style.display="none";
   const n=$("noteinput"); if(n)n.value="";
+  const scope=$("note-scope"), expiry=$("note-expiry");
+  if(scope)scope.value="session"; if(expiry)expiry.value="";
   notifSession=null; notifRunning=null;          // re-baseline: never announce A's completions under B
   document.title="tracker";
 });
@@ -3183,6 +3186,62 @@ document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDiff();closeMs
 // What the server says will actually happen to a pushed note — never guessed here.
 // "turn" = live, its next turn-end delivers; "wake" = idle, waits for the next prompt
 // or resume; "none" = this tool has no drain hook at all.
+function attachPromptComplete(input){
+  if(!input||input._promptCompleter)return;
+  input._promptCompleter=true;
+  let menu=null, options=[], selected=0, revision=0, token=null;
+  function close(){revision++;if(menu){menu.remove();menu=null}options=[];token=null;input.setAttribute('aria-expanded','false')}
+  function highlight(){if(menu)Array.from(menu.children).forEach((button,i)=>button.setAttribute('aria-selected',i===selected?'true':'false'))}
+  function choose(index){
+    const item=options[index], current=token;
+    if(!item||!current||input.value!==current.value||input.selectionStart!==current.end){close();return}
+    input.value=current.value.slice(0,current.start)+item.body+current.value.slice(current.end);
+    const cursor=current.start+item.body.length;
+    input.setSelectionRange(cursor,cursor);
+    close();
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    fetch('/api/prompts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'use',name:item.name})}).catch(()=>{});
+  }
+  input.setAttribute('aria-autocomplete','list');
+  input.setAttribute('aria-expanded','false');
+  input.addEventListener('input',async function(){
+    const value=input.value,end=input.selectionStart;
+    const match=typeof end==='number'?value.slice(0,end).match(/(?:^|\s)!!([a-z0-9-]*)$/):null;
+    if(!match){close();return}
+    const seq=++revision, query=match[1], start=end-query.length-2;
+    try{
+      const response=await fetch('/api/prompts');
+      const data=response.ok?await response.json():{};
+      if(seq!==revision||input.isConnected===false||input.value!==value||input.selectionStart!==end)return;
+      options=(Array.isArray(data.prompts)?data.prompts:[]).filter(p=>p&&typeof p.name==='string'&&typeof p.body==='string'&&p.name.startsWith(query));
+      if(menu)menu.remove();menu=null;
+      if(!options.length){close();return}
+      token={value,start,end};selected=0;
+      menu=document.createElement('div');menu.className='prompt-complete';menu.setAttribute('role','listbox');
+      options.forEach((item,i)=>{
+        const button=document.createElement('button');button.type='button';button.textContent=item.name;button.setAttribute('role','option');
+        button.addEventListener('mousedown',e=>e.preventDefault());button.addEventListener('click',()=>choose(i));menu.appendChild(button);
+      });
+      if(!input.parentElement){close();return}
+      if(input.parentElement.classList)input.parentElement.classList.add('prompt-complete-host');
+      input.parentElement.appendChild(menu);highlight();input.setAttribute('aria-expanded','true');
+    }catch(e){if(seq===revision)close()}
+  });
+  input.addEventListener('keydown',function(e){
+    if(!menu||!options.length)return;
+    if(e.key==='Escape'){e.preventDefault();close();return}
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();e.stopPropagation();selected=(selected+(e.key==='ArrowDown'?1:-1)+options.length)%options.length;highlight();return}
+    if(e.key==='Enter'||e.key==='Tab'){e.preventDefault();e.stopPropagation();choose(selected)}
+  });
+  input.addEventListener('blur',close);
+}
+window.attachPromptComplete=attachPromptComplete;
+document.addEventListener('focusin',function(e){
+  const input=e.target;
+  if(input&&input.matches&&input.matches('#noteinput,.crd-plan-input,.crd-note-queue-input,.crd-phone-input,.compose-input'))attachPromptComplete(input);
+});
+// prompt-complete end
+
 const PUSH_SAYS={
   term:{toast:"Queued — the tracker types it in when this session goes idle",
         tip:"Queued — this session runs in a tracker terminal; the note is typed in when idle. Click to un-queue.",
@@ -3204,16 +3263,21 @@ function renderNotes(notes){
   const says=pushSays();
   // display newest-first (server stores in append order; reverse for display)
   const rev=[...notes].reverse();
+  const sessionNotes=notes.filter(n=>!n.scope||n.scope==="session");
   const queue=(lastData&&lastData.note_queue)||{};
   const toggle=`<button type="button" class="note-queue-toggle" onclick="pauseNoteQueue()">${queue.paused?"Resume queue":"Pause queue"}</button>`;
   el.innerHTML=toggle+(rev.length?rev.map((n,ri)=>{
     const idx=notes.length-1-ri;   // actual index in the server's array (for delete)
     const id=esc(JSON.stringify(n.id));
-    const typing=queue.typing===n.id;
+    const scope=n.scope||"session", sessionIndex=sessionNotes.findIndex(x=>x.id===n.id);
+    const typing=scope==="session"&&queue.typing===n.id;
+    const scoped=scope!=="session";
+    const scopeLabel=scoped?`<span class="grey">scope: ${scope==="repo"?"repo":"all"}</span>`:"";
+    const expiry=n.expires_label?`<span class="grey">expires ${esc(n.expires_label)}</span>`:"";
     const disabled=typing?' disabled title="being typed"':'';
     const reason=lastData&&lastData.note_hold==="paused"?"paused — terminal and hook delivery held except Send now":lastData&&lastData.note_hold;
     const hold=n.pushed&&reason?`<span class="grey"> held: ${esc(reason)}</span>`:"";
-    const push=n.pushed
+    const push=scoped?scopeLabel:n.pushed
       ?`<button type="button" onclick="toggleQueuedNote(${id})"${disabled} title="${typing?'being typed':esc(says.tip)}">${says.chip} · cancel</button>${hold}`
       :n.unconfirmed
         ?`<span class="link grey" onclick="pushNote(${idx})" title="This may already have been sent; queuing types it again">sent · not confirmed — re-queue</span>`
@@ -3224,9 +3288,9 @@ function renderNotes(notes){
       `<div class=ntxt>${md(n.text||"")}</div>`+
       `<div class=nft>`+
         `<span class="link blue" onclick="copyNote(${idx})" title="Copy to clipboard">${ico('copy')} copy</span>`+
-        push+
-        (n.pushed?`<button type="button" aria-label="Move note earlier" onclick="moveQueuedNote(${id},-1)"${disabled}${idx===0?' disabled':''}>${ico('arrow-up')}</button>`+
-          `<button type="button" aria-label="Move note later" onclick="moveQueuedNote(${id},1)"${disabled}${idx===notes.length-1?' disabled':''}>${ico('arrow-down')}</button>`+
+        push+expiry+
+        (!scoped&&n.pushed?`<button type="button" aria-label="Move note earlier" onclick="moveQueuedNote(${id},-1)"${disabled}${sessionIndex===0?' disabled':''}>${ico('arrow-up')}</button>`+
+          `<button type="button" aria-label="Move note later" onclick="moveQueuedNote(${id},1)"${disabled}${sessionIndex===sessionNotes.length-1?' disabled':''}>${ico('arrow-down')}</button>`+
           `<button type="button" onclick="sendQueuedNoteNow(${id})"${disabled}>Send now</button>`:"")+
         `<button type="button" onclick="removeNote(${idx})"${disabled}>${ico('close')} remove</button>`+
       `</div></div>`;
@@ -3239,7 +3303,7 @@ async function addNote(){
   if(!text)return;
   const sid=cur;
   const j=await sessJSON("/api/notes",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({session:sid,text})});
+    body:JSON.stringify({session:sid,text,scope:$("note-scope")?.value||"session",expires:$("note-expiry")?.value||""})});
   if(j===STALE||j.error)return;
   inp.value="";if(lastData)lastData.notes=j.notes||[];renderNotes((lastData&&lastData.notes)||[]);renderSide();
 }
@@ -3247,7 +3311,7 @@ async function removeNote(idx){
   if(!cur)return;
   const sid=cur;
   const j=await sessJSON("/api/notes/delete",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({session:sid,id:((lastData&&lastData.notes)||[])[idx]?.id||null,index:idx,text:((lastData&&lastData.notes)||[])[idx]?.text,pushed:!!(((lastData&&lastData.notes)||[])[idx]&&((lastData&&lastData.notes)||[])[idx].pushed)})});
+    body:JSON.stringify({session:sid,id:((lastData&&lastData.notes)||[])[idx]?.id||null,index:idx,scope:((lastData&&lastData.notes)||[])[idx]?.scope||"session",text:((lastData&&lastData.notes)||[])[idx]?.text,pushed:!!(((lastData&&lastData.notes)||[])[idx]&&((lastData&&lastData.notes)||[])[idx].pushed)})});
   if(j===STALE)return;
   if(j.error==="notes changed"){toast("Notes changed — list refreshed","");poll();return}
   if(j.error)return;
@@ -3279,7 +3343,7 @@ function pauseNoteQueue(){return queueNoteAction("/api/notes/pause",{paused:!((l
 function toggleQueuedNote(id){return queueNoteAction("/api/notes/push",{id,pushed:true})}
 function sendQueuedNoteNow(id){return queueNoteAction("/api/notes/send-now",{id})}
 function moveQueuedNote(id,delta){
-  const notes=(lastData&&lastData.notes)||[], idx=notes.findIndex(n=>n.id===id), to=idx+delta;
+  const notes=((lastData&&lastData.notes)||[]).filter(n=>!n.scope||n.scope==="session"), idx=notes.findIndex(n=>n.id===id), to=idx+delta;
   if(idx<0||to<0||to>=notes.length)return;
   return queueNoteAction("/api/notes/move",{id,to});
 }

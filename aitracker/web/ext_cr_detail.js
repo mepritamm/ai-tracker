@@ -1789,6 +1789,12 @@
           renderUpdate(root, ctx, ui.lastState);
         }
       });
+      ctx.on("cr:note-result", function (p) {
+        if (!p || p.composer !== "plan" || p.sessionId !== ui.sid) return;
+        var input = qs(node, ".crd-plan-input"), button = qs(node, '[data-act="note-push"]');
+        if (p.ok && input && input.value.trim() === p.text) input.value = "";
+        if (button) button.disabled = false;
+      });
     }
 
     // Session isolation: ext_cr_boot.js emits 'session:reset' when the SELECTION changes (app.js
@@ -1807,9 +1813,12 @@
         [".crd-flagcard", ".crd-notecard", ".crd-searchcard"].forEach(function (c) {
           var e = qs(node, c); if (e) e.hidden = true;
         });
-        [".crd-flag-input", ".crd-note-queue-input", ".crd-phone-input", ".crd-plan-input", ".crd-run-input", ".crd-search-input"].forEach(function (c) {
+        [".crd-flag-input", ".crd-note-queue-input", ".crd-phone-input", ".crd-plan-input", ".crd-note-expiry", ".crd-run-input", ".crd-search-input"].forEach(function (c) {
           var e = qs(node, c); if (e) e.value = "";
         });
+        var scope = qs(node, ".crd-note-scope"), noteButton = qs(node, '[data-act="note-push"]');
+        if (scope) scope.value = "session";
+        if (noteButton) noteButton.disabled = false;
         node.classList.remove("crd-is-error"); node.removeAttribute("data-err");
         var gl = qs(node, ".crd-goalline"); if (gl) gl.classList.remove("crd-goal-open");
         node.classList.add("crd-is-loading");
@@ -2039,7 +2048,7 @@
           break;
         case "note-move": {
           var moveId=t.getAttribute("data-id"), moveDir=parseInt(t.getAttribute("data-dir"),10);
-          var moveNotes=(ui.lastSession&&ui.lastSession.notes)||[];
+          var moveNotes=((ui.lastSession&&ui.lastSession.notes)||[]).filter(function(n){return !n.scope||n.scope==="session";});
           var moveIdx=moveNotes.findIndex(function(x){return x.id===moveId;});
           if(moveIdx>=0 && moveIdx+moveDir>=0 && moveIdx+moveDir<moveNotes.length)
             ctx.emit("cr:note-move", {sessionId:sid,id:moveId,to:moveIdx+moveDir});
@@ -2054,14 +2063,15 @@
         case "note-remove":
           var rmIdx = parseInt(t.getAttribute("data-idx"), 10);
           var rmNote = (ui.lastSession && ui.lastSession.notes || [])[rmIdx];
-          ctx.emit("cr:note-remove", { sessionId: sid, id: rmNote && rmNote.id, index: rmIdx, text: rmNote && rmNote.text, pushed: !!(rmNote && rmNote.pushed) });
+          ctx.emit("cr:note-remove", { sessionId: sid, id: rmNote && rmNote.id, scope: (rmNote && rmNote.scope) || "session", index: rmIdx, text: rmNote && rmNote.text, pushed: !!(rmNote && rmNote.pushed) });
           break;
         case "note-push": {
           var input = qs(node, ".crd-plan-input");
           var text = input && input.value.trim();
           if (!text) return;
-          ctx.emit("cr:note-push", { sessionId: sid, text: text });
-          input.value = "";
+          var scopeInput = qs(node, ".crd-note-scope"), expiryInput = qs(node, ".crd-note-expiry");
+          t.disabled = true;
+          ctx.emit("cr:note-push", { sessionId: sid, text: text, scope: scopeInput ? scopeInput.value : "session", expires: expiryInput ? expiryInput.value : "", composer: "plan" });
           break;
         }
         case "group-by": {
@@ -3021,26 +3031,37 @@
   }
 
   function renderPlan(wrap, ctx, session) {
+    var sid = session.id || "", old = null;
+    if (wrap._noteDraftSid === sid && typeof wrap.querySelector === "function") {
+      var oldInput = wrap.querySelector(".crd-plan-input"), oldScope = wrap.querySelector(".crd-note-scope"),
+          oldExpiry = wrap.querySelector(".crd-note-expiry"), oldButton = wrap.querySelector('[data-act="note-push"]');
+      if (oldInput) old = {text:oldInput.value, scope:oldScope && oldScope.value,
+                           expiry:oldExpiry && oldExpiry.value, pending:!!(oldButton && oldButton.disabled)};
+    }
     var notes = session.notes || [];
     setPanelCount(wrap, notes.length || "—");
     var pushWhen = session.push_when || "none";
     var queue = session.note_queue || {};
+    var sessionNotes = notes.filter(function(n){return !n.scope||n.scope==="session";});
     var chip = pushWhen === "term" ? { text: "queued · on idle", cls: "crd-chip-quiet" } :
       pushWhen === "turn" ? { text: "queued · lands at turn-end", cls: "crd-chip-quiet" } :
       pushWhen === "wake" ? { text: "queued · on wake", cls: "crd-chip-sunken" } :
       { text: "queued · copy it", cls: "crd-chip-sunken" };
     var rows = notes.map(function (n, i) {
       // FIX 1 (capability #31: markdown rendering names "notes" explicitly).
-      var state = n.pushed ? chip : n.unconfirmed ? { text: "sent · not confirmed", cls: "crd-chip-sunken" } : null;
+      var scope=n.scope||"session", scoped=scope!=="session";
+      var sessionIndex=sessionNotes.findIndex(function(x){return x.id===n.id;});
+      var state = scoped ? {text:"scope: " + (scope==="repo"?"repo":"all"),cls:"crd-chip-sunken"} : n.pushed ? chip : n.unconfirmed ? { text: "sent · not confirmed", cls: "crd-chip-sunken" } : null;
+      var expiry = n.expires_label ? '<span class="crd-note-chip">expires ' + esc(n.expires_label) + '</span>' : '';
       var reason = session.note_hold === 'paused' ? 'paused — terminal and hook delivery held except Send now' : session.note_hold;
       var hold = n.pushed && reason ? '<span class="crd-note-chip crd-chip-sunken">held: ' + esc(reason) + '</span>' : '';
-      var disabled = queue.typing === n.id ? ' disabled title="being typed"' : '';
-      var controls = n.pushed ? '<button data-act="note-cancel" data-id="' + esc(n.id) + '"' + disabled + '>cancel</button>' +
-        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="-1" aria-label="Move note earlier"' + disabled + (i===0?' disabled':'') + '>' + svgIcon(ctx, "arrow-up") + '</button>' +
-        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="1" aria-label="Move note later"' + disabled + (i===notes.length-1?' disabled':'') + '>' + svgIcon(ctx, "arrow-down") + '</button>' +
+      var disabled = !scoped && queue.typing === n.id ? ' disabled title="being typed"' : '';
+      var controls = !scoped && n.pushed ? '<button data-act="note-cancel" data-id="' + esc(n.id) + '"' + disabled + '>cancel</button>' +
+        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="-1" aria-label="Move note earlier"' + disabled + (sessionIndex===0?' disabled':'') + '>' + svgIcon(ctx, "arrow-up") + '</button>' +
+        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="1" aria-label="Move note later"' + disabled + (sessionIndex===sessionNotes.length-1?' disabled':'') + '>' + svgIcon(ctx, "arrow-down") + '</button>' +
         '<button data-act="note-now" data-id="' + esc(n.id) + '"' + disabled + '>Send now</button>' : '';
       return '<div class="crd-note-row"><div class="crd-note-body">' + mdHtml(ctx, n.text) + "</div>" +
-        (state ? '<span class="crd-note-chip ' + state.cls + '">' + state.text + "</span>" : '') + hold +
+        (state ? '<span class="crd-note-chip ' + state.cls + '">' + state.text + "</span>" : '') + hold + expiry +
         '<span class="crd-note-actions">' + controls +
           '<button data-act="note-copy" data-idx="' + i + '">copy</button>' +
           '<button data-act="note-remove" data-idx="' + i + '">remove</button>' +
@@ -3050,9 +3071,20 @@
       (rows || emptyHtml("No notes queued", "Jot one below — it'll queue for delivery.")) +
       '<div class="crd-plan-footer">' +
         '<input class="crd-plan-input" type="text" placeholder="Jot the next thing…">' +
+        '<select class="crd-note-scope" aria-label="Note scope"><option value="session">This session</option><option value="repo">This repo</option><option value="global">All sessions</option></select>' +
+        '<input type="date" class="crd-note-expiry" aria-label="Note expiry date">' +
         '<button class="crd-btn crd-btn-solid" data-act="note-push">push</button>' +
       "</div>";
     setPanelBody(wrap, body);
+    wrap._noteDraftSid = sid;
+    if (old && typeof wrap.querySelector === "function") {
+      var input = wrap.querySelector(".crd-plan-input"), scopeInput = wrap.querySelector(".crd-note-scope"),
+          expiryInput = wrap.querySelector(".crd-note-expiry"), button = wrap.querySelector('[data-act="note-push"]');
+      if (input) input.value = old.text;
+      if (scopeInput && old.scope) scopeInput.value = old.scope;
+      if (expiryInput && old.expiry) expiryInput.value = old.expiry;
+      if (button) button.disabled = old.pending;
+    }
   }
 
   // ---- Evidence column panels ----

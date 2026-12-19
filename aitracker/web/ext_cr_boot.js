@@ -697,14 +697,16 @@ window.CR = window.CR || {};
     var sid = payload && payload.sessionId;
     var text = ((payload && payload.text) || '').trim();
     if (!sid || !text || typeof fetch !== 'function') return;
-    fetch('/api/notes', {
+    return fetch('/api/notes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session: sid, text: text, pushed: true }),
+      body: JSON.stringify({ session: sid, text: text, scope: payload.scope || 'session', expires: payload.expires || '', pushed: !payload.scope || payload.scope === 'session' }),
     }).then(function (r) { return r.ok; }).then(function (ok) {
-      emit('notify', { text: ok ? 'Note queued.' : 'Couldn’t add that note.' });
+      emit('cr:note-result', {sessionId:sid, composer:payload.composer, text:text, ok:ok});
+      emit('notify', { text: ok ? (payload.scope && payload.scope !== 'session' ? 'Reminder saved.' : 'Note queued.') : 'Couldn’t add that note.' });
       if (typeof loadSide === 'function') loadSide();
       if (ok && typeof cur !== 'undefined' && sid === cur && typeof poll === 'function') poll();
     }).catch(function () {
+      emit('cr:note-result', {sessionId:sid, composer:payload.composer, text:text, ok:false});
       emit('notify', { text: 'Couldn’t reach the server — the note wasn’t saved.' });
     });
   });
@@ -717,7 +719,7 @@ window.CR = window.CR || {};
     if (!sid || typeof idx !== 'number' || typeof fetch !== 'function') return;
     fetch('/api/notes/delete', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session: sid, id: payload.id || null, index: idx, text: payload.text, pushed: !!payload.pushed }),
+      body: JSON.stringify({ session: sid, id: payload.id || null, scope: payload.scope || 'session', index: idx, text: payload.text, pushed: !!payload.pushed }),
     }).then(function (r) { return { ok: r.ok, moved: r.status === 409 }; }).then(function (res) {
       var ok = res.ok;
       emit('notify', { text: ok ? 'Note removed.' : res.moved ? 'Notes changed — list refreshed' : 'Couldn’t remove that note.' });

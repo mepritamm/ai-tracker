@@ -673,6 +673,19 @@ def _run():
     assert da["notes"][0]["id"] == "bbbbbbbbbbbb", da["notes"]
     assert "note_hold" in dw and "note_hold" in da, (dw.get("note_hold"), da.get("note_hold"))
     assert dw["note_queue"] == da["note_queue"] == {"paused": False, "typing": None}
+    from aitracker.store import add_note
+    add_note("scope:global", "global reminder", False)
+    assert any(n.get("scope") == "global" for n in parse_any("s_wait")["notes"])
+    assert any(n.get("scope") == "global" for n in parse_any("auggie:sess1")["notes"])
+    from aitracker.store import save_prompt, load_prompts
+    _prompt_snap = config.PROMPTS_FILE
+    try:
+        with tempfile.TemporaryDirectory() as _prompt_dir:
+            config.PROMPTS_FILE = os.path.join(_prompt_dir, "prompts.json")
+            save_prompt("con", "continue")
+            assert load_prompts()[0]["body"] == "continue"
+    finally:
+        config.PROMPTS_FILE = _prompt_snap
     from aitracker.util import TRACKER_LINE_PREFIX
     from aitracker.providers.auggie import _auggie_first_request
     _note_path = _mklines("s_delivered_note", [{"type": "user", "message": {"role": "user", "content": TRACKER_LINE_PREFIX + "queued"}}])

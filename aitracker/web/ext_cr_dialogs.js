@@ -2027,6 +2027,37 @@
     return { backdrop: chrome.backdrop, panel: chrome.panel, onClose: onClose };
   }
 
+  function quickPromptsBlock() {
+    var box=h('div',{class:'cr-cfg-prompts'}), list=h('div',{}), status=h('p',{'aria-live':'polite'});
+    var name=h('input',{type:'text',maxlength:'32','aria-label':'Prompt name',placeholder:'name'});
+    var body=h('textarea',{maxlength:'4000','aria-label':'Prompt body',placeholder:'Prompt text'});
+    var save=h('button',{type:'button',text:'Save prompt'});
+    box.appendChild(h('h3',{text:'Quick prompts'}));box.appendChild(name);box.appendChild(body);box.appendChild(save);box.appendChild(status);box.appendChild(list);
+    async function change(action, promptName, promptBody) {
+      var response=await fetch('/api/prompts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:action,name:promptName,body:promptBody})});
+      if(!response.ok){var e=await response.json().catch(function(){return {};});throw new Error(e.error||'Prompt update failed');}
+      return response.json();
+    }
+    async function refresh() {
+      try {
+        var response=await fetch('/api/prompts');if(!response.ok)throw new Error('Prompt library unavailable');
+        var data=await response.json();list.innerHTML='';
+        (Array.isArray(data.prompts)?data.prompts:[]).forEach(function(item){
+          var edit=h('button',{type:'button',text:'Edit'}),remove=h('button',{type:'button',text:'Delete'});
+          edit.addEventListener('click',function(){name.value=item.name;body.value=item.body;});
+          remove.addEventListener('click',async function(){try{await change('delete',item.name);status.textContent='Deleted';await refresh();}catch(e){status.textContent=e.message;}});
+          list.appendChild(h('div',{},[h('span',{text:item.name}),edit,remove]));
+        });
+      } catch(e){status.textContent=e.message;}
+    }
+    save.addEventListener('click',async function(){
+      try{await change('save',name.value,body.value);name.value='';body.value='';status.textContent='Saved';await refresh();}
+      catch(e){status.textContent=e.message;}
+    });
+    refresh();return box;
+  }
+  // quick-prompts-config end
+
   function renderConfig(payload) {
     var srv = (payload && payload.server) || {};
     // Header subtitle: 5c gives Config the real server address (its mock shows
@@ -2452,6 +2483,7 @@
           'Desktop notifications + sound now lives on the Interface tab — one row, one setting.',
         ]));
       } else if (active === 'Server') {
+        body.appendChild(quickPromptsBlock());
         body.appendChild(cfgRow('Auth', 'TRACKER_AUTH',
           'Never displayed — only whether it is set. Env-only, deliberately not editable here: writing a password typed into a browser into a plaintext file on a server that may be tunneled is a real security regression, not a convenience. Set TRACKER_AUTH and restart to change it.',
           readonlyField(srv.authSet ? 'set' : 'not set'), true));

@@ -45,7 +45,7 @@ def _targets(now):
     targets = []
     paused = store.paused_sids()
     for sid, notes in store.load_notes().items():
-        if not _eligible(notes, now, sid in paused):
+        if sid.startswith("scope:") or not _eligible(notes, now, sid in paused):
             continue
         with term_vt._LOCK:
             ptys = list(term_vt._session_ptys(sid))

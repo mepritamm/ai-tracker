@@ -721,6 +721,18 @@
   // and broken every one of them for a change that had nothing to do with what they were actually
   // pinning. `_function_body` there now matches by PREFIX (see its own docstring), so the
   // signature is free to grow again; the named parameter replaces the old `arguments[2]` read.
+  function addComposeButton(toolbar, host, ttyId) {
+    if (host.closest && host.closest(".cr-term-pane")) return;
+    var button = document.createElement("button");
+    button.type = "button"; button.className = "vtzoombtn"; button.textContent = "Compose";
+    button.addEventListener("click", function () {
+      var sid = ttySession(ttyId);
+      if (!sid) { if (typeof toast === "function") toast("No session is attached to this terminal", ""); return; }
+      if (window.ComposeCard) window.ComposeCard.open(host, {sid:sid, tid:ttyId});
+    });
+    toolbar.appendChild(button);
+  }
+
   function Terminal(container, ttyId, rendererSwitch) {
     rendererSwitch = rendererSwitch || _noopRendererSwitch;
     this.ttyId = ttyId;
@@ -846,6 +858,7 @@
     pane.appendChild(input);
     container.appendChild(toolbarEl);
     container.appendChild(pane);
+    if (typeof addComposeButton === "function") addComposeButton(toolbarEl, container, ttyId);
 
     this.pane = pane; this.rowsEl = rowsEl; this.cursorEl = cursorEl; this.input = input;
     this.newOutEl = newOutEl; this.scrollbarEl = scrollbarEl; this.scrollThumbEl = scrollThumbEl;
@@ -1798,6 +1811,7 @@
     pane.className = "vtpane vtxpane";
     container.appendChild(toolbarEl);
     container.appendChild(pane);
+    if (typeof addComposeButton === "function") addComposeButton(toolbarEl, container, ttyId);
     this.pane = pane;
     this.container = container;
     // Live re-theme: _xtermTheme() is only read ONCE, by _build() below, at construction time --

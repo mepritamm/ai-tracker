@@ -1,11 +1,11 @@
-import json, os, re, sys, errno, socket, threading, webbrowser, base64, hmac, hashlib, time, traceback, signal
+import datetime, json, os, re, sys, errno, socket, threading, webbrowser, base64, hmac, hashlib, time, traceback, signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from . import config, store                # paths and AUTH are referenced live
 from .store import sweep_sending
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
 from .config import NARR_PAGE
-from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX
+from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, main_repo_root
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
@@ -343,6 +343,35 @@ _RO_GET_ALLOW = frozenset((
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
 
 
+def _note_scope(sid, scope):
+    if not isinstance(sid, str) or not sid or sid.startswith("scope:") or scope not in ("session", "repo", "global"):
+        return None, ""
+    try:
+        detail = parse_any(sid)
+        cwd = (detail.get("meta") or {}).get("cwd") or "" if detail else ""
+    except Exception:
+        cwd = ""
+    if scope == "global":
+        return "scope:global", cwd
+    if scope == "repo":
+        repo = main_repo_root(cwd)
+        return ("scope:repo:" + repo, cwd) if repo else (None, cwd)
+    return sid, cwd
+
+
+def _note_expiry(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError("invalid expiry")
+    day = datetime.date.fromisoformat(value)
+    delta = (day - datetime.date.today()).days
+    if not 0 <= delta <= 365:
+        raise ValueError("expiry out of range")
+    end = day + datetime.timedelta(days=1)
+    return time.mktime((end.year, end.month, end.day, 0, 0, 0, -1, -1, -1)) - 0.000001
+
+
 class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, code=200, headers=None, etag=False):
         body = json.dumps(obj).encode()
@@ -488,6 +517,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+        elif p.path == "/api/prompts":
+            self._json({"prompts": store.load_prompts()})
         elif p.path == "/api/list":
             # Liveness is one clock: /api/session already ships a `now` field (each
             # provider's parse() stamps time.time()) and the detail pane renders live/done
@@ -1087,16 +1118,52 @@ class Handler(BaseHTTPRequestHandler):
         elif p.path == "/api/flags/delete":
             save_flags([f for f in flags if f["id"] != body.get("id")])
             self._json({"ok": True})
+        elif p.path == "/api/prompts":
+            action, name = body.get("action"), body.get("name")
+            try:
+                if action == "save":
+                    store.save_prompt(name, body.get("body"))
+                elif action == "delete":
+                    if not store.delete_prompt(name):
+                        return self._json({"error": "prompt not found"}, 404)
+                elif action == "use":
+                    if not store.use_prompt(name, time.time()):
+                        return self._json({"error": "prompt not found"}, 404)
+                else:
+                    return self._json({"error": "invalid action"}, 400)
+            except ValueError:
+                return self._json({"error": "invalid prompt or unavailable library"}, 400)
+            except OSError:
+                return self._json({"error": "prompt library unavailable"}, 503)
+            self._json({"ok": True, "prompts": store.load_prompts()})
         elif p.path == "/api/notes":
-            sid = body.get("session", "")
-            text = (body.get("text") or "").strip()
-            if not sid or not text:
-                self._json({"error": "session and text required"}, 400)
+            sid, scope = body.get("session", ""), body.get("scope", "session")
+            raw_text = body.get("text")
+            text = raw_text.strip() if isinstance(raw_text, str) else ""
+            key, cwd = _note_scope(sid, scope)
+            if not key or not text:
+                self._json({"error": "valid session, scope and text required"}, 400)
                 return
-            stack = store.add_note(sid, text[:2000], body.get("pushed") is True)
-            self._json({"ok": True, "notes": stack})
+            if scope != "session" and body.get("pushed") is True:
+                self._json({"error": "scoped notes are reminders"}, 400)
+                return
+            try:
+                expires = _note_expiry(body.get("expires"))
+            except (ValueError, OverflowError, OSError):
+                self._json({"error": "invalid expiry"}, 400)
+                return
+            store.add_note(key, text[:2000], body.get("pushed") is True, expires=expires)
+            self._json({"ok": True, "notes": store.notes_for(sid, cwd, time.time())})
         elif p.path in ("/api/notes/push", "/api/notes/delete"):
             sid, idx, note_id = body.get("session", ""), body.get("index"), body.get("id")
+            scope = body.get("scope", "session")
+            key, cwd = _note_scope(sid, scope)
+            if not key or (scope != "session" and p.path.endswith("push")):
+                self._json({"error": "scoped notes are reminders" if key else "invalid scope"}, 400)
+                return
+            if scope != "session" and not note_id:
+                self._json({"error": "scoped note id required"}, 400)
+                return
             if "id" in body and (not isinstance(note_id, str) or not store.NOTE_ID_RE.fullmatch(note_id)):
                 self._json({"error": "invalid note id"}, 400)
                 return
@@ -1104,7 +1171,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "session and index required"}, 400)
                 return
             edit = store.toggle_note_pushed if p.path.endswith("/push") else store.delete_note
-            stack, error = edit(sid, idx, body.get("text"), body.get("pushed"), note_id=note_id)
+            _stack, error = edit(key, idx, body.get("text"), body.get("pushed"), note_id=note_id)
+            stack = store.notes_for(sid, cwd, time.time())
             if error == "changed":
                 self._json({"error": "notes changed", "notes": stack}, 409)
             elif error == "typing":
@@ -1134,10 +1202,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(note_id, str) or not store.NOTE_ID_RE.fullmatch(note_id):
                 self._json({"error": "invalid note id"}, 400)
                 return
+            scope = body.get("scope", "session")
+            key, cwd = _note_scope(sid, scope)
+            if not key or (scope != "session" and p.path.endswith("send-now")):
+                self._json({"error": "scoped notes are reminders" if key else "invalid scope"}, 400)
+                return
             if p.path == "/api/notes/move":
-                stack, error = store.move_note(sid, note_id, body.get("to"))
+                _stack, error = store.move_note(key, note_id, body.get("to"))
             else:
-                stack, error = store.send_now_note(sid, note_id)
+                _stack, error = store.send_now_note(key, note_id)
+            stack = store.notes_for(sid, cwd, time.time())
             if error == "typing":
                 self._json({"error": "too late: being typed", "notes": stack}, 409)
             elif error == "changed":
@@ -1148,9 +1222,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "notes": stack})
         elif p.path == "/api/notes/next":
             sid, now = body.get("session", ""), time.time()
-            record = store.pop_next_note_record(sid, now, record=False)
+            if body.get("event") == "Stop" and _attached_pty(sid) is not None:
+                self._json({"note": None, "prefixed": None, "remaining": 0, "owner": "term"})
+                return
+            record, remaining = store.pop_next_note_record(sid, now, record=False, include_remaining=True)
             note = record.get("text") if record else None
-            self._json({"note": note, "prefixed": TRACKER_LINE_PREFIX + note if note else None})
+            self._json({"note": note, "prefixed": TRACKER_LINE_PREFIX + note if note else None,
+                        "remaining": remaining})
             try:
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):

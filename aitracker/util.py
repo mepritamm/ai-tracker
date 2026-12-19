@@ -141,6 +141,34 @@ def git_worktree_root(path):
         return "", ""
 
 
+_MAIN_REPO_MEMO = {}
+
+
+def main_repo_root(cwd):
+    """Resolve main checkout for a linked worktree, or its ordinary repo root."""
+    if not isinstance(cwd, str) or not cwd or not os.path.isabs(cwd):
+        return ""
+    if cwd in _MAIN_REPO_MEMO:
+        return _MAIN_REPO_MEMO[cwd]
+    main, _ = git_worktree_root(cwd)
+    if not main:
+        try:
+            d = os.path.realpath(cwd)
+            while d and not os.path.lexists(os.path.join(d, ".git")):
+                parent = os.path.dirname(d)
+                if parent == d:
+                    d = ""
+                    break
+                d = parent
+            main = d
+        except (OSError, ValueError):
+            main = ""
+    if len(_MAIN_REPO_MEMO) >= 1024:
+        _MAIN_REPO_MEMO.pop(next(iter(_MAIN_REPO_MEMO)))
+    _MAIN_REPO_MEMO[cwd] = main
+    return main
+
+
 def _lenient_real(p):
     """realpath of the longest EXISTING prefix of `p` plus the missing remainder, so a deleted
     path under a symlinked tmp root still compares equal to its realpath'd siblings."""

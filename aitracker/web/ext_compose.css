@@ -1,0 +1,9 @@
+.compose-host{position:relative}
+.compose-card{position:absolute;z-index:40;left:12px;right:12px;bottom:12px;max-height:65%;overflow:auto;padding:12px;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 24px #0006}
+.compose-head,.compose-actions,.compose-draft-actions,.compose-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.compose-head{justify-content:space-between}
+.compose-input{display:block;width:100%;min-height:100px;box-sizing:border-box;resize:vertical;margin:8px 0;background:var(--card);color:var(--text);border:1px solid var(--line)}
+.compose-note{padding:5px 0;border-top:1px solid var(--line)}
+.compose-note span{flex:1 1 100%;overflow-wrap:anywhere}
+.compose-status{margin:6px 0}
+@media(max-width:600px){.compose-card{left:0;right:0;bottom:0;max-height:75%}.compose-card button{min-height:44px}}

@@ -85,7 +85,7 @@ def _note(msg):
 
 port = os.environ.get("PORT") or _published("port") or "8790"
 url = "http://127.0.0.1:%s/api/notes/next" % port
-req = urllib.request.Request(url, data=json.dumps({"session": sid}).encode(),
+req = urllib.request.Request(url, data=json.dumps({"session": sid, "event": event}).encode(),
                              headers={"Content-Type": "application/json"})
 
 cred = os.environ.get("TRACKER_AUTH", "")
@@ -102,6 +102,7 @@ try:
     payload = json.load(urllib.request.urlopen(req, timeout=2))
     note = payload.get("note")
     prefixed = payload.get("prefixed") or note
+    remaining = payload.get("remaining", 0)
 except Exception as e:
     code = getattr(e, "code", None)
     if code == 401:
@@ -120,7 +121,8 @@ if not note:
 
 if event == "Stop":
     # `decision: block` hands the note back as the next instruction, so it's acted on now.
-    print(json.dumps({"decision": "block", "reason": prefixed}))
+    suffix = " (%d more queued)" % remaining if type(remaining) is int and remaining > 0 else ""
+    print(json.dumps({"decision": "block", "reason": prefixed + suffix}))
 else:
     # UserPromptSubmit / SessionStart are context-only. Label it so the note reads as a queued
     # instruction from the dashboard rather than as something the user just typed.

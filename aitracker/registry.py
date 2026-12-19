@@ -9,7 +9,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
 # `make bundle` emits a file that won't parse.
-from .store import paused_sids
+from .store import paused_sids, notes_for
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase
@@ -108,7 +108,10 @@ def all_sessions(include_hidden=True):
         s["pinned"] = sid in pins
         s["gateway"] = gateway_of(s.get("model"))
         s["model_label"] = model_label(s.get("model"))
-        s["note_count"] = len(notes.get(sid, []))
+        visible_notes = notes_for(sid, s.get("cwd") or "", time.time(), stacks=notes)
+        s["note_count"] = sum(n["scope"] == "session" for n in visible_notes)
+        s["scoped_notes"] = sum(n["scope"] != "session" for n in visible_notes)
+        s["note_total"] = len(visible_notes)
         s["open_flags"] = open_flags.get(sid, 0)  # 🚩 badge + the cross-session flag list
         s["flag_text"] = flag_text.get(sid)       # the badge's text, or None when open_flags is 0
         s["continued_as"] = continued_as.get(sid, "")      # "" unless this session was forked
@@ -373,7 +376,10 @@ def parse_any(sid):
     # read live on every /api/list poll at this same ~2s cadence, so reading them again here for
     # ONE session's detail view is not a measurable added cost.
     d["pinned"] = sid in set(load_pins())
-    d["note_count"] = len(load_notes().get(sid, []))
+    d["notes"] = notes_for(sid, (d.get("meta") or {}).get("cwd") or "", time.time())
+    d["note_count"] = sum(n["scope"] == "session" for n in d["notes"])
+    d["scoped_notes"] = sum(n["scope"] != "session" for n in d["notes"])
+    d["note_total"] = len(d["notes"])
     open_flags = [f for f in load_flags() if f.get("session") == sid and not f.get("resolved")]
     d["open_flags"] = len(open_flags)
     d["flag_text"] = open_flags[-1].get("note") if open_flags else None  # latest unresolved
@@ -396,7 +402,7 @@ def parse_any(sid):
     d["note_hold"] = _note_hold(sid)
     notes = d.get("notes") or []
     d["note_queue"] = {"paused": sid in paused_sids(),
-                       "typing": next((n.get("id") for n in notes if "sending" in n), None)}
+                       "typing": next((n.get("id") for n in notes if n.get("scope") == "session" and "sending" in n), None)}
     d["term_attached"] = _pty is not None
     # ALWAYS present, honest None when nothing is attached — never omitted (an omitted key
     # is what made term_attached itself dead code twice in this codebase before it landed

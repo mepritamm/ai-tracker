@@ -34,6 +34,8 @@ _atexit.register(_shutil.rmtree, _ZDOTDIR, True)
 # gate term_vt._REMEMBER_ON stays off because start_remember is stubbed; the path redirect is a second layer.
 from aitracker import config as _config
 _config.LAST_TERMS_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-lastterms-"), "last_terms.json")
+_config.PROMPTS_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-prompts-"), "prompts.json")
+_atexit.register(_shutil.rmtree, _os.path.dirname(_config.PROMPTS_FILE), True)
 _config.NOTE_QUEUE_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-note-queue-"), "note_queue.json")
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.NOTE_QUEUE_FILE), True)
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.LAST_TERMS_FILE), True)

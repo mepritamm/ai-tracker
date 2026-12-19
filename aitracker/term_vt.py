@@ -6332,6 +6332,13 @@ def inject(handler, parsed, body):
             return _mismatch(handler, tid)
         if require_claude and not _foreground_is_claude(fd):
             return handler._json({"ok": False, "reason": "claude not in foreground"})
+        if body.get("guard_draft") is True:
+            with pt.lock:
+                draft = _input_box_text(pt.screen)
+            if draft is None:
+                return handler._json({"ok": False, "reason": "no input box on screen"})
+            if draft:
+                return handler._json({"ok": False, "draft": draft})
 
         if clear_first:
             if not _inject_write(pt, b"\x05"):                    # Ctrl+E: end of line
