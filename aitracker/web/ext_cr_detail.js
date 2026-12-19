@@ -1368,6 +1368,7 @@
             '<span class="crd-src"></span>' +
             '<span class="crd-div"></span>' +
             '<span class="crd-metaline mono"></span>' +
+            '<div class="crd-ctx-series-slot"></div>' +
             '<span class="cr-model-chip" hidden></span>' +
             '<span class="crd-pill crd-pill-state"></span>' +
             '<span class="wrapchip" data-wrap-head="1" hidden></span>' +
@@ -2505,6 +2506,12 @@
     var metaBits = [proj || null, meta.gitBranch || null, elapsedStr, fmtTokens(session) || null].filter(Boolean);
     var metaEl = qs(node, ".crd-metaline");
     metaEl.textContent = metaBits.join(" · ");
+    var seriesEl = qs(node, ".crd-ctx-series-slot");
+    if (seriesEl && typeof contextSeriesHtml === "function") {
+      var dataOpen = typeof contextSeriesOpen === "function" && contextSeriesOpen(seriesEl);
+      seriesEl.innerHTML = contextSeriesHtml(session.context_series);
+      if (typeof contextSeriesSetOpen === "function") contextSeriesSetOpen(seriesEl, dataOpen);
+    }
     var chipEl = qs(node, ".cr-model-chip");
     chipEl.textContent = modelBit;
     chipEl.title = meta.model || "";
@@ -3213,7 +3220,7 @@
       var titleHtml = a.task ? mdHtmlSafe(a.task) : esc(a.aid || "background agent");
       return '<div class="crd-agent-row-item"><span class="crd-state-dot ' + (g.running ? "is-working" : g.waiting ? "is-waiting" : "is-done") +
         '"></span><span class="crd-agent-title">' + titleHtml + "</span>" +
-        tag + (g.waiting && (a.waiting_on || []).length ? '<span class="crd-agent-wf mono">waiting on shell' + (a.waiting_on.length > 1 ? "s " : " ") + esc(a.waiting_on.join(", ")) + "</span>" : "") + modelTag + '<button type="button" class="crd-open-link" data-act="agent-map" data-focus="' + esc(a.aid) + '">map</button>' +
+        tag + (g.waiting && (a.waiting_on || []).length ? '<span class="crd-agent-wf mono">waiting on shell' + (a.waiting_on.length > 1 ? "s " : " ") + esc(a.waiting_on.join(", ")) + "</span>" : "") + modelTag + (typeof contextPeakHtml === "function" ? contextPeakHtml(a) : "") + '<button type="button" class="crd-open-link" data-act="agent-map" data-focus="' + esc(a.aid) + '">map</button>' +
         '<button class="crd-open-link" data-act="agent-open" data-id="' + esc(a.aid) + '">open ›</button></div>'; // "opening the latest"
     }
     function shellRow(s) {

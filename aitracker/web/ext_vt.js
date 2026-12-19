@@ -2554,7 +2554,7 @@
     // augment_ext.py), unlike `d.context` above, so it's read directly here rather than through
     // readContextUsage(). Labelled "Σ" in the readout so the two are never misread as one figure.
     var cumulative = (d && d.tokens) ? ((d.tokens.in | 0) + (d.tokens.out | 0)) : 0;
-    this._renderReadout(usage, cumulative);
+    this._renderReadout(usage, cumulative, d && d.context_series);
   };
 
   // Leads with `current` (shown whenever present, on its own for the common Claude-session case
@@ -2562,9 +2562,10 @@
   // on top, gated strictly on `usage.pct` being non-null — never on `usage.limit` alone, and
   // never computed here (see readContextUsage's comment). Renders nothing at all when `current`
   // is null: no empty chrome, no "0", no placeholder bar.
-  ContextBar.prototype._renderReadout = function (usage, cumulative) {
+  ContextBar.prototype._renderReadout = function (usage, cumulative, series) {
     var el = this.readoutEl;
     if (el) {
+      var dataOpen = typeof contextSeriesOpen === "function" && contextSeriesOpen(el);
       if (!usage) {
         el.innerHTML = "";
       } else {
@@ -2581,7 +2582,8 @@
         if (cumulative > 0) {
           html += '<span class="vtctxcum" title="cumulative tokens, this session">Σ ' + esc(fmtTok(cumulative)) + '</span>';
         }
-        el.innerHTML = html;
+        el.innerHTML = html + (typeof contextSeriesHtml === "function" ? contextSeriesHtml(series) : "");
+        if (typeof contextSeriesSetOpen === "function") contextSeriesSetOpen(el, dataOpen);
       }
     }
     // Hide the whole bar when it would have nothing to show at all (no switcher AND no usage

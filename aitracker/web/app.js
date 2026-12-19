@@ -2413,7 +2413,9 @@ function render(d){
   if(m.version)meta.push("v"+esc(m.version));
   if(m.model_label)meta.push(modelChipHtml(m.model_label,m.model));
   if(m.mix)meta.push("Models: "+esc(m.mix.name||m.mix.wrapper)+Object.keys(m.mix.roles||{}).map(k=>" · "+esc((m.mix.labels||{})[k]||k)+"="+esc(m.mix.roles[k])).join(""));
-  $("hmeta").innerHTML=meta.map(x=>`<span>${x}</span>`).join("");
+  const ctxDataOpen=contextSeriesOpen($("hmeta"));
+  $("hmeta").innerHTML=meta.map(x=>`<span>${x}</span>`).join("")+contextSeriesHtml(d.context_series);
+  contextSeriesSetOpen($("hmeta"),ctxDataOpen);
   let jobSlot=$("job-gateway");
   if(!jobSlot){jobSlot=document.createElement("div");jobSlot.id="job-gateway";$("hmeta").insertAdjacentElement("afterend",jobSlot);}
   paintJobGateway(jobSlot,m.job_gateway);
@@ -2467,7 +2469,7 @@ function render(d){
       // italics -- see mdSafe()'s comment), not plain md() and not plain esc().
       `<div class=last>${mdSafe((a.running&&a.doing&&a.doing.label)||a.last||"")}</div>`+
       `<div class=ft><span>${a.tools} tools</span><span>·</span><span style=color:${a.running?'var(--amber)':'var(--dim)'}>${a.running?'running':'done'}</span>`+
-      `${a.ts?"<span>·</span><span>"+ago(d.now-Date.parse(a.ts)/1000)+"</span>":""}</div></div>`;
+      `${a.ts?"<span>·</span><span>"+ago(d.now-Date.parse(a.ts)/1000)+"</span>":""}${contextPeakHtml(a)}</div></div>`;
     const run=[],done=[];
     bg.forEach((a,i)=>(a.running?run:done).push(card(a,i)));
     if(bg.length) html+=run.length?run.join(""):(asx.length?"":"<div class=empty>No agents running right now.</div>");
@@ -2819,6 +2821,33 @@ function openText(title,when,text){
 // ---- cost chip + modal (the server owns every number; this only formats and lays out) ----
 function _usd(v){ return v==null?"?":"$"+v.toFixed(Math.abs(v)<0.01&&v!==0?4:2); }
 function _ntok(n){ n=n||0; return n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?Math.round(n/1e3)+"k":String(n); }
+function contextSeriesOpen(root){
+  const b=root && typeof root.querySelector==="function" && root.querySelector(".ctx-toggle");
+  return !!(b && b.getAttribute("aria-expanded")==="true");
+}
+function contextSeriesSetOpen(root,open){
+  if(!root || typeof root.querySelector!=="function") return;
+  const b=root.querySelector(".ctx-toggle"), table=root.querySelector(".ctx-table");
+  if(b && table){ b.setAttribute("aria-expanded",String(!!open)); table.hidden=!open; }
+}
+function contextSeriesToggle(button){ contextSeriesSetOpen(button.parentNode,button.getAttribute("aria-expanded")!=="true"); }
+function contextSeriesHtml(series){
+  const pts=(Array.isArray(series)?series:[]).filter(p=>Array.isArray(p)&&typeof p[0]==="number"&&Number.isFinite(p[0])&&p[0]>0&&typeof p[1]==="number"&&Number.isFinite(p[1])&&p[1]>=0);
+  if(!pts.length) return "";
+  const begin=pts[0][0], end=pts[pts.length-1][0], span=end-begin, max=Math.max(1,...pts.map(p=>p[1]));
+  const xy=pts.map((p,i)=>[5+(span>0?(p[0]-begin)/span:(pts.length>1?i/(pts.length-1):.5))*110, 26-p[1]/max*22]);
+  const labels=pts.map(p=>esc(new Date(p[0]*1000).toLocaleString())+": "+esc(Number(p[1]).toLocaleString())+" tokens");
+  const marks=xy.map((v,i)=>`<g class="ctx-point" tabindex="0" aria-label="${labels[i]}"><line x1="${v[0]}" x2="${v[0]}" y1="1" y2="29"></line><circle cx="${v[0]}" cy="${v[1]}" r="5"><title>${labels[i]}</title></circle></g>`).join("");
+  const rows=pts.map((p,i)=>`<tr><td>${esc(new Date(p[0]*1000).toLocaleString())}</td><td>${esc(Number(p[1]).toLocaleString())}</td></tr>`).join("");
+  return `<div class="ctx-history"><svg class="ctx-series" viewBox="0 0 120 30" role="img" aria-label="Context over time; peak per bucket"><polyline points="${xy.map(v=>v.join(",")).join(" ")}"></polyline>${marks}</svg><div class="ctx-data"><button class="ctx-toggle" type="button" aria-expanded="false" onclick="contextSeriesToggle(this)">Context history data</button><div class="ctx-table" hidden><table><thead><tr><th>Time</th><th>Tokens</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
+}
+function contextPeakHtml(a){
+  if(!a || typeof a.ctx_peak!=="number" || !Number.isFinite(a.ctx_peak) || a.ctx_peak<0) return "";
+  const label=esc(_ntok(a.ctx_peak))+" peak context", n=a.ctx_peak_relative;
+  const bar=typeof n==="number" && Number.isFinite(n)?
+    `<svg class="ctxpeak-bar" viewBox="0 0 100 6" role="img" aria-label="relative to the largest agent in this session"><title>relative to the largest agent in this session</title><rect width="${Math.max(0,Math.min(100,n))}" height="6" rx="2"></rect></svg>`:"";
+  return `<span class="ctxpeak">${label}${bar}</span>`;
+}
 function costChipText(c){
   if(!c) return "";
   const un=(c.unpriced||[]).length;

@@ -19,6 +19,22 @@ def usage_number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= (1 << 63) - 1 else 0
 
 
+def context_series(points, limit=120):
+    """Keep each time-ordered bucket's peak without inventing intermediate data."""
+    if not points or limit < 1:
+        return []
+    points = sorted((t, v) for t, v in points if t and v is not None)
+    n = len(points)
+    if n <= limit:
+        return [list(p) for p in points]
+    buckets = [None] * limit
+    for i, point in enumerate(points):
+        k = i * limit // n
+        if buckets[k] is None or point[1] > buckets[k][1]:
+            buckets[k] = point
+    return [list(point) for point in buckets if point is not None]
+
+
 def usage_mix_new():
     """A mergeable usage mix; None means the component was not reported."""
     return {k: None for k in ('uncached_in', 'cache_read', 'cache_write_5m',

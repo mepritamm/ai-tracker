@@ -2,7 +2,7 @@ import glob, json, os, re, sys, time
 from ..config import NARRATION_CAP
 from .. import config
 from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, usage_identifier, usage_number, cost_add, cost_summary, is_tracker_line
-from ..util import usage_mix_new, usage_mix_add, usage_mix_result
+from ..util import usage_mix_new, usage_mix_add, usage_mix_result, context_series
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
 from .base import Provider, DirectScanRequired
@@ -581,6 +581,7 @@ def _degraded_auggie_detail(session_id, f):
         "usage_mix": usage_mix_result(usage_mix_new(), 'auggie'),
         "heartbeat": empty_heartbeat("Session file unreadable — nothing to chart."),
         "context": context_window(None, None),
+        "context_series": [],
         "counts": {"done": 0, "todos": 0, "created": 0, "edited": 0,
                    "read": 0, "commits": 0, "tests": 0,
                    "tests_failed": 0, "errors": 0, "agents": 0, "searches": 0},
@@ -640,6 +641,7 @@ def parse_auggie(session_id):
     cost_tok, rec_usd, n_billed = {}, 0.0, 0   # cost: priced token acc (savings/breakdown) + what Augment BILLED
     hb_turns, hb_calls = [], []   # heartbeat inputs: one turn per token_usage block, one call per tool_use
     ctx_current = ctx_limit = None  # LATEST turn's occupancy + the session's own context-window size
+    ctx_points = []
     def _cprs(text, narr=False):  # collect PRs + note which exchange each URL first showed up in
         before = set(prs)
         collect_prs(prs, text, ts, narr=narr)
@@ -699,6 +701,9 @@ def parse_auggie(session_id):
                 # max_context_tokens, so a real limit/pct is honestly derivable here.
                 ctx_current = ((tu.get("input_tokens") or 0) + (tu.get("cache_read_input_tokens") or 0)
                                + (tu.get("cache_creation_input_tokens") or 0))
+                ep = _ts_epoch(ts)
+                if ep:
+                    ctx_points.append((ep, ctx_current))
                 mct = tu.get("max_context_tokens")
                 if isinstance(mct, (int, float)) and mct > 0:
                     ctx_limit = mct
@@ -874,6 +879,7 @@ def parse_auggie(session_id):
         "heartbeat": build_heartbeat(hb_turns, hb_calls, None, None,
                                      "Auggie logs no per-tool timing — tools ranked by calls."),
         "context": context_window(ctx_current, ctx_limit),
+        "context_series": context_series(ctx_points),
         "counts": {"done": done, "todos": len(todos),
                    "created": sum(1 for x in files.values() if x.get("created")),
                    "edited": sum(1 for x in files.values() if not x.get("created")),
