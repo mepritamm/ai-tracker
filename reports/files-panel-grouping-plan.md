@@ -174,7 +174,7 @@ either renderer. That keeps "one implementation" without pretending this change 
 ```
 {url, group, verb, agent, count, t,             # existing
  kind:  "pr" | "jira" | "confluence" | "slack" | "github" | "local" | "file" | "web",
- host:  "github.com" | "advisor360.atlassian.net" | "localhost:8790" | "" (local file),
+ host:  "github.com" | "example-org.atlassian.net" | "localhost:8790" | "" (local file),
  label: "github.com/o/r/pull/12" | "reports/aio-4874/p.md" | "localhost:8790/api/x"}
 ```
 - `kind` (new `_dlKind(url)` next to `_dlHostOf`, `app.js:2031`): PR = came from `prs[]` or matches the
@@ -221,9 +221,9 @@ var GROUP_MODES = {
 - `tests/test_cr_files_grouping.py` (rename to `tests/test_cr_group_by.py`, one file for both panels):
   - `window.deriveLinks` over a session with `prs:[{url:"https://github.com/o/r/pull/12",created:true}]`,
     a created file `{path:"/w/p/reports/a.md", rel:"reports/a.md", alive:true}`, narration citing
-    `https://advisor360.atlassian.net/browse/AIO-1`, `https://x.slack.com/archives/C1/p2`,
+    `https://example-org.atlassian.net/browse/AIO-1`, `https://x.slack.com/archives/C1/p2`,
     `http://localhost:8790/api/session` → kinds `pr, file, jira, slack, local`; labels
-    `github.com/o/r/pull/12`, `reports/a.md`, `advisor360.atlassian.net/browse/AIO-1`, …
+    `github.com/o/r/pull/12`, `reports/a.md`, `example-org.atlassian.net/browse/AIO-1`, …
   - `linksHtml(links,"kind")` → headers in first-appearance order; each `<a>` has `href` and `title` =
     full URL and visible text = label (no `https://`). `linksHtml(links,"source")` reproduces today's two
     headers `GENERATED HERE` / `WORKED ON` (regression guard for the current default view).

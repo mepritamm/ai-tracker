@@ -31,15 +31,15 @@ const assert = require('assert');
 const d = window.deriveLinks({prs:[{url:'https://github.com/o/r/pull/12',created:true}],
  files:[{path:'/w/p/reports/a.md',rel:'reports/a.md',created:true,alive:true},
         {path:'/w/p/reports/pull/12-review.md',created:true,alive:true}],
- narrative:[{text:'https://advisor360.atlassian.net/browse/AIO-1 https://x.slack.com/archives/C1/p2 http://localhost:8790/api/session https://advisor360.atlassian.net/wiki/spaces/X https://github.com/o/r https://example.org/x'}]});
+ narrative:[{text:'https://example-org.atlassian.net/browse/AIO-1 https://x.slack.com/archives/C1/p2 http://localhost:8790/api/session https://example-org.atlassian.net/wiki/spaces/X https://github.com/o/r https://example.org/x'}]});
 const all=d.generated.concat(d.worked), by=Object.fromEntries(all.map(x=>[x.kind,x]));
 for(const kind of ['pr','file','jira','slack','local','confluence','github','web']) assert(by[kind],kind);
 assert.equal(by.pr.label,'github.com/o/r/pull/12');
 assert.equal(all.find(x=>x.url==='/w/p/reports/a.md').label,'reports/a.md');
-assert.equal(by.jira.host,'advisor360.atlassian.net');
+assert.equal(by.jira.host,'example-org.atlassian.net');
 assert.equal(by.local.label,'localhost:8790/api/session');
 assert.equal(all.find(x=>x.url==='/w/p/reports/pull/12-review.md').kind,'file');
-assert.equal(_dlKind('https://advisor360.atlassian.net/browse/X-1?x=/pull/3',false),'jira');
+assert.equal(_dlKind('https://example-org.atlassian.net/browse/X-1?x=/pull/3',false),'jira');
 ''')
 
     def test_groups_rows_markup_and_defaults(self):
