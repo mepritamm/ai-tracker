@@ -180,6 +180,8 @@ _SWEEP_LOCK = threading.Lock()
 _START_LOCK = threading.Lock()
 _STARTED = False
 _NEXT = 0
+_LAST_BYTES = 0   # bytes the last sweep consumed of its budget, for the sweep log line
+_SWEEP_LOG = util.SweepLog('usage')
 
 
 def _cursor_crc(path, offset, n):
@@ -254,12 +256,13 @@ def _apply_events(db, doc, sid, who, events):
 
 def sweep(budget_bytes=50 << 20, budget_s=2.0):
     """Accumulate one bounded pass; SQLite tables are independent of FTS."""
-    global _NEXT
+    global _NEXT, _LAST_BYTES
     if sqlite3 is None:
         _STATE.update(state='unavailable', reason='sqlite unavailable')
         return dict(_STATE)
     if not _SWEEP_LOCK.acquire(blocking=False):
         return dict(_STATE)
+    _LAST_BYTES = 0
     try:
         from . import registry
         budget = remaining = max(0, min(int(budget_bytes), 50 << 20))
@@ -378,6 +381,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         pct = round(100 * done / len(docs)) if docs else 100
         if incomplete:
             pct = min(pct, 99)
+        _LAST_BYTES = budget - max(0, remaining)
         state = 'ready' if not incomplete else ('stale' if ready_before else 'building')
         _STATE.update(state=state, docs=count, oversized=skipped,
                       built_pct=pct, reason='', swept_at=time.time())
@@ -457,10 +461,15 @@ def start():
         _STARTED = True
     def run():
         while True:
+            started = time.monotonic()
             try:
                 sweep()
             except Exception as exc:
                 _STATE.update(state='unavailable', reason=type(exc).__name__)
+            try:
+                _SWEEP_LOG.after(dict(_STATE), started, nbytes=_LAST_BYTES)
+            except Exception:
+                pass  # a logging bug must never stop the worker
             time.sleep(30)
     try:
         threading.Thread(target=run, name='usage-acc', daemon=True).start()

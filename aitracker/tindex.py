@@ -21,7 +21,7 @@ try:
 except ImportError:
     fcntl = None
 
-from . import config
+from . import config, util
 from .providers.base import DirectScanRequired
 
 SCHEMA = 1
@@ -41,6 +41,7 @@ _PROBE = None
 _STATE = {"state": "idle", "docs": 0, "total": 0, "pending": 0, "bytes_indexed": 0, "built_pct": 0,
           "reason": "not built", "swept_at": None}
 _SEARCH = threading.local()
+_SWEEP_LOG = util.SweepLog('index')
 
 
 @contextlib.contextmanager
@@ -435,10 +436,15 @@ def start():
 
     def run():
         while True:
+            started = time.monotonic()
             try:
                 sweep()
             except Exception as exc:
                 _STATE.update(state='unavailable', reason=type(exc).__name__)
+            try:
+                _SWEEP_LOG.after(status(), started)
+            except Exception:
+                pass  # a logging bug must never stop the worker
             time.sleep(_INTERVAL)
 
     threading.Thread(target=run, name='tindex', daemon=True).start()

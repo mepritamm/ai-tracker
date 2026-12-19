@@ -81,6 +81,7 @@ Settings, Server tab, **Background service** (or `make service-install`; also `s
 - `TRACKER_*` and `LANG`/`SHELL` are copied when you install. To change one, export it in a Terminal and run `make service-reinstall` (Reinstall in the service's own page re-uses the service's settings). `make service-reinstall` keeps the installed port unless you pass `PORT=`.
 - If the checkout is under Documents, Desktop or Downloads, macOS asks once to let python3 access that folder. If you missed the prompt, grant it in System Settings > Privacy & Security > Files and Folders (or Full Disk Access) for the python path shown by `make service-status`, then Reinstall.
 - Log: `~/Library/Logs/ai-tracker-server.log`.
+  Every line starts with a timestamp (`TRACKER_LOG_STAMP=0` turns it off). Each background worker (index, usage, notify) writes one `ai-tracker: sweep worker=...` line when it starts, then at most one every 10 minutes while it is working, and nothing while it is idle.
 - A `0.0.0.0` shell server next to the service is unsupported (the wildcard listener can sit beside the loopback one).
 
 ## View it on your phone or tablet

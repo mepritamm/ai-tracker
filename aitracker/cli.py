@@ -7,6 +7,7 @@ from . import __version__, config
 from .server import run, _port_busy
 from .pending import cli_main
 from .store import secure_config_file
+from .util import stamp_streams
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, svc_log_path
 
 HELP = """ai-tracker — live dashboard for AI coding sessions (Claude Code, Auggie, …).
@@ -238,5 +239,6 @@ def main():
     if "--service-status" in sys.argv:
         print(json.dumps(svc_status()))
         return
+    stamp_streams()   # server log lines carry a timestamp (TRACKER_LOG_STAMP=0 turns it off)
     service = "--service" in sys.argv   # internal: the LaunchAgent's flag (strict port, no browser, no tunnel)
     run(host=host, port=port, open_browser=not service and not os.environ.get("TRACKER_NO_BROWSER"), service=service)   # run() picks the next free port if this one is busy, and opens the browser

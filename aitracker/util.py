@@ -1,4 +1,4 @@
-import collections, datetime, difflib, json, os, pickle, re, subprocess, sys, threading, zlib
+import collections, datetime, difflib, json, os, pickle, re, subprocess, sys, threading, time, zlib
 from urllib.parse import unquote, urlparse
 
 from . import config
@@ -1408,3 +1408,129 @@ def image_safe_path(path, root):
         return os.path.commonpath((root, os.path.realpath(path))) == root and not os.path.islink(path)
     except (ValueError, OSError):
         return False
+
+
+# --- Server log lines: a timestamp on every line, one rate-limited line per background sweep ---
+
+def log_stamp(t=None):
+    """Prefix for one server log line: local time to the second, then a space (same as pending._log)."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S ", time.localtime(t))
+
+
+class _Stamped:
+    """Line-stamping proxy for a text stream. Splits on "\\n" only (never str.splitlines, which also
+    splits on \\r and friends and would stamp mid-line). Flushes the inner stream when a write ends a
+    line, so the launchd log (a block-buffered file) shows a line when it happens. Every other
+    attribute (fileno, isatty, encoding, buffer, flush) delegates to the wrapped stream."""
+
+    def __init__(self, stream):
+        self._s, self._bol, self._lock = stream, True, threading.Lock()
+
+    def write(self, text):
+        if not text:
+            return 0
+        with self._lock:
+            parts = text.split("\n")
+            out = []
+            for i, part in enumerate(parts):
+                last = i == len(parts) - 1
+                if part and self._bol:
+                    out.append(log_stamp())
+                out.append(part if last else part + "\n")
+                if not last:
+                    self._bol = True
+                elif part:
+                    self._bol = False
+            self._s.write("".join(out))
+            if "\n" in text:
+                self._s.flush()
+        return len(text)
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
+def stamp_streams():
+    """Stamp every server log line. Idempotent; off when TRACKER_LOG_STAMP=0 (the test suite sets it,
+    so in-process cli.main() calls don't wrap the test runner's streams). Returns True when wrapped."""
+    if os.environ.get("TRACKER_LOG_STAMP", "1") == "0":
+        return False
+    for name in ("stdout", "stderr"):
+        cur = getattr(sys, name)
+        if cur is not None and not isinstance(cur, _Stamped):
+            setattr(sys, name, _Stamped(cur))
+    return True
+
+
+SWEEP_LOG_EVERY = 600.0   # while a worker is busy or making progress: at most one line per 10 min
+SWEEP_LOG_GAP = 60.0      # never more than one line per worker per minute, even on state changes
+
+_SWEEP_STOP = {"building": "budget", "ready": "done", "idle": "done", "busy": "lock-busy", "off": "off"}
+
+
+def sweep_stop(state, reason=""):
+    """Map a worker status to why the sweep stopped: budget | lock-busy | done | off | error:<reason>."""
+    if state in _SWEEP_STOP:
+        return _SWEEP_STOP[state]
+    return "error:" + (re.sub(r"[^A-Za-z0-9_-]+", "-", str(reason or state or "")).strip("-")[:40] or "unknown")
+
+
+class SweepLog:
+    """One concise, rate-limited stderr line per background worker.
+
+    Emits: the first sweep after start (proves the worker runs); a change of class (work =
+    budget|lock-busy, done, off, each error:<x>) once `gap` has passed since the last line; otherwise
+    at most every `every` while the class is work/error or the sweeps made progress; `force` emits
+    regardless. An idle worker (done, no progress) is silent. Each line aggregates the sweeps since
+    the previous line, so suppressed sweeps are not lost. Counts only: no ids, paths or text."""
+
+    def __init__(self, worker, every=SWEEP_LOG_EVERY, gap=SWEEP_LOG_GAP, clock=time.monotonic):
+        self.worker, self.every, self.gap, self.clock = worker, every, gap, clock
+        self._last_at = self._last_cls = self._prev_bytes = self._prev_shape = None
+        self._reset()
+
+    def _reset(self):
+        self._sweeps = self._busy = self._bytes = self._max_ms = 0
+        self._progressed = False
+
+    def note(self, stop, ms, progressed=False, force=False, nbytes=0, **fields):
+        """Record one sweep; print and return the line when the policy says so, else None."""
+        now = self.clock()
+        ms = max(0, int(round(ms)))
+        self._sweeps += 1
+        self._busy += stop == "lock-busy"
+        self._bytes += max(0, int(nbytes or 0))
+        self._max_ms = max(self._max_ms, ms)
+        self._progressed = self._progressed or bool(progressed)
+        cls = "work" if stop in ("budget", "lock-busy") else stop
+        if force or self._last_at is None:
+            emit = True
+        elif cls != self._last_cls:
+            emit = now - self._last_at >= self.gap
+        else:
+            emit = now - self._last_at >= self.every and (
+                cls == "work" or cls.startswith("error:") or self._progressed)
+        if not emit:
+            return None
+        extra = "".join(" %s=%s" % (k, v) for k, v in fields.items())
+        line = ("ai-tracker: sweep worker=%s stop=%s%s sweeps=%d busy=%d bytes=%d ms=%d max_ms=%d"
+                % (self.worker, stop, extra, self._sweeps, self._busy, self._bytes, ms, self._max_ms))
+        self._last_at, self._last_cls = now, cls
+        self._reset()
+        print(line, file=sys.stderr, flush=True)
+        return line
+
+    def after(self, status, started, nbytes=None):
+        """tindex/usage_acc: derive stop, ms and progress from a worker status dict. Bytes come from
+        `nbytes`, else from the delta of status['bytes_indexed'] (clamped >= 0: the index's cumulative
+        counter drops when documents are removed)."""
+        st = status or {}
+        if nbytes is None:
+            cur = st.get("bytes_indexed") or 0
+            nbytes = 0 if self._prev_bytes is None else max(0, cur - self._prev_bytes)
+            self._prev_bytes = cur
+        shape = (st.get("docs", 0), st.get("built_pct", 0))
+        progressed = nbytes > 0 or (self._prev_shape is not None and shape != self._prev_shape)
+        self._prev_shape = shape
+        return self.note(sweep_stop(st.get("state"), st.get("reason")), (self.clock() - started) * 1000,
+                         progressed=progressed, nbytes=nbytes, pct=shape[1], docs=shape[0])

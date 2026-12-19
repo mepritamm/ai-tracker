@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from . import config, models, server, update
+from . import config, models, server, update, util
 from .providers import claude
 
 NOTIFY_TICK = 10.0
@@ -170,10 +170,20 @@ def tick(now=None):
     return count
 
 
+_SWEEP_LOG = util.SweepLog("notify")
+
+
 def _loop():
     while True:
+        started = time.monotonic()
         try:
-            tick()
+            n = tick()
+            stop = "done" if config.NOTIFY_CMD else "off"
+        except Exception as exc:
+            n, stop = 0, util.sweep_stop("unavailable", type(exc).__name__)
+        try:
+            _SWEEP_LOG.note(stop, (time.monotonic() - started) * 1000, progressed=n > 0, force=n > 0,
+                            runs=n, hour=len(_RUNS))
         except Exception:
             pass  # monitoring must not take down the server
         _TEST.wait(NOTIFY_TICK)
