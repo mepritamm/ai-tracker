@@ -12,6 +12,7 @@ from aitracker.providers.auggie import AuggieProvider
 from tests.test_agent_cache import _asst, _tu
 
 
+@unittest.skipUnless(usage_acc.sqlite3 is not None, 'SQLite unavailable')
 class UsageAccumulatorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

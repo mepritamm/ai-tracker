@@ -29,6 +29,25 @@ class FixtureProvider(Provider):
         return offset + end, data[:end].decode().splitlines(), False
 
 
+class IndexAvailabilityTest(unittest.TestCase):
+    def test_status_without_flock_is_unavailable_before_worker_start(self):
+        with mock.patch.object(tindex, '_STATE', dict(tindex._STATE, state='idle', reason='not built')), \
+             mock.patch.object(tindex, '_PROBE', (False, 'fts unavailable')), \
+             mock.patch.object(tindex, 'fcntl', None):
+            state = tindex.status()
+            self.assertEqual(('unavailable', 'no file locking on this platform'), (state['state'], state['reason']))
+            self.assertFalse(tindex.start())
+            self.assertIsNone(tindex.shortlist('fixture:', ['alpha']))
+
+    def test_no_flock_does_not_start_index_worker(self):
+        with mock.patch.object(tindex, '_STARTED', False), \
+             mock.patch.object(tindex, '_PROBE', (True, '')), \
+             mock.patch.object(tindex, 'fcntl', None), \
+             mock.patch.object(tindex.threading, 'Thread') as thread:
+            self.assertFalse(tindex._real_start())
+            thread.assert_not_called()
+
+
 class IndexTest(unittest.TestCase):
     def setUp(self):
         if not tindex.available()[0]:

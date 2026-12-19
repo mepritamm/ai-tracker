@@ -121,7 +121,7 @@ class HeaderAndCostUiTests(unittest.TestCase):
         self.assertEqual(calls[0][0], "Cost")                       # no session yet -> empty cost, still no throw
 
     def test_classic_cost_chip_present(self):
-        m = re.search(r'onclick="(openCostModal\(lastData\.cost\))"', self.bundle)
+        m = re.search(r'onclick="(openCostModal\(lastData\.cost,lastData\.usage_mix\))"', self.bundle)
         self.assertIsNotNone(m)
         self.assertIn("costChipText(d.cost)", self.bundle)
         calls = self._click_driver(m.group(1) + ";", 'var lastData={cost:{basis:"b",total_usd:1,cache:{}}};')

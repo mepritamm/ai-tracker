@@ -2,6 +2,7 @@ import glob, json, os, re, sys, time
 from ..config import NARRATION_CAP
 from .. import config
 from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, usage_identifier, usage_number, cost_add, cost_summary, is_tracker_line
+from ..util import usage_mix_new, usage_mix_add, usage_mix_result
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
 from .base import Provider, DirectScanRequired
@@ -577,6 +578,7 @@ def _degraded_auggie_detail(session_id, f):
         "narrative": [],
         "message": "This session's file exists but could not be read (corrupt or truncated JSON).",
         "tokens": {"in": 0, "out": 0},
+        "usage_mix": usage_mix_result(usage_mix_new(), 'auggie'),
         "heartbeat": empty_heartbeat("Session file unreadable — nothing to chart."),
         "context": context_window(None, None),
         "counts": {"done": 0, "todos": 0, "created": 0, "edited": 0,
@@ -634,6 +636,7 @@ def parse_auggie(session_id):
     task_times = {}   # chat-side task id -> {"started","ended"} (ISO), from update_tasks' own
                        # tool_use input — the name-matched fallback for started_at/ended_at (~ Claude's task_times)
     tok_in = tok_out = 0
+    mix = usage_mix_new()
     cost_tok, rec_usd, n_billed = {}, 0.0, 0   # cost: priced token acc (savings/breakdown) + what Augment BILLED
     hb_turns, hb_calls = [], []   # heartbeat inputs: one turn per token_usage block, one call per tool_use
     ctx_current = ctx_limit = None  # LATEST turn's occupancy + the session's own context-window size
@@ -683,6 +686,7 @@ def parse_auggie(session_id):
                     pass                            # a non-numeric string contributes 0, never raises
             tu = rn.get("token_usage")
             if isinstance(tu, dict):                # tokens: mirror Claude (input + cache)
+                usage_mix_add(mix, tu, 'auggie')
                 cost_add(cost_tok, ex.get("model_id") or "", tu)
                 tok_in += ((tu.get("input_tokens") or 0) + (tu.get("cache_read_input_tokens") or 0)
                            + (tu.get("cache_creation_input_tokens") or 0))
@@ -862,6 +866,7 @@ def parse_auggie(session_id):
         "narrative": narrative[::-1],   # full, newest-first; /api/session pages it, /api/narration serves the tail
         "message": latest[:2000],
         "tokens": {"in": tok_in, "out": tok_out},
+        "usage_mix": usage_mix_result(mix, 'auggie'),
         # what Augment BILLED (~1.3x Anthropic list price) + the sub-agents' own recorded total;
         # cache savings stay at Anthropic list price (cost_summary).
         "cost": cost_summary(cost_tok, {}, [], recorded=_recorded(cost_tok, rec_usd, n_billed, d),

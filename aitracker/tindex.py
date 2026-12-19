@@ -338,12 +338,14 @@ def shortlist(provider, terms):
 
 
 def status():
+    if fcntl is None:
+        return dict(_STATE, state='unavailable', reason=NO_FILE_LOCK)
     return dict(_STATE)
 
 
 def start():
     global _STARTED
-    if _STARTED or not available()[0]:
+    if _STARTED or fcntl is None or not available()[0]:
         return False
     _STARTED = True
 

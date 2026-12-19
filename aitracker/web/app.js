@@ -2429,7 +2429,7 @@ function render(d){
     chip(ico('eye')+" read",c.read,"","card_files")+chip(ico('branch')+" commits",c.commits,"","card_cmds")+chip("tests",c.tests,"","card_cmds")+
     chip(ico('x')+" failed",c.tests_failed,"bad","card_cmds")+chip(ico('alert')+" errors",c.errors,"bad","card_cmds")+
     bgchip(ico('agent')+" agents",nAgents,"agents",nAgentsRun)+bgchip(ico('keyboard')+" shells",nShells,"shells",nShellsRun)+chip("searches",c.searches)+
-    (costChipText(d.cost)?`<span class="chip clk" onclick="openCostModal(lastData.cost)" title="Cost breakdown"><span class=lbl>cost</span><b>${esc(costChipText(d.cost))}</b></span>`:"")+
+    (costChipText(d.cost)?`<span class="chip clk" onclick="openCostModal(lastData.cost,lastData.usage_mix)" title="Cost breakdown"><span class=lbl>cost</span><b>${esc(costChipText(d.cost))}</b></span>`:"")+
     ((d.artifacts||[]).length?`<span class="chip artchip clk" onclick="openArtifacts(lastData.artifacts)" title="Open published artifacts"><span class=lbl>artifacts</span><b>${d.artifacts.length}</b></span>`:"");
 
   // background agents (click to read full narration)
@@ -2842,7 +2842,27 @@ function costModalMd(c){
   o+="\n\nAgents here are the session's background agents; separate agent sessions are not included.";
   return o;
 }
-function openCostModal(c){ openText("Cost",(c&&c.basis)||"",costModalMd(c)); }
+function usageMixHtml(m){
+  if(!m) return "";
+  function bar(title, parts, total){
+    parts=Array.isArray(parts)?parts:[];
+    let x=0;
+    const rects=parts.map((p,i)=>{
+      const w=typeof p.pct==="number" && isFinite(p.pct)?Math.max(0,Math.min(100,p.pct)):0;
+      const start=x; x+=w;
+      const desc=esc(p.label)+": "+(p.value==null?"not reported":esc(String(p.value)))+(p.pct==null?"":" ("+esc(String(p.pct))+"%)");
+      return w>0?`<rect class="usage-mix-s${i}" x="${start}" y="0" width="${w}" height="10"><title>${desc}</title></rect>`:"";
+    }).join("");
+    const rows=parts.map((p,i)=>`<tr><th scope="row"><span class="usage-mix-swatch usage-mix-s${i}" aria-hidden="true"></span>${esc(p.label)}</th><td>${p.value==null?"Not reported":esc(Number(p.value).toLocaleString())}</td><td>${p.pct==null?"":esc(String(p.pct))+"%"}</td></tr>`).join("");
+    const totalText=total==null?"Not reported":esc(Number(total).toLocaleString());
+    return `<section class="usage-mix-bar"><h3>${esc(title)}</h3><p>Total: ${totalText} tokens</p><svg viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="${esc(title)}; values in table below">${rects}</svg><table><thead><tr><th>Component</th><th>Tokens</th><th>Share</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+  }
+  return `<div class="usage-mix"><h2>Token composition</h2>${m.cache_hit_pct==null?"":"<p>Cache hit: "+esc(String(m.cache_hit_pct))+"%</p>"}${bar("Input",m.input_segments,m.input_total)}${bar("Output",m.output_segments,m.out_total)}${m.note?"<p>"+esc(m.note)+"</p>":""}</div>`;
+}
+function openCostModal(c,mix){
+  openText("Cost",(c&&c.basis)||"",costModalMd(c));
+  if(mix) document.getElementById("msgbody").insertAdjacentHTML("beforeend",usageMixHtml(mix));
+}
 // Published artifacts (server owns the list: d.artifacts): one opens directly, several list as links.
 function openArtifacts(list){
   list=list||[]; if(!list.length)return;

@@ -19,6 +19,78 @@ def usage_number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= (1 << 63) - 1 else 0
 
 
+def usage_mix_new():
+    """A mergeable usage mix; None means the component was not reported."""
+    return {k: None for k in ('uncached_in', 'cache_read', 'cache_write_5m',
+                              'cache_write_1h', 'cache_write_total', 'out_visible',
+                              'out_thinking', 'out_total')}
+
+
+def usage_mix_add(acc, usage, provider='claude'):
+    """Accumulate one provider usage record, preserving unsupported splits."""
+    if not isinstance(usage, dict) or not usage:
+        return
+    def number(v):
+        if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= (1 << 63) - 1:
+            return v
+        return None
+    cache = usage.get('cache_creation')
+    cache = cache if isinstance(cache, dict) else {}
+    detail = usage.get('output_tokens_details')
+    detail = detail if isinstance(detail, dict) else {}
+    output = number(usage.get('output_tokens'))
+    thinking = number(detail.get('thinking_tokens')) if provider == 'claude' else None
+    values = {'uncached_in': number(usage.get('input_tokens')),
+              'cache_read': number(usage.get('cache_read_input_tokens')),
+              'cache_write_total': number(usage.get('cache_creation_input_tokens')),
+              'cache_write_5m': number(cache.get('ephemeral_5m_input_tokens')) if provider == 'claude' else None,
+              'cache_write_1h': number(cache.get('ephemeral_1h_input_tokens')) if provider == 'claude' else None,
+              'out_total': output, 'out_thinking': thinking,
+              'out_visible': output - thinking if output is not None and thinking is not None and thinking <= output else None}
+    # A component is only known when every usage record reports it.
+    if '_seen' not in acc:
+        acc.update(values)
+        acc['_seen'] = True
+    else:
+        for key, value in values.items():
+            acc[key] = acc[key] + value if acc[key] is not None and value is not None else None
+
+
+def usage_mix_merge(acc, other):
+    if not other.get('_seen'):
+        return
+    if not acc.get('_seen'):
+        acc.update(other)
+        return
+    for key in usage_mix_new():
+        acc[key] = acc[key] + other[key] if acc[key] is not None and other[key] is not None else None
+
+
+def usage_mix_result(acc, provider='claude'):
+    """Return display values and percentages; formatting never determines policy."""
+    mix = {k: acc.get(k) for k in usage_mix_new()}
+    denominator = [mix['uncached_in'], mix['cache_read'], mix['cache_write_total']]
+    total = sum(denominator) if all(x is not None for x in denominator) else None
+    mix['input_total'] = total
+    mix['cache_hit_pct'] = round(100 * mix['cache_read'] / total, 1) if total else None
+    def segments(rows, total):
+        return [{'label': label, 'value': value,
+                 'pct': round(100 * value / total, 2) if value is not None and total else None}
+                for label, value in rows]
+    if provider == 'auggie':
+        inputs = [('Uncached input', mix['uncached_in']), ('Cache read', mix['cache_read']),
+                  ('Cache write (split not reported by Auggie)', mix['cache_write_total'])]
+    else:
+        inputs = [('Uncached input', mix['uncached_in']), ('Cache read', mix['cache_read']),
+                  ('Cache write 5m', mix['cache_write_5m']), ('Cache write 1h', mix['cache_write_1h'])]
+    outputs = [('Visible output', mix['out_visible']), ('Thinking output', mix['out_thinking'])]
+    mix['input_segments'] = segments(inputs, total)
+    mix['output_segments'] = segments(outputs, mix['out_total'])
+    mix['note'] = ('Cache-write duration and output thinking splits not reported by Auggie.'
+                   if provider == 'auggie' else '')
+    return mix
+
+
 def safe_path_component(s):
     """Reject a URL-sourced id that could escape its intended directory once joined
     into a filesystem path (`../../etc/passwd`-style traversal, an absolute path or

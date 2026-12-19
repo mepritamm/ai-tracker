@@ -4,6 +4,7 @@ import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
+from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -2213,6 +2214,7 @@ def _agent_file_pass(af, mt):
     aid = os.path.basename(af)[6:-6]
     seen_mid, use_t = set(), {}       # heartbeat: per-file usage dedup + tool_use id -> (name, epoch)
     cost_last = {}                    # message.id -> (model, speed, usage): LAST line wins (cost)
+    mix = usage_mix_new()
     hbl = {"turns": [], "calls": [], "iv": {}, "labels": {}}
     files, prs, pst, spawned = {}, {}, {}, {}
     arts = {}
@@ -2273,6 +2275,8 @@ def _agent_file_pass(af, mt):
                 if mv:
                     model = mv
                 c = m.get("content")
+                if m.get("usage") and not (m.get("id") and m["id"] in seen_mid):
+                    usage_mix_add(mix, m["usage"])
                 _hb_agent_line(hbl, aid, o, m, c, seen_mid, use_t)
                 if not task and m.get("role") == "user" and isinstance(c, str):
                     s = " ".join(c.split())
@@ -2350,7 +2354,7 @@ def _agent_file_pass(af, mt):
     bg.pop("_pend", None)
     return {
         "bg": bg,
-        "mt": mt, "aid": aid, "hb": hbl, "cost": _cost_acc(cost_last), "files": files, "prs": prs, "pst": pst, "spawned": spawned, "arts": arts,
+        "mt": mt, "aid": aid, "hb": hbl, "cost": _cost_acc(cost_last), "mix": mix, "files": files, "prs": prs, "pst": pst, "spawned": spawned, "arts": arts,
         "segs": segs, "open_start": seg_start, "last_msg_ep": last_msg_ep,
         "n_stop": n_stop, "stop_after": stop_after, "stop_ts": stop_ts, "last_ts": last_ts,
         "finished": sc.get("finished") is True, "tuid": s_str("toolUseId"),
@@ -2412,7 +2416,7 @@ def _agent_entry(af):
     return st.st_mtime, e
 
 
-def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, reports=None):
+def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, reports=None, mix=None):
     """Parse background-agent transcripts: what each one is, doing, and whether it's live.
     Also harvests PRs the agents generated (a `gh pr create`/MCP in a subagent) + their state,
     so a PR opened by a background agent is attributed to the session — not lost with the subagent.
@@ -2441,6 +2445,8 @@ def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, rep
         if e is None:
             continue
         entries.append(e)
+        if mix is not None:
+            usage_mix_merge(mix, e['mix'])
         spawned.update(e["spawned"])
         if cost is not None:
             _cost_merge(cost["tok"], e["cost"])
@@ -2926,7 +2932,7 @@ def agent_detail(path, aid):
 # The names that cross the split (derived with an `ast` walk: free in the assembly half, bound in
 # the pass half; `todos` is bound in both, the pass value survives when neither branch rebinds it).
 _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_tok", "ctx_current", "fail_cmd", "files", "hb_calls",
-               "hb_desc", "hb_iv", "hb_turns", "meta", "mcp_seen", "n_search", "narrative", "parse_error", "report_seen",
+               "hb_desc", "hb_iv", "hb_turns", "meta", "mcp_seen", "mix", "n_search", "narrative", "parse_error", "report_seen",
                "pr_states", "prs", "reads", "requests", "t_first", "t_last", "task_defs",
                "task_order", "task_status", "task_times", "tests", "text_last", "todos", "tok_in",
                "tok_out")
@@ -2973,6 +2979,7 @@ def _tp_init():
     meta = {}
     text_last = ""
     tok_in = tok_out = 0
+    mix = usage_mix_new()
     ctx_current = None    # occupancy off the LATEST usage block only — not summed, unlike tok_in/out
     # Claude Code logs one assistant message as several JSONL lines (one per content block),
     # EACH carrying the whole message's usage block -> summing per line overcounts 2-4x. Add a
@@ -3016,11 +3023,11 @@ def _tp_add_agent_report(st, ts, text, aid, name, desc, via):
 
 
 
-_TP_STATE_KEYS = ('agent_desc', 'agents', 'art_ids', 'arts', 'asks', 'bash_cmd_text', 'cmds', 'commits', 'cost_last', 'cost_state', 'ctx_current', 'errors_by_id', 'fail_cmd', 'files', 'hb_calls', 'hb_desc', 'hb_iv', 'hb_turns', 'mcp_seen', 'meta', 'n_search', 'narrative', 'parse_error', 'parse_ok_count', 'pr_create_ids', 'pr_states', 'prs', 'reads', 'report_seen', 'requests', 'seen_mid', 't_first', 't_last', 'task_creates', 'task_defs', 'task_order', 'task_status', 'task_times', 'text_last', 'todos', 'tok_in', 'tok_out', 'use_t')
+_TP_STATE_KEYS = ('agent_desc', 'agents', 'art_ids', 'arts', 'asks', 'bash_cmd_text', 'cmds', 'commits', 'cost_last', 'cost_state', 'ctx_current', 'errors_by_id', 'fail_cmd', 'files', 'hb_calls', 'hb_desc', 'hb_iv', 'hb_turns', 'mcp_seen', 'meta', 'mix', 'n_search', 'narrative', 'parse_error', 'parse_ok_count', 'pr_create_ids', 'pr_states', 'prs', 'reads', 'report_seen', 'requests', 'seen_mid', 't_first', 't_last', 'task_creates', 'task_defs', 'task_order', 'task_status', 'task_times', 'text_last', 'todos', 'tok_in', 'tok_out', 'use_t')
 
 
 def _tp_step(state, raw, line_no):
-    agent_desc, agents, art_ids, arts, asks, bash_cmd_text, cmds, commits, cost_last, cost_state, ctx_current, errors_by_id, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns, mcp_seen, meta, n_search, narrative, parse_error, parse_ok_count, pr_create_ids, pr_states, prs, reads, report_seen, requests, seen_mid, t_first, t_last, task_creates, task_defs, task_order, task_status, task_times, text_last, todos, tok_in, tok_out, use_t = (state[k] for k in _TP_STATE_KEYS)
+    agent_desc, agents, art_ids, arts, asks, bash_cmd_text, cmds, commits, cost_last, cost_state, ctx_current, errors_by_id, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns, mcp_seen, meta, mix, n_search, narrative, parse_error, parse_ok_count, pr_create_ids, pr_states, prs, reads, report_seen, requests, seen_mid, t_first, t_last, task_creates, task_defs, task_order, task_status, task_times, text_last, todos, tok_in, tok_out, use_t = (state[k] for k in _TP_STATE_KEYS)
     def add_agent_report(ts, text, aid, name, desc, via):
         _tp_add_agent_report(state, ts, text, aid, name, desc, via)
     try:
@@ -3087,6 +3094,7 @@ def _tp_step(state, raw, line_no):
         if u and not (mid and mid in seen_mid):
             if mid:
                 seen_mid.add(mid)
+            usage_mix_add(mix, u)
             tok_in += ((u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
                        + (u.get("cache_creation_input_tokens") or 0))
             tok_out += u.get("output_tokens") or 0
@@ -3341,7 +3349,7 @@ def _profiled_transcript(path):
 def parse_session(path):
     _p = _profiled_transcript(path)
     (agents, arts, asks, cmds, commits, cost_state, cost_tok, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
-     meta, mcp_seen, n_search, narrative, parse_error, report_seen, pr_states, prs, reads, requests, t_first, t_last,
+     meta, mcp_seen, mix, n_search, narrative, parse_error, report_seen, pr_states, prs, reads, requests, t_first, t_last,
      task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out) = (
         _p[k] for k in _PASS_NAMES)
     sid = meta.get("sessionId") or os.path.basename(path)[:-6]
@@ -3411,7 +3419,7 @@ def parse_session(path):
         if t["running"] and t["agent"]:
             open_by.setdefault(t["agent"], []).append(t["id"])
     agent_reports = []
-    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by, arts, agent_reports)
+    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by, arts, agent_reports, mix)
     # The parent pass is cached: merge into fresh collections and deduplicate by full text.
     narrative = list(narrative)
     seen = set(report_seen)
@@ -3521,6 +3529,7 @@ def parse_session(path):
         # $ burned: main transcript + its background agents (list-price recompute), plus Claude Code's own
         # exit-time figure when one trails the last usage line. See util.cost_summary for the shape.
         "cost": cost_summary(cost_tok, agent_cost["tok"], agent_cost["per"], reported=cost_state),
+        "usage_mix": usage_mix_result(mix),
         # current context occupancy (this turn), not cumulative — Claude's JSONL usage
         # blocks never state a context-window size, so `limit`/`pct` stay honestly None.
         "context": context_window(ctx_current, None),

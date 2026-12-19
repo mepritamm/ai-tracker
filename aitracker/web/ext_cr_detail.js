@@ -1850,7 +1850,7 @@
           }
           break;
         case "cost":
-          if (typeof openCostModal === "function") openCostModal((ui.lastSession || {}).cost || {});
+          if (typeof openCostModal === "function") openCostModal((ui.lastSession || {}).cost || {}, (ui.lastSession || {}).usage_mix);
           break;
         case "arts":
           if (typeof openArtifacts === "function") openArtifacts((ui.lastSession || {}).artifacts || []);
