@@ -33,6 +33,7 @@ class NoFileLock(OSError):
 
 _INTERVAL = 30
 _LOCK = threading.Lock()
+DB_LOCK = threading.Lock()
 _STARTED = False
 _PROBE = None
 _STATE = {"state": "idle", "docs": 0, "bytes_indexed": 0, "built_pct": 0, "reason": "not built"}
@@ -110,6 +111,15 @@ def _writer():
         raise
 
 
+def is_corrupt(exc):
+    """Classify SQLite corruption on both pre-3.11 and newer Python."""
+    code = getattr(exc, 'sqlite_errorcode', None)
+    if code is not None:
+        return code & 0xff in (11, 26)
+    message = str(exc).lower()
+    return 'malformed' in message or 'not a database' in message
+
+
 def _lock_dbfile():
     """Serialize tracker writers on the parent directory, without an extra file.
 
@@ -175,7 +185,11 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         return status()
     db = None
     fd = None
+    db_locked = False
     try:
+        db_locked = DB_LOCK.acquire(timeout=2)
+        if not db_locked:
+            raise BlockingIOError('index writer busy')
         deadline = time.monotonic() + min(2.0, max(0, budget_s))
         budget = remaining = max(0, min(int(budget_bytes), 50 << 20))
         fd = _lock_dbfile()
@@ -269,10 +283,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         if db is not None:
             db.close()
             db = None
-        code = getattr(exc, 'sqlite_errorcode', 0) & 0xff
-        corrupt = code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
         try:
-            recovered = corrupt and _quarantine(fd)
+            recovered = is_corrupt(exc) and _quarantine(fd)
         except OSError:
             recovered = False
         if recovered:
@@ -281,6 +293,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             _STATE.update(state='unavailable', reason=type(exc).__name__)
     except NoFileLock:
         _STATE.update(state='unavailable', reason=NO_FILE_LOCK)
+    except BlockingIOError:
+        _STATE.update(state='busy', reason='busy')
     except (OSError, ValueError, TypeError) as exc:
         _STATE.update(state='unavailable', reason=type(exc).__name__)
     finally:
@@ -288,6 +302,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             db.close()
         if fd is not None:
             os.close(fd[0])
+        if db_locked:
+            DB_LOCK.release()
         _LOCK.release()
     return status()
 
@@ -351,7 +367,10 @@ def start():
 
     def run():
         while True:
-            sweep()
+            try:
+                sweep()
+            except Exception as exc:
+                _STATE.update(state='unavailable', reason=type(exc).__name__)
             time.sleep(_INTERVAL)
 
     threading.Thread(target=run, name='tindex', daemon=True).start()

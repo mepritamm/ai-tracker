@@ -7,6 +7,7 @@ import socket
 import stat
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -382,20 +383,30 @@ class RouteTest(_ServerCase):
     def test_route_deferred_returns_202_then_spawns(self):
         self.m["svc_install"].return_value = 3
         order = []
+        spawned = threading.Event()
         orig = _server.Handler._json
 
         def spy(h, *a, **k):
             order.append("json")
             return orig(h, *a, **k)
-        self.m["svc_spawn_deferred"].side_effect = lambda r: order.append("spawn")
+
+        def note_spawn(r):
+            order.append("spawn")
+            spawned.set()
+        self.m["svc_spawn_deferred"].side_effect = note_spawn
         with mock.patch.object(_server.Handler, "_json", spy):
             st, body = self._post("/api/service", {"action": "reinstall"})
         self.assertEqual((st, body["deferred"]), (202, "reinstall"))
+        self.assertTrue(spawned.wait(5),
+                        "svc_spawn_deferred was not called after the 202 reply")
         self.assertEqual(order, ["json", "spawn"])
         self.m["svc_spawn_deferred"].assert_called_once_with(True)
+        spawned.clear()
         self.m["svc_uninstall"].return_value = 3
         st, body = self._post("/api/service", {"action": "uninstall"})
         self.assertEqual(st, 202)
+        self.assertTrue(spawned.wait(5),
+                        "svc_spawn_deferred was not called after the 202 reply")
         self.m["svc_spawn_deferred"].assert_called_with(False)
 
     def test_reinstall_keeps_installed_port(self):

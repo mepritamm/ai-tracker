@@ -123,6 +123,23 @@ class TranscriptFoldIncremental(unittest.TestCase):
     def value(self):
         return util.file_fold('test', self.path, claude._TP_FOLD)
 
+    def test_transient_final_crc_failure_does_not_disable_kind(self):
+        first = _asst('2026-07-13T12:00:00Z', [], 'm1', {'input_tokens': 10})
+        second = _asst('2026-07-13T12:00:01Z', [], 'm2', {'input_tokens': 20})
+        self.write((json.dumps(first) + '\n').encode())
+        self.value()
+        self.write((json.dumps(second) + '\n').encode(), 'ab')
+        real_crc = util._fold_crc
+        calls = []
+        def fail_last(fh, committed):
+            calls.append(committed)
+            if len(calls) == 2: raise OSError('boundary changed')
+            return real_crc(fh, committed)
+        with mock.patch.object(util, '_fold_crc', side_effect=fail_last):
+            result = self.value()
+        self.assertEqual(util.fold_full(self.path, claude._TP_FOLD), result)
+        self.assertNotIn('test', util._FOLD_DISABLED)
+
     def test_random_appended_prefixes_equal_full_fold(self):
         usage = {'input_tokens': 12, 'output_tokens': 5}
         corpus = [
@@ -311,12 +328,17 @@ class TranscriptFoldIncremental(unittest.TestCase):
 
     def test_advance_exception_disables_without_leaking_message(self):
         self.write(b'{}\n'); self.value()
-        entry = util._FOLD_CACHE[('test', self.path)]
         self.write(b'{}\n', 'ab')
         output = io.StringIO()
-        with mock.patch.object(util, '_fold_crc', side_effect=[(entry['head_crc'], entry['tail_crc']), RuntimeError('private text')]), \
-             contextlib.redirect_stderr(output):
-            self.assertEqual(util.fold_full(self.path, claude._TP_FOLD), self.value())
+        original_step = claude._TP_FOLD.step
+        calls = []
+        def fail_once(state, raw, number):
+            calls.append(number)
+            if len(calls) == 1: raise RuntimeError('private text')
+            return original_step(state, raw, number)
+        fold = claude._TP_FOLD._replace(step=fail_once)
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(util.fold_full(self.path, claude._TP_FOLD), util.file_fold('test', self.path, fold))
         self.assertIn('test', util._FOLD_DISABLED)
         self.assertIn('reason=RuntimeError', output.getvalue())
         self.assertNotIn('private text', output.getvalue())

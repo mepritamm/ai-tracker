@@ -281,7 +281,7 @@ def _page_response():
     """Cache the exact served bytes and digest; rebuild when a page-baked setting changes."""
     global _PAGE_KEY, _PAGE_BODY, _PAGE_HASH
     key = (config.LIVE_WINDOW, config.TERM_THEME, config.TERM_TAB_HOSTS, bool(config.AUTH),
-           config.LIST_POLL_MS, config.LIST_GAP_MS, config.HIDDEN_RECOVERY_MS,
+           config.LIST_POLL_MS, config.LIST_GAP_MS, config.LIST_STREAM_POLL_MS, config.HIDDEN_RECOVERY_MS,
            config.LIST_FAILURE_COUNT, config.LIST_SLOW_START_MS)
     with _PAGE_LOCK:
         if _PAGE_KEY != key:
@@ -317,9 +317,23 @@ def _sched_body(rc=None):
     return st
 
 
+def _health_module():
+    if 'aitracker' not in sys.modules:
+        return None  # the standalone bundle has no package
+    try:
+        return __import__('aitracker.health', fromlist=['health'])
+    except ModuleNotFoundError as e:
+        if e.name in ('aitracker.health', 'aitracker.tindex'):
+            return None
+        raise
+
+
 def _svc_body(this_port, rc=None):
     """svc_status() plus what only the server knows; the client renders these strings and flags verbatim."""
     st = svc_status()
+    health = _health_module()
+    if health is not None:
+        health.note_service(st)
     st["self"] = bool(config.SERVICE)
     st["this_port"] = this_port
     st["install_port"] = st["port"] if st["installed"] and st["port"] else config.BIND_PORT
@@ -364,6 +378,7 @@ _RO_GET_ALLOW = frozenset((
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
+_IMAGE_READS = threading.BoundedSemaphore(2)
 
 
 def _note_scope(sid, scope):
@@ -584,7 +599,19 @@ class Handler(BaseHTTPRequestHandler):
                 events.remember(rows)
             self._json(rows, headers=headers, etag=True)
         elif p.path == "/api/retention":
-            self._json(claude_retention())
+            result = claude_retention()
+            health = _health_module()
+            if health is not None:
+                health.note_retention(result)
+            self._json(result)
+        elif p.path == "/api/health":
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            health = _health_module()
+            if health is None:
+                return self._json({"error": "health checks are unavailable in this build"}, 404)
+            self._json(health.checks())
         elif p.path == "/api/flags":
             self._json(load_flags(), etag=True)
         elif p.path in ("/api/pending", "/api/pending/item"):
@@ -601,7 +628,11 @@ class Handler(BaseHTTPRequestHandler):
             ok, err = _local_caller(self)
             if not ok:
                 return self._json({"error": err}, 403)
-            return self._json(agent_status())
+            result = agent_status()
+            health = _health_module()
+            if health is not None:
+                health.note_agent_status(result)
+            return self._json(result)
         elif p.path in ("/api/update", "/api/scheduler", "/api/service"):
             # checkout path / git state / scheduler + service jobs: this machine only (never in _RO_GET_ALLOW)
             ok, err = _local_caller(self)
@@ -661,6 +692,8 @@ class Handler(BaseHTTPRequestHandler):
             overrides = _load_json(config.CONFIG_FILE, {})
             config.apply_overrides(overrides)
             snap = config.snapshot(overrides)
+            if self._readonly() or not _local_caller(self)[0]:
+                snap["NOTIFY_CMD"]["value"] = []
             # AUTH_SET: the Server tab's "Auth" row (readonlyField in ext_cr_dialogs.js)
             # reads this to show honestly whether TRACKER_AUTH is currently configured --
             # never the value itself, same "set"/"not set" contract that row has always had.
@@ -713,25 +746,30 @@ class Handler(BaseHTTPRequestHandler):
                     headers['X-Search-Truncated'] = '1'
                 self._json(hits, headers=headers)
         elif p.path == "/api/image":
-            qs = parse_qs(p.query)
-            result = drill(qs.get("id", [""])[0], "image", qs.get("ref", [""])[0])
-            if result is None:
-                return self._json({"error": "image not found"}, 404)
-            if result.get("status") == 415:
-                return self._json({"error": "unsupported image type"}, 415)
-            body = result["data"]
+            if not _IMAGE_READS.acquire(blocking=False):
+                return self._json({"error": "image service busy"}, 503)
             try:
-                self.send_response(200)
-                self.send_header("Content-Type", result["media"])
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Content-Disposition", "inline")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+                qs = parse_qs(p.query)
+                result = drill(qs.get("id", [""])[0], "image", qs.get("ref", [""])[0])
+                if result is None:
+                    return self._json({"error": "image not found"}, 404)
+                if result.get("status") == 415:
+                    return self._json({"error": "unsupported image type"}, 415)
+                body = result["data"]
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", result["media"])
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Content-Disposition", "inline")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            finally:
+                _IMAGE_READS.release()
         elif p.path == "/api/diff":
             qs = parse_qs(p.query)
             sid, fp = qs.get("id", [""])[0], qs.get("file", [""])[0]
@@ -1321,13 +1359,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "notes": stack})
         elif p.path == "/api/notes/next":
             sid, now = body.get("session", ""), time.time()
-            if body.get("event") == "Stop" and _attached_pty(sid) is not None:
-                self._json({"note": None, "prefixed": None, "remaining": 0, "owner": "term"})
-                return
-            record, remaining = store.pop_next_note_record(sid, now, record=False, include_remaining=True)
+            pt = _attached_pty(sid) if body.get("event") == "Stop" else None
+            tn = sys.modules.get("aitracker.term_notes")
+            tv = sys.modules.get("aitracker.term_vt")
+            accept = None
+            if pt is not None and tn is not None and tv is not None:
+                width = tv.note_width(pt)  # before the notes flock
+                accept = lambda n: not tn.typeable(n['text'], width)
+            record, remaining = store.pop_next_note_record(sid, now, record=False, include_remaining=True, accept=accept)
             note = record.get("text") if record else None
-            self._json({"note": note, "prefixed": TRACKER_LINE_PREFIX + note if note else None,
-                        "remaining": remaining})
+            result = {"note": note, "prefixed": TRACKER_LINE_PREFIX + note if note else None,
+                      "remaining": remaining}
+            if pt is not None and accept is not None and record is None:
+                result['owner'] = 'term'
+            self._json(result)
             try:
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):

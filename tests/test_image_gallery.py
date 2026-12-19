@@ -103,6 +103,29 @@ class ImageGalleryTests(unittest.TestCase):
         self.assertIn('/api/image',server._RO_GET_ALLOW)
         self.assertIn('image',registry.DRILLS)
 
+    def test_list_rejects_at_limit_and_oversized_auggie(self):
+        with patch.object(claude, 'IMAGE_RECORD_LIMIT', os.path.getsize(self.path) - 1):
+            self.assertEqual(claude.parse_session(self.path)['images'], [])
+        with patch.object(auggie, 'IMAGE_RECORD_LIMIT', 8):
+            self.assertEqual(auggie.parse_auggie('xyz')['images'], [])
+
+    def test_list_and_fetch_match_at_newline_and_fragment_boundary(self):
+        size = os.path.getsize(self.path)
+        with patch.object(claude, 'IMAGE_RECORD_LIMIT', size):
+            self.assertTrue(claude.parse_session(self.path)['images'])
+            self.assertEqual(self.get('abc', '0:0')[0], 200)
+        with open(self.path, 'rb') as f: line = f.read().removesuffix(b'\n')
+        with open(self.path, 'wb') as f: f.write(line)
+        with patch.object(claude, 'IMAGE_RECORD_LIMIT', len(line)):
+            self.assertEqual(claude.parse_session(self.path)['images'], [])
+            self.assertEqual(self.get('abc', '0:0')[0], 404)
+
+    def test_image_busy_returns_503(self):
+        with patch.object(server, '_IMAGE_READS') as gate:
+            gate.acquire.return_value = False
+            self.assertEqual(self.get('abc', '0:0')[0], 503)
+            gate.release.assert_not_called()
+
     def test_head_exposes_headers_without_image_body(self):
         c=http.client.HTTPConnection('127.0.0.1',self.srv.server_port,timeout=5)
         c.request('HEAD','/api/image?'+urlencode({'id':'abc','ref':'0:0'}))
@@ -129,6 +152,8 @@ if(host.hidden || host.children[0].textContent!=='Images (1)') throw Error('miss
 const toggle=host.children[0], grid=host.children[1];
 if(!grid.hidden || grid.children[0].children[0].loading!=='lazy') throw Error('not lazy or closed');
 toggle.onclick(); if(grid.hidden||toggle.attrs['aria-expanded']!=='true') throw Error('toggle');
+renderImageGallery(host,'auggie:xyz',[{ref:'0:0'}, {ref:'1:0'}]);
+if(host.children[1].hidden || host.children[0].attrs['aria-expanded'] !== 'true') throw Error('gallery collapsed');
 grid.children[0].onclick();const modal=document.body.children[0];
 if(modal.attrs.role!=='dialog'||!modal.children[1].src.includes('auggie%3Axyz')) throw Error('lightbox');
 modal.children[0].onclick(); if(!modal.removed) throw Error('close');

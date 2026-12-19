@@ -1761,6 +1761,7 @@ def list_sessions(limit=200):
             "waiting": sm["waiting"] or job_waiting,  # unanswered AskUserQuestion / blocked job -> ⏳ sidebar highlight
             "ended": sm["ended"],                    # last turn was the assistant finishing -> ✅ completed
             "turn_end": sm.get("turn_end") or (_mtime0(f) if sm["ended"] else None),
+            "turn_end_is_mtime": not bool(sm.get("turn_end")),
             "mtime": mt,  # counts background-agent activity too
             "todo_total": todo_total, "todo_done": todo_done, "todo_current": todo_current,
             "todo_current_index": todo_current_index,
@@ -3064,7 +3065,7 @@ def _tp_step(state, raw, line_no):
                 parse_error = {"line": line_no, "parsed_before": parse_ok_count}
             return
         parse_ok_count += 1
-        if len(raw) <= IMAGE_RECORD_LIMIT and isinstance(o, dict):
+        if len(raw) + 1 <= IMAGE_RECORD_LIMIT and isinstance(o, dict):
             state["images"].extend(_image_refs(o, image_offset))
         _mcp_evidence(o, mcp_seen)
         ts = o.get("timestamp")
@@ -3118,7 +3119,7 @@ def _tp_step(state, raw, line_no):
                        + (u.get("cache_creation_input_tokens") or 0))
             tok_out += u.get("output_tokens") or 0
             ep = _ts_epoch(ts)
-            if ep:
+            if ep and real_model(msg.get('model')):
                 state['ctx_points'].append((ep, _ctx_occupancy(u)))
             hb_turns.append((ep, real_model(msg.get("model")) or "") + _hb_usage(u) + ("",))
         if u:  # a real usage block (not the {} default) -> this turn's occupancy; last one wins
@@ -3594,7 +3595,7 @@ def _usage_line_events(row, line_no, line_start, pending):
     if not isinstance(msg, dict):
         return events
     usage = msg.get('usage')
-    if isinstance(usage, dict) and usage:
+    if isinstance(usage, dict) and usage and real_model(msg.get('model')):
         safe = {key: usage_number(usage.get(key)) for key in ('input_tokens', 'output_tokens',
                 'cache_creation_input_tokens', 'cache_read_input_tokens')}
         cache = usage.get('cache_creation')
@@ -3742,7 +3743,7 @@ def _image_at(path, ref):
                     return None
             fh.seek(offset)
             line = fh.readline(IMAGE_RECORD_LIMIT + 1)
-        if not line or len(line) > IMAGE_RECORD_LIMIT:
+        if not line or len(line.removesuffix(b'\n')) + 1 > IMAGE_RECORD_LIMIT:
             return None
         row = json.loads(line)
         content = row["message"]["content"]

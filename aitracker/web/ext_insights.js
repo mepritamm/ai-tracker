@@ -35,8 +35,9 @@ window.CR.insights = (function () {
     dayInput.addEventListener('change', function () { day = dayInput.value; load(); }); dayLabel.appendChild(dayInput); controls.appendChild(dayLabel); page.appendChild(controls);
     if (data.note) page.appendChild(el('p', data.note));
     if (data.note && data.note.indexOf('Usage history unavailable on this platform') === 0) return;
-    page.appendChild(el('p', 'Cache built: ' + (data.built_pct || 0) + '%; oversized records skipped: ' + (data.oversized || 0) + '.'));
+    page.appendChild(el('p', 'Cache built: ' + (data.built_pct || 0) + '%; oversized records skipped (whole cache): ' + (data.oversized || 0) + '.'));
     var spend = section('Spend over time'); spend.appendChild(el('p', 'Total ' + money(data.spend.total) + (data.spend.unpriced ? ' (partial; ' + data.spend.unpriced + ' unpriced records)' : '') + ' - priced when recorded.'));
+    if (data.spend.caveat) spend.appendChild(el('p', data.spend.caveat));
     var buckets = data.spend.buckets || [], legend = data.spend.legend || [], names = legend.map(seriesName), max = Math.max.apply(null, [0].concat(buckets.map(function (b) { return b.total; })));
     if (buckets.length) {
       var graph = chart('Spend by ' + data.spend.bucket_size, buckets.length * 22);

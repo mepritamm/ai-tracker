@@ -49,7 +49,8 @@ def build(days, tz, now=None, day=None):
     start = datetime.datetime.combine(selected, datetime.time(), datetime.timezone.utc).timestamp() + tz * 60
     end = start + 86400
     raw = usage_acc.rollups(since, now)
-    result = {'spend': {'bucket_size': 'hour' if days <= 2 else 'day', 'buckets': [], 'total': 0, 'unpriced': 0},
+    result = {'spend': {'bucket_size': 'hour' if days <= 2 else 'day', 'buckets': [], 'total': 0, 'unpriced': 0,
+                        'caveat': 'Resumed or forked sessions that copy history can count it again (typically a few percent)'},
               'tools': {'items': [], 'dead_weight': []}, 'commands': [], 'timeline': [],
               'built_pct': raw.get('built_pct', 0), 'oversized': raw.get('oversized', 0),
               'note': raw.get('note', ''), 'day': selected.isoformat(), 'day_min': _local(since, tz).date().isoformat(),
@@ -61,8 +62,8 @@ def build(days, tz, now=None, day=None):
     if result['note']:
         return result
     marker = raw.get('rebuilt_at')
-    if marker is not None:
-        result['note'] = 'costs before %s were computed when the cache was initialized or rebuilt' % _local(marker, tz).date().isoformat()
+    if marker is not None and since < marker:
+        result['note'] = 'costs before %s were computed when the cache was initialized or rebuilt' % _local(marker, tz).strftime('%Y-%m-%d %H:%M')
 
     groups = defaultdict(lambda: defaultdict(float))
     hourly = days <= 2

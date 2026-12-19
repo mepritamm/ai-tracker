@@ -2325,7 +2325,8 @@ class TestPollerInFlightGuard(unittest.TestCase):
     def test_intervals_preserve_polling_fallback_and_recovery(self):
         # Stream slows polling; disconnected fallback and recovery both use the same timer.
         self.assertEqual(config.LIST_POLL_MS, 5000)
-        self.assertIn("setInterval(sideTick,eventStreamOpen?15000:LIST_POLL_MS);", self.src)
+        self.assertEqual(config.LIST_STREAM_POLL_MS, 15000)
+        self.assertIn("setInterval(sideTick,eventStreamOpen?LIST_STREAM_POLL_MS:LIST_POLL_MS);", self.src)
         self.assertIn("timer=setInterval(poll,2000);", self.src)
 
 

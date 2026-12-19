@@ -1,6 +1,8 @@
 import os
 import glob
 import collections
+import functools
+import itertools
 import shlex
 import sys
 from . import config
@@ -112,9 +114,9 @@ def all_sessions(include_hidden=True):
         s.setdefault("turn_end", None)
         mark = seen.get(sid)
         mark = mark if isinstance(mark, dict) else {}
-        at = mark.get("at", 0)
+        at = mark.get("at", seen.get("since", 0))
         at = at if isinstance(at, (int, float)) else 0
-        end = s["turn_end"]
+        end = None if mark and s.get("turn_end_is_mtime") else s["turn_end"]
         s["unread"] = bool(mark.get("manual") or (isinstance(end, (int, float)) and end > at))
         s["pinned"] = sid in pins
         s["gateway"] = gateway_of(s.get("model"))
@@ -224,6 +226,14 @@ def provider_for(sid):
     return None
 
 
+_LINEAGE_SCAN_LIMIT = 2000
+
+
+@functools.lru_cache(maxsize=4096)
+def _lineage_continued(path, size, mtime_ns):
+    return _continued_in(path)
+
+
 def lineage(sid):
     """Read recorded fork and daemon-continuation relationships, without resolving or writing forks.
 
@@ -231,6 +241,9 @@ def lineage(sid):
     requested session. Other providers have no recorded lineage and return one node.
     """
     if not isinstance(sid, str) or not sid:
+        return None
+    hidden = set(load_hidden())
+    if sid in hidden:
         return None
     provider = provider_for(sid)
     if provider is None:
@@ -243,24 +256,32 @@ def lineage(sid):
         return {'nodes': [{'id': sid, 'title': meta.get('title') or sid,
                            'mtime': data.get('mtime', 0), 'rel': 'current'}], 'edges': [],
                 'truncated': False, 'note': 'No fork or continuation data recorded for this provider.'}
-    if not safe_path_component(sid) or not find_session(sid):
+    current_path = find_session(sid) if safe_path_component(sid) else None
+    if not current_path:
         return None
 
-    paths = {}
-    for path in glob.glob(os.path.join(config.PROJECTS, '*', '*.jsonl')):
+    paths = {sid: current_path}
+    transcripts = list(itertools.islice(glob.iglob(os.path.join(config.PROJECTS, '*', '*.jsonl')), _LINEAGE_SCAN_LIMIT + 1))
+    jobs = list(itertools.islice(glob.iglob(os.path.join(config.JOBS_DIR, '*', 'state.json')), _LINEAGE_SCAN_LIMIT + 1))
+    scan_truncated = len(transcripts) > _LINEAGE_SCAN_LIMIT or len(jobs) > _LINEAGE_SCAN_LIMIT
+    for path in transcripts[:_LINEAGE_SCAN_LIMIT]:
         key = os.path.basename(path)[:-6]
-        if safe_path_component(key):
+        if safe_path_component(key) and key not in hidden:
             paths.setdefault(key, path)
     edges = set()
     def add(a, b, kind):
-        if isinstance(a, str) and isinstance(b, str) and safe_path_component(a) and safe_path_component(b):
+        if isinstance(a, str) and isinstance(b, str) and a not in hidden and b not in hidden and safe_path_component(a) and safe_path_component(b):
             edges.add((a, b, kind))
     for parent, record in load_forks().items():
         if isinstance(record, dict):
             add(parent, record.get('child'), 'fork')
     for key, path in paths.items():
-        add(key, _continued_in(path), 'continued')
-    for path in glob.glob(os.path.join(config.JOBS_DIR, '*', 'state.json')):
+        try:
+            st = os.stat(path)
+            add(key, _lineage_continued(path, st.st_size, st.st_mtime_ns), 'continued')
+        except OSError:
+            continue
+    for path in jobs[:_LINEAGE_SCAN_LIMIT]:
         short = os.path.basename(os.path.dirname(path))
         if len(short) < 4 or len(short) > 64 or any(c not in '0123456789abcdef' for c in short):
             continue
@@ -275,7 +296,7 @@ def lineage(sid):
         adjacency.setdefault(b, set()).add(a)
     distance = {sid: 0}
     todo = collections.deque([sid])
-    truncated = False
+    truncated = scan_truncated
     while todo:
         current = todo.popleft()
         for other in sorted(adjacency.get(current, ())):

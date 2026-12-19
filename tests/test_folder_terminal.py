@@ -1273,10 +1273,11 @@ class TestFreshFolderShellQueuesInsteadOfOverflow(unittest.TestCase):
 
     def test_startup_wait_expiry_gives_up_with_the_diagnosis(self):
         S, J = self.SHELL, self.STARTUP_JOB
+        phases = iter([S])
         t = time.monotonic()
         fixture, obj, code, typed, _p, m = self._open(
-            "/tmp/fresh-pastwait", lambda _pt: J, startup_wait=0.5)
-        self.assertLess(time.monotonic() - t, 20, "the wait must bound the start")
+            "/tmp/fresh-pastwait", lambda _pt: next(phases, J), startup_wait=0.5)
+        self.assertLess(time.monotonic() - t, 0.5 + 0.3 + 3, "the wait must bound the start")
         self.assertEqual(typed, [])
         text = m["note"].call_args[0][1]
         self.assertIn("never reached its prompt (running: fake-rc-job)", text)

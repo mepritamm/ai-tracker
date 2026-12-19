@@ -26,7 +26,7 @@ _SCHEMA = (
 )
 
 
-_SCHEMA_VERSION = '1'
+_SCHEMA_VERSION = '2'  # Rebuild cached synthetic usage rows from the source.
 _TABLES = ('ucur', 'oversized', 'minute', 'tools', 'cmds', 'spans', 'imgs',
            'usage_latest', 'usage_prices')
 
@@ -44,7 +44,18 @@ def _ensure_schema(db):
 
 @contextlib.contextmanager
 def _transaction():
-    """Serialize with index recovery, without depending on FTS support."""
+    """Serialize in-process writers as well as cross-process recovery."""
+    if not tindex.DB_LOCK.acquire(timeout=2):
+        raise BlockingIOError('index writer busy')
+    try:
+        with _locked_transaction() as db:
+            yield db
+    finally:
+        tindex.DB_LOCK.release()
+
+
+@contextlib.contextmanager
+def _locked_transaction():
     if sqlite3 is None:
         raise RuntimeError('sqlite unavailable')
     lock = tindex._lock_dbfile()
@@ -63,8 +74,7 @@ def _transaction():
         if db is not None:
             db.close()
             db = None
-        code = getattr(exc, 'sqlite_errorcode', 0) & 0xff
-        if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if tindex.is_corrupt(exc):
             try:
                 tindex._quarantine(lock)
             except OSError:
@@ -356,6 +366,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                       built_pct=pct, reason='')
     except tindex.NoFileLock:
         _STATE.update(state='unavailable', reason=tindex.NO_FILE_LOCK)
+    except BlockingIOError:
+        _STATE.update(state='busy', reason='busy')
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
         _STATE.update(state='unavailable', reason=type(exc).__name__)
     finally:
@@ -421,7 +433,10 @@ def start():
         _STARTED = True
     def run():
         while True:
-            sweep()
+            try:
+                sweep()
+            except Exception as exc:
+                _STATE.update(state='unavailable', reason=type(exc).__name__)
             time.sleep(30)
     try:
         threading.Thread(target=run, name='usage-acc', daemon=True).start()

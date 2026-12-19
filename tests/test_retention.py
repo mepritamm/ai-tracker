@@ -140,6 +140,106 @@ class RetentionTests(unittest.TestCase):
             self.assertEqual(retention._identity(path), ('claude-desktop', self.cwd))
         self.assertLess(read_bytes[0], 200000)
 
+    def test_identity_bounded_and_memoized(self):
+        import builtins
+        path = os.path.join(self.projects, 'p', 'no-entry.jsonl')
+        with open(path, 'wb') as f:
+            f.write(b'{"type":"user"}\n' * 140000)
+        original = builtins.open
+        opened, read_bytes = [], [0]
+        class Counted:
+            def __init__(self, inner): self.inner = inner
+            def __enter__(self): self.inner.__enter__(); return self
+            def __exit__(self, *args): return self.inner.__exit__(*args)
+            def __getattr__(self, name): return getattr(self.inner, name)
+            def read(self, *args):
+                data = self.inner.read(*args); read_bytes[0] += len(data); return data
+        def counted(name, *args, **kwargs):
+            f = original(name, *args, **kwargs)
+            if name == path:
+                opened.append(name)
+                return Counted(f)
+            return f
+        with patch('builtins.open', side_effect=counted):
+            self.assertEqual(retention._identity(path), ('', ''))
+            self.assertLessEqual(read_bytes[0], 1024 * 1024)
+            self.assertEqual(retention._identity(path), ('', ''))
+            self.assertEqual(len(opened), 1)
+            with original(path, 'ab') as f:
+                f.write(b'{"entrypoint":"cli","cwd":"/test"}\n')
+            self.assertEqual(retention._identity(path), ('cli', '/test'))
+            self.assertEqual(len(opened), 2)
+
+    def test_identity_cache_does_not_reopen(self):
+        import builtins
+        path = self.transcript(['cli'])
+        original = builtins.open
+        opened = []
+        def counted(name, *args, **kwargs):
+            if name == path: opened.append(name)
+            return original(name, *args, **kwargs)
+        with patch('builtins.open', side_effect=counted):
+            self.assertEqual(retention._identity(path), ('cli', self.cwd))
+            self.assertEqual(retention._identity(path), ('cli', self.cwd))
+        self.assertEqual(len(opened), 1)
+
+    def test_identity_concurrent_readers_share_cache(self):
+        import builtins
+        import threading
+        path = self.transcript(['cli'])
+        original = builtins.open
+        opened = []
+        def counted(name, *args, **kwargs):
+            if name == path:
+                opened.append(name)
+                time.sleep(0.02)
+            return original(name, *args, **kwargs)
+        results = []
+        with patch('builtins.open', side_effect=counted):
+            threads = [threading.Thread(target=lambda: results.append(retention._identity(path))) for _ in range(8)]
+            for worker in threads: worker.start()
+            for worker in threads: worker.join(2)
+        self.assertEqual(results, [('cli', self.cwd)] * 8)
+        self.assertEqual(len(opened), 1)
+
+    def test_identity_ignores_partial_record_at_tail_limit(self):
+        path = os.path.join(self.projects, 'p', 'partial.jsonl')
+        with open(path, 'wb') as f:
+            f.write(b'x' * (1024 * 1024) + b'{"entrypoint":"cli","cwd":"/test"}\n')
+        self.assertEqual(retention._identity(path), ('', ''))
+
+    def test_settings_follows_symlink(self):
+        target = os.path.join(self.root, 'target.json')
+        self.setting(target, {'cleanupPeriodDays': 60, 'secret': 'not retained'})
+        os.makedirs(os.path.join(self.cwd, '.claude'))
+        os.symlink(target, os.path.join(self.cwd, '.claude', 'settings.local.json'))
+        self.assertEqual(retention.resolve_settings(self.cwd)['days'], 60)
+        self.assertEqual(retention._settings(target), {'cleanupPeriodDays': 60})
+
+    def test_fifo_settings_do_not_block(self):
+        import threading
+        path = os.path.join(self.cwd, '.claude', 'settings.local.json')
+        os.makedirs(os.path.dirname(path))
+        os.mkfifo(path)
+        result = []
+        worker = threading.Thread(target=lambda: result.append(retention.resolve_settings(self.cwd)), daemon=True)
+        worker.start()
+        worker.join(0.5)
+        blocked = worker.is_alive()
+        if blocked:
+            fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(fd)
+            worker.join(1)
+        self.assertFalse(blocked, 'settings FIFO blocked the reader')
+        self.assertEqual(result[0]['days_source'], 'unknown')
+
+    def test_managed_retention_does_not_recommend_user_settings(self):
+        self.setting(self.managed, {'cleanupPeriodDays': 60})
+        status = retention.claude_retention()
+        self.assertEqual(status['days_source'], 'managed')
+        self.assertNotIn('~/.claude/settings.json', status['summary'])
+        self.assertIn('managed', status['summary'])
+
     def test_route_is_readonly_and_serves_status(self):
         from aitracker import server
         self.transcript(['cli'], age=28)

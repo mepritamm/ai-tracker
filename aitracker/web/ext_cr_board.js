@@ -942,6 +942,7 @@ window.CR = window.CR || {};
 
       root.appendChild(els.rail);
       root.appendChild(els.main);
+      if (typeof window.updateSetupHealth === 'function') window.updateSetupHealth();
 
       // < 1024px only (see the media query in the CSS): a scrim behind the
       // overlay-open rail, in front of the board. Created once; visibility

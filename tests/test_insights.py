@@ -55,9 +55,17 @@ class InsightsTest(unittest.TestCase):
 
     def test_rebuilt_note_and_oversized(self):
         result = self.build()
-        self.assertEqual(result['note'], 'costs before 2025-01-01 were computed when the cache was initialized or rebuilt')
+        self.assertEqual(result['note'], 'costs before 2025-01-01 12:00 were computed when the cache was initialized or rebuilt')
         self.assertEqual(result['oversized'], 3)
         self.assertEqual(result['built_pct'], 80)
+
+    def test_spend_warns_about_copied_history(self):
+        result = self.build()
+        self.assertIn('Resumed or forked sessions that copy history can count it again (typically a few percent)', result['spend']['caveat'])
+
+    def test_rebuild_before_window_has_no_note(self):
+        raw = data(); raw['rebuilt_at'] = NOW - 3 * 86400
+        self.assertEqual('', self.build(raw, days=2)['note'])
 
     def test_no_lock_never_synthesizes_a_series(self):
         raw = data(); raw['note'] = 'Usage cache unavailable: ' + tindex.NO_FILE_LOCK + '.'
@@ -98,6 +106,20 @@ class InsightsIntegrationTests(unittest.TestCase):
                 result = insights.build(1, 0, now=NOW)
             self.assertEqual(result['spend']['total'], 2.5)
             self.assertEqual({x['server'] for x in result['tools']['items']}, {'work', 'auggie'})
+
+    def test_synthetic_usage_does_not_enter_legend(self):
+        import os, tempfile
+        from aitracker import config
+        from aitracker.providers.claude import _usage_line_events
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(config, 'INDEX_DB', os.path.join(d, 'i.db')):
+            with usage_acc._transaction() as db:
+                db.execute("INSERT INTO ucur(doc,sid,provider,who,path,dev,ino,size,mtime_ns,offset,pending_json) VALUES('a','c','','','/fixture',0,0,0,0,0,'{}')")
+                events = _usage_line_events({'timestamp': '2025-01-02T11:00:00Z', 'message': {'id': 'e', 'model': '<synthetic>', 'usage': {'input_tokens': 0}}}, 1, 0, {})
+                self.assertFalse(any(event['kind'] == 'usage' for event in events))
+                usage_acc._apply_events(db, 'a', 'c', '', events)
+            with mock.patch.object(insights, '_configured', return_value=set()):
+                result = insights.build(1, 0, now=NOW)
+            self.assertEqual([], result['spend']['legend'])
 
     def test_actual_missing_lock_produces_empty_results(self):
         with mock.patch.object(tindex, 'fcntl', None):

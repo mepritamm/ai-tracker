@@ -1,18 +1,34 @@
 """Read-only, approximate Claude transcript retention status."""
+import collections
 import glob
 import json
 import os
 import time
+import stat
+import threading
 from . import config
 
 MANAGED_SETTINGS = '/Library/Application Support/ClaudeCode/managed-settings.json'
 _SETTINGS_LIMIT = 1024 * 1024
 _KEYS = ('cleanupPeriodDays', 'desktopSessionCleanupPeriodDays')
+_IDENTITY_LIMIT = 1024 * 1024
+_IDENTITY_CACHE = collections.OrderedDict()
+_IDENTITY_LOCK = threading.Lock()
+
+
+def _nonblocking(path, flags):
+    return os.open(path, flags | os.O_NONBLOCK)
 
 
 def _settings(path):
     try:
-        with open(path, 'rb') as f:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _SETTINGS_LIMIT:
+            return None
+        with open(path, 'rb', opener=_nonblocking) as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _SETTINGS_LIMIT:
+                return None
             raw = f.read(_SETTINGS_LIMIT + 1)
         if len(raw) > _SETTINGS_LIMIT:
             return None
@@ -60,45 +76,55 @@ def resolve_settings(cwd=''):
 
 
 def _identity(path):
-    """Read backwards to the latest entrypoint and cwd without retaining content."""
-    entry, cwd = '', ''
-    try:
-        with open(path, 'rb') as f:
-            f.seek(0, os.SEEK_END)
-            pos = end = f.tell()
-            while pos:
-                size = min(pos, 65536)
-                pos -= size
-                f.seek(pos)
-                chunk = f.read(size)
-                offsets = [i for i, byte in enumerate(chunk) if byte == 10]
-                if pos == 0:
-                    offsets.insert(0, -1)
-                for i in reversed(offsets):
-                    start = pos + i + 1
-                    length = end - start
-                    if length > 32 * 1024 * 1024:
-                        return '', ''
-                    f.seek(start)
-                    line = f.read(length)
-                    end = start - 1
-                    try:
-                        o = json.loads(line)
-                    except (ValueError, UnicodeError):
-                        continue
-                    if not isinstance(o, dict):
-                        continue
-                    if not entry and isinstance(o.get('entrypoint'), str):
-                        entry = o['entrypoint']
-                    if not cwd and isinstance(o.get('cwd'), str):
-                        cwd = o['cwd']
-                    if entry and (cwd or entry == 'claude-desktop'):
-                        return entry, cwd
-                if end - pos > 32 * 1024 * 1024:
+    """Inspect at most the last MiB, caching only the two identity fields."""
+    with _IDENTITY_LOCK:  # also bounds concurrent request-handler reads
+        try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode):
+                return '', ''
+            key = (path, info.st_size, info.st_mtime_ns)
+            if key in _IDENTITY_CACHE:
+                _IDENTITY_CACHE.move_to_end(key)
+                return _IDENTITY_CACHE[key]
+            with open(path, 'rb', opener=_nonblocking) as f:
+                actual = os.fstat(f.fileno())
+                if not stat.S_ISREG(actual.st_mode) or (actual.st_size, actual.st_mtime_ns) != key[1:]:
                     return '', ''
-    except OSError:
-        return '', ''
-    return entry, cwd
+                pos, lower, buf = info.st_size, max(0, info.st_size - _IDENTITY_LIMIT), b''
+                entry, cwd = '', ''
+                while pos > lower:
+                    size = min(pos - lower, 65536)
+                    pos -= size
+                    f.seek(pos)
+                    buf = f.read(size) + buf
+                    if pos == 0:
+                        buf = b'\n' + buf
+                    end = len(buf)
+                    while True:
+                        i = buf.rfind(b'\n', 0, end)
+                        if i < 0:
+                            break
+                        try:
+                            o = json.loads(buf[i + 1:end])
+                        except (ValueError, UnicodeError):
+                            o = None
+                        end = i
+                        if isinstance(o, dict):
+                            if not entry and isinstance(o.get('entrypoint'), str):
+                                entry = o['entrypoint']
+                            if not cwd and isinstance(o.get('cwd'), str):
+                                cwd = o['cwd']
+                            if entry and (cwd or entry == 'claude-desktop'):
+                                break
+                    if entry and (cwd or entry == 'claude-desktop'):
+                        break
+                    buf = buf[:end]
+        except OSError:
+            return '', ''
+        _IDENTITY_CACHE[key] = (entry, cwd)
+        if len(_IDENTITY_CACHE) > 1024:
+            _IDENTITY_CACHE.popitem(last=False)
+        return entry, cwd
 
 
 def claude_retention():
@@ -145,8 +171,11 @@ def summary(status):
     if days is None:
         primary = 'Claude transcript retention is unknown.'
     else:
-        primary = ('Claude keeps transcripts %d days after their last activity (approximate; from %s). '
-                   'Set cleanupPeriodDays in ~/.claude/settings.json to keep more.' % (days, source))
+        primary = 'Claude keeps transcripts %d days after their last activity (approximate; from %s).' % (days, source)
+        if source in ('default', 'user'):
+            primary += ' Set cleanupPeriodDays in ~/.claude/settings.json to keep more.'
+        elif source == 'managed':
+            primary += ' Retention is set by managed settings.'
     desktop = status.get('desktop_days')
     if desktop is None:
         extra = 'Desktop retention is unknown.'

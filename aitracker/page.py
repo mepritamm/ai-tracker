@@ -21,6 +21,7 @@ def build_page():
     js = (read("app.js") + read_ext(".js")).replace(LIVE_MARK, str(int(config.LIVE_WINDOW)))
     for marker, value in (("5000/*__LIST_POLL_MS__*/", config.LIST_POLL_MS),
                           ("15000/*__LIST_GAP_MS__*/", config.LIST_GAP_MS),
+                          ("15000/*__LIST_STREAM_POLL_MS__*/", config.LIST_STREAM_POLL_MS),
                           ("60000/*__HIDDEN_RECOVERY_MS__*/", config.HIDDEN_RECOVERY_MS),
                           ("2/*__LIST_FAILURE_COUNT__*/", config.LIST_FAILURE_COUNT),
                           ("20000/*__LIST_SLOW_START_MS__*/", config.LIST_SLOW_START_MS)):

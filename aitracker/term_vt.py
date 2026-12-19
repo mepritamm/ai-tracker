@@ -1547,6 +1547,7 @@ class Pty:
         self.ended = 0.0           # time.time() when finish() ran; 0.0 while still live
         self.started = time.time()
         self.last_active = self.started   # last keystroke/paste/inject, or a screen change `_note_activity` counts -- idle clock (viewers never move it)
+        self.last_key = 0.0  # actual user input, distinct from the screen-activity clock
         self._act_v = None        # last screen-activity version `_note_activity` saw (reader-only)
         self._act_raw = None   # last screen.v _note_activity sampled (reader-only)
         self._act_t = 0.0         # when `_note_activity` last sampled (throttle; reader-only)
@@ -4743,16 +4744,20 @@ def _inject_guard(pt):
         yield -1
         return
     try:
-        with _pinned_fd(pt) as fd:
+        with _LOCK:
+            fd = _pin_fd(pt)
             if fd >= 0:
                 pt.input_seq += 1
-                # Only the input-lock holder accesses this transient fd.
+                # Only the input-lock holder accesses these transient values.
                 pt._inject_fd = fd
-            try:
-                yield fd
-            finally:
-                if fd >= 0:
-                    del pt._inject_fd
+                pt._inject_gen = pt.write_gen
+        try:
+            yield fd
+        finally:
+            if fd >= 0:
+                del pt._inject_fd, pt._inject_gen
+                with _LOCK:
+                    _unpin_fd(pt, fd)
     finally:
         pt.input_lock.release()
 
@@ -4767,6 +4772,7 @@ def _user_write(pt, data):
                 return False
             if data not in _FOCUS_REPORTS:
                 pt.input_seq += 1
+                pt.last_key = time.time()
             try:
                 remaining = memoryview(data)
                 while remaining:
@@ -5996,14 +6002,27 @@ def _input_box_text(screen):
     return raw or None
 
 
-def _note_line_fits(screen, line, frame):
-    # The emulator maps each code point to one cell; it cannot prove wide or
-    # combining glyphs or wrapping. Do not write a note we cannot later verify.
-    if frame is None or not line or not all(' ' <= ch <= '~' for ch in line):
-        return False
+def _note_width(screen, frame):
+    if frame is None:
+        return None
     upper = ''.join(ch for ch, _ in screen.grid[frame[0] - 1])
-    right = len(upper.rstrip())
-    return frame[1] + 2 + len(line) < right
+    return len(upper.rstrip()) - (frame[1] + 2)
+
+
+def note_width(pt):
+    """Usable single-line width, or None for ambiguous and attach panes."""
+    with pt.lock:
+        if pt.attach_short or (pt.fg or {}).get('attach_short'):
+            return None
+        return _note_width(pt.screen, _note_box_frame(pt.screen))
+
+
+def note_line_typeable(line, width):
+    return width is not None and bool(line) and len(line) < width and all(' ' <= ch <= '~' for ch in line)
+
+
+def _note_line_fits(screen, line, frame):
+    return note_line_typeable(line, _note_width(screen, frame))
 
 
 def _note_box_matches(screen, line):
@@ -6161,7 +6180,8 @@ def type_note(pt, sid: str, line: str, snap: tuple, mark, unmark, guard=None) ->
             with _LOCK:
                 _unpin_fd(pt, fd)
         if locked:
-            pt.touch()
+            if sent:
+                pt.touch()
             pt.input_lock.release()
         if not sent:
             unmark()
@@ -6220,7 +6240,7 @@ def _inject_write(pt, data):
     """Write to the fd pinned by _inject_guard; refuse a retired or replaced pane."""
     fd = getattr(pt, "_inject_fd", -1)
     with _LOCK:
-        if fd < 0 or pt.fd != fd or pt.closing:
+        if fd < 0 or pt.fd != fd or pt.closing or pt.write_gen != getattr(pt, '_inject_gen', None):
             return False
     try:
         remaining = memoryview(data)

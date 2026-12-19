@@ -52,6 +52,13 @@ console.log(JSON.stringify({text:all(root), svg:count(root,'svg')}));
             self.assertIn(text, result['text'])
         self.assertEqual(result['svg'], 4)
 
+    def test_caveat_and_oversized_label_render_from_server(self):
+        result = self.draw({'note': '', 'oversized': 3, 'day': '2025-01-01', 'day_start': 0, 'day_end': 86400,
+                            'spend': {'total': 0, 'buckets': [], 'caveat': 'server caveat'},
+                            'tools': {'items': [], 'dead_weight': []}, 'commands': [], 'timeline': []})
+        self.assertIn('server caveat', result['text'])
+        self.assertIn('oversized records skipped (whole cache): 3', result['text'])
+
     def test_empty_data_renders_without_fabricated_charts(self):
         result = self.draw({'note': '', 'day': '2025-01-01', 'day_start': 0, 'day_end': 86400,
                             'spend': {'total': 0, 'buckets': [], 'bucket_size': 'day'},

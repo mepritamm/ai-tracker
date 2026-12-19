@@ -1,6 +1,5 @@
 """A bounded, content-free update stream for the existing list and detail polls."""
 import glob
-import hashlib
 import json
 import os
 import select
@@ -22,6 +21,7 @@ _version = 0
 _session_versions = {}
 _tracked = {}
 _previous = None
+_path_cache = (None, {})
 
 
 def _stat(path):
@@ -37,10 +37,16 @@ def remember(rows):
     wanted = {r.get('id') for r in newest if isinstance(r.get('id'), str)}
     paths = {}
     if any(':' not in sid for sid in wanted):
-        for path in glob.glob(os.path.join(config.PROJECTS, '*', '*.jsonl')):
-            sid = os.path.basename(path)[:-6]
-            if sid in wanted and sid not in paths:
-                paths[sid] = path
+        global _path_cache
+        dirs = glob.glob(os.path.join(config.PROJECTS, '*'))
+        stamp = (config.PROJECTS, _stat(config.PROJECTS), tuple(sorted((d, _stat(d)) for d in dirs)))
+        with _lock:
+            if stamp != _path_cache[0]:
+                found = {}
+                for path in glob.glob(os.path.join(config.PROJECTS, '*', '*.jsonl')):
+                    found.setdefault(os.path.basename(path)[:-6], path)
+                _path_cache = (stamp, found)
+            paths.update((sid, path) for sid, path in _path_cache[1].items() if sid in wanted)
     for sid in wanted:
         if sid.startswith('auggie:'):
             name = safe_path_component(sid[len('auggie:'):])
@@ -63,12 +69,10 @@ def _fingerprint():
     files = [getattr(config, n, None) for n in ('FLAGS_FILE', 'NOTES_FILE', 'TITLES_FILE',
              'PINS_FILE', 'HIDDEN_FILE', 'SEEN_FILE', 'NOTE_QUEUE_FILE')]
     static = tuple((p, _stat(p)) for p in sorted(dirs + [p for p in files if p]))
-    # Only the liveness fields are retained, not a process title, path, or model.
-    live = tuple(sorted((str(r.get('id', '')), str(r.get('pid', '')),
-                         str(r.get('state', '')), str(r.get('status_raw', '')))
-                        for r in claude.running_sessions()))
-    live_hash = hashlib.sha256(repr(live).encode()).digest()
-    return (static, live_hash), {sid: (path, _stat(path)) for sid, path in paths.items()}
+    # Pid-file directory and file timestamps only; no process or transcript reads.
+    pidfiles = glob.glob(os.path.join(config.LIVE_SESSIONS_DIR, '*.json'))
+    live = tuple((p, _stat(p)) for p in sorted(pidfiles))
+    return (static, (_stat(config.LIVE_SESSIONS_DIR), live)), {sid: (path, _stat(path)) for sid, path in paths.items()}
 
 
 def sweep():
@@ -92,7 +96,13 @@ def sweep():
 
 
 def _watch(stop=None):
+    global _started
     while not (stop and stop.is_set()):
+        if stop is None:
+            with _lock:
+                if not _streams:
+                    _started = False
+                    return
         try:
             sweep()
         except Exception:

@@ -71,9 +71,10 @@ console.log(JSON.stringify({selected,count:ui.count.textContent}));
 
     def test_grid_history_live_navigation_and_escaping(self):
         result = self.node(r'''
+let timer; function setTimeout(fn){timer=fn; return 1;} function clearTimeout(){timer=null;}
 let calls=[];function fetchScrollback(tty,offset,rows){calls.push([tty,offset,rows]);return Promise.resolve({total:2,rows:[[0,'<Hit> and hit',[]],[1,'one hit',[]]]});}
 let owner={ttyId:'t',grid:[{text:'live hit'}],rowEls:[{}],_paintRow(){},_scrollHistory(v){calls.push(['scroll',v])},_scrollToBottom(){calls.push(['bottom'])},input:{focus(){}}};
-let {ui}=setup(owner,false);ui.open();ui.input.value='hit';ui.input.fire('input');
+let {ui}=setup(owner,false);ui.open();ui.input.value='hit';ui.input.fire('input');timer();
 Promise.resolve().then(()=>{ui.next.fire('click');ui.next.fire('click');ui.next.fire('click');let count=ui.count.textContent;
 let html=_vtFindHighlight('<Hit> and hit',0,13,'hit');console.log(JSON.stringify({count,calls,html}));});
 ''')
@@ -94,9 +95,10 @@ console.log(JSON.stringify({before,after:ui.bar.hidden,prevented:ev.prevented,la
 
     def test_grid_async_stale_responses_and_queued_steps(self):
         result = self.node(r'''
+let timer; function setTimeout(fn){timer=fn; return 1;} function clearTimeout(){timer=null;}
 let pending=[]; function fetchScrollback(){return new Promise(resolve=>pending.push(resolve));}
 let seen=[];let owner={ttyId:'t',grid:[],rowEls:[],_paintRow(){},_scrollHistory:x=>seen.push(x),_scrollToBottom(){},input:{focus(){}}};
-let {ui}=setup(owner,false);ui.open();ui.input.value='old';ui.input.fire('input');ui.input.value='new';ui.input.fire('input');
+let {ui}=setup(owner,false);ui.open();ui.input.value='old';ui.input.fire('input');timer();ui.input.value='new';ui.input.fire('input');timer();
 ui.next.fire('click');ui.next.fire('click');pending[1]({total:2,rows:[[0,'new',[]],[1,'new',[]]]});pending[0]({total:1,rows:[[0,'old',[]]]});
 Promise.resolve().then(()=>console.log(JSON.stringify({count:ui.count.textContent,seen,query:owner._find.query})));
 ''')
@@ -113,11 +115,26 @@ function Terminal() {} function _padSpaces(n){return n > 0 ? ' '.repeat(n) : ''}
 function sgrRunClass(s){return {cls:s,style:''}};
 """ + painter + """
 let t=new Terminal();t.viewingHistory=false;t.grid=[{text:'<Hello>',runs:[[0,3,'a'],[3,7,'b']]}];
-t.rowEls=[{}];t.cols=7;t._find={query:'hello'};t._paintRow(0);let marked=t.rowEls[0].innerHTML;
+t.rowEls=[{}];t.cols=7;t._find={query:'hello', matches:[{row:0,start:1,history:false}], index:0};t._paintRow(0);let marked=t.rowEls[0].innerHTML;
 t._find.query='';t._paintRow(0);console.log(JSON.stringify({marked,cleared:t.rowEls[0].innerHTML}));
 """)
-        self.assertEqual(result['marked'], '<span class="a">&lt;<span class="vtfindhit">He</span></span><span class="b"><span class="vtfindhit">llo</span>&gt;</span>')
+        self.assertEqual(result['marked'], '<span class="a">&lt;<span class="vtfindhit vtfindhit--current">He</span></span><span class="b"><span class="vtfindhit vtfindhit--current">llo</span>&gt;</span>')
         self.assertNotIn('vtfindhit', result['cleared'])
+
+    def test_current_history_row_uses_scrollback_offset(self):
+        src = SRC.read_text()
+        start = src.index('Terminal.prototype._paintRow = function')
+        end = src.index('Terminal.prototype._layoutCursor', start)
+        result = self.node('function Terminal(){} function _padSpaces(n){return " ".repeat(Math.max(0,n));} function sgrRunClass(){return {cls:"",style:""}};' + src[start:end] + r'''
+let t=new Terminal(); t.viewingHistory=true; t.rows=3; t.cols=3; t.scrollTotal=5; t.scrollOffset=2;
+t.historyGrid=[{text:'hit'},{text:'hit'},{text:'hit'}]; t.rowEls=[{},{},{}];
+t._find={query:'hit',matches:[{history:true,offset:2,start:0}],index:0};
+for(let i=0;i<3;i++)t._paintRow(i);
+console.log(JSON.stringify(t.rowEls.map(x=>x.innerHTML)));
+''')
+        self.assertNotIn('vtfindhit--current', result[0])
+        self.assertNotIn('vtfindhit--current', result[1])
+        self.assertIn('vtfindhit--current', result[2])
 
     def test_grid_painter_finds_unstyled_text_around_styled_runs(self):
         src = SRC.read_text()
@@ -133,14 +150,31 @@ t.rowEls=[{}];t.cols=11;t._find={query:'hit'};t._paintRow(0);let found=t.rowEls[
 t._find.query='';t._paintRow(0);console.log(JSON.stringify({found,cleared:t.rowEls[0].innerHTML}));
 """)
         self.assertEqual(result['found'], '<span class="vtfindhit">hit</span> <span class="red">RED</span> <span class="vtfindhit">hit</span>')
-        self.assertEqual(result['cleared'], 'hit <span class="red">RED</span> hit')
+        self.assertEqual(result['cleared'], '    <span class="red">RED</span>    ')
+
+    def test_grid_debounces_input_and_marks_current(self):
+        result = self.node(r'''
+let timers=new Map(), nextTimer=0, calls=0;
+function setTimeout(fn){let id=++nextTimer; timers.set(id,fn); return id;}
+function clearTimeout(id){timers.delete(id);}
+function fetchScrollback(){calls++;return Promise.resolve({rows:[],total:0});}
+let owner={ttyId:'t',grid:[{text:'hit hit'}],rowEls:[{}],_paintRow(){},_scrollToBottom(){},input:{focus(){}}};
+let {ui}=setup(owner,false);ui.open();ui.input.value='h';ui.input.fire('input');ui.input.value='hit';ui.input.fire('input');
+let before=calls; for (const fn of timers.values()) fn();
+Promise.resolve().then(()=>{ui.next.fire('click');
+  let html=_vtFindHighlight('hit hit',0,7,'hit',0);
+  console.log(JSON.stringify({before,calls,html}));});
+''')
+        self.assertEqual(result['before'], 0)
+        self.assertEqual(result['calls'], 1)
+        self.assertIn('vtfindhit--current', result['html'])
 
     def test_served_page_wires_find_into_both_renderers(self):
         from aitracker.page import build_page
         page = build_page()
         self.assertIn('_createFindBar(toolbarEl, pane, this, false)', page)
         self.assertIn('_createFindBar(toolbarEl, pane, this, true)', page)
-        self.assertIn('class="vtfindhit"', page)
+        self.assertIn('vtfindhit--current', page)
         self.assertIn('.vtfindbar[hidden]', page)
 
     def test_xterm_unicode_cell_coordinates(self):

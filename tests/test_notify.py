@@ -91,11 +91,30 @@ class NotifyTests(unittest.TestCase):
         self.assertFalse(notify._BUSY_SINCE)
         notify._session_statuses.assert_not_called()
 
+    def test_review_tokens_strip_script_metacharacters(self):
+        self.assertEqual(notify._argv(['/bin/echo', '{title}', '{project}'], {'title':'a"\\`b', 'cwd':'/p/x"y', 'seconds':1}), ['/bin/echo', 'ab', 'xy'])
+
+    def test_review_token_output_limit(self):
+        self.assertLessEqual(len(notify._argv(['/bin/echo', '{title}' * 8], {'title':'x' * 120, 'seconds':1})[1]), 200)
+
+    def test_review_notify_env_removes_key_command(self):
+        with mock.patch.dict(os.environ, {'OR_KEY_CMD':'sensitive'}): self.transition()
+        self.assertNotIn('OR_KEY_CMD', self.runner.call_args.kwargs['env'])
+
+    def test_review_argv_safety(self):
+        argv = notify._argv(['/x/{title}', '{title}', '{title}' * 3], {'title': '-a"\\`', 'cwd': '/p', 'seconds': 1})
+        self.assertEqual(argv[0], '/x/{title}')
+        self.assertEqual(argv[1], ' -a')
+        self.assertLessEqual(len(argv[2]), 200)
+        with mock.patch.dict(os.environ, {'OR_KEY_CMD': 'secret'}):
+            self.transition()
+        self.assertNotIn('OR_KEY_CMD', self.runner.call_args.kwargs['env'])
+
     def test_argv_tokens_no_shell_or_recursive_replacement(self):
         value = '"; rm -rf ~ #\n{project}'
         argv = notify._argv(config.NOTIFY_CMD, {'title': value, 'cwd': '/tmp/project', 'seconds': 180})
         self.assertIsInstance(argv, list)
-        self.assertEqual(argv, ['/bin/echo', '"; rm -rf ~ #{project}', 'project', '3'])
+        self.assertEqual(argv, ['/bin/echo', '; rm -rf ~ #{project}', 'project', '3'])
         self.transition()
         self.assertEqual(self.runner.call_args.args[0][1], 'Claude session')
 
@@ -305,6 +324,13 @@ class NotifyHttpTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[0], ['/bin/echo', '0'])
             self.assertEqual(self.request('GET', '/api/notify/status')[1]['last']['rc'], 0)
 
+    def test_notify_config_redacted_for_tunnel_and_readonly(self):
+        self.request('POST', '/api/config', {'key': 'NOTIFY_CMD', 'value': ['/bin/echo', 'private-value']})
+        self.assertIn('private-value', str(self.request('GET', '/api/config')[1]))
+        self.assertNotIn('private-value', str(self.request('GET', '/api/config', headers={'X-Forwarded-For':'1.2.3.4'})[1]))
+        with mock.patch.object(server.Handler, '_readonly', return_value=True):
+            self.assertNotIn('private-value', str(self.request('GET', '/api/config')[1]))
+
     def test_list_poll_stamps(self):
         server.LAST_LIST_POLL = 0
         with mock.patch.object(server, 'all_sessions', return_value=[]):
@@ -316,5 +342,7 @@ class NotifyHttpTests(unittest.TestCase):
         self.assertIn("'NOTIFY_CMD'", page)
         self.assertIn("'NOTIFY_MIN_TURN'", page)
         self.assertIn("'/api/notify/test'", page)
+        self.assertIn('display notification (item 1 of argv)', page)
+        self.assertIn('end run","{title}"', page)
         segment = page[page.index("serverRow('Notify command'"):page.index("cfgRow('Auth', 'TRACKER_AUTH'")]
         self.assertNotIn('location.hostname', segment)

@@ -318,6 +318,57 @@ class UsageAccumulatorTests(unittest.TestCase):
         self.assertEqual([], result['minutes'])
         self.assertIn('no file locking on this platform', result['note'])
 
+    @unittest.skipUnless(tindex.fcntl, 'directory locks unavailable')
+    def test_busy_directory_lock_is_not_unavailable(self):
+        with mock.patch.object(usage_acc, '_STATE', dict(usage_acc._STATE, state='idle', reason='')), \
+             mock.patch.object(registry, 'PROVIDERS', []):
+            lock = tindex._lock_dbfile()
+            try:
+                state = usage_acc.sweep()
+                self.assertNotEqual('unavailable', state['state'])
+                self.assertNotEqual('BlockingIOError', state['reason'])
+            finally:
+                os.close(lock[0])
+
+    @unittest.skipUnless(tindex.fcntl, 'directory locks unavailable')
+    def test_search_and_usage_sweeps_serialize_in_process(self):
+        import threading
+        started = threading.Event()
+        results = []
+        fake_db = mock.MagicMock()
+        fake_db.execute.return_value.fetchone.return_value = (0,)
+        def index_sweep():
+            started.set()
+            results.append(tindex.sweep())
+        with mock.patch.object(tindex, 'available', return_value=(True, '')), \
+             mock.patch.object(tindex, '_STATE', dict(tindex._STATE)), \
+             mock.patch.object(tindex, '_writer', return_value=fake_db), \
+             mock.patch.object(tindex, '_providers', return_value=[]):
+            with usage_acc._transaction():
+                worker = threading.Thread(target=index_sweep)
+                worker.start()
+                self.assertTrue(started.wait(1))
+                worker.join(0.1)
+                self.assertTrue(worker.is_alive())
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual('ready', results[0]['state'])
+
+    def test_usage_worker_survives_unexpected_sweep_failure(self):
+        self_test = self
+        class FakeThread:
+            def __init__(self, target, **kwargs): self.target = target
+            def start(self):
+                with self_test.assertRaises(StopIteration): self.target()
+        with mock.patch.object(usage_acc, '_STARTED', False), \
+             mock.patch.object(usage_acc, '_STATE', dict(usage_acc._STATE)), \
+             mock.patch.object(usage_acc, 'sweep', side_effect=[RuntimeError('private'), None]) as sweep, \
+             mock.patch.object(usage_acc.time, 'sleep', side_effect=[None, StopIteration]), \
+             mock.patch.object(usage_acc.threading, 'Thread', FakeThread):
+            self.assertTrue(usage_acc._real_start())
+            self.assertEqual(2, sweep.call_count)
+            self.assertEqual('RuntimeError', usage_acc._STATE['reason'])
+
     def test_usage_worker_start_is_idempotent(self):
         created = []
         class FakeThread:
@@ -590,7 +641,7 @@ class UsageAccumulatorTests(unittest.TestCase):
                 self.assertEqual(0, db.execute('SELECT COUNT(*) FROM usage_latest').fetchone()[0])
                 self.assertEqual([(7,)], db.execute('SELECT n FROM independent_search').fetchall())
                 self.assertEqual('200', db.execute("SELECT value FROM cache_meta WHERE key='rebuilt_at'").fetchone()[0])
-                self.assertEqual('1', db.execute("SELECT value FROM cache_meta WHERE key='usage_schema_version'").fetchone()[0])
+                self.assertEqual(usage_acc._SCHEMA_VERSION, db.execute("SELECT value FROM cache_meta WHERE key='usage_schema_version'").fetchone()[0])
 
     def test_failed_usage_schema_rebuild_rolls_back_old_data(self):
         with usage_acc._transaction() as db:

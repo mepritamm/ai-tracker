@@ -381,36 +381,47 @@ window.CR = window.CR || {};
   function applyPollPref() {
     if (typeof timer === 'undefined' || !timer || !cur || typeof poll !== 'function') return;
     clearInterval(timer);
-    timer = setInterval(poll, eventStreamOpen ? 15000 : readPollMs());
+    timer = setInterval(poll, eventStreamOpen ? LIST_STREAM_POLL_MS : readPollMs());
   }
   function applyStreamIntervals() {
     applyPollPref();
     if (typeof sideTimer !== 'undefined' && sideTimer && typeof sideTick === 'function') {
       clearInterval(sideTimer);
       lastListTick = Date.now();
-      sideTimer = setInterval(sideTick, eventStreamOpen ? 15000 : LIST_POLL_MS);
+      sideTimer = setInterval(sideTick, eventStreamOpen ? LIST_STREAM_POLL_MS : LIST_POLL_MS);
     }
   }
-  if (typeof EventSource !== 'undefined') {
+  var events = null;
+  function eventVisibility() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      if (events) { events.close(); events = null; }
+      if (eventStreamOpen) { eventStreamOpen = false; applyStreamIntervals(); }
+      return;
+    }
+    if (events || typeof EventSource === 'undefined') return;
     try {
-      var events = new EventSource('/api/events');
-      events.onopen = function () {
+      var source = events = new EventSource('/api/events');
+      source.onopen = function () {
+        if (events !== source) return;
         eventStreamOpen = true;
         applyStreamIntervals();
         loadSide();
-        if (cur) poll();  // cover changes missed during reconnect
+        if (cur) poll();
       };
-      events.addEventListener('v', function () {
+      source.addEventListener('v', function () {
+        if (events !== source) return;
         loadSide();
         if (cur) poll();
       });
-      events.onerror = function () {
-        if (!eventStreamOpen) return;
+      source.onerror = function () {
+        if (events !== source || !eventStreamOpen) return;
         eventStreamOpen = false;
         applyStreamIntervals();
       };
-    } catch (e) { eventStreamOpen = false; }
+    } catch (e) { events = null; eventStreamOpen = false; }
   }
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', eventVisibility);
+  eventVisibility();
   // track() (app.js) always re-arms `timer` at its own hardcoded 2000ms — reused
   // as-is (not forked) and just re-applied afterward, so a chosen cadence survives a
   // session switch instead of resetting to the default every time you pick a session.
@@ -887,6 +898,7 @@ window.CR = window.CR || {};
     });
   });
 
+  window.CR.openConfigSection = function (section) { setUiMode('next'); dialog('config', {section: section}); };
   window.CR.openInsights = function () { setUiMode('next'); go('insights'); };
   window.CR.openSession = function (id) { if (getUiMode() === 'next') go('detail', id); else if (typeof pick === 'function') pick(id); };
 

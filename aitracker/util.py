@@ -1206,7 +1206,6 @@ def _file_fold(kind, path, fold):
                 advance = _fold_crc(fh, entry['committed']) == (entry['head_crc'], entry['tail_crc'])
             except OSError:
                 advance = False
-        _FOLD_LAST.in_advance = advance
         state = pickle.loads(entry['state']) if advance else fold.init()
         committed = entry['committed'] if advance else 0
         line_no = entry['line_no'] if advance else 0
@@ -1218,13 +1217,18 @@ def _file_fold(kind, path, fold):
                 fragment = end.value
                 break
             line_no += 1
+            _FOLD_LAST.in_advance = advance
             fold.step(state, raw, line_no)
+            _FOLD_LAST.in_advance = False
             committed = next_offset
         state_blob = pickle.dumps(state, -1)
         result_state = pickle.loads(state_blob)
+        _FOLD_LAST.in_advance = advance
         if fragment:
             fold.step(result_state, fragment, line_no + 1)
-        result_blob = pickle.dumps(fold.finish(result_state), -1)
+        result = fold.finish(result_state)
+        _FOLD_LAST.in_advance = False
+        result_blob = pickle.dumps(result, -1)
         head_crc, tail_crc = _fold_crc(fh, committed)
     size = len(state_blob) + len(result_blob)
     new = {'dev': st.st_dev, 'ino': st.st_ino, 'mtime': st.st_mtime_ns, 'stat': _fold_stat(st),

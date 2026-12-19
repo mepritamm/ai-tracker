@@ -1,7 +1,7 @@
 """Turn-end hook ownership and remaining-queue checks."""
-import json, os, subprocess, sys, tempfile, threading, unittest
+import http.client, json, os, subprocess, sys, tempfile, threading, unittest
 from unittest import mock
-from aitracker import config, server, store, util
+from aitracker import config, server, store, term_notes, term_vt, util
 
 
 class TestTurnEndGuard(unittest.TestCase):
@@ -35,11 +35,50 @@ class TestTurnEndGuard(unittest.TestCase):
 
     def test_stop_defers_to_attached_terminal_without_popping(self):
         store.add_note('s','one',True)
-        with mock.patch.object(server,'_attached_pty',return_value=object()):
+        pt = term_vt.Pty(pid=0, fd=-1, screen=term_vt.Screen(80, 24))
+        rule = '─' * 80
+        pt.screen.feed(('\x1b[15;1H' + rule + '\x1b[16;1H❯ \x1b[19;1H' + rule + '\x1b[16;3H').encode())
+        with mock.patch.object(server,'_attached_pty',return_value=pt):
             run=self.hook()
         self.assertEqual(run.returncode,0,run.stderr)
         self.assertEqual(run.stdout.strip(),'')
         self.assertEqual([n['text'] for n in store.load_notes()['s']],['one'])
+
+    def test_stop_drains_notes_terminal_cannot_type(self):
+        pt = term_vt.Pty(pid=0, fd=-1, screen=term_vt.Screen(80, 24))
+        rule = '─' * 80
+        pt.screen.feed(('\x1b[15;1H' + rule + '\x1b[16;1H❯ \x1b[19;1H' + rule + '\x1b[16;3H').encode())
+        for text in ('x' * 120, 'café'):
+            store.add_note('s',text,True)
+            with mock.patch.object(server,'_attached_pty',return_value=pt):
+                run=self.hook()
+            self.assertEqual(run.returncode,0,run.stderr)
+            self.assertEqual(json.loads(run.stdout)['reason'],util.TRACKER_LINE_PREFIX+text)
+
+    def test_stop_drains_note_for_attach_pane(self):
+        pt = term_vt.Pty(pid=0, fd=-1, screen=term_vt.Screen(80, 24))
+        rule = '─' * 80
+        pt.screen.feed(('\x1b[15;1H' + rule + '\x1b[16;1H❯ \x1b[19;1H' + rule + '\x1b[16;3H').encode())
+        pt.attach_short = 'abc123'
+        store.add_note('s', 'short', True)
+        with mock.patch.object(server, '_attached_pty', return_value=pt):
+            run = self.hook()
+        self.assertEqual(json.loads(run.stdout)['reason'], util.TRACKER_LINE_PREFIX + 'short')
+
+    def test_worker_enter_does_not_drain_another_note(self):
+        store.add_note('s', 'one', True); store.add_note('s', 'two', True)
+        store.claim_next_note('s', 'token', 1)
+        store.mark_sending('s', 'token', 2, 0, 'turn')
+        conn = http.client.HTTPConnection('127.0.0.1', self.srv.server_address[1])
+        try:
+            conn.request('POST', '/api/notes/next', json.dumps({'session':'s', 'event':'UserPromptSubmit'}),
+                         {'Content-Type':'application/json'})
+            result = json.loads(conn.getresponse().read())
+        finally:
+            conn.close()
+        self.assertIsNone(result['note'])
+        self.assertEqual([n['text'] for n in store.load_notes()['s']], ['one', 'two'])
+
     def test_remaining_count_is_taken_with_the_atomic_pop(self):
         store.add_note('s','one',True); store.add_note('s','two',True)
         with mock.patch.object(server,'_attached_pty',return_value=None), \

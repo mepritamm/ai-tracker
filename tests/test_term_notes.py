@@ -134,6 +134,14 @@ class TestNoteClaims(unittest.TestCase):
             self.assertEqual(edit('s', 0)[1], 'typing')
             self.assertEqual(edit('s', note_id=note_id)[1], 'typing')
 
+    def test_drain_waits_for_in_flight_note(self):
+        store.add_note('s', 'one', True)
+        store.add_note('s', 'two', True)
+        store.claim_next_note('s', 't', 1)
+        store.mark_sending('s', 't', 2, 0, 'turn')
+        self.assertEqual(store.pop_next_note_record('s', 3, include_remaining=True), (None, 0))
+        self.assertEqual([n['text'] for n in store.load_notes()['s']], ['one', 'two'])
+
     def test_release_refused_while_sending(self):
         store.add_note('s', 'x', True)
         store.claim_next_note('s', 't', 1)
@@ -273,6 +281,15 @@ class TestNoteWriter(unittest.TestCase):
              mock.patch.object(term_vt, '_note_target_ok', side_effect=gate or (lambda *a: True)), \
              mock.patch.object(term_vt.time, 'sleep', side_effect=sleep or default_sleep):
             return term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+
+    def test_refused_unsent_note_does_not_touch_pane(self):
+        self.pt.last_active = 0
+        self.frame('draft')
+        self.snap = term_vt.input_snapshot(self.pt)
+        result = self.run_note()
+        self.assertFalse(result['sent'])
+        self.assertEqual(self.pt.last_active, 0)
+        self.unmark.assert_called_once()
 
     def test_captured_empty_box_is_empty(self):
         path = os.path.join(os.path.dirname(__file__), 'fixtures', 'claude-empty-input-box.json')
@@ -850,12 +867,31 @@ class TestNoteWorker(unittest.TestCase):
                 self.worker._ARMED.clear()
                 self.pt.last_active = 0
                 store.add_note('s', text, True)
-                with self.tick_patches():
+                with self.tick_patches(), mock.patch.object(store, 'mark_sending', wraps=store.mark_sending) as mark:
                     self.worker.tick()
                     self.worker.tick()
+                    self.worker.tick(time.time() + 31)
+                    mark.assert_not_called()
+                self.assertEqual(self.pt.last_active, 0)
                 self.assertEqual(self.received(), b'')
                 self.assertIn("can't verify on screen", self.worker.hold_reason('s'))
                 self.assertTrue(store.load_notes()['s'][0]['pushed'])
+
+    def test_idle_clock_tracks_keys_not_output_and_is_fixed(self):
+        store.add_note('s', 'hello', True)
+        now = time.time()
+        self.pt.last_active = now
+        self.pt.last_key = 0
+        with mock.patch.object(term_vt, '_claude_busy', return_value=False), mock.patch.object(config, 'LIVE_WINDOW', 60):
+            self.assertIsNone(self.worker._idle('s', self.pt, {'s': self.state}, now, self.turn))
+            self.pt.last_key = now - 5
+            self.assertEqual(self.worker._idle('s', self.pt, {'s': self.state}, now, self.turn), "you're typing in it")
+
+    def test_hold_cleared_when_target_disappears(self):
+        self.worker._hold('s', 'working')
+        with mock.patch.object(self.worker, '_targets', return_value=[]):
+            self.worker.tick()
+        self.assertIsNone(self.worker.hold_reason('s'))
 
     def test_sending_exception_swept_to_unconfirmed_on_next_tick(self):
         store.add_note('s', 'hello', True)
@@ -995,7 +1031,7 @@ class TestNoteWorker(unittest.TestCase):
                 if variant == 'dialog':
                     with self.pt.lock:
                         self.pt.screen.feed(b'\x1b[2J\x1b[Hdialog')
-                self.pt.last_active = time.time() if variant == 'recent' else 0
+                self.pt.last_key = time.time() if variant == 'recent' else 0
                 self.state['status_raw'] = 'waiting' if variant == 'waiting' else 'busy' if variant == 'working' else 'idle'
                 with self.tick_patches(), mock.patch.object(term_vt, 'type_note') as writer:
                     if variant == 'absent':
@@ -1253,7 +1289,8 @@ class TestQueueControls(unittest.TestCase):
         store.set_paused('s', True, 1)
         self.assertIsNone(store.pop_next_note('s', 2))
         store.send_now_note('s', b)
-        self.assertEqual(store.pop_next_note('s', 3), 'urgent')
+        record, remaining = store.pop_next_note_record('s', 3, include_remaining=True)
+        self.assertEqual((record['text'], remaining), ('urgent', 0))
         self.assertEqual([n['id'] for n in store.load_notes()['s']], [a])
         self.assertIsNone(store.pop_next_note('s', 4))
 
@@ -1328,7 +1365,7 @@ class TestQueueWorker(unittest.TestCase):
         note_id = store.add_note('s', 'hello', True)[0]['id']
         store.set_paused('s', True, 1)
         self.assertEqual(self.worker.hold_reason('s'), 'paused')
-        self.pt.last_active = time.time()
+        self.pt.last_key = time.time()
         store.send_now_note('s', note_id)
         self.state['status_raw'] = 'waiting'
         with self.tick_patches(), mock.patch.object(term_vt, 'type_note') as writer:
@@ -1348,7 +1385,7 @@ class TestQueueWorker(unittest.TestCase):
         store.add_note('s', 'ordinary', True)
         urgent = store.add_note('s', 'urgent', True)[1]['id']
         store.send_now_note('s', urgent)
-        self.pt.last_active = time.time()
+        self.pt.last_key = time.time()
         claim = store.claim_next_note
         def race(sid, token, now, **kwargs):
             store.toggle_note_pushed(sid, note_id=urgent)

@@ -240,6 +240,7 @@ SERVICE = False
 # Dashboard list poll and recovery policy, served to the browser by page.build_page().
 LIST_POLL_MS = 5000
 LIST_GAP_MS = 3 * LIST_POLL_MS
+LIST_STREAM_POLL_MS = 15000
 HIDDEN_RECOVERY_MS = 60000
 LIST_FAILURE_COUNT = 2
 LIST_SLOW_START_MS = 20000

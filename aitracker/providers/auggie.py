@@ -618,6 +618,10 @@ def parse_auggie(session_id):
             return None   # genuinely no such session -- no file at all
         return _degraded_auggie_detail(os.path.basename(f)[:-5], f)  # exists, unreadable
     images = []
+    try:
+        image_file_ok = os.path.getsize(f) <= IMAGE_RECORD_LIMIT
+    except OSError:
+        image_file_ok = False
     requests, narrative, files, cmds, reads, commits = [], [], {}, [], {}, []
     agents = []       # sub-agent-* dispatches (~ Claude's Task) — {t, type, desc}
     errors_by_id = {} # tool_use_id -> True, from tool_result_node.is_error (~ Claude's map)
@@ -655,7 +659,7 @@ def parse_auggie(session_id):
         ts = m.get("finishedAt")
         for j, node in enumerate(ex.get("request_nodes") or []):
             image = node.get("image_node") if isinstance(node, dict) else None
-            if isinstance(image, dict):
+            if image_file_ok and isinstance(image, dict):
                 item = image_metadata(f"{i}:{j}", ts, image.get("format"), image.get("image_data"), "user")
                 if item is not None: images.append(item)
         for rn in ex.get("request_nodes") or []:              # every tool RESULT lands here

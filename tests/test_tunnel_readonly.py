@@ -22,6 +22,17 @@ PROXIED = {"Cf-Connecting-Ip": "1.2.3.4"}
 CRED = "u:p"
 RO_ERR = "read-only: this tracker is shared view-only"
 
+
+class ReadonlyAllowlistTests(unittest.TestCase):
+    def test_exact_get_allowlist(self):
+        self.assertEqual(_server._RO_GET_ALLOW, frozenset((
+            '/', '/api/list', '/api/session', '/api/lineage', '/api/narration',
+            '/api/search', '/api/session_search', '/api/insights', '/api/diff',
+            '/api/output', '/api/shell', '/api/agent', '/api/image', '/api/flags',
+            '/api/tunnel', '/api/config', '/api/retention', '/api/events', '/vendor/xterm.js',
+            '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/mermaid.min.js',
+        )))
+
 _STATE = ("TITLES_FILE", "PINS_FILE", "FLAGS_FILE", "NOTES_FILE", "TITLE_SYNC_FILE", "MODEL_KEEP_FILE", "HIDDEN_FILE")
 
 # Every mutating route (server.py POST chain + EXTRA_POST). Bodies are inert: if the choke point

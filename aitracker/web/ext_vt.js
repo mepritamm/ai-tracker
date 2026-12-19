@@ -539,12 +539,12 @@
     return out;
   }
   // Highlight only text, never markup; matches can cross SGR run boundaries.
-  function _vtFindHighlight(text, start, end, query) {
+  function _vtFindHighlight(text, start, end, query, currentStart) {
     var ranges = _vtFindRanges(text, query), html = "", at = start;
     for (var i = 0; i < ranges.length; i++) {
       var a = Math.max(start, ranges[i][0]), b = Math.min(end, ranges[i][1]);
       if (a >= b) continue;
-      html += esc(text.slice(at, a)) + '<span class="vtfindhit">' + esc(text.slice(a, b)) + '</span>';
+      html += esc(text.slice(at, a)) + '<span class="vtfindhit' + (ranges[i][0] === currentStart ? ' vtfindhit--current' : '') + '">' + esc(text.slice(a, b)) + '</span>';
       at = b;
     }
     return html + esc(text.slice(at, end));
@@ -581,7 +581,7 @@
     var close = control("Close terminal find", "close");
     bar.appendChild(input); bar.appendChild(count); bar.appendChild(previous); bar.appendChild(next); bar.appendChild(close);
     toolbar.parentNode.insertBefore(bar, pane);
-    var state = { query: "", matches: [], index: -1, serial: 0, loading: false, queued: [], selected: false };
+    var state = { query: "", matches: [], index: -1, serial: 0, loading: false, queued: [], selected: false }, timer = null;
     owner._find = state;
     function repaint() {
       if (isXterm || !owner.rowEls || (owner.viewingHistory && !owner.historyGrid)) return;
@@ -611,7 +611,7 @@
       if (isXterm && owner.term && state.selected && query !== state.query) {
         owner.term.clearSelection(); state.selected = false;
       }
-      state.query = query; state.index = -1; state.matches = []; state.queued = [];
+      state.query = query; state.index = -1; state.matches = [];
       repaint();
       if (!query) { state.loading = false; showCount(); if (isXterm && owner.term && state.selected) { owner.term.clearSelection(); state.selected = false; } return; }
       function add(text, row, history, offset) {
@@ -648,8 +648,9 @@
       if (input.value !== state.query) { scan(delta); return; }
       select(delta);
     }
-    function open() { bar.hidden = false; input.focus(); if (input.select) input.select(); scan(0); }
+    function open() { clearTimeout(timer); timer = null; state.queued = []; bar.hidden = false; input.focus(); if (input.select) input.select(); scan(0); }
     function dismiss() {
+      clearTimeout(timer); timer = null;
       bar.hidden = true; ++state.serial; state.query = ""; state.loading = false;
       state.matches = []; state.queued = []; state.index = -1; repaint();
       if (isXterm && owner.term && state.selected) owner.term.clearSelection();
@@ -660,7 +661,11 @@
     previous.addEventListener("click", function () { step(-1); });
     next.addEventListener("click", function () { step(1); });
     close.addEventListener("click", dismiss);
-    input.addEventListener("input", function () { scan(0); });
+    input.addEventListener("input", function () {
+      if (isXterm) { scan(0); return; }
+      clearTimeout(timer); ++state.serial; state.loading = true; state.queued = [];
+      timer = setTimeout(function () { timer = null; scan(0); }, 200);
+    });
     bar.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); dismiss(); }
       else if (ev.key === "Enter" && ev.target === input) {
@@ -1221,12 +1226,16 @@
     var cols = this.cols;
     var runs = (row.runs && row.runs.length) ? row.runs : [[0, text.length, ""]];
     var html = "", pos = 0, findQuery = this._find && this._find.query;
-    // Screen._encode_row emits only styled runs; the gaps and tail are real unstyled text.
+    var hit = this._find && this._find.matches && this._find.matches[this._find.index];
+    var historyStart = Math.max(0, this.scrollTotal - this.scrollOffset - this.rows + 1);
+    var currentStart = hit && (this.viewingHistory
+      ? hit.history && hit.offset === this.scrollTotal - historyStart - r
+      : !hit.history && hit.row === r) ? hit.start : undefined;
     function plain(start, end) {
-      var textEnd = Math.min(end, text.length), part = "";
-      if (start < textEnd) part = findQuery && typeof _vtFindHighlight === "function"
-        ? _vtFindHighlight(text, start, textEnd, findQuery) : esc(text.slice(start, textEnd));
-      return part + esc(_padSpaces(end - Math.max(start, textEnd)));
+      if (!findQuery || typeof _vtFindHighlight !== "function") return esc(_padSpaces(end - start));
+      var textEnd = Math.min(end, text.length);
+      return (start < textEnd ? _vtFindHighlight(text, start, textEnd, findQuery, currentStart) : "") +
+        esc(_padSpaces(end - Math.max(start, textEnd)));
     }
     for (var i = 0; i < runs.length; i++) {
       var run = runs[i];
@@ -1240,7 +1249,7 @@
       var glyphs = s < text.length ? text.slice(s, Math.min(e, text.length)) : "";
       var tailPad = Math.max(0, e - Math.max(s, text.length));        // the part of this run past text.length
       var chunk = (this._find && this._find.query && typeof _vtFindHighlight === "function"
-        ? _vtFindHighlight(text, s, Math.min(e, text.length), this._find.query) : esc(glyphs)) + esc(_padSpaces(tailPad));
+        ? _vtFindHighlight(text, s, Math.min(e, text.length), this._find.query, currentStart) : esc(glyphs)) + esc(_padSpaces(tailPad));
       if (cls || style) {
         html += "<span" + (cls ? ' class="' + cls + '"' : "") + (style ? ' style="' + style + '"' : "") + ">" + chunk + "</span>";
       } else {
@@ -1248,7 +1257,7 @@
       }
       pos = e;
     }
-    if (pos < text.length) { html += plain(pos, text.length); pos = text.length; }
+    if (findQuery && pos < text.length) { html += plain(pos, text.length); pos = text.length; }
     if (pos < cols) html += esc(_padSpaces(cols - pos));   // pad the rest of the row width, unstyled
     el.innerHTML = html;
   };

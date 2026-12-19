@@ -101,7 +101,7 @@ def _quiet(now):
 
 
 def _safe(value):
-    return ''.join(c for c in str(value or '') if c.isprintable())[:120]
+    return ''.join(c for c in str(value or '') if c.isprintable() and c not in '"\\`')[:120]
 
 
 def _argv(cmd, cand):
@@ -111,7 +111,10 @@ def _argv(cmd, cand):
     values = {"{title}": title, "{project}": project, "{minutes}": minutes}
     # Single pass: token text occurring inside a title is data, not a second substitution.
     token = re.compile(r"\{(?:title|project|minutes)\}")
-    return [token.sub(lambda m: values[m.group()], part) for part in cmd]
+    def substitute(part):
+        result = token.sub(lambda m: values[m.group()], part)[:200]
+        return (' ' + result[:199]) if part in values and result.startswith('-') else result
+    return [cmd[0]] + [substitute(part) for part in cmd[1:]]
 
 
 def _run_once(argv, why, sid, now):
@@ -119,6 +122,7 @@ def _run_once(argv, why, sid, now):
     try:
         # update._run treats an empty env as absent and would then inherit credentials.
         env = models._clean_env() or {"PATH": os.defpath}
+        env.pop("OR_KEY_CMD", None)
         rc, _out, _err = update._run(argv, RUN_TIMEOUT, env=env, cwd=os.path.expanduser("~"))
         reason = "completed" if rc == 0 else "timeout or launch failed" if rc is None else "command failed"
     except Exception:

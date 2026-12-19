@@ -33,6 +33,17 @@ class ContextSeriesTests(unittest.TestCase):
         self.assertEqual([12, 22], [p[1] for p in updated['context_series']])
         self.assertEqual(cold['context_series'], updated['context_series'])
 
+    def test_synthetic_usage_does_not_add_context_point(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, 'session.jsonl')
+            rows = [_asst('2026-07-13T12:00:00Z', [], 'm1', {'input_tokens': 10}),
+                    _asst('2026-07-13T12:00:01Z', [], 'err', {'input_tokens': 0}),
+                    _asst('2026-07-13T12:00:02Z', [], 'm2', {'input_tokens': 20})]
+            rows[1]['message']['model'] = '<synthetic>'
+            with open(path, 'w') as f:
+                for row in rows: f.write(json.dumps(row) + '\n')
+            self.assertEqual([10, 20], [p[1] for p in claude._transcript_pass(path)['context_series']])
+
     def test_claude_series_and_agent_peak(self):
         u = lambda n: {'input_tokens': n, 'cache_read_input_tokens': 2,
                        'cache_creation_input_tokens': 3, 'output_tokens': 1}

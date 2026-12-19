@@ -10,6 +10,8 @@ from . import config, store, term_vt, util
 from .providers import claude
 
 NOTE_TICK = 3.0
+NOTE_QUIET = 30.0
+UNTYPEABLE = "can't verify on screen — non-ASCII or longer than one line; delivered by the hook on wake, or copy it"
 CONFIRM_WAIT = 15.0
 LATE_CONFIRM_WINDOW = 600.0
 _ON = False
@@ -39,6 +41,10 @@ def _eligible(notes, now, paused):
     return [n for n in notes if n.get('pushed') and not store._in_flight(n)
             and 'unconfirmed' not in n and not store._fresh_claim(n, now)
             and (not paused or n.get('now') is True)]
+
+
+def typeable(text, width):
+    return isinstance(text, str) and term_vt.note_line_typeable(util.TRACKER_LINE_PREFIX + text, width)
 
 
 def _targets(now):
@@ -78,8 +84,10 @@ def _idle(sid, pt, states, now, turn):
     eligible = _eligible(notes, now, paused)
     if paused and not eligible:
         return 'paused'
+    if eligible and not typeable(eligible[0].get('text'), term_vt.note_width(pt)):
+        return UNTYPEABLE
     send_now = bool(eligible and eligible[0].get('now') is True)
-    if not send_now and now - pt.last_active < config.LIVE_WINDOW / 10:
+    if not send_now and now - pt.last_key < NOTE_QUIET:
         return "you're typing in it"
     return None
 
@@ -111,9 +119,9 @@ def _deliver(sid, pt, state, turn, snapshot):
     # marker to bypass the typing window for the one actually claimed.
     claimed = next((n for n in store.load_notes().get(sid, []) if n.get('claim') == token), None)
     if (not claimed or (claimed.get('now') is not True
-                        and time.time() - pt.last_active < config.LIVE_WINDOW / 10)):
+                        and time.time() - pt.last_key < NOTE_QUIET)):
         store.release_claim(sid, token)
-        _hold(sid, "you're typing in it")
+        _hold(sid, "you're typing in it" if claimed else 'note changed')
         return False
     with _LOCK:
         _LIVE.add(token)
@@ -174,7 +182,10 @@ def tick(now=None):
         for sid in list(_ARMED):
             if sid not in active:
                 _ARMED.pop(sid, None)
-                _hold(sid, None)
+        with _LOCK:
+            for sid in list(_HOLD):
+                if sid not in active:
+                    _HOLD.pop(sid, None)
         if not targets:
             return 0
         states = {row['id']: row for row in claude.running_sessions()}

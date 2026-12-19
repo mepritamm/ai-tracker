@@ -134,16 +134,41 @@ class EventStreamTests(unittest.TestCase):
             self.assertEqual(response.status, 401)
             response.read()
 
+    def test_pidfiles_are_stat_only_and_watcher_stops(self):
+        with tempfile.TemporaryDirectory() as live, mock.patch.object(config, 'LIVE_SESSIONS_DIR', live), \
+             mock.patch.object(events.claude, 'running_sessions', side_effect=AssertionError('process read')):
+            path = Path(live, '123.json'); path.write_text('busy')
+            events.sweep(); path.write_text('idle')
+            os.utime(path, ns=(time.time_ns(), time.time_ns() + 10000000))
+            events.sweep()
+            self.assertEqual(events._version, 1)
+        with mock.patch.object(events, '_streams', 0), mock.patch.object(events, '_started', True):
+            events._watch()
+            self.assertFalse(events._started)
+
+    def test_remember_memoizes_transcript_glob(self):
+        with mock.patch.object(events.glob, 'glob', wraps=events.glob.glob) as globber:
+            events._path_cache = (None, {})
+            events.remember([{'id':'one', 'mtime':1}]); events.remember([{'id':'one', 'mtime':1}])
+            calls = [c for c in globber.call_args_list if c.args[0].endswith('*.jsonl')]
+            self.assertEqual(len(calls), 1)
+
+    def test_watcher_stops_at_zero_streams(self):
+        with mock.patch.object(events, '_streams', 0), mock.patch.object(events, '_started', True), \
+             mock.patch.object(events, 'sweep', side_effect=RuntimeError('must not sweep')):
+            t = threading.Thread(target=events._watch, daemon=True); t.start(); t.join(.2)
+            self.assertFalse(t.is_alive())
+            self.assertFalse(events._started)
+
     def test_running_state_and_app_state_bump(self):
-        with mock.patch.object(events.claude, 'running_sessions', return_value=[]):
+        with tempfile.TemporaryDirectory() as live, mock.patch.object(config, 'LIVE_SESSIONS_DIR', live):
             events.sweep()
-        with mock.patch.object(events.claude, 'running_sessions', return_value=[{'id': 'one', 'state': 'idle'}]):
+            Path(live, '123.json').write_text('{}')
             events.sweep()
-        self.assertEqual(events._version, 1)
-        Path(config.FLAGS_FILE).write_text('[]')
-        with mock.patch.object(events.claude, 'running_sessions', return_value=[{'id': 'one', 'state': 'idle'}]):
+            self.assertEqual(events._version, 1)
+            Path(config.FLAGS_FILE).write_text('[]')
             events.sweep()
-        self.assertEqual(events._version, 2)
+            self.assertEqual(events._version, 2)
 
 
 @unittest.skipUnless(shutil.which('node'), 'node is required for the client test')
@@ -152,7 +177,8 @@ class EventClientTests(unittest.TestCase):
         boot = (Path(__file__).parents[1] / 'aitracker/web/ext_cr_boot.js').read_text()
         section = boot[boot.index('  function readPollMs()'):boot.index('  // track() (app.js)')]
         script = '''
-var cur='one', timer=1, sideTimer=2, eventStreamOpen=false, lastListTick=0, LIST_POLL_MS=5000;
+var cur='one', timer=1, sideTimer=2, eventStreamOpen=false, lastListTick=0, LIST_POLL_MS=5000, LIST_STREAM_POLL_MS=15000;
+var document={visibilityState:'visible',addEventListener:(name,fn)=>{globalThis.visibility=fn}};
 var localStorage={getItem:()=>JSON.stringify(1000)};
 var calls=[], intervals=[];
 function clearInterval(x){};
@@ -162,6 +188,7 @@ function loadSide(){calls.push('list');}
 function sideTick(){loadSide();}
 function EventSource(url){this.url=url;this.handlers={};globalThis.source=this;}
 EventSource.prototype.addEventListener=function(n,f){this.handlers[n]=f;};
+EventSource.prototype.close=function(){this.closed=true};
 ''' + section + '''
 if(source.url!=='/api/events') throw Error('wrong URL');
 source.onerror();
@@ -180,6 +207,11 @@ if(intervals.slice(-2).join(',')!=='15000,15000') throw Error('reopen interval')
 localStorage.getItem=()=>JSON.stringify(5000);
 source.onerror();
 if(intervals.slice(-2).join(',')!=='5000,5000') throw Error('second fallback interval');
+source.onopen(); var previous=source;
+document.visibilityState='hidden'; visibility();
+if(!previous.closed || eventStreamOpen || intervals.slice(-2).join(',')!=='5000,5000') throw Error('hidden must close and restore polling');
+document.visibilityState='visible'; visibility();
+if(source===previous || source.url!=='/api/events') throw Error('visible must reopen');
 '''
         result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)

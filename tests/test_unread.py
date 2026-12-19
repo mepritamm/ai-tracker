@@ -34,11 +34,42 @@ class UnreadTests(unittest.TestCase):
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda i: store.mark_seen(str(i), i + 1), range(40)))
-        self.assertEqual(len(store.load_seen()), 40)
+        self.assertEqual(len(store.load_seen()), 41)  # 40 session marks plus the first-use baseline
         store._save_json(self.path, {str(i): {'at': i, 'manual': False} for i in range(2000)})
         store.mark_seen('new', 3000)
-        self.assertEqual(len(store.load_seen()), 2000)
+        self.assertEqual(len(store.load_seen()), 2001)  # baseline is not evicted
         self.assertNotIn('0', store.load_seen())
+
+    def test_first_list_seeds_existing_sessions(self):
+        class P:
+            prefix = ''
+            def available(self): return True
+            def list(self): return [{'id': 'a', 'turn_end': 100}, {'id': 'auggie:b', 'turn_end': 100}]
+        with mock.patch.object(registry, 'PROVIDERS', [P()]), mock.patch.object(registry, '_models', return_value=None), mock.patch('time.time', return_value=200):
+            rows = registry.all_sessions()
+            self.assertEqual([r['unread'] for r in rows], [False, False])
+            self.assertIn('since', store.load_seen())
+
+    def test_seed_preserved_on_eviction_and_new_turn_unread(self):
+        store._save_json(self.path, {'since': 100, **{str(i): {'at': i + 1, 'manual':False} for i in range(2000)}})
+        store.mark_seen('new', 3000)
+        self.assertEqual(store.load_seen()['since'], 100)
+        class P:
+            prefix = ''
+            def available(self): return True
+            def list(self): return [{'id':'old', 'turn_end':99}, {'id':'later', 'turn_end':101}]
+        with mock.patch.object(registry, 'PROVIDERS', [P()]), mock.patch.object(registry, '_models', return_value=None):
+            rows = {r['id']:r for r in registry.all_sessions()}
+        self.assertFalse(rows['old']['unread']); self.assertTrue(rows['later']['unread'])
+
+    def test_seen_mark_ignores_mtime_fallback(self):
+        store.mark_seen('a', 100)
+        class P:
+            prefix = ''
+            def available(self): return True
+            def list(self): return [{'id':'a', 'turn_end':200, 'turn_end_is_mtime':True}]
+        with mock.patch.object(registry, 'PROVIDERS', [P()]), mock.patch.object(registry, '_models', return_value=None):
+            self.assertFalse(registry.all_sessions()[0]['unread'])
 
     def test_claude_turn_end_uses_last_completion(self):
         path = os.path.join(self.tmp.name, 'session.jsonl')

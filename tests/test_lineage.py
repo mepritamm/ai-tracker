@@ -80,6 +80,27 @@ class LineageTests(unittest.TestCase):
         self.assertEqual({n['id'] for n in graph['nodes']}, {'a', 'b'})
         self.assertEqual(next(n['title'] for n in graph['nodes'] if n['id'] == 'b'), 'b')
 
+    def test_continuation_memo_and_invalidation(self):
+        self.transcript('a', 'b'); self.transcript('b')
+        with patch.object(registry, '_continued_in', wraps=registry._continued_in) as read:
+            registry.lineage('a'); first = read.call_count
+            registry.lineage('a'); self.assertEqual(read.call_count, first)
+            self.transcript('a', 'c'); registry.lineage('a')
+            self.assertEqual(read.call_count, first + 1)
+
+    def test_scan_cap_reports_truncation(self):
+        for sid in ('a', 'b', 'c'): self.transcript(sid)
+        with patch.object(registry, '_LINEAGE_SCAN_LIMIT', 1):
+            self.assertTrue(registry.lineage('a')['truncated'])
+
+    def test_hidden_neighbor_never_leaks(self):
+        self.transcript('a'); self.transcript('b'); self.forkmap({'a': 'b'})
+        with patch.object(registry, 'load_hidden', return_value=['b']):
+            result = registry.lineage('a')
+            self.assertEqual([n['id'] for n in result['nodes']], ['a'])
+            self.assertEqual(result['edges'], [])
+            self.assertIsNone(registry.lineage('b'))
+
     def test_depth_limit(self):
         for i in range(23): self.transcript('s' + str(i))
         self.forkmap({'s' + str(i): 's' + str(i + 1) for i in range(22)})
@@ -116,6 +137,10 @@ class LineageRouteTests(unittest.TestCase):
                 graph = json.loads(body)
                 self.assertEqual({n['id'] for n in graph['nodes']}, {'a','b'})
                 self.assertEqual(graph['edges'], [{'from':'a','to':'b','kind':'fork'}])
+                with patch.object(config, 'PROJECTS', projects), patch.object(config, 'FORKS_FILE', forks), patch.object(config, 'JOBS_DIR', os.path.join(root, 'none')), patch.object(registry, 'load_hidden', return_value={'a': 1}):
+                    status, body, _ = fixture.get('/api/lineage?id=b')
+                self.assertEqual(status, 200)
+                self.assertEqual([n['id'] for n in json.loads(body)['nodes']], ['b'])
         finally:
             fixture.doCleanups()
 

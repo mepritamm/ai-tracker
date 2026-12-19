@@ -30,6 +30,53 @@ class FixtureProvider(Provider):
 
 
 class IndexAvailabilityTest(unittest.TestCase):
+    def test_legacy_corruption_classification(self):
+        import sqlite3
+        self.assertTrue(tindex.is_corrupt(sqlite3.DatabaseError('file is not a database')))
+        self.assertTrue(tindex.is_corrupt(sqlite3.DatabaseError('database disk image is malformed')))
+        self.assertFalse(tindex.is_corrupt(sqlite3.OperationalError('database is locked')))
+
+    @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
+    def test_legacy_error_quarantines_bad_database(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as root, \
+             mock.patch.object(config, 'INDEX_DB', os.path.join(root, 'index.db')), \
+             mock.patch.object(tindex, '_STATE', dict(tindex._STATE)), \
+             mock.patch.object(tindex, 'available', return_value=(True, '')), \
+             mock.patch.object(tindex, '_writer', side_effect=sqlite3.DatabaseError('file is not a database')):
+            self.assertEqual('building', tindex.sweep()['state'])
+            self.assertTrue(os.path.isfile(config.INDEX_DB + '.bad'))
+
+    def test_worker_survives_unexpected_sweep_failure(self):
+        class FakeThread:
+            def __init__(self, target, **kwargs): self.target = target
+            def start(self):
+                with self_test.assertRaises(StopIteration): self.target()
+        self_test = self
+        with mock.patch.object(tindex, '_STARTED', False), \
+             mock.patch.object(tindex, '_STATE', dict(tindex._STATE)), \
+             mock.patch.object(tindex, 'available', return_value=(True, '')), \
+             mock.patch.object(tindex, 'sweep', side_effect=[RuntimeError('private'), lambda: None]) as sweep, \
+             mock.patch.object(tindex.time, 'sleep', side_effect=[None, StopIteration]), \
+             mock.patch.object(tindex.threading, 'Thread', FakeThread):
+            self.assertTrue(tindex._real_start())
+            self.assertEqual(2, sweep.call_count)
+            self.assertEqual('RuntimeError', tindex._STATE['reason'])
+
+    @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
+    def test_busy_directory_lock_is_not_unavailable(self):
+        with tempfile.TemporaryDirectory() as root, \
+             mock.patch.object(config, 'INDEX_DB', os.path.join(root, 'index.db')), \
+             mock.patch.object(tindex, '_STATE', dict(tindex._STATE, state='idle', reason='')), \
+             mock.patch.object(tindex, 'available', return_value=(True, '')):
+            lock = tindex._lock_dbfile()
+            try:
+                status = tindex.sweep()
+                self.assertNotEqual('unavailable', status['state'])
+                self.assertNotEqual('BlockingIOError', status['reason'])
+            finally:
+                os.close(lock[0])
+
     def test_status_without_flock_is_unavailable_before_worker_start(self):
         with mock.patch.object(tindex, '_STATE', dict(tindex._STATE, state='idle', reason='not built')), \
              mock.patch.object(tindex, '_PROBE', (False, 'fts unavailable')), \

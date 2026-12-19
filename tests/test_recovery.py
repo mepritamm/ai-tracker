@@ -43,6 +43,15 @@ class PageResponseTests(unittest.TestCase):
             self.assertEqual((status, lh2['X-Page-Hash']), (304, h['X-Page-Hash']))
             self.assertGreater(server.LAST_LIST_POLL, 0)
 
+    def test_stream_interval_is_baked_and_changes_page_hash(self):
+        with mock.patch.object(config, 'LIST_STREAM_POLL_MS', 19000, create=True):
+            _, h, body = self.get('/')
+            self.assertIn(b'LIST_STREAM_POLL_MS=19000', body)
+        with mock.patch.object(config, 'LIST_STREAM_POLL_MS', 20000, create=True):
+            _, h2, body2 = self.get('/')
+            self.assertIn(b'LIST_STREAM_POLL_MS=20000', body2)
+            self.assertNotEqual(h['X-Page-Hash'], h2['X-Page-Hash'])
+
     def test_page_thresholds_are_server_owned(self):
         with mock.patch.object(config, 'LIST_GAP_MS', 98765):
             _, h, body = self.get('/')
@@ -99,6 +108,12 @@ listRecovered(res('a','1')); expect($('recovery-banner').hidden,'recovery');''')
 
     def test_restart_without_hash_change_toasts(self):
         self.run_js('''listRecovered(res('same','1')); listRecovered(res('same','2')); expect(toasts.join() === 'Server restarted' && $('recovery-banner').hidden,'restart');''')
+
+    def test_hidden_tick_does_not_recover_and_good_poll_clears(self):
+        self.run_js("document.visibilityState='hidden'; handlers.visibilitychange(); now+=300000; sideTick(); expect(recoveries===0,'hidden tick'); document.visibilityState='visible'; handlers.visibilitychange(); expect(recoveries===1,'visible recovery'); listRecovered(res('same','1')); expect($('recovery-banner').hidden,'good poll clears');")
+
+    def test_good_poll_clears_recovery_notice(self):
+        self.run_js("recoverAfterPause(); listRecovered(res('same','1')); expect($('recovery-banner').hidden,'good poll clears');")
 
     def test_sleep_gap_immediately_repolls_and_reconnects_once(self):
         self.run_js('''now+=300000; sideTick(); expect(polls===1 && sides===1 && recoveries===1,'sleep'); expect(!$('recovery-reload').hidden,'reload offered'); now+=LIST_POLL_MS; sideTick(); expect(recoveries===1 && sides===2,'no double reconnect');''')

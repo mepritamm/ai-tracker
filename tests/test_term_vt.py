@@ -3611,6 +3611,44 @@ class TestInject(unittest.TestCase):
                     finally:
                         self.pt.fd = 99
 
+    def test_user_write_tracks_keystrokes_but_not_focus_reports(self):
+        self.pt.last_key = 0
+        with mock.patch.object(term_vt.os, 'write', side_effect=lambda fd, data: len(data)), \
+             mock.patch.object(term_vt.time, 'time', return_value=123):
+            self.assertTrue(term_vt._user_write(self.pt, b'x'))
+            self.assertEqual(self.pt.last_key, 123)
+        with mock.patch.object(term_vt.os, 'write', side_effect=lambda fd, data: len(data)), \
+             mock.patch.object(term_vt.time, 'time', return_value=200):
+            self.assertTrue(term_vt._user_write(self.pt, b'\x1b[I'))
+            self.assertEqual(self.pt.last_key, 123)
+
+    def test_inject_generation_change_blocks_enter(self):
+        writes = []
+        with mock.patch.object(term_vt, '_inject_write', self._orig_inject_write), \
+             mock.patch.object(term_vt.os, 'write', side_effect=lambda fd, data: writes.append(bytes(data)) or len(data)):
+            with term_vt._inject_guard(self.pt) as fd:
+                self.assertEqual(fd, self.pt.fd)
+                self.assertTrue(term_vt._inject_write(self.pt, b'hello'))
+                with term_vt._LOCK:
+                    self.pt.write_gen += 1
+                self.assertFalse(term_vt._inject_write(self.pt, b'\r'))
+        self.assertEqual(writes, [b'hello'])
+
+    def test_inject_retarget_between_text_and_enter_is_refused(self):
+        writes = []
+        h = _FakeHandler()
+        def retarget(_delay):
+            with term_vt._LOCK:
+                self.pt.write_gen += 1
+        with mock.patch.object(term_vt, '_inject_write', self._orig_inject_write), \
+             mock.patch.object(term_vt, '_wait_for_quiescence', return_value=True), \
+             mock.patch.object(term_vt, '_foreground_is_claude', return_value=True), \
+             mock.patch.object(term_vt.time, 'sleep', side_effect=retarget), \
+             mock.patch.object(term_vt.os, 'write', side_effect=lambda fd, data: writes.append(bytes(data)) or len(data)):
+            term_vt.inject(h, None, {'session':'', 'tty':'inj1', 'text':'hello', 'require_claude':True})
+        self.assertEqual(writes, [b'hello'])
+        self.assertFalse(h.calls[-1][0]['ok'])
+
     def test_inject_keeps_descriptor_pinned_during_write(self):
         master, slave = os.openpty()
         self.pt.fd = master

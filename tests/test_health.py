@@ -1,0 +1,235 @@
+import json
+import os
+import subprocess
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from aitracker import health, server
+from tests.test_tunnel import _ServerCase, _get
+
+
+class HealthChecks(unittest.TestCase):
+    def setUp(self):
+        health._CACHE = {'at': 0, 'value': None}
+        health._SERVICE = None
+        health._RETENTION = None
+        if hasattr(health, '_AGENT_AVAILABLE'):
+            health._AGENT_AVAILABLE = {}
+
+    def test_hook_only_reads_approved_events(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, '.claude'))
+            path = os.path.join(home, '.claude', 'settings.json')
+            with mock.patch('aitracker.health.os.path.expanduser', return_value=path), \
+                 mock.patch.object(health, 'MANAGED_SETTINGS', os.path.join(home, 'missing-managed'), create=True):
+                self.assertFalse(health._hook())
+                with open(path, 'w') as f:
+                    json.dump({'hooks': {'Other': [{'hooks': [{'command': 'hooks/drain-notes.py'}]}]},
+                               'secret': 'do-not-return'}, f)
+                self.assertFalse(health._hook())
+                with open(path, 'w') as f:
+                    json.dump({'hooks': {'Stop': [{'hooks': [{'command': 'python hooks/drain-notes.py'}]}]}}, f)
+                self.assertTrue(health._hook())
+                with open(path, 'w') as f:
+                    f.write(' ' * (1024 * 1024 + 1))
+                self.assertIsNone(health._hook())
+
+    def test_hook_in_managed_settings_is_seen(self):
+        with tempfile.TemporaryDirectory() as home:
+            user = os.path.join(home, 'missing-user')
+            managed = os.path.join(home, 'managed.json')
+            with open(managed, 'w') as f:
+                json.dump({'hooks': {'Stop': [{'hooks': [{'command': 'hooks/drain-notes.py'}]}]}}, f)
+            with mock.patch.object(health, 'MANAGED_SETTINGS', managed, create=True), \
+                 mock.patch('aitracker.health.os.path.expanduser', return_value=user):
+                self.assertTrue(health._hook())
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFO unavailable')
+    def test_hook_fifo_is_not_opened(self):
+        with tempfile.TemporaryDirectory() as home:
+            fifo = os.path.join(home, 'settings.json')
+            os.mkfifo(fifo)
+            with mock.patch.object(health, 'MANAGED_SETTINGS', os.path.join(home, 'missing'), create=True), \
+                 mock.patch('aitracker.health.os.path.expanduser', return_value=fifo), \
+                 mock.patch('builtins.open', side_effect=AssertionError('non-regular file opened')):
+                self.assertIsNone(health._hook())
+
+    def test_check_branches_and_cache(self):
+        health.note_service({'supported': True, 'installed': False, 'error': ''})
+        health.note_retention({'at_risk': 3, 'summary': 'three at risk', 'unknown': 0})
+        agent = types.SimpleNamespace(_AGENT_VERSIONS={'claude': {'version': '1'}, 'auggie': {'error': 'bad'}})
+        model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [])
+        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model}), \
+             mock.patch.object(health, '_hook', return_value=False), \
+             mock.patch.object(health.gateway, 'claude_auth_cached', return_value={'logged_in': False}), \
+             mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': False}), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'unavailable'}):
+            rows = {x['id']: x for x in health.checks(100)}
+            self.assertEqual({k for k, v in rows.items() if v['ok'] is False},
+                             {'hook', 'service', 'claude-login', 'auggie-version', 'retention', 'index'})
+            self.assertTrue(rows['claude-version']['ok'])
+            self.assertIsNone(rows['hook']['fix'])
+            self.assertIn('hooks/drain-notes.py', rows['hook']['detail'])
+            self.assertIn('Stop', rows['hook']['detail'])
+            self.assertIn('~/.claude/settings.json', rows['hook']['detail'])
+            self.assertEqual(rows['retention']['detail'], '3 sessions at risk of cleanup.')
+            self.assertNotEqual(rows['retention']['detail'], 'three at risk')
+            with mock.patch.object(health, '_hook', side_effect=AssertionError('cache missed')):
+                self.assertEqual(health.checks(101)[0]['ok'], False)
+
+    def test_empty_caches_are_not_checked(self):
+        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': None, 'aitracker.models': None}), \
+             mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.gateway, 'claude_auth_cached', return_value=None), \
+             mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'idle'}):
+            rows = {row['id']: row for row in health.checks(100)}
+            for key in ('service', 'claude-login', 'claude-version', 'auggie-version', 'wrappers', 'retention'):
+                self.assertIsNone(rows[key]['ok'], key)
+                self.assertIn('Not checked yet. Open Config', rows[key]['detail'])
+            self.assertIsNone(rows['index']['ok'])
+            self.assertIsNone(rows['index']['fix'])
+            self.assertIn('Not checked yet.', rows['index']['detail'])
+            self.assertIn('direct scan', rows['index']['detail'])
+
+    def test_optional_key_and_wrapper_are_neutral(self):
+        model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [])
+        with mock.patch.dict('sys.modules', {'aitracker.models': model}), \
+             mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': False}), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
+            rows = {x['id']: x for x in health.checks(100)}
+            for name in ('openrouter', 'wrappers'):
+                self.assertTrue(rows[name]['ok'])
+                self.assertTrue(rows[name]['optional'])
+                self.assertIn('not set up (optional)', rows[name]['detail'].lower())
+
+    def test_missing_auggie_is_neutral(self):
+        health.note_agent_status({'agents': [{'id': 'auggie', 'path': ''}]})
+        with mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
+            row = next(x for x in health.checks(100) if x['id'] == 'auggie-version')
+            self.assertTrue(row['ok'])
+            self.assertTrue(row['optional'])
+            self.assertIn('not set up (optional)', row['detail'].lower())
+
+    def test_index_lock_contention_is_updating_not_failure(self):
+        with mock.patch.object(health, '_hook', return_value=True):
+            for status in ({'state': 'unavailable', 'reason': 'BlockingIOError'}, {'state': 'busy', 'reason': ''}):
+                health._CACHE = {'at': 0, 'value': None}
+                with mock.patch.object(health.tindex, 'status', return_value=status):
+                    row = next(x for x in health.checks(100) if x['id'] == 'index')
+                self.assertIsNone(row['ok'])
+                self.assertEqual(row['state'], 'updating')
+                self.assertIn('updating', row['detail'].lower())
+                self.assertIsNone(row['fix'])
+
+    def test_index_unavailable_has_no_fake_fix(self):
+        with mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'unavailable', 'reason': health.tindex.NO_FILE_LOCK}):
+            row = next(x for x in health.checks(100) if x['id'] == 'index')
+            self.assertFalse(row['ok'])
+            self.assertIsNone(row['fix'])
+            self.assertIn('no file locking', row['detail'])
+            self.assertIn('direct scan', row['detail'])
+
+    def test_retention_unknown_and_risk_precedence(self):
+        with mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
+            health.note_retention({'at_risk': 0, 'unknown': 2})
+            row = next(x for x in health.checks(100) if x['id'] == 'retention')
+            self.assertIsNone(row['ok'])
+            self.assertIn('2 sessions have unknown retention', row['detail'])
+            health.note_retention({'at_risk': 3, 'unknown': 2})
+            row = next(x for x in health.checks(101) if x['id'] == 'retention')
+            self.assertIs(row['ok'], False)
+            self.assertIn('3 sessions at risk', row['detail'])
+
+    def test_healthy_and_unknown_are_not_failures(self):
+        health.note_service({'supported': True, 'installed': True, 'error': ''})
+        health.note_retention({'at_risk': 0, 'summary': 'safe', 'unknown': 0})
+        agent = types.SimpleNamespace(_AGENT_VERSIONS={'claude': {'version': '1'}, 'auggie': {'version': '1'}})
+        model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [{'kind': 'mix'}])
+        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model}), \
+             mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.gateway, 'claude_auth_cached', return_value={'logged_in': True}), \
+             mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
+            self.assertTrue(all(x['ok'] for x in health.checks(100)))
+
+
+class HealthRoute(_ServerCase):
+    def test_local_only(self):
+        with mock.patch.object(health, 'checks', return_value=[]):
+            self.assertEqual(_get(self.port, '/api/health')[0], 200)
+            self.assertEqual(_get(self.port, '/api/health', headers={'X-Forwarded-For': '1.2.3.4'})[0], 403)
+
+    def test_agent_route_caches_missing_auggie(self):
+        health._AGENT_AVAILABLE = {}
+        health._CACHE = {'at': 0, 'value': None}
+        status = {'agents': [{'id': 'auggie', 'path': ''}]}
+        with mock.patch.object(server, 'agent_status', return_value=status), \
+             mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
+            self.assertEqual(_get(self.port, '/api/agents')[0], 200)
+            code, body, _ = _get(self.port, '/api/health')
+            self.assertEqual(code, 200)
+            row = next(x for x in json.loads(body) if x['id'] == 'auggie-version')
+            self.assertTrue(row['optional'])
+            self.assertTrue(row['ok'])
+
+    def test_optional_health_module_leaves_retention_available(self):
+        with mock.patch.object(server, '_health_module', return_value=None), \
+             mock.patch.object(server, 'claude_retention', return_value={'at_risk': 0}):
+            self.assertEqual(_get(self.port, '/api/retention')[0], 200)
+            self.assertEqual(_get(self.port, '/api/health')[0], 404)
+
+
+class HealthBanner(unittest.TestCase):
+    def test_both_views_hide_success_and_open_fix(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web', 'ext_health.js')
+        script = r"""
+class E {
+  constructor() { this.children=[]; this.className=''; this.events={}; this.hidden=false; this.nextElementSibling=null; this.parentNode=null; this.classList={contains:x=>this.className.split(' ').includes(x)}; }
+  setAttribute() {}
+  appendChild(e) { this.children.push(e); return e; }
+  set innerHTML(value) { if (value === '') this.children=[]; }
+  addEventListener(k,f) { this.events[k]=f; }
+  insertBefore(e, n) { this.children.push(e); e.parentNode=this; this.header.nextElementSibling=e; }
+}
+const a=new E(),b=new E(),pa=new E(),pb=new E(); pa.header=a; pb.header=b; a.parentNode=pa; b.parentNode=pb;
+global.window={CR:{openConfigSection:(section)=>{global.opened=['config',section]}}};
+global.document={readyState:'complete',querySelector:s=>s==='main > .hd'?a:b,createElement:()=>new E()};
+let ticker; global.setInterval=f=>{ticker=f}; global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([])});
+require(process.argv[1]);
+setImmediate(()=>{
+  if(!a.nextElementSibling.hidden || !b.nextElementSibling.hidden) throw Error('healthy banner visible');
+  global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([{id:'x',ok:false,title:'Trouble',detail:'Repair it',fix:{kind:'dialog',target:'Server'}}])});
+  // Recreate by loading the module a second time with a failing response.
+  delete require.cache[require.resolve(process.argv[1])]; require(process.argv[1]);
+  setImmediate(()=>{
+    for(const h of [a,b]) { const root=h.nextElementSibling; if(root.hidden) throw Error('failure hidden'); if(root.children[1].children[0].textContent !== 'Trouble: Repair it') throw Error('failure text missing'); root.children[1].children[1].events.click(); }
+    if(JSON.stringify(global.opened)!=='["config","Server"]') throw Error('wrong fix');
+    global.fetch=()=>Promise.resolve({ok:false,status:404}); ticker();
+    setImmediate(()=>{
+      if(!a.nextElementSibling.hidden || !b.nextElementSibling.hidden) throw Error('404 must hide banner');
+      global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([{id:'x',ok:null,title:'Search index',detail:'Not checked yet. Search uses a direct scan.',fix:null}])}); ticker();
+      setImmediate(()=>{
+        if(a.nextElementSibling.hidden || b.nextElementSibling.hidden) throw Error('unknown must be shown');
+        if(!a.nextElementSibling.children[1].children[0].textContent.includes('Not checked yet')) throw Error('unknown text missing');
+        if(a.nextElementSibling.children[1].children.length !== 1) throw Error('index has a fake fix');
+        global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([{id:'x',ok:true,optional:true,title:'Auggie',detail:'Not set up (optional).',fix:null}])}); ticker();
+        setImmediate(()=>{
+          for(const h of [a,b]) { const root=h.nextElementSibling; if(root.hidden || root.children[1].className !== 'setup-health-neutral') throw Error('optional state is not neutral'); if(!root.children[1].children[0].textContent.includes('Not set up (optional)')) throw Error('optional text missing'); }
+          a.nextElementSibling.children[2].events.click();
+          if(!a.nextElementSibling.hidden || !b.nextElementSibling.hidden) throw Error('dismiss failed');
+        });
+      });
+    });
+  });
+});
+"""
+        result = subprocess.run(['node', '-e', script, path], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)

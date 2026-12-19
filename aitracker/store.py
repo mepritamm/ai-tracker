@@ -625,22 +625,24 @@ def confirm_unconfirmed(sid, note_id, want_unconfirmed):
     return _update_notes(sid, mutate)
 
 
-def pop_next_note_record(sid, now, record=True, include_remaining=False):
+def pop_next_note_record(sid, now, record=True, include_remaining=False, accept=None):
     if isinstance(sid, str) and sid.startswith("scope:"):
         return (None, 0) if include_remaining else None
     def mutate(stack):
         paused = _queue_is_paused(sid)
+        if any(_in_flight(note) for note in stack):
+            return ((None, 0) if include_remaining else None), False
         selected = None
         for i, note in enumerate(stack):
             if paused and note.get("now") is not True:
                 continue
             if (isinstance(note.get("text"), str) and note.get("text") and note.get("pushed")
                     and not _in_flight(note) and "unconfirmed" not in note
-                    and not _fresh_claim(note, now)):
+                    and not _fresh_claim(note, now) and (accept is None or accept(note))):
                 selected = dict(stack.pop(i))
                 break
         remaining = sum(1 for n in stack if n.get("pushed") and not _in_flight(n)
-                        and "unconfirmed" not in n)
+                        and "unconfirmed" not in n and (not paused or n.get("now") is True))
         return ((selected, remaining) if include_remaining else selected), bool(selected)
     result = _update_notes(sid, mutate)
     note = result[0] if include_remaining else result
@@ -930,6 +932,18 @@ def _update_json(path, mutate, strict=False, blocking=True, root_type=dict):
 
 def load_seen():
     data = _load_json(config.SEEN_FILE, {})
+    if not isinstance(data, dict) or not isinstance(data.get("since"), (int, float)):
+        def seed(current):
+            if not isinstance(current.get("since"), (int, float)):
+                current["since"] = time.time()
+            else:
+                return False
+        try:
+            _update_json(config.SEEN_FILE, seed)
+            data = _load_json(config.SEEN_FILE, {})
+        except OSError:
+            data = dict(data) if isinstance(data, dict) else {}
+            data['since'] = time.time()
     return data if isinstance(data, dict) else {}
 
 
@@ -941,7 +955,8 @@ def _mark_seen(sid, now, manual):
                 v = item[1]
                 at = v.get("at", 0) if isinstance(v, dict) else 0
                 return at if isinstance(at, (int, float)) else 0
-            for key, _ in sorted(data.items(), key=age)[:len(data) - 2000]:
+            entries = [(key, value) for key, value in data.items() if key != "since"]
+            for key, _ in sorted(entries, key=age)[:max(0, len(entries) - 2000)]:
                 del data[key]
     _update_json(config.SEEN_FILE, update)
 

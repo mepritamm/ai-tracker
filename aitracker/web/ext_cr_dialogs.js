@@ -2488,7 +2488,7 @@
       } else if (active === 'Server') {
         body.appendChild(quickPromptsBlock());
         body.appendChild(serverRow('Notify command', 'NOTIFY_CMD',
-          'Runs on this machine when a long Claude turn ends and no dashboard is open. Tokens: {title} {project} {minutes}. Example: ["/usr/bin/osascript","-e","display notification \\\"{title}\\\" with title \\\"Claude done\\\""] . Empty list disables it. Command arguments are visible in Config; do not put secrets in them. Title and project come from the matching running Claude session when available; otherwise the title is Claude session and the project comes from the pid file. Turn endings use pid-file status. Ambiguous duplicate pid files are skipped. Auggie is not supported; turns already busy at startup are timed from the first observation.',
+          'Runs on this machine when a long Claude turn ends and no dashboard is open. Tokens: {title} {project} {minutes}. Example: ["/usr/bin/osascript","-e","on run argv","-e","display notification (item 1 of argv) with title \\\"Claude done\\\"","-e","end run","{title}"] . Empty list disables it. Command arguments are visible in Config; do not put secrets in them. Title and project come from the matching running Claude session when available; otherwise the title is Claude session and the project comes from the pid file. Turn endings use pid-file status. Ambiguous duplicate pid files are skipped. Auggie is not supported; turns already busy at startup are timed from the first observation.',
           function (value, onCommit) {
             return textFieldCtl(JSON.stringify(value || []), function (text) {
               try { onCommit(JSON.parse(text)); } catch (_) { onCommit(text); }

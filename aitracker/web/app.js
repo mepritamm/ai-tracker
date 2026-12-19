@@ -1629,7 +1629,7 @@ async function cachedJSON(url,options={}){
   } finally { if(_jsonLatest.get(url)===serial)_jsonLatest.delete(url); }
 }
 window.cachedJSON=cachedJSON;
-const LIST_POLL_MS=5000/*__LIST_POLL_MS__*/, LIST_GAP_MS=15000/*__LIST_GAP_MS__*/;
+const LIST_POLL_MS=5000/*__LIST_POLL_MS__*/, LIST_GAP_MS=15000/*__LIST_GAP_MS__*/, LIST_STREAM_POLL_MS=15000/*__LIST_STREAM_POLL_MS__*/;
 const HIDDEN_RECOVERY_MS=60000/*__HIDDEN_RECOVERY_MS__*/, LIST_FAILURE_COUNT=2/*__LIST_FAILURE_COUNT__*/;
 const LIST_SLOW_START_MS=20000/*__LIST_SLOW_START_MS__*/;
 // Navigation timing captures the original page hash before the first list poll, including
@@ -1661,7 +1661,7 @@ function listRecovered(res){
   }
   listFailures=0; failureSince=0;
   if(pageChanged)recoveryBanner("A new version is available.",true);
-  else if(slept)recoveryBanner("Connection recovered after a pause.",true);
+  else if(slept){slept=false; recoveryBanner("",false);}
   else recoveryBanner("",false);
 }
 function recoverAfterPause(){
@@ -1675,7 +1675,7 @@ function sideTick(){
   const now=Date.now(), gap=now-lastListTick; lastListTick=now;
   // The stream slows the timer from 5s to 15s; allow the same extra delay before
   // treating that longer interval as sleep, rather than flagging every normal tick.
-  if(gap>LIST_GAP_MS+(eventStreamOpen?15000-LIST_POLL_MS:0))recoverAfterPause(); else loadSide();
+  if(document.visibilityState!=="hidden" && gap>LIST_GAP_MS+(eventStreamOpen?LIST_STREAM_POLL_MS-LIST_POLL_MS:0))recoverAfterPause(); else loadSide();
 }
 document.addEventListener("visibilitychange",()=>{
   if(document.visibilityState==="hidden")hiddenAt=Date.now();
@@ -1880,7 +1880,7 @@ async function start(){
   const savedQ=uiState.get('query','');   // resume a search started from the other view
   if(savedQ){ $("q").value=savedQ; doSearch(); }
   lastListTick=Date.now();
-  sideTimer=setInterval(sideTick,eventStreamOpen?15000:LIST_POLL_MS);
+  sideTimer=setInterval(sideTick,eventStreamOpen?LIST_STREAM_POLL_MS:LIST_POLL_MS);
 }
 function track(){
   const prev=cur;
@@ -2371,14 +2371,15 @@ function renderImageGallery(container, sid, images){
   if(!images.length){container._imageSignature=null;container.replaceChildren();return;}
   const signature=JSON.stringify([sid,images]);
   if(container._imageSignature===signature)return;
-  container._imageSignature=signature;
+  const expanded=container._imageSid===sid && container._imageExpanded===true;
+  container._imageSid=sid; container._imageExpanded=expanded; container._imageSignature=signature;
   container.replaceChildren();
   const toggle=document.createElement('button');
   toggle.type='button'; toggle.className='image-gallery-toggle';
   toggle.textContent='Images ('+images.length+')';
-  toggle.setAttribute('aria-expanded','false');
-  const grid=document.createElement('div');grid.className='image-gallery-grid';grid.hidden=true;
-  toggle.onclick=()=>{grid.hidden=!grid.hidden;toggle.setAttribute('aria-expanded',String(!grid.hidden));};
+  toggle.setAttribute('aria-expanded',String(expanded));
+  const grid=document.createElement('div');grid.className='image-gallery-grid';grid.hidden=!expanded;
+  toggle.onclick=()=>{grid.hidden=!grid.hidden;container._imageExpanded=!grid.hidden;toggle.setAttribute('aria-expanded',String(!grid.hidden));};
   images.forEach((image,i)=>{
     const url='/api/image?id='+encodeURIComponent(sid)+'&ref='+encodeURIComponent(image.ref);
     const button=document.createElement('button');button.type='button';button.className='image-gallery-item';
