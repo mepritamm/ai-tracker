@@ -143,15 +143,27 @@ class IndexTest(unittest.TestCase):
         self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['alpha']))
         with open(path, 'ab') as fh:
             fh.write(b'omega')
-        self.assertIsNone(tindex.shortlist('fixture:', ['omega']))
+        self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['omega']))
         tindex.sweep()
-        self.assertIsNone(tindex.shortlist('fixture:', ['omega']))
+        self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['omega']))
         with open(path, 'ab') as fh:
             fh.write(b'\n')
         tindex.sweep()
         self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['omega']))
         self.file('new.txt', b'omega\n')
-        self.assertIsNone(tindex.shortlist('fixture:', ['omega']))
+        self.assertEqual({'fixture:one.txt', 'fixture:new.txt'}, tindex.shortlist('fixture:', ['omega']))
+
+    def test_changed_new_and_partial_candidates_and_cap(self):
+        original = self.file('a.txt', b'alpha\n')
+        self.file('b.txt', b'beta\n')
+        tindex.sweep()
+        self.file('a.txt', b'newer words\n')
+        self.file('c.txt', b'other words\n')
+        with mock.patch.object(tindex, '_DIRECT_SCAN_CAP', 2):
+            self.assertEqual({'fixture:a.txt', 'fixture:c.txt'}, tindex.shortlist('fixture:', ['missing']))
+            self.file('d.txt', b'still newer\n')
+            self.assertIsNone(tindex.shortlist('fixture:', ['missing']))
+        self.assertTrue(os.path.exists(original))
 
     def test_truncation_and_deletion_remove_postings(self):
         path = self.file('one.txt', b'alpha alpha\n')
@@ -161,7 +173,7 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(set(), tindex.shortlist('fixture:', ['alpha']))
         self.assertEqual({'fixture:one.txt'}, tindex.shortlist('fixture:', ['omega']))
         os.unlink(path)
-        self.assertIsNone(tindex.shortlist('fixture:', ['omega']))
+        self.assertEqual(set(), tindex.shortlist('fixture:', ['omega']))
         tindex.sweep()
         self.assertEqual(set(), tindex.shortlist('fixture:', ['omega']))
 
@@ -169,10 +181,10 @@ class IndexTest(unittest.TestCase):
         large = self.file('00-big.txt', b'first\noversizedneedle and other text\n')
         self.file('01-small.txt', b'alpha\n')
         for _ in range(5):
-            tindex.sweep(budget_bytes=10)
-            candidates = tindex.shortlist('fixture:', ['alpha'])
-            if candidates is not None:
+            state = tindex.sweep(budget_bytes=10)
+            if state['state'] == 'ready':
                 break
+        candidates = tindex.shortlist('fixture:', ['alpha'])
         self.assertEqual({'fixture:00-big.txt', 'fixture:01-small.txt'}, candidates)
         with open(large, encoding='utf-8') as f:
             self.assertNotIn('alpha', f.read())
@@ -218,13 +230,13 @@ class IndexTest(unittest.TestCase):
             tindex.sweep()
             self.assertEqual({'same'}, tindex.shortlist('fixture:', ['alpha']))
             docs.return_value = [('same', a), ('same', b), ('unique', unique)]
-            self.assertIsNone(tindex.shortlist('fixture:', ['beta']))
+            self.assertEqual({'same'}, tindex.shortlist('fixture:', ['beta']))
             result = tindex.sweep()
             self.assertEqual('ready', result['state'])
             self.assertEqual({'same'}, tindex.shortlist('fixture:', ['beta']))
             self.assertEqual({'same', 'unique'}, tindex.shortlist('fixture:', ['gamma']))
             docs.return_value = [('same', b), ('unique', unique)]
-            self.assertIsNone(tindex.shortlist('fixture:', ['beta']))
+            self.assertEqual({'same'}, tindex.shortlist('fixture:', ['beta']))
             tindex.sweep()
             self.assertEqual({'same'}, tindex.shortlist('fixture:', ['beta']))
             self.assertEqual(set(), tindex.shortlist('fixture:', ['alpha']))

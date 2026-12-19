@@ -53,7 +53,7 @@ def build(days, tz, now=None, day=None):
                         'caveat': 'Resumed or forked sessions that copy history can count it again (typically a few percent)'},
               'tools': {'items': [], 'dead_weight': []}, 'commands': [], 'timeline': [],
               'built_pct': raw.get('built_pct', 0), 'oversized': raw.get('oversized', 0),
-              'note': raw.get('note', ''), 'day': selected.isoformat(), 'day_min': _local(since, tz).date().isoformat(),
+              'note': raw.get('note', ''), 'ready': False, 'day': selected.isoformat(), 'day_min': _local(since, tz).date().isoformat(),
               'day_max': local_today.isoformat(), 'day_start': start, 'day_end': end}
     if tindex.status().get('reason') == tindex.NO_FILE_LOCK or tindex.NO_FILE_LOCK in result['note']:
         result['note'] = _NO_LOCK
@@ -61,6 +61,7 @@ def build(days, tz, now=None, day=None):
         return result
     if result['note']:
         return result
+    result['ready'] = True
     marker = raw.get('rebuilt_at')
     if marker is not None and since < marker:
         result['note'] = 'costs before %s were computed when the cache was initialized or rebuilt' % _local(marker, tz).strftime('%Y-%m-%d %H:%M')

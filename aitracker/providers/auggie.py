@@ -574,6 +574,7 @@ def _degraded_auggie_detail(session_id, f):
         "fail_cmd": None,
         "parse_error": {"line": None, "parsed_before": 0},
         "artifacts": [],
+        "images": [],
         "prs": [],
         "narrative": [],
         "message": "This session's file exists but could not be read (corrupt or truncated JSON).",

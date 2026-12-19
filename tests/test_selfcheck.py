@@ -1659,6 +1659,31 @@ def _run():
 _ANCH = (("fable", 65, 50.0), ("opus", 59, 20.0), ("sonnet", 55, 15.0), ("haiku", 37, 5.0))
 
 
+class ParserSelfcheckCoverage(unittest.TestCase):
+    def test_builtin_selfcheck_rejects_each_provider_parser_regression(self):
+        import contextlib
+        import io
+        from aitracker import cli
+        from aitracker.providers import claude, auggie
+        for provider, function in ((claude, 'parse_session'), (auggie, 'parse_auggie')):
+            original = getattr(provider, function)
+            for field in ('context_series', 'usage_mix'):
+                with self.subTest(provider=provider.__name__, field=field):
+                    def broken(*args, **kwargs):
+                        result = original(*args, **kwargs)
+                        if isinstance(result, dict) and field in result:
+                            result[field] = [] if field == 'context_series' else {}
+                        return result
+                    output = io.StringIO()
+                    with mock.patch.object(provider, function, side_effect=broken), \
+                         mock.patch.object(unittest.TestLoader, 'discover', return_value=unittest.TestSuite()), \
+                         contextlib.redirect_stderr(output), contextlib.redirect_stdout(io.StringIO()):
+                        with self.assertRaises(SystemExit) as status:
+                            cli._selfcheck()
+                    self.assertEqual(status.exception.code, 1)
+                    self.assertIn('test_' + field + '_providers', output.getvalue())
+
+
 class OpenRouterTierSelfcheck(unittest.TestCase):
     def test_tier_policy(self):
         from aitracker.accounts import _acct_orm_classify, _acct_orm_row

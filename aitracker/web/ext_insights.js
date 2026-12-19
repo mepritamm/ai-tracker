@@ -34,7 +34,7 @@ window.CR.insights = (function () {
     var dayLabel = el('label', 'Timeline day '), dayInput = el('input'); dayInput.type = 'date'; dayInput.value = data.day || ''; if (data.day_min) dayInput.min = data.day_min; if (data.day_max) dayInput.max = data.day_max;
     dayInput.addEventListener('change', function () { day = dayInput.value; load(); }); dayLabel.appendChild(dayInput); controls.appendChild(dayLabel); page.appendChild(controls);
     if (data.note) page.appendChild(el('p', data.note));
-    if (data.note && data.note.indexOf('Usage history unavailable on this platform') === 0) return;
+    if (data.ready === false) return;
     page.appendChild(el('p', 'Cache built: ' + (data.built_pct || 0) + '%; oversized records skipped (whole cache): ' + (data.oversized || 0) + '.'));
     var spend = section('Spend over time'); spend.appendChild(el('p', 'Total ' + money(data.spend.total) + (data.spend.unpriced ? ' (partial; ' + data.spend.unpriced + ' unpriced records)' : '') + ' - priced when recorded.'));
     if (data.spend.caveat) spend.appendChild(el('p', data.spend.caveat));

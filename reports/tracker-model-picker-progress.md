@@ -133,7 +133,7 @@ Result: NOT PERFORMED. The Claude-in-Chrome extension was not connected (tabs_co
 - To finish: connect Chrome with the extension signed in, then rerun checks (a)-(d).
 
 ## Browser check via Playwright (61b2100)
-Scratch server on port 8861 (stopped after). Playwright session via linkpage-browser-core. Screenshots: /Users/pritammondal/Documents/Projects/AIengg/link-page/LinkPage/tools/platform-playwright/.artifacts/2026-11-23T11-53-21-090Z/ (689-click, 690/692-screenshot Config -> Models, 698-screenshot classic New-session Models section).
+Scratch server on port 8861 (stopped after). Playwright session via the local orchestration app's browser tool. Screenshots were saved in its platform-playwright artifacts directory at 2026-11-23T11-53-21-090Z (689-click, 690/692-screenshot Config -> Models, 698-screenshot classic New-session Models section).
 - (a) PASS: iframe re-load of the page with error/unhandledrejection/console.error hooks: zero errors; ExtLaunch, ExtModels, ExtVT globals exist. No errors during Config/Models/Rescan/New-session either.
 - (b) PASS with defect D1: headings in order Wrappers, Defaults, Models, LiteLLM, OpenRouter model listing. After Rescan: claude-mix ("mix · proxy runs inside the terminal pane") and claude-or ("or-lib · installed") listed with kind/status and paths.
 - (c) PASS: Rescan re-rendered the list with no errors.

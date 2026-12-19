@@ -50,6 +50,33 @@ def _selfcheck():
                 with mock.patch.object(config, "AUGGIE_SESSIONS", os.path.join(tmp, "sessions")):
                     self.assertEqual(auggie.parse_auggie("fixture")["images"][0]["ref"], "0:0")
 
+        def _usage_details(self):
+            from .providers import claude, auggie
+            usage = {'input_tokens': 10, 'cache_read_input_tokens': 5,
+                     'cache_creation_input_tokens': 3, 'output_tokens': 4}
+            with tempfile.TemporaryDirectory(prefix='tracker-usage-selfcheck-') as tmp:
+                path = os.path.join(tmp, 'fixture.jsonl')
+                with open(path, 'w') as fh:
+                    fh.write(json.dumps({'type': 'assistant', 'timestamp': '2026-07-13T12:00:00Z',
+                        'message': {'id': 'm1', 'model': 'claude-opus-4-5', 'usage': usage, 'content': []}}) + '\n')
+                with open(os.path.join(tmp, 'fixture.json'), 'w') as fh:
+                    json.dump({'sessionId': 'fixture', 'chatHistory': [{'finishedAt': '2026-07-13T12:00:00Z',
+                        'exchange': {'response_nodes': [{'token_usage': usage}]}}]}, fh)
+                with mock.patch.multiple(claude, load_tasks=lambda *a: [], load_titles=lambda: {},
+                        load_notes=lambda: {}, _host_start=lambda *a: 0, _blocked_jobs=lambda: {},
+                        _live_daemon_shorts=lambda: set(), job_for=lambda *a: None,
+                        mcp_state=lambda *a: {}, child_agent_sessions=lambda *a: []), \
+                     mock.patch.object(config, 'AUGGIE_SESSIONS', tmp):
+                    return claude.parse_session(path), auggie.parse_auggie('fixture')
+
+        def test_context_series_providers(self):
+            for detail in self._usage_details():
+                self.assertEqual([p[1] for p in detail['context_series']], [18])
+
+        def test_usage_mix_providers(self):
+            for detail in self._usage_details():
+                self.assertEqual((detail['usage_mix']['uncached_in'], detail['usage_mix']['cache_read']), (10, 5))
+
         def test_gateway_settings_argv(self):
             # These are synthetic entries and a synthetic key; no real wrapper is run.
             with tempfile.TemporaryDirectory(prefix="tracker-selfcheck-") as tmp:

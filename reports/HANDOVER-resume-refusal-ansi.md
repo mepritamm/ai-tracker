@@ -243,7 +243,7 @@ with `nohup`/`disown` (parent PID 1) and afterwards verify all three: `lsof -nP 
 grep -i python`, `cat aitracker/port`, and an HTTP 200 on 8790. Currently: pid 89098, port file
 8790, ppid 1.
 
-**The dashboard restart, and the caveat that matters.** 8787 turned out to be **LinkPage**, not
+**The dashboard restart, and the caveat that matters.** 8787 turned out to be the local orchestration app, not
 ai-tracker — ai-tracker was already on 8790 (pid 50847), running pre-fix code. Stopped by PID (never
 `pkill -f aitracker`) and restarted on 8790, now serving the new page (`vtstarting` present,
 `aitracker/port` = 8790). **It is running FROM THIS WORKTREE**, because worktree isolation forbids

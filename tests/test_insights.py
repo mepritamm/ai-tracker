@@ -58,6 +58,7 @@ class InsightsTest(unittest.TestCase):
         self.assertEqual(result['note'], 'costs before 2025-01-01 12:00 were computed when the cache was initialized or rebuilt')
         self.assertEqual(result['oversized'], 3)
         self.assertEqual(result['built_pct'], 80)
+        self.assertIs(result['ready'], True)
 
     def test_spend_warns_about_copied_history(self):
         result = self.build()
@@ -71,10 +72,17 @@ class InsightsTest(unittest.TestCase):
         raw = data(); raw['note'] = 'Usage cache unavailable: ' + tindex.NO_FILE_LOCK + '.'
         result = self.build(raw)
         self.assertEqual(result['note'], 'Usage history unavailable on this platform (no file locking)')
+        self.assertIs(result['ready'], False)
         self.assertEqual(result['spend']['buckets'], [])
         self.assertEqual(result['tools']['items'], [])
         self.assertEqual(result['commands'], [])
         self.assertEqual(result['timeline'], [])
+
+    def test_other_unavailable_note_is_not_ready(self):
+        raw = data(); raw['note'] = 'An unavailable cache'
+        result = self.build(raw)
+        self.assertIs(result['ready'], False)
+        self.assertEqual(result['note'], 'An unavailable cache')
 
     def test_bounded_days(self):
         for n in (0, 91):
@@ -125,6 +133,7 @@ class InsightsIntegrationTests(unittest.TestCase):
         with mock.patch.object(tindex, 'fcntl', None):
             result = insights.build(1, 0, now=NOW)
         self.assertEqual(result['note'], 'Usage history unavailable on this platform (no file locking)')
+        self.assertIs(result['ready'], False)
         self.assertEqual(result['spend']['buckets'], [])
         self.assertEqual(result['timeline'], [])
 

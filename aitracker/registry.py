@@ -464,6 +464,7 @@ def parse_any(sid):
     # guarantee as all_sessions()'s (line ~89 above) for any provider that doesn't (Augment
     # ext honestly has no Bash-equivalent concept, so it never will) — the key always exists.
     d.setdefault("fail_cmd", None)
+    d.setdefault("images", [])  # shared detail shape, including providers with no image support
     d.setdefault("heartbeat", empty_heartbeat())   # same seam guarantee: the key always exists
     # parse_error: honest "a line/record in this session's transcript failed to parse"
     # signal (design_handoff_control_room/04's "Something broke" degraded state) — each

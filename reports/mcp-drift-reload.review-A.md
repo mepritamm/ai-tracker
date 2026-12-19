@@ -62,7 +62,7 @@ over the 25 newest real transcripts and printed only server names / counts.
   set (`--mcp-config`, `--strict-mcp-config`). In the last 300 transcripts: sdk-cli 108,
   claude-desktop 104, cli 81, claude-vscode 6.
 - Repro (real data): desktop transcript `3e0d7871` → 10 loaded, `missing` = 20+ user-scope
-  `linkpage-*` servers. Not live now (stale False); while live it would badge "config changed" for
+  local orchestration app servers. Not live now (stale False); while live it would badge "config changed" for
   every one. Expected: unknown (no badge).
 - Fix direction: only judge sessions whose launcher reads the shared config: entrypoint in
   `{"cli", "claude-vscode"}` (bg jobs report `cli` — verified in `~/.claude/sessions/*.json`); others

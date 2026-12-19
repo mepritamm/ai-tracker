@@ -741,7 +741,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 with index.search_report() as report:
                     hits = search_all(query)
-                headers = {'X-Search-Index': 'used' if report['used'] and not report['scan'] else 'scan:incomplete'}
+                index_status = ('used:hybrid' if report.get('hybrid') else 'used') if report['used'] and not report['scan'] else 'scan:incomplete'
+                headers = {'X-Search-Index': index_status}
                 if report['truncated']:
                     headers['X-Search-Truncated'] = '1'
                 self._json(hits, headers=headers)

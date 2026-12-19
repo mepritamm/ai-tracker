@@ -1,8 +1,8 @@
 """Private, rebuildable contentless search index.
 
-Providers opt in by enumerating documents without reading their contents and by
-extracting at most the supplied byte budget per call. Search remains a scan
-until every document for that provider has been indexed and is still current.
+Providers enumerate documents and extract within a byte budget. Search uses FTS
+candidates plus a direct scan of changed, unindexed and ambiguous documents;
+it falls back to a full scan when the index or candidate coverage is unsafe.
 """
 import contextlib
 from collections import Counter
@@ -25,6 +25,7 @@ from . import config
 from .providers.base import DirectScanRequired
 
 SCHEMA = 1
+_DIRECT_SCAN_CAP = 2000  # same bound as providers' indexed candidate scans
 NO_FILE_LOCK = 'no file locking on this platform'
 
 
@@ -333,24 +334,27 @@ def shortlist(provider, terms):
                 return None
             indexed = {sid: (path, ino, size, mt, complete) for sid, path, ino, size, mt, complete in
                        db.execute('SELECT sid,path,ino,size,mtime_ns,complete FROM docs WHERE provider=?', (provider,))}
-            if set(indexed) != set(counts) - duplicates:
-                return None
             skipped = set(duplicates)
+            stale = set()
             for sid, path in paths:
                 if sid in duplicates:
                     continue
                 st = os.stat(path)
-                if indexed[sid][4] == 2:
-                    # Always scan this file, even if it has grown or been replaced.
-                    skipped.add(sid)
-                elif indexed[sid] != (path, st.st_ino, st.st_size, st.st_mtime_ns, 1):
-                    return None
+                if indexed.get(sid) != (path, st.st_ino, st.st_size, st.st_mtime_ns, 1):
+                    # Includes unindexed, partially indexed and always-scan files.
+                    stale.add(sid)
+                    if len(stale) > _DIRECT_SCAN_CAP:
+                        return None
+            skipped.update(stale)
             result = None
             for term in terms:
                 phrase = '"' + term.replace('"', '""') + '"'
                 ids = {r[0] for r in db.execute('SELECT DISTINCT docs.sid FROM fts JOIN chunk ON chunk.rowid=fts.rowid JOIN docs ON docs.id=chunk.doc WHERE fts MATCH ? AND docs.provider=?', (phrase, provider))}
                 result = ids if result is None else result & ids
-            return (result or set()) | skipped
+            report = getattr(_SEARCH, 'report', None)
+            if skipped and report is not None:
+                report['hybrid'] = True
+            return ((result or set()) & set(counts)) | skipped
         finally:
             db.close()
     except (OSError, sqlite3.Error, ValueError, TypeError):

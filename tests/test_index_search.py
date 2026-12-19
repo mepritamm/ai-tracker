@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from aitracker import config, registry, server, tindex, usage_acc
-from aitracker.providers.claude import ClaudeProvider, search_sessions
+from aitracker.providers.claude import ClaudeProvider, search_sessions, _session_meta
 from aitracker.providers.auggie import AuggieProvider, search_auggie
 from aitracker.providers.augment_ext import AugmentVscodeProvider
 
@@ -48,10 +48,10 @@ class SearchIndexIntegration(unittest.TestCase):
 
     def build(self, budget=50 << 20):
         for _ in range(20):
-            tindex.sweep(budget_bytes=budget)
-            if all(tindex.shortlist(p.prefix, ['alpha']) is not None for p in self.providers):
+            state = tindex.sweep(budget_bytes=budget)
+            if state['state'] == 'ready':
                 return
-        self.fail('index did not reach an exhaustive candidate state')
+        self.fail('index did not finish building')
 
     def test_index_and_scan_return_same_results_including_dynamic_titles(self):
         self.claude_file('claude-id', 'alpha omega')
@@ -80,6 +80,70 @@ class SearchIndexIntegration(unittest.TestCase):
                     scanned = registry.search_all(query)
                 self.assertEqual(indexed, scanned)
         self.assertIn('augment-vscode:ws:task', [x['id'] for x in registry.search_all('folderfox alpha')])
+
+    def test_http_stale_transcript_scans_only_candidates(self):
+        self.claude_file('old-match', 'alpha')
+        changed = self.claude_file('growing', 'before')
+        untouched = [self.claude_file('untouched-%d' % i, 'other') for i in range(3)]
+        self.build()
+        # Session metadata is normally cached by the list; cold-cache title checks
+        # still read metadata from unmatched files even with an indexed shortlist.
+        for path in untouched:
+            _session_meta(path)
+        with open(changed, 'a') as f:
+            f.write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'alpha'}}) + '\n')
+        srv = server.Server(('127.0.0.1', 0), server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        real_open = open
+        reads = []
+        def tracked_open(path, *args, **kwargs):
+            if str(path) in untouched:
+                reads.append(str(path))
+            return real_open(path, *args, **kwargs)
+        with mock.patch.object(registry, 'PROVIDERS', [self.providers[0]]), \
+             mock.patch('builtins.open', side_effect=tracked_open):
+            c = http.client.HTTPConnection('127.0.0.1', srv.server_address[1], timeout=30)
+            c.request('GET', '/api/search?q=alpha')
+            response = c.getresponse()
+            rows, header = json.loads(response.read()), response.getheader('X-Search-Index')
+            c.close()
+        self.assertEqual({'old-match', 'growing'}, {row['id'] for row in rows})
+        self.assertEqual([], reads)
+        self.assertEqual('used:hybrid', header)
+
+    def test_changed_and_new_auggie_sessions_are_direct_candidates(self):
+        path = os.path.join(self.auggie, 'old.json')
+        with open(path, 'w') as f:
+            json.dump({'sessionId': 'old', 'chatHistory': []}, f)
+        self.build()
+        for name in ('old', 'new'):
+            with open(os.path.join(self.auggie, name + '.json'), 'w') as f:
+                json.dump({'sessionId': name, 'chatHistory': [
+                    {'exchange': {'request_message': 'alpha'}}]}, f)
+        with tindex.search_report() as report:
+            rows = search_auggie('alpha')
+        self.assertEqual({'auggie:old', 'auggie:new'}, {row['id'] for row in rows})
+        self.assertTrue(report.get('hybrid'))
+        self.assertTrue(report['used'])
+        self.assertFalse(report['scan'])
+
+    def test_changed_extension_task_matches_multiword_query(self):
+        ws = os.path.join(self.workspace, 'ws')
+        tasks = os.path.join(ws, 'Augment.vscode-augment', 'augment-user-assets', 'task-storage', 'tasks')
+        os.makedirs(tasks)
+        path = os.path.join(tasks, 'task.json')
+        with open(path, 'w') as f:
+            json.dump({'uuid': 'task', 'name': 'ordinary', 'description': 'before'}, f)
+        self.build()
+        with open(path, 'w') as f:
+            json.dump({'uuid': 'task', 'name': 'ordinary', 'description': 'alpha omega'}, f)
+        with tindex.search_report() as report:
+            rows = self.providers[2].search('alpha omega')
+        self.assertEqual(['augment-vscode:ws:task'], [row['id'] for row in rows])
+        self.assertTrue(report.get('hybrid'))
+        self.assertFalse(report['scan'])
 
     def test_duplicate_claude_ids_do_not_block_index_or_usage(self):
         first = self.claude_file('duplicate', 'firstuniqueneedle')

@@ -34,12 +34,18 @@ console.log(JSON.stringify({text:all(root), svg:count(root,'svg')}));
         return json.loads(p.stdout)
 
     def test_no_lock_view_shows_message_without_charts_or_series(self):
-        result = self.draw({'note': 'Usage history unavailable on this platform (no file locking)', 'day': '2025-01-01',
+        result = self.draw({'ready': False, 'note': 'Different unavailable message', 'day': '2025-01-01',
                             'spend': {'buckets': [{'label': 'unexpected', 'series': []}], 'total': 1},
                             'tools': {'items': []}, 'commands': [], 'timeline': []})
-        self.assertIn('Usage history unavailable on this platform (no file locking)', result['text'])
+        self.assertIn('Different unavailable message', result['text'])
         self.assertNotIn('unexpected', result['text'])
         self.assertEqual(result['svg'], 0)
+
+    def test_ready_rebuild_note_renders_panels(self):
+        result = self.draw({'ready': True, 'note': 'Usage history unavailable on this platform: old data rebuilt',
+                            'day_start': 0, 'day_end': 86400, 'spend': {'total': 0, 'buckets': []},
+                            'tools': {'items': []}, 'commands': [], 'timeline': []})
+        self.assertIn('Spend over time', result['text'])
 
     def test_all_four_panels_render_populated_data(self):
         result = self.draw({'note': '', 'day': '2025-01-01', 'day_start': 0, 'day_end': 86400,

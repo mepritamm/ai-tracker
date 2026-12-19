@@ -28,6 +28,27 @@ from aitracker import config
 from aitracker.providers.claude import parse_session
 from aitracker.providers.auggie import parse_auggie, _AUGGIE_LIST_CACHE
 from aitracker.registry import parse_any
+from unittest import mock
+
+
+class DetailImagesContractTests(unittest.TestCase):
+    def test_corrupt_auggie_and_extra_provider_have_images(self):
+        from aitracker import registry
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, 'broken.json'), 'w') as f:
+                f.write('{bad')
+            with mock.patch.object(config, 'AUGGIE_SESSIONS', tmp):
+                direct = parse_auggie('broken')
+                detail = parse_any('auggie:broken')
+            self.assertEqual(direct['images'], [])
+            self.assertEqual(detail['images'], [])
+            self.assertIsNotNone(detail['parse_error'])
+            provider = mock.Mock()
+            provider.prefix = 'other:'
+            provider.parse.return_value = {'meta': {}}
+            with mock.patch.object(registry, 'provider_for', return_value=provider), \
+                 mock.patch.object(registry, 'term_home', return_value=('', '')):
+                self.assertEqual(parse_any('other')['images'], [])
 
 
 def _write_lines(path, lines):

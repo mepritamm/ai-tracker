@@ -72,6 +72,7 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > file.*
 > *Data note (image gallery): `/api/image` decodes one base64 image block from one transcript line (or one Auggie
 > `image_node`) per request and returns it as png/jpeg/gif/webp with `nosniff` and `no-store`; nothing is written.*
+   > *Data note (unread markers and prompt library, user-approved 2026-12-19: "Add a data note"): two more app-owned, gitignored state files are written through `store._load_json`/`_save_json` (atomic, read live), like `flags.json`/`titles.json`. `aitracker/seen.json` maps a session id to its last-seen time; `store.load_seen` initializes it on a list read and `store.mark_seen`/`mark_unread` (via `_mark_seen`) update it when a local caller opens a session or marks it unread. `aitracker/prompts.json` is the prompt library; only `store.save_prompt`, `delete_prompt` and `use_prompt`, from a local caller's save, delete or use, write it. Neither holds a credential or any transcript text beyond the prompt the user saved, and neither touches session logs.*
 7. **Confirm the real log shape** — open an actual `~/.claude/projects/*.jsonl` or `~/.augment/sessions/*.json` — before writing or changing a parser. Guessing a schema is the #1 cause of bad fixes here.
 8. Keep the `BrokenPipeError`/`ConnectionResetError` guards — clients disconnect mid-poll every 2s.
 
