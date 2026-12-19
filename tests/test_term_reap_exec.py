@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -127,6 +128,78 @@ class ReapAcrossExec(unittest.TestCase):
         self.assertTrue(ok, "an adopted child was not reaped")
         self.assertTrue(_wait_for(lambda: term_vt._ORPHAN_THREAD is None, 3 * term_vt.ORPHAN_POLL),
                         "the reaper thread kept running with nothing to wait on")
+
+    def test_reaper_waits_only_on_named_pids(self):
+        """M1: the reaper waits on the pids it adopted, never waitpid(-1): a sibling child's exit status
+        stays with its own waiter."""
+        a = os.posix_spawn("/bin/sh", ["sh", "-c", "sleep 1.5"], os.environ)
+        b = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 7"], os.environ)
+        try:
+            time.sleep(0.3)         # B is a zombie, A still running, for the reaper's first passes
+            term_vt.adopt_orphans([a])
+            # A gone means the reaper made passes while B was an unwaited zombie
+            self.assertTrue(_wait_for(lambda: _reaped(a), 3 + 2 * term_vt.ORPHAN_POLL),
+                            "the adopted child was not reaped")
+            got, status = os.waitpid(b, 0)
+            self.assertEqual(got, b)
+            self.assertEqual(os.WEXITSTATUS(status), 7)
+        finally:
+            _cleanup(a)
+            _cleanup(b)
+
+    def test_adopt_inherited_cutoff_boundary(self):
+        """L2: only a child born strictly before floor(t0) is adopted; one born in t0's own second, or after,
+        belongs to this image and is left alone (the same-second one waits for the next exec)."""
+        now = int(time.time())
+        t0 = now + 0.5
+        me = os.getpid()
+        a, b, c = 999991, 999992, 999993     # never waited on: _reap_now and adopt_orphans are stubbed
+        fmt = lambda x: time.strftime("%a %b %e %H:%M:%S %Y", time.gmtime(x))
+        listing = "".join("  %d %d %s\n" % (pid, me, fmt(born))
+                          for pid, born in ((a, now - 1), (b, now), (c, now + 1)))
+        reaped, adopted = [], []
+        with mock.patch.object(term_vt.subprocess, "run", return_value=mock.Mock(stdout=listing)), \
+                mock.patch.object(term_vt, "_reap_now", lambda pid: reaped.append(pid) or False), \
+                mock.patch.object(term_vt, "adopt_orphans", lambda pids: adopted.append(list(pids)) or len(pids)):
+            self.assertEqual(term_vt._real_adopt_inherited(t0), 1)
+        self.assertEqual(reaped, [a])
+        self.assertEqual(adopted, [[a]])
+
+    def test_adopt_orphans_recovers_from_a_failed_thread_start(self):
+        """L3: a reaper thread that fails to start neither raises into finish() nor disables reaping: the
+        next hand-off starts the thread and both pids are reaped."""
+        self.assertTrue(_wait_for(lambda: term_vt._ORPHAN_THREAD is None, 3 * term_vt.ORPHAN_POLL))
+        real_start = threading.Thread.start
+        fails = []
+
+        def start(th):
+            if th.name == "term-orphan-reaper" and not fails:
+                fails.append(th)
+                raise RuntimeError("can't start new thread")
+            return real_start(th)
+
+        def reset():        # never leave a never-started thread behind for later tests
+            th = term_vt._ORPHAN_THREAD
+            if th is not None and not th.is_alive():
+                term_vt._ORPHAN_THREAD = None
+        self.addCleanup(reset)
+        p1 = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 0"], os.environ)
+        p2 = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 0"], os.environ)
+        raised = None
+        try:
+            with mock.patch.object(threading.Thread, "start", start):
+                try:
+                    term_vt.adopt_orphans([p1])
+                except RuntimeError as e:
+                    raised = e
+            self.assertEqual(len(fails), 1, "the reaper thread start was not attempted")
+            term_vt.adopt_orphans([p2])
+            ok = _wait_for(lambda: _reaped(p1) and _reaped(p2), 3 * term_vt.ORPHAN_POLL + 1)
+        finally:
+            _cleanup(p1)
+            _cleanup(p2)
+        self.assertIsNone(raised, "a failed thread start raised out of adopt_orphans")
+        self.assertTrue(ok, "reaping stayed disabled after a failed thread start")
 
 
 class RunOrder(unittest.TestCase):

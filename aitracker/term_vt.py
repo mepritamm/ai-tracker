@@ -1725,7 +1725,7 @@ def adopt_orphans(pids):
     steal a subprocess.Popen's status (Popen then reports returncode 0 for a failed git/gh/lsof).
     Signals nothing. Returns how many were added; starts the thread when it is not running."""
     global _ORPHAN_THREAD
-    added, dropped = 0, 0
+    added, dropped, failed = 0, 0, None
     with _ORPHAN_LOCK:
         for pid in pids:
             pid = int(pid)
@@ -1737,8 +1737,14 @@ def adopt_orphans(pids):
             _ORPHANS.add(pid)
             added += 1
         if _ORPHANS and _ORPHAN_THREAD is None:
-            _ORPHAN_THREAD = threading.Thread(target=_orphan_loop, name="term-orphan-reaper", daemon=True)
-            _ORPHAN_THREAD.start()
+            th = threading.Thread(target=_orphan_loop, name="term-orphan-reaper", daemon=True)
+            try:
+                th.start()          # its first pass blocks on this lock until _ORPHAN_THREAD is set
+                _ORPHAN_THREAD = th
+            except RuntimeError as e:
+                failed = e          # pids stay adopted; the next call retries the start
+    if failed is not None:
+        print("[ai-tracker] orphan reaper did not start (%s); retrying on the next hand-off" % failed)
     if dropped:
         print("[ai-tracker] orphan reaper full (%d): %d pid(s) not adopted" % (ORPHAN_MAX, dropped))
     return added
@@ -1767,13 +1773,18 @@ def _orphan_loop():
     """Thread body: a pass, then exit (clearing _ORPHAN_THREAD under the lock, so adopt_orphans restarts
     it race-free) once nothing is left, else sleep ORPHAN_POLL."""
     global _ORPHAN_THREAD
-    while True:
-        _orphan_pass()
+    try:
+        while True:
+            _orphan_pass()
+            with _ORPHAN_LOCK:
+                if not _ORPHANS:
+                    _ORPHAN_THREAD = None
+                    return
+            time.sleep(ORPHAN_POLL)
+    finally:                    # an unexpected exit must not leave a dead thread marked as running
         with _ORPHAN_LOCK:
-            if not _ORPHANS:
+            if _ORPHAN_THREAD is threading.current_thread():
                 _ORPHAN_THREAD = None
-                return
-        time.sleep(ORPHAN_POLL)
 
 
 def _parse_lstart(s):
@@ -1805,6 +1816,9 @@ def adopt_inherited(t0):
         if int(parts[1]) != me:
             continue
         born = _parse_lstart(parts[2])
+        # ponytail: lstart has whole-second resolution, so a child the previous image started in t0's own
+        # second is not adopted here (it is adopted on the next exec). Strict `<` on floor(t0) is what keeps
+        # every child of this image with its owner; don't loosen it to `<=`.
         if born is not None and born < cutoff:
             pids.append(int(parts[0]))
     if not pids:

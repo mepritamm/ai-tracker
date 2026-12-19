@@ -61,3 +61,21 @@ named in `.claude/rules/conventions.md`, that wording is theirs to add; none was
 - Live confirmation after landing (user's step): press Update in the app, then
   `ps -eo ppid=,stat= | awk -v s=<server pid> '$1==s && $2 ~ /^Z/' | wc -l` should drop to 0 within seconds.
 - Not pushed; `/branch-sync` + push + `/tracker-push` remain.
+
+## Applied review fixes
+
+Source: `reports/live-fix-reap-reconcile.md` (APPLY / DOCUMENT rows) against `reports/live-fix-reap-review.md`.
+Every red proof was a scoped edit of a copy of `aitracker/term_vt.py`, run, then the copy restored (no `git stash`;
+`grep -c REVERTED` = 0 and `git diff aitracker/` empty after each restore). Each run: `unset TRACKER_AUTH OR_KEY_CMD;`
+one module per process.
+
+| Finding | Change | Red (before / under mutation) | Green |
+|---|---|---|---|
+| M1 | `test_reaper_waits_only_on_named_pids`: adopt A (`sleep 1.5`), leave B (`exit 7`) a zombie, assert A reaped and B's own `waitpid` still returns status 7. Code unchanged. | `_reap_now` → `os.waitpid(-1, WNOHANG)`: RED 3/3 runs ("the adopted child was not reaped": the reaper took B's status and dropped A). A first draft with A = `sleep 0.3` stayed green under the mutation (the reaper's `-1` returned A first), so A now outlives B's exit. | 3/3 OK restored |
+| L2 | `test_adopt_inherited_cutoff_boundary`: canned `ps` rows born at `floor(t0)-1`, `floor(t0)`, `floor(t0)+1` (t0 = floor(now)+0.5), `_reap_now`/`adopt_orphans` stubbed; asserts return 1 and only the first pid seen. | `born <= cutoff`: RED (`2 != 1`). `cutoff = int(t0) + 60`: RED (`3 != 1`). | OK |
+| L3 | `adopt_orphans` sets `_ORPHAN_THREAD` only after `start()` succeeds (still under the lock, which the thread's first pass waits on); a `RuntimeError` from `start()` leaves the pids adopted, logs one line, and the next call retries. `_orphan_loop` wraps its body in `try/finally` clearing `_ORPHAN_THREAD` when it is still this thread. Test `test_adopt_orphans_recovers_from_a_failed_thread_start` makes the reaper's `Thread.start` raise once (other threads untouched), then hands off a second pid. | Before the fix: RED (`RuntimeError("can't start new thread")` raised out of `adopt_orphans`; the second hand-off started no thread). | OK |
+| L1 | One `ponytail:` comment at the `born < cutoff` comparison: a child the previous image started in t0's own second is adopted on the next exec; don't loosen to `<=`. | n/a (documentation; L2 pins the boundary) | n/a |
+| L4 | Left as is (reconcile: overstated). The `_no_signals` and `ps` mocks patch the global `os.kill`/`killpg`/`subprocess.run`, but each patch is scoped to one test's duration; test hygiene only. | n/a | n/a |
+
+No new signal, no `waitpid(-1)`, stdlib only; the reaper still waits only on named pids with `WNOHANG`.
+`tests.test_term_reap_exec`: 8 tests OK, twice in a row.
