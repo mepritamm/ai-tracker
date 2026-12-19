@@ -4,7 +4,7 @@ import stat
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
-from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series
+from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -2947,10 +2947,12 @@ _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_
                "hb_desc", "hb_iv", "hb_turns", "meta", "mcp_seen", "mix", "n_search", "narrative", "parse_error", "report_seen",
                "pr_states", "prs", "reads", "requests", "t_first", "t_last", "task_defs",
                "task_order", "task_status", "task_times", "tests", "text_last", "todos", "tok_in",
-               "tok_out")
+               "tok_out", "images")
 
 
 def _tp_init():
+    images = []
+    image_offset = 0
     mcp_seen = {"names": set(), "tools": set(), "delta": False, "cwd0": "",
                 "raw": {}, "connected": set(), "problem": {}, "gone": set()}
     todos = []
@@ -3040,6 +3042,8 @@ _TP_STATE_KEYS = ('agent_desc', 'agents', 'art_ids', 'arts', 'asks', 'bash_cmd_t
 
 
 def _tp_step(state, raw, line_no):
+    image_offset = state["image_offset"]
+    state["image_offset"] += len(raw) + 1
     agent_desc, agents, art_ids, arts, asks, bash_cmd_text, cmds, commits, cost_last, cost_state, ctx_current, ctx_points, errors_by_id, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns, mcp_seen, meta, mix, n_search, narrative, parse_error, parse_ok_count, pr_create_ids, pr_states, prs, reads, report_seen, requests, seen_mid, t_first, t_last, task_creates, task_defs, task_order, task_status, task_times, text_last, todos, tok_in, tok_out, use_t = (state[k] for k in _TP_STATE_KEYS)
     def add_agent_report(ts, text, aid, name, desc, via):
         _tp_add_agent_report(state, ts, text, aid, name, desc, via)
@@ -3060,6 +3064,8 @@ def _tp_step(state, raw, line_no):
                 parse_error = {"line": line_no, "parsed_before": parse_ok_count}
             return
         parse_ok_count += 1
+        if len(raw) <= IMAGE_RECORD_LIMIT and isinstance(o, dict):
+            state["images"].extend(_image_refs(o, image_offset))
         _mcp_evidence(o, mcp_seen)
         ts = o.get("timestamp")
         if ts:
@@ -3366,7 +3372,7 @@ def parse_session(path):
     _p = _profiled_transcript(path)
     (agents, arts, asks, cmds, commits, cost_state, cost_tok, context_series, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
      meta, mcp_seen, mix, n_search, narrative, parse_error, report_seen, pr_states, prs, reads, requests, t_first, t_last,
-     task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out) = (
+     task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out, images) = (
         _p[k] for k in _PASS_NAMES)
     sid = meta.get("sessionId") or os.path.basename(path)[:-6]
     # Ledger is advisory and live, not part of the cached transcript pass. Avoid
@@ -3534,6 +3540,7 @@ def parse_session(path):
         # after it), this only reports that it happened. Honestly None, never omitted --
         # same always-present rule as fail_cmd above.
         "parse_error": parse_error,
+        "images": images,
         "artifacts": artifacts_sorted(arts),
         "prs": [p for p in prs_sorted(prs, pr_states) if pr_worked(p, meta.get("cwd"))],   # created or worked-on, not prompt-only references
         "narrative": narrative[::-1],   # full, newest-first; /api/session pages it, /api/narration serves the tail
@@ -3694,6 +3701,65 @@ def _usage_events_claude(path, offset, pending, max_bytes, deadline, record_budg
         return committed, pending, events, False
 
 
+def _image_refs(row, offset):
+    message = row.get("message")
+    if not isinstance(message, dict):
+        return []
+    content = message.get("content")
+    if not isinstance(content, list):
+        return []
+    refs = []
+    def add(block, ref, origin):
+        if not isinstance(block, dict) or block.get("type") != "image":
+            return
+        source = block.get("source")
+        if not isinstance(source, dict) or source.get("type") != "base64":
+            return
+        item = image_metadata(str(offset) + ":" + ref, row.get("timestamp"),
+                              source.get("media_type"), source.get("data"), origin)
+        if item is not None:
+            refs.append(item)
+    for i, block in enumerate(content):
+        if not isinstance(block, dict):
+            continue
+        if row.get("type") == "user":
+            add(block, str(i), "user")
+        if block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+            for j, child in enumerate(block["content"]):
+                add(child, str(i) + "." + str(j), "tool")
+    return refs
+
+def _image_at(path, ref):
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,18}):(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8}))?", ref or "")
+    if not match or not image_safe_path(path, config.PROJECTS):
+        return None
+    try:
+        offset, i = int(match[1]), int(match[2])
+        with open(path, "rb") as fh:
+            if offset:
+                fh.seek(offset - 1)
+                if fh.read(1) != b"\n":
+                    return None
+            fh.seek(offset)
+            line = fh.readline(IMAGE_RECORD_LIMIT + 1)
+        if not line or len(line) > IMAGE_RECORD_LIMIT:
+            return None
+        row = json.loads(line)
+        content = row["message"]["content"]
+        block = content[i]
+        if match[3] is not None:
+            if block.get("type") != "tool_result": return None
+            block = block["content"][int(match[3])]
+        elif row.get("type") != "user":
+            return None
+        if not isinstance(block, dict) or block.get("type") != "image": return None
+        source = block.get("source")
+        if not isinstance(source, dict) or source.get("type") != "base64": return None
+        return image_decode(source.get("media_type"), source.get("data"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
 class ClaudeProvider(Provider):
     prefix = ""
     agent_cli = {"id": "claude", "label": "Claude Code", "bin": "claude",
@@ -3717,6 +3783,10 @@ class ClaudeProvider(Provider):
     def parse(self, sid):
         path = find_session(sid)
         return parse_session(path) if path else None
+
+    def image(self, sid, ref):
+        path = find_session(sid)
+        return _image_at(path, ref) if path else None
 
     def search(self, q):
         return search_sessions(q)

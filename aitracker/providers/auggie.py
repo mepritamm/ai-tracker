@@ -2,7 +2,7 @@ import glob, json, os, re, sys, time
 from ..config import NARRATION_CAP
 from .. import config
 from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, usage_identifier, usage_number, cost_add, cost_summary, is_tracker_line
-from ..util import usage_mix_new, usage_mix_add, usage_mix_result, context_series
+from ..util import usage_mix_new, usage_mix_add, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
 from .base import Provider, DirectScanRequired
@@ -617,6 +617,7 @@ def parse_auggie(session_id):
         if f is None:
             return None   # genuinely no such session -- no file at all
         return _degraded_auggie_detail(os.path.basename(f)[:-5], f)  # exists, unreadable
+    images = []
     requests, narrative, files, cmds, reads, commits = [], [], {}, [], {}, []
     agents = []       # sub-agent-* dispatches (~ Claude's Task) — {t, type, desc}
     errors_by_id = {} # tool_use_id -> True, from tool_result_node.is_error (~ Claude's map)
@@ -652,6 +653,11 @@ def parse_auggie(session_id):
     for i, m in enumerate(d.get("chatHistory") or []):
         ex = m.get("exchange") or {}
         ts = m.get("finishedAt")
+        for j, node in enumerate(ex.get("request_nodes") or []):
+            image = node.get("image_node") if isinstance(node, dict) else None
+            if isinstance(image, dict):
+                item = image_metadata(f"{i}:{j}", ts, image.get("format"), image.get("image_data"), "user")
+                if item is not None: images.append(item)
         for rn in ex.get("request_nodes") or []:              # every tool RESULT lands here
             trn = rn.get("tool_result_node") if isinstance(rn, dict) else None
             if not isinstance(trn, dict):
@@ -866,6 +872,7 @@ def parse_auggie(session_id):
         # touches parsed cleanly.
         "parse_error": parse_error,
 
+        "images": images,
         "artifacts": [],
         "prs": [p for p in prs_sorted(prs, pr_states) if pr_worked(p, cwd)],   # created or worked-on, not prompt-only references
         "narrative": narrative[::-1],   # full, newest-first; /api/session pages it, /api/narration serves the tail
@@ -1126,6 +1133,25 @@ def _usage_events_auggie(path, offset, max_bytes, deadline, record_budget):
     return size, {}, events, False
 
 
+def _auggie_image(sid, ref):
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,8}):(0|[1-9][0-9]{0,8})", ref or "")
+    sid = _safe_session_id(sid)
+    if not match or sid is None:
+        return None
+    path = os.path.join(config.AUGGIE_SESSIONS, sid + ".json")
+    if not image_safe_path(path, config.AUGGIE_SESSIONS):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(IMAGE_RECORD_LIMIT + 1)
+        if len(raw) > IMAGE_RECORD_LIMIT: return None
+        row = json.loads(raw)["chatHistory"][int(match[1])]
+        node = row["exchange"]["request_nodes"][int(match[2])]["image_node"]
+        return image_decode(node.get("format"), node.get("image_data"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
 class AuggieProvider(Provider):
     prefix = "auggie:"
     usage_rewrites = True
@@ -1141,6 +1167,9 @@ class AuggieProvider(Provider):
 
     def parse(self, sid):
         return parse_auggie(sid[len(self.prefix):])
+
+    def image(self, sid, ref):
+        return _auggie_image(sid[len(self.prefix):], ref)
 
     def search(self, q):
         return search_auggie(q)

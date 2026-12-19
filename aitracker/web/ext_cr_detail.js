@@ -1479,6 +1479,7 @@
       // bottom of the timeline panel below the scrolling history -- moved
       // (not duplicated; see renderLiveEntry()/ui_findLiveEl() below, the ONE
       // renderer/call site for this fact) rather than shown in both places.
+      '<section class="crd-panel image-gallery crd-images" hidden></section>' +
       '<div class="crd-now" hidden></div>' +
       '<section class="crd-panel crd-hb" data-panel="heartbeat">' +
         '<header class="crd-panel-head" data-act="toggle-panel" data-panel="heartbeat" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-hb-body">' +
@@ -2370,6 +2371,7 @@
     renderPhonePresence(node, session, nowSec);
     renderPhoneStop(node, session);
     renderForkBanner(node, ctx, session, ui);
+    if (typeof renderImageGallery === "function") renderImageGallery(node.querySelector(".crd-images"), sid, session.images);
     renderLiveEntry(node, session, nowSec); // FIX 3 (job 2): the "Now" card, right above the spine
     var pView = progressView();
     applyProgressView(node, pView);

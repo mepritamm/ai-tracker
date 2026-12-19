@@ -34,6 +34,22 @@ def _selfcheck():
     from . import models, registry, term_vt
 
     class SessionRegressionChecks(unittest.TestCase):
+        def test_image_metadata_providers(self):
+            import json
+            from .providers import claude, auggie
+            with tempfile.TemporaryDirectory(prefix="tracker-image-selfcheck-") as tmp:
+                path = os.path.join(tmp, "fixture.jsonl")
+                with open(path, "w") as fh:
+                    fh.write(json.dumps({"type": "user", "message": {"content": [{"type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "YWJj"}}]}}) + "\n")
+                self.assertEqual(claude._transcript_pass(path)["images"][0]["ref"], "0:0")
+                os.mkdir(os.path.join(tmp, "sessions"))
+                with open(os.path.join(tmp, "sessions", "fixture.json"), "w") as fh:
+                    json.dump({"chatHistory": [{"exchange": {"request_nodes": [{"image_node":
+                        {"format": 1, "image_data": "YWJj"}}]}}]}, fh)
+                with mock.patch.object(config, "AUGGIE_SESSIONS", os.path.join(tmp, "sessions")):
+                    self.assertEqual(auggie.parse_auggie("fixture")["images"][0]["ref"], "0:0")
+
         def test_gateway_settings_argv(self):
             # These are synthetic entries and a synthetic key; no real wrapper is run.
             with tempfile.TemporaryDirectory(prefix="tracker-selfcheck-") as tmp:

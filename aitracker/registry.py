@@ -548,7 +548,7 @@ def _attached_pty(sid):
         return None
 
 
-DRILLS = ("output", "diff", "shell", "agent")
+DRILLS = ("output", "diff", "shell", "agent", "image")
 
 
 def drill(sid, kind, arg):

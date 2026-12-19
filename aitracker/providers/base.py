@@ -20,6 +20,9 @@ class Provider:
     def parse(self, sid):    # full id -> detail dict (or None if not found)
         return None
 
+    def image(self, sid, ref):
+        return None
+
     def search(self, q):     # -> [search result dicts] (optional)
         return []
 

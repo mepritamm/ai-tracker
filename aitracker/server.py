@@ -359,7 +359,7 @@ def _load_config_strict():
 # else (incl. /api/file, /api/tunnel/reveal, /api/term/*, and any future route) is refused.
 _RO_GET_ALLOW = frozenset((
     "/", "/api/list", "/api/session", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
-    "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/flags", "/api/tunnel",
+    "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/image", "/api/flags", "/api/tunnel",
     "/api/config", "/api/events", "/api/retention",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
@@ -415,11 +415,17 @@ class Handler(BaseHTTPRequestHandler):
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             # client closed the connection (normal: a newer 2s poll superseded
             # this one, or the tab closed). Nothing to send; don't crash.
             pass
+
+    def do_HEAD(self):
+        if urlparse(self.path).path == "/api/image":
+            return self.do_GET()
+        self.send_error(405)
 
     def _readonly(self):
         """Is THIS request subject to tunnel read-only mode? Never for a local caller; for any
@@ -706,6 +712,26 @@ class Handler(BaseHTTPRequestHandler):
                 if report['truncated']:
                     headers['X-Search-Truncated'] = '1'
                 self._json(hits, headers=headers)
+        elif p.path == "/api/image":
+            qs = parse_qs(p.query)
+            result = drill(qs.get("id", [""])[0], "image", qs.get("ref", [""])[0])
+            if result is None:
+                return self._json({"error": "image not found"}, 404)
+            if result.get("status") == 415:
+                return self._json({"error": "unsupported image type"}, 415)
+            body = result["data"]
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", result["media"])
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Disposition", "inline")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
         elif p.path == "/api/diff":
             qs = parse_qs(p.query)
             sid, fp = qs.get("id", [""])[0], qs.get("file", [""])[0]

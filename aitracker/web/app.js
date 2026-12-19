@@ -2363,6 +2363,42 @@ function paintJobGateway(slot, job){
     code.textContent=command; pre.appendChild(code); block.appendChild(button); block.appendChild(pre); slot.appendChild(block);
   });
 }
+// One gallery renderer for both detail views; the server supplies the refs and media.
+function renderImageGallery(container, sid, images){
+  if(!container)return;
+  images=Array.isArray(images)?images:[];
+  container.hidden=!images.length;
+  if(!images.length){container._imageSignature=null;container.replaceChildren();return;}
+  const signature=JSON.stringify([sid,images]);
+  if(container._imageSignature===signature)return;
+  container._imageSignature=signature;
+  container.replaceChildren();
+  const toggle=document.createElement('button');
+  toggle.type='button'; toggle.className='image-gallery-toggle';
+  toggle.textContent='Images ('+images.length+')';
+  toggle.setAttribute('aria-expanded','false');
+  const grid=document.createElement('div');grid.className='image-gallery-grid';grid.hidden=true;
+  toggle.onclick=()=>{grid.hidden=!grid.hidden;toggle.setAttribute('aria-expanded',String(!grid.hidden));};
+  images.forEach((image,i)=>{
+    const url='/api/image?id='+encodeURIComponent(sid)+'&ref='+encodeURIComponent(image.ref);
+    const button=document.createElement('button');button.type='button';button.className='image-gallery-item';
+    button.setAttribute('aria-label','Open image '+(i+1));
+    const thumb=document.createElement('img');thumb.loading='lazy';thumb.src=url;thumb.alt='Image '+(i+1);
+    button.appendChild(thumb);button.onclick=()=>openImageLightbox(url,i+1);grid.appendChild(button);
+  });
+  container.append(toggle,grid);
+}
+function openImageLightbox(url,index){
+  const overlay=document.createElement('div');overlay.className='image-lightbox';
+  overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-label','Image '+index);
+  const close=document.createElement('button');close.type='button';close.textContent='Close';
+  const image=document.createElement('img');image.src=url;image.alt='Image '+index;
+  function dismiss(){document.removeEventListener('keydown',key);overlay.remove();}
+  function key(event){if(event.key==='Escape')dismiss();}
+  close.onclick=dismiss;overlay.onclick=event=>{if(event.target===overlay)dismiss();};
+  overlay.append(close,image);document.body.appendChild(overlay);document.addEventListener('keydown',key);close.focus();
+}
+
 function render(d){
   if(dSid!==cur){   // switching sessions closes the search card and drops stale results
     clearDetailSearch();
@@ -2370,6 +2406,9 @@ function render(d){
     const sb=$("dsearchbtn"); if(sb)sb.classList.remove("on");
     dSid=cur;
   }
+  let imagePanel=$("image-gallery");
+  if(!imagePanel){imagePanel=document.createElement("section");imagePanel.id="image-gallery";imagePanel.className="card image-gallery";const anchor=$("card_narr");if(anchor&&anchor.parentNode)anchor.parentNode.insertBefore(imagePanel,anchor);}
+  renderImageGallery(imagePanel,d.id||cur,d.images);
   const idle=d.now-d.mtime, live=idle<LIVE;
   const m=d.meta||{}, c=d.counts||{};
   const title=m.title||m.customTitle||m.aiTitle||cur.slice(0,8);

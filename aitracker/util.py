@@ -1362,3 +1362,45 @@ def is_loopback_host(host_header):
         return ipaddress.ip_address(h).is_loopback
     except ValueError:
         return False
+
+
+# Image payloads never enter detail data or a cache; the drill decodes one block.
+IMAGE_RECORD_LIMIT = 32 << 20
+_IMAGE_MEDIA = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+def image_media(value):
+    if type(value) is int:  # Auggie ImageFormat enum: PNG=1, JPEG=2, GIF=3, WEBP=4
+        return {1: "image/png", 2: "image/jpeg", 3: "image/gif", 4: "image/webp"}.get(value, "")
+    if isinstance(value, str):
+        value = value.lower()
+        return {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+                "gif": "image/gif", "webp": "image/webp"}.get(value, value)
+    return ""
+
+def image_metadata(ref, timestamp, media, encoded, origin):
+    if not isinstance(encoded, str) or len(encoded) > IMAGE_RECORD_LIMIT:
+        return None
+    return {"ref": ref, "t": timestamp, "media": image_media(media),
+            "bytes": max(0, (len(encoded) * 3 // 4) - len(encoded) + len(encoded.rstrip("="))),
+            "from": origin}
+
+def image_decode(media, encoded):
+    import base64, binascii
+    media = image_media(media)
+    if media not in _IMAGE_MEDIA:
+        return {"status": 415}
+    if not isinstance(encoded, str) or len(encoded) > IMAGE_RECORD_LIMIT:
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    return {"media": media, "data": data}
+
+def image_safe_path(path, root):
+    # Session lookup supplies the path, never a path from the request.
+    try:
+        root = os.path.realpath(root)
+        return os.path.commonpath((root, os.path.realpath(path))) == root and not os.path.islink(path)
+    except (ValueError, OSError):
+        return False
