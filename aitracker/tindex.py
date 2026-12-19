@@ -5,6 +5,7 @@ extracting at most the supplied byte budget per call. Search remains a scan
 until every document for that provider has been indexed and is still current.
 """
 import contextlib
+from collections import Counter
 import os
 import stat
 import threading
@@ -206,16 +207,17 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             if docs is None:
                 continue
             docs = list(docs)
-            if len({sid for sid, _ in docs}) != len(docs):
-                incomplete = True
-                continue
-            current = {sid for sid, _ in docs}
+            counts = Counter(sid for sid, _ in docs)
+            current = {sid for sid in counts if counts[sid] == 1}
             for doc_id, sid in db.execute('SELECT id,sid FROM docs WHERE provider=?', (provider.prefix,)).fetchall():
                 if sid not in current:
                     _remove_chunks(db, doc_id)
                     db.execute('DELETE FROM docs WHERE id=?', (doc_id,))
             for sid, path in docs:
                 total += 1
+                if counts[sid] > 1:
+                    done += 1  # ambiguous IDs are always scanned, never indexed
+                    continue
                 if time.monotonic() >= deadline or remaining <= 0:
                     continue
                 try:
@@ -322,8 +324,8 @@ def shortlist(provider, terms):
         if paths is None:
             return None
         paths = list(paths)
-        if len({sid for sid, _ in paths}) != len(paths):
-            return None
+        counts = Counter(sid for sid, _ in paths)
+        duplicates = {sid for sid in counts if counts[sid] > 1}
         from urllib.parse import quote
         db = sqlite3.connect('file:' + quote(os.path.abspath(config.INDEX_DB)) + '?mode=ro', uri=True, timeout=1)
         try:
@@ -331,10 +333,12 @@ def shortlist(provider, terms):
                 return None
             indexed = {sid: (path, ino, size, mt, complete) for sid, path, ino, size, mt, complete in
                        db.execute('SELECT sid,path,ino,size,mtime_ns,complete FROM docs WHERE provider=?', (provider,))}
-            if set(indexed) != {sid for sid, _ in paths}:
+            if set(indexed) != set(counts) - duplicates:
                 return None
-            skipped = set()
+            skipped = set(duplicates)
             for sid, path in paths:
+                if sid in duplicates:
+                    continue
                 st = os.stat(path)
                 if indexed[sid][4] == 2:
                     # Always scan this file, even if it has grown or been replaced.

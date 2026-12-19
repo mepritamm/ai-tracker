@@ -210,14 +210,24 @@ class IndexTest(unittest.TestCase):
             tindex.sweep(budget_bytes=100)
         self.assertEqual([100], calls)
 
-    def test_duplicate_document_ids_do_not_report_the_index_as_ready(self):
+    def test_duplicate_ids_always_scan_and_resume_indexing_after_removal(self):
         a = self.file('a.txt', b'alpha\n')
         b = self.file('b.txt', b'beta\n')
-        with mock.patch.object(self.provider, 'index_docs', return_value=[('same', a), ('same', b)]):
+        unique = self.file('c.txt', b'gamma\n')
+        with mock.patch.object(self.provider, 'index_docs', return_value=[('same', a), ('unique', unique)]) as docs:
+            tindex.sweep()
+            self.assertEqual({'same'}, tindex.shortlist('fixture:', ['alpha']))
+            docs.return_value = [('same', a), ('same', b), ('unique', unique)]
+            self.assertIsNone(tindex.shortlist('fixture:', ['beta']))
             result = tindex.sweep()
-            self.assertEqual('building', result['state'])
-            self.assertLess(result['built_pct'], 100)
-            self.assertIsNone(tindex.shortlist('fixture:', ['alpha']))
+            self.assertEqual('ready', result['state'])
+            self.assertEqual({'same'}, tindex.shortlist('fixture:', ['beta']))
+            self.assertEqual({'same', 'unique'}, tindex.shortlist('fixture:', ['gamma']))
+            docs.return_value = [('same', b), ('unique', unique)]
+            self.assertIsNone(tindex.shortlist('fixture:', ['beta']))
+            tindex.sweep()
+            self.assertEqual({'same'}, tindex.shortlist('fixture:', ['beta']))
+            self.assertEqual(set(), tindex.shortlist('fixture:', ['alpha']))
 
     def test_malformed_provider_enumeration_falls_back_without_worker_crash(self):
         with mock.patch.object(self.provider, 'index_docs', side_effect=ValueError('bad enumeration')):

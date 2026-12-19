@@ -8,8 +8,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, registry, server, tindex
-from aitracker.providers.claude import ClaudeProvider
+from aitracker import config, registry, server, tindex, usage_acc
+from aitracker.providers.claude import ClaudeProvider, search_sessions
 from aitracker.providers.auggie import AuggieProvider, search_auggie
 from aitracker.providers.augment_ext import AugmentVscodeProvider
 
@@ -80,6 +80,47 @@ class SearchIndexIntegration(unittest.TestCase):
                     scanned = registry.search_all(query)
                 self.assertEqual(indexed, scanned)
         self.assertIn('augment-vscode:ws:task', [x['id'] for x in registry.search_all('folderfox alpha')])
+
+    def test_duplicate_claude_ids_do_not_block_index_or_usage(self):
+        first = self.claude_file('duplicate', 'firstuniqueneedle')
+        unique = self.claude_file('unique', 'uniqueneedle')
+        project2 = os.path.join(self.projects, 'other')
+        os.mkdir(project2)
+        second = os.path.join(project2, 'duplicate.jsonl')
+        for path, text, count in ((first, 'firstuniqueneedle', 10),
+                                  (second, 'seconduniqueneedle', 20),
+                                  (unique, 'uniqueneedle', 30)):
+            with open(path, 'w') as f:
+                f.write(json.dumps({'type': 'user', 'message': {'role': 'user', 'content': text}}) + '\n')
+                f.write(json.dumps({'type': 'assistant', 'timestamp': '2026-07-13T12:00:00Z',
+                                    'message': {'id': 'same-message', 'model': 'claude-opus-4-5',
+                                                'usage': {'input_tokens': count, 'output_tokens': 1}}}) + '\n')
+        with open(os.path.join(self.auggie, 'auggie-id.json'), 'w') as f:
+            json.dump({'sessionId': 'auggie-id', 'chatHistory': [
+                {'exchange': {'request_message': 'auggieunique'}}]}, f)
+        self.build()
+        self.assertEqual({'duplicate'}, tindex.shortlist('', ['doesnotoccur']))
+        self.assertEqual({'duplicate', 'unique'}, tindex.shortlist('', ['uniqueneedle']))
+        with tindex.sqlite3.connect(config.INDEX_DB) as db:
+            self.assertEqual((1,), db.execute('SELECT complete FROM docs WHERE sid=?', ('unique',)).fetchone())
+        for query in ('firstuniqueneedle', 'seconduniqueneedle'):
+            self.assertEqual(['duplicate'], [row['id'] for row in registry.search_all(query)])
+        os.utime(first, (1, 1)); os.utime(second, (2, 2))
+        with mock.patch.object(tindex, 'shortlist', return_value=None):
+            for query in ('firstuniqueneedle', 'seconduniqueneedle'):
+                self.assertEqual(['duplicate'], [r['id'] for r in search_sessions(query, limit=1)])
+        for _ in range(10):
+            state = usage_acc.sweep()
+            if state['state'] == 'ready':
+                break
+        self.assertEqual('ready', state['state'])
+        with usage_acc._transaction() as db:
+            self.assertEqual([('duplicate', 10), ('duplicate', 20), ('unique', 30)],
+                             db.execute('SELECT u.sid, m.uncached FROM ucur u JOIN minute m ON u.doc=m.doc '
+                                        'WHERE u.provider=? ORDER BY u.sid, m.uncached', ('',)).fetchall())
+            self.assertEqual(3, db.execute('SELECT COUNT(DISTINCT doc) FROM ucur WHERE provider=?', ('',)).fetchone()[0])
+            self.assertEqual(1, db.execute('SELECT COUNT(*) FROM ucur WHERE provider=?', ('auggie:',)).fetchone()[0])
+        self.assertEqual('', usage_acc.rollups(0, time.time())['note'])
 
     def test_server_starts_index_independently_of_terminal_loader(self):
         srv = mock.Mock()

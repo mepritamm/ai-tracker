@@ -21,6 +21,53 @@ class UsageAccumulatorTests(unittest.TestCase):
         p = mock.patch.object(config, 'INDEX_DB', self.db)
         p.start(); self.addCleanup(p.stop)
 
+    def test_duplicate_session_ids_both_accumulate(self):
+        projects = os.path.join(self.tmp.name, 'projects')
+        for folder, sid, tokens in (('one', 'duplicate', 10), ('two', 'duplicate', 20),
+                                    ('one', 'unique', 30)):
+            directory = os.path.join(projects, folder)
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, sid + '.jsonl'), 'w') as f:
+                f.write(json.dumps(_asst('2026-07-13T12:00:00Z', [], 'same-message',
+                                         {'input_tokens': tokens, 'output_tokens': 1})) + '\n')
+        sessions = os.path.join(self.tmp.name, 'auggie')
+        os.mkdir(sessions)
+        with open(os.path.join(sessions, 'other.json'), 'w') as f:
+            json.dump({'sessionId': 'other', 'chatHistory': []}, f)
+        with mock.patch.object(config, 'PROJECTS', projects), \
+             mock.patch.object(config, 'AUGGIE_SESSIONS', sessions), \
+             mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider(), AuggieProvider()]):
+            for _ in range(10):
+                state = usage_acc.sweep()
+                if state['state'] == 'ready':
+                    break
+            self.assertEqual('ready', state['state'])
+            result = usage_acc.rollups(0, time.time())
+            self.assertEqual('', result['note'])
+            self.assertEqual([('duplicate', 10), ('duplicate', 20), ('unique', 30)],
+                             sorted((row['sid'], row['uncached']) for row in result['minutes']))
+
+    def test_legacy_cursor_migrates_without_losing_frozen_prices(self):
+        project = os.path.join(self.tmp.name, 'projects', 'one')
+        os.makedirs(project)
+        path = os.path.join(project, 'session.jsonl')
+        with open(path, 'w') as f:
+            f.write(json.dumps(_asst('2026-07-13T12:00:00Z', [], 'm1',
+                                     {'input_tokens': 10, 'output_tokens': 1})) + '\n')
+        provider = ClaudeProvider()
+        with mock.patch.object(config, 'PROJECTS', os.path.dirname(project)), \
+             mock.patch.object(registry, 'PROVIDERS', [provider]):
+            with mock.patch.object(provider, 'usage_docs', return_value=[('session', 'session', path, '')]):
+                usage_acc.sweep()
+            with usage_acc._transaction() as db:
+                before = db.execute('SELECT rates_json FROM usage_prices WHERE doc=?', ('session',)).fetchall()
+                self.assertTrue(before)
+            with mock.patch.object(provider, 'usage_events', side_effect=AssertionError('reparsed')):
+                self.assertEqual('ready', usage_acc.sweep()['state'])
+            with usage_acc._transaction() as db:
+                self.assertEqual(before, db.execute('SELECT rates_json FROM usage_prices WHERE doc=?', (path,)).fetchall())
+                self.assertEqual([(path, 'session')], db.execute('SELECT doc,sid FROM ucur').fetchall())
+
     def test_sweep_main_and_agent_cost_match_detail_full_pass(self):
         project = os.path.join(self.tmp.name, 'projects', 'project')
         main = os.path.join(project, 'session.jsonl')
@@ -70,7 +117,7 @@ class UsageAccumulatorTests(unittest.TestCase):
             for _ in range(20):
                 usage_acc.sweep(budget_bytes=256)
                 with usage_acc._transaction() as db:
-                    row = db.execute('SELECT offset FROM ucur WHERE doc=?', ('session',)).fetchone()
+                    row = db.execute('SELECT offset FROM ucur WHERE doc=?', (path,)).fetchone()
                 if row and row[0] == os.path.getsize(path): break
             self.assertEqual(os.path.getsize(path), row[0])
             with usage_acc._transaction() as db:
@@ -90,7 +137,7 @@ class UsageAccumulatorTests(unittest.TestCase):
         with mock.patch.object(config, 'PROJECTS', os.path.dirname(project)):
             rows = ClaudeProvider().usage_docs()
         self.assertEqual(2, len(rows))
-        self.assertIn(('session', 'session', main, ''), rows)
+        self.assertIn((main, 'session', main, ''), rows)
         self.assertTrue(any(sid == 'session' and path == agent and who == 'a1' for _, sid, path, who in rows))
 
     def test_oversized_record_is_skipped_by_offsets_and_later_usage_survives(self):

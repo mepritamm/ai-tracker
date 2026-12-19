@@ -279,8 +279,12 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         incomplete = False
         with _transaction() as db:
             current = {row[1] for row in docs}
+            # Preserve old path-matched cursors until each bounded migration runs.
+            legacy = {(provider, path, who): doc for doc, provider, path, who in
+                      db.execute('SELECT doc,provider,path,who FROM ucur')}
+            keep = {legacy.get((p.prefix, path, who)) for p, doc, sid, path, who in docs}
             for (doc,) in db.execute('SELECT doc FROM ucur UNION SELECT doc FROM usage_prices').fetchall():
-                if doc not in current:
+                if doc not in current and doc not in keep:
                     _clear_doc(db, doc)
             for position, (provider, doc, sid, path, who) in enumerate(docs):
                 if time.monotonic() >= deadline or remaining <= 0:
@@ -291,6 +295,11 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                 db.execute('SAVEPOINT usage_doc')
                 try:
                     st = os.stat(path)
+                    previous = legacy.get((provider.prefix, path, who))
+                    if previous and previous != doc and previous not in current:
+                        for table in _TABLES:
+                            db.execute('UPDATE OR IGNORE %s SET doc=? WHERE doc=?' % table, (doc, previous))
+                        _clear_doc(db, previous)
                     old = db.execute('SELECT path,dev,ino,size,mtime_ns,offset,pending_json,hash_n,head_crc,tail_crc,ctime_ns FROM ucur WHERE doc=?', (doc,)).fetchone()
                     if old and old[:5] == (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) and old[10] == st.st_ctime_ns and old[5] >= st.st_size:
                         if 'skip_start' in json.loads(old[6]):
