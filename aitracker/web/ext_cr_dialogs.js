@@ -2744,7 +2744,7 @@
     if (at < 0) return { anchored: false, rows: payload.lines || [] };
     var w = _ctxWindow(at, after.length, fileLines.length, st);
     var rows = [];
-    if (w.upStart > 0) rows.push({ bar: 'up', n: w.upStart });
+    if (w.upStart > 0) rows.push({ bar: 'up', n: w.upStart, hd: _hunkHeader(payload.diff || '', w) });
     for (var i = w.upStart; i < at; i++) rows.push({ type: null, no: i + 1, text: fileLines[i] });
     // Number context/add rows from the trimmed after-lines, not a free counter
     // over payload.lines: parseDiffOpLines keeps the trailing "" a \n-terminated
@@ -2787,10 +2787,14 @@
         var model = diffPopoutRows(payload, st);
         model.rows.forEach(function (r) {
           if (r.bar) {
-            body.appendChild(h('div', { class: 'cr-context-bar', onclick: function () { st[r.bar] += 20; paintBody(); } }, [
-              icon(r.bar === 'up' ? 'arrow-up' : 'arrow-down'),
-              ' ' + r.n + ' more line' + (r.n === 1 ? '' : 's') + (r.bar === 'up' ? ' above' : ' below'),
-            ]));
+            var tmp = document.createElement('div');
+            tmp.innerHTML = diffExpBarHTML(r.bar, r.n, r.hd || '');
+            var bar = tmp.firstElementChild;
+            bar.onclick = function () { st[r.bar] += 20; paintBody(); };
+            bar.onkeydown = function (e) {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); bar.onclick(); }
+            };
+            body.appendChild(bar);
             return;
           }
           body.appendChild(diffLineRow(r));

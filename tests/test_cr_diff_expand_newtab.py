@@ -103,7 +103,7 @@ def _node_diff_rows(payload, st):
     assembled bundle against one payload + expansion state."""
     bundle = _extract_script_content(_read_page())
     parts = [_extract_function(bundle, n)
-             for n in ("_afterLines", "_anchorIdx", "_ctxWindow", "diffPopoutRows")]
+             for n in ("_afterLines", "_anchorIdx", "_ctxWindow", "_hunkHeader", "diffPopoutRows")]
     js = "\n".join(parts) + "\n" + \
         "var payload = " + json.dumps(payload) + ";\n" + \
         "var st = " + json.dumps(st) + ";\n" + \
@@ -112,6 +112,28 @@ def _node_diff_rows(payload, st):
     if rc != 0:
         raise AssertionError("node failed:\n" + err + "\n" + out)
     return _extract_json(out, "RESULT ")
+
+
+def _node_render_op_diff(op, file_lines, st=None):
+    """Run the real classic renderOpDiff (with its bar/diff helpers) from the
+    assembled bundle against one op + file text + expansion state."""
+    bundle = _extract_script_content(_read_page())
+    parts = [_extract_const(bundle, name)
+             for name in ("esc", "_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
+    parts += [_extract_function(bundle, name) for name in (
+        "_icoHTML", "ico", "_afterLines", "_anchorIdx", "_ctxWindow",
+        "_hunkHeader", "diffExpBarHTML", "_expBar", "renderDiff", "renderOpDiff")]
+    st = st or {"up": 0, "down": 0}
+    js = "\n".join(parts) + "\n" + \
+        "var _icoStyle='icons';\n" + \
+        "var diffExpand=[" + json.dumps(st) + "];\n" + \
+        "var op=" + json.dumps(op) + ";\n" + \
+        "var fileLines=" + json.dumps(file_lines) + ";\n" + \
+        "console.log('RESULT '+renderOpDiff(op,0,fileLines));\n"
+    rc, out, err = _run_node(js)
+    if rc != 0:
+        raise AssertionError("node failed:\n" + err + "\n" + out)
+    return out[out.index("RESULT ") + len("RESULT "):].strip()
 
 
 class TestDiffPopoutRows(unittest.TestCase):
@@ -133,7 +155,7 @@ class TestDiffPopoutRows(unittest.TestCase):
         self.assertTrue(res["anchored"])
         self.assertEqual(res["total"], 6)
         self.assertEqual(res["rows"], [
-            {"bar": "up", "n": 3},
+            {"bar": "up", "n": 3, "hd": "@@ -4,1 +4,1 @@"},
             {"type": "del", "no": None, "text": "old"},
             {"type": "add", "no": 4, "text": "X"},
             {"bar": "down", "n": 2},
@@ -184,7 +206,7 @@ class TestDiffPopoutRows(unittest.TestCase):
         # Also holds at rest: the phantom row must not sit above the "below" bar.
         rest = _node_diff_rows(payload, {"up": 0, "down": 0})
         self.assertEqual(rest["rows"], [
-            {"bar": "up", "n": 2},
+            {"bar": "up", "n": 2, "hd": "@@ -3,1 +3,1 @@"},
             {"type": "del", "no": None, "text": "old"},
             {"type": "add", "no": 3, "text": "X"},
             {"bar": "down", "n": 2},
@@ -216,6 +238,58 @@ class TestDiffPopoutRows(unittest.TestCase):
         self.assertEqual(_extract_json(out, "RESULT "), {"upStart": 2, "end": 7, "downEnd": 8})
         # The classic renderer must go through the same helper, not a second copy.
         self.assertIn("_ctxWindow(", _extract_function(bundle, "renderOpDiff"))
+
+
+class TestClassicRenderOpDiff(unittest.TestCase):
+    """The classic modal must not repeat the header the up bar already shows.
+
+    Narrowed fix: only the leading ---/+++ file-header pair and the FIRST @@
+    hunk line are dropped, at the renderOpDiff call site. Later @@ lines are
+    multi-hunk separators and must survive; renderDiff itself is shared and
+    unchanged.
+    """
+
+    def _two_hunk_op(self):
+        return {
+            "diff": "--- before\n+++ after\n"
+                    "@@ -1,3 +1,3 @@\n ctx1\n-old1\n+new1\n"
+                    "@@ -10,3 +10,3 @@\n ctx2\n-old2\n+new2",
+        }
+
+    def _file_lines(self):
+        # The after-text (ctx1/new1/ctx2/new2) is anchored at index 5, so the
+        # up bar is drawn (upStart=5) and the down bar too (downEnd=9 < 12).
+        return ["f0", "f1", "f2", "f3", "f4",
+                "ctx1", "new1", "ctx2", "new2", "f9", "f10", "f11"]
+
+    @unittest.skipUnless(_HAS_NODE, "node not installed")
+    def test_first_hunk_header_only_in_bar_second_hunk_kept(self):
+        out = _node_render_op_diff(self._two_hunk_op(), self._file_lines())
+        # The up bar's recomputed header is the ONLY rendering of hunk 1.
+        self.assertEqual(out.count("@@ -6,4 +6,4 @@"), 1)
+        self.assertNotIn("@@ -1,3 +1,3 @@", out)
+        # Hunk 2's own @@ line is a separator, not a duplicate: it stays.
+        self.assertEqual(out.count("@@ -10,3 +10,3 @@"), 1)
+        self.assertEqual(out.count('<span class="dl dat">'), 1)
+        # The file header is noise in a modal that already names the file.
+        self.assertNotIn("--- before", out)
+        self.assertNotIn("+++ after", out)
+        self.assertNotIn('<span class="dl dh">', out)
+        # The hunk bodies themselves are untouched.
+        self.assertIn("old1", out)
+        self.assertIn("new1", out)
+        self.assertIn("old2", out)
+        self.assertIn("new2", out)
+
+    @unittest.skipUnless(_HAS_NODE, "node not installed")
+    def test_no_up_bar_leaves_body_untouched(self):
+        # At the top of the file there is no up bar, so renderDiff keeps the
+        # raw header lines exactly as before (no filtering without the bar).
+        op = {"diff": "--- before\n+++ after\n@@ -1,1 +1,1 @@\n-old\n+new"}
+        out = _node_render_op_diff(op, ["new", "tail"])
+        self.assertIn("@@ -1,1 +1,1 @@", out)
+        self.assertIn("--- before", out)
+        self.assertIn("+++ after", out)
 
 
 class TestDrillHandlerFeedsFile(unittest.TestCase):
@@ -251,6 +325,11 @@ global.window = { open: function () { return {
 }; } };
 global.document = {
   querySelectorAll: function () { return [{ outerHTML: '<style>x</style>' }]; },
+  querySelector: function (sel) {
+    return sel === 'svg.brandsprite'
+      ? { outerHTML: '<svg class=brandsprite><symbol id=i-unfold-up></symbol></svg>' }
+      : null;
+  },
   documentElement: { classList: { contains: function () { return false; } } },
 };
 global.alert = function () {};
@@ -281,6 +360,91 @@ console.log('RESULT ' + JSON.stringify(captured));
         self.assertNotIn("tracker-next", html)
         self.assertIn('class="cr-popout-body"', html)
 
+    @unittest.skipUnless(_HAS_NODE, "node not installed")
+    def test_popout_el_copies_the_icon_sprite_into_the_new_document(self):
+        # The bar is drawn with <use href="#i-unfold-up">; without the sprite in
+        # the new document that icon is blank (true of every sprite icon today).
+        html = self._run_popout("null")
+        self.assertIn('<svg class=brandsprite>', html)
+        self.assertIn('id=i-unfold-up', html)
+
+
+class TestSharedExpandBar(unittest.TestCase):
+    """The GitHub-shaped row must be ONE shared helper, not two forked markups."""
+
+    def _render_bar(self, direction, n, hd):
+        bundle = _extract_script_content(_read_page())
+        parts = [_extract_const(bundle, name)
+                 for name in ("esc", "_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
+        parts += [_extract_function(bundle, name)
+                  for name in ("_icoHTML", "ico", "diffExpBarHTML")]
+        args = json.dumps([direction, n, hd])
+        js = "\n".join(parts) + "\n" + \
+            "var _icoStyle = 'icons';\n" + \
+            "var args = " + args + ";\n" + \
+            "console.log('RESULT ' + diffExpBarHTML(args[0], args[1], args[2]));\n"
+        rc, out, err = _run_node(js)
+        if rc != 0:
+            raise AssertionError("node failed:\n" + err + "\n" + out)
+        return out[out.index("RESULT ") + len("RESULT "):].strip()
+
+    @unittest.skipUnless(_HAS_NODE, "node not installed")
+    def test_exp_bar_markup_github_shape(self):
+        up = self._render_bar("up", 3, "@@ -4,6 +4,8 @@")
+        self.assertIn('class="dexp"', up)
+        self.assertIn('class=dexp-gut', up)
+        self.assertIn('#i-unfold-up', up)
+        self.assertIn('<span class=dexp-hd>@@ -4,6 +4,8 @@</span>', up)
+        self.assertIn('title="3 more lines above — click for 20"', up)
+        self.assertIn('aria-label="3 more lines above — click for 20"', up)
+
+        down = self._render_bar("down", 2, "")
+        self.assertIn('#i-unfold-down', down)
+        self.assertIn('<span class=dexp-hd></span>', down)
+        self.assertIn('title="2 more lines below — click for 20"', down)
+
+    @unittest.skipUnless(_HAS_NODE, "node not installed")
+    def test_exp_bar_keydown_activates_same_action_as_click(self):
+        # Classic bars are inline-handler markup: run the real _expBar output's
+        # onkeydown with a fake event and prove Enter/Space call the same
+        # diffExpandMore(idx,dir) the onclick calls, while other keys do nothing.
+        bundle = _extract_script_content(_read_page())
+        parts = [_extract_const(bundle, name)
+                 for name in ("esc", "_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
+        parts += [_extract_function(bundle, name)
+                  for name in ("_icoHTML", "ico", "diffExpBarHTML", "_expBar")]
+        js = "\n".join(parts) + "\n" + r"""
+var _icoStyle='icons';
+var html=_expBar(2,'up',3,'@@ -4,6 +4,8 @@');
+var m=html.match(/onkeydown="([^"]*)"/);
+var out={click:/onclick="diffExpandMore\(2,'up'\)"/.test(html), wired:!!m};
+if(m){
+  var calls=[];
+  function diffExpandMore(i,d){ calls.push([i,d]); }
+  function fire(key){
+    var prevented=false;
+    var event={key:key,preventDefault:function(){prevented=true;}};
+    new Function('event','diffExpandMore',m[1])(event,diffExpandMore);
+    return prevented;
+  }
+  out.spacePrevented=fire(' ');
+  out.enterPrevented=fire('Enter');
+  out.otherPrevented=fire('Escape');
+  out.calls=calls;
+}
+console.log('RESULT '+JSON.stringify(out));
+"""
+        rc, out, err = _run_node(js)
+        self.assertEqual(rc, 0, err)
+        res = _extract_json(out, "RESULT ")
+        self.assertTrue(res["click"], "onclick must stay on the bar")
+        self.assertTrue(res["wired"], "_expBar must emit an onkeydown handler")
+        # Enter and Space each run the same action as a click; Space also
+        # prevents the page-scroll default. Other keys are ignored.
+        self.assertEqual(res["calls"], [[2, "up"], [2, "up"]])
+        self.assertTrue(res["spacePrevented"])
+        self.assertFalse(res["otherPrevented"])
+
 
 class TestDiffPopoutStaticWiring(unittest.TestCase):
     """Static pins on the shipped source for the two render paths."""
@@ -297,6 +461,35 @@ class TestDiffPopoutStaticWiring(unittest.TestCase):
         src = self._render_diff_popout()
         self.assertIn("payload.fileText", src)
         self.assertIn("reconstructAfter(", src)
+
+    def test_both_renderers_use_shared_bar_helper(self):
+        bundle = _extract_script_content(_read_page())
+        cr = self._render_diff_popout()
+        self.assertIn("diffExpBarHTML(", cr)
+        self.assertNotIn("cr-context-bar", cr)
+        self.assertNotIn("icon(r.bar", cr)
+        self.assertIn("diffExpBarHTML(", _extract_function(bundle, "_expBar"))
+
+    def test_bar_icon_is_size_constrained_in_every_scope(self):
+        css = _read_web_file("app.css")
+        m = re.search(r'\.dexp-gut\s*>\s*svg[^{]*\{([^}]*)\}', css)
+        self.assertIsNotNone(m, "no .dexp-gut > svg rule in app.css")
+        self.assertIn("width:calc(16px * var(--ico-scale))", m.group(1))
+        self.assertIn("height:calc(16px * var(--ico-scale))", m.group(1))
+        # CR's old unsized bar is gone; its theme is now only token overrides.
+        self.assertNotIn("cr-context-bar", _read_web_file("ext_cr_dialogs.css"))
+
+    def test_cr_bars_wire_keydown_to_the_click_action(self):
+        # CR builds the bar from the same shared helper, then wires mouse and
+        # keyboard in paintBody. Static pin: Enter/Space must reach bar.onclick
+        # (the same st[r.bar] += 20 path), not a second implementation.
+        paint = _extract_function(_extract_script_content(_read_page()), "paintBody")
+        self.assertIn("bar.onclick = function", paint)
+        self.assertIn("bar.onkeydown = function", paint)
+        self.assertIn("e.key === 'Enter'", paint)
+        self.assertIn("e.key === ' '", paint)
+        self.assertIn("e.preventDefault()", paint)
+        self.assertIn("bar.onclick()", paint)
 
 
 if __name__ == "__main__":

@@ -81,8 +81,8 @@ if(uiState.get('sid',null)===null && cur) uiState.set('sid',cur);   // seed once
 // Icon STYLE is server policy (config ICON_STYLE): "icons" (the SVG sprite, default) | "emoji" |
 // "text" (monochrome typographic glyphs). Both glyph maps cover every sprite id; a name missing
 // from a map falls back to the SVG icon, so an unknown name degrades to an icon, never to blank.
-const ICO_EMOJI={"agent":"🤖","alert":"⚠️","arrow-down":"⬇️","arrow-up":"⬆️","bell":"🔔","bell-off":"🔕","branch":"🔀","chat":"💬","check":"✅","chevron":"▶️","chevron-down":"🔽","chevron-left":"◀️","circle":"⚪","clock":"🕐","close":"❌","compass":"🧭","copy":"📋","desktop":"🖥️","diagram":"📊","diamond":"🔷","download":"⬇️","edit":"✏️","expand":"↔️","expand-vertical":"↕️","external":"🔗","eye":"👁️","file":"📄","flag":"🚩","folder":"📁","gear":"⚙️","hammer":"🔨","heart":"❤️","help":"❓","hourglass":"⏳","jump-top":"⏫","keyboard":"⌨️","layout":"▦","menu":"☰","moon":"🌙","mouse":"🖱️","note":"📝","panel":"▤","pin":"📌","play":"▶️","plus":"➕","puzzle":"🧩","redo":"🔄","return":"↩️","search":"🔍","send":"📤","spark":"✨","stop":"⏹️","sun":"☀️","unlock":"🔓","working":"🟡","x":"❌"};
-const ICO_TEXT={"agent":"◉","alert":"⚠","arrow-down":"↓","arrow-up":"↑","bell":"♪","bell-off":"∅","branch":"⎇","chat":"❝","check":"✓","chevron":"▸","chevron-down":"▾","chevron-left":"‹","circle":"○","clock":"◷","close":"✕","compass":"⊕","copy":"⧉","desktop":"▭","diagram":"▦","diamond":"◆","download":"⬇","edit":"✎","expand":"⤢","expand-vertical":"⇕","external":"↗","eye":"◎","file":"▤","flag":"⚑","folder":"▣","gear":"⚙","hammer":"⚒","heart":"♥","help":"?","hourglass":"⧖","jump-top":"⤒","keyboard":"⌨","layout":"◧","menu":"☰","moon":"☾","mouse":"↖","note":"✐","panel":"▥","pin":"†","play":"▶","plus":"＋","puzzle":"❖","redo":"⟲","return":"↩","search":"⌕","send":"➤","spark":"✦","stop":"■","sun":"☀","unlock":"⇪","working":"◐","x":"✗"};
+const ICO_EMOJI={"agent":"🤖","alert":"⚠️","arrow-down":"⬇️","arrow-up":"⬆️","bell":"🔔","bell-off":"🔕","branch":"🔀","chat":"💬","check":"✅","chevron":"▶️","chevron-down":"🔽","chevron-left":"◀️","circle":"⚪","clock":"🕐","close":"❌","compass":"🧭","copy":"📋","desktop":"🖥️","diagram":"📊","diamond":"🔷","download":"⬇️","edit":"✏️","expand":"↔️","expand-vertical":"↕️","external":"🔗","eye":"👁️","file":"📄","flag":"🚩","folder":"📁","gear":"⚙️","hammer":"🔨","heart":"❤️","help":"❓","hourglass":"⏳","jump-top":"⏫","keyboard":"⌨️","layout":"▦","menu":"☰","moon":"🌙","mouse":"🖱️","note":"📝","panel":"▤","pin":"📌","play":"▶️","plus":"➕","puzzle":"🧩","redo":"🔄","return":"↩️","search":"🔍","send":"📤","spark":"✨","stop":"⏹️","sun":"☀️","unlock":"🔓","unfold-down":"🔽","unfold-up":"🔼","working":"🟡","x":"❌"};
+const ICO_TEXT={"agent":"◉","alert":"⚠","arrow-down":"↓","arrow-up":"↑","bell":"♪","bell-off":"∅","branch":"⎇","chat":"❝","check":"✓","chevron":"▸","chevron-down":"▾","chevron-left":"‹","circle":"○","clock":"◷","close":"✕","compass":"⊕","copy":"⧉","desktop":"▭","diagram":"▦","diamond":"◆","download":"⬇","edit":"✎","expand":"⤢","expand-vertical":"⇕","external":"↗","eye":"◎","file":"▤","flag":"⚑","folder":"▣","gear":"⚙","hammer":"⚒","heart":"♥","help":"?","hourglass":"⧖","jump-top":"⤒","keyboard":"⌨","layout":"◧","menu":"☰","moon":"☾","mouse":"↖","note":"✐","panel":"▥","pin":"†","play":"▶","plus":"＋","puzzle":"❖","redo":"⟲","return":"↩","search":"⌕","send":"➤","spark":"✦","stop":"■","sun":"☀","unlock":"⇪","unfold-down":"⤓","unfold-up":"⤒","working":"◐","x":"✗"};
 const ICO_STYLES=["icons","emoji","text"];
 let _icoStyle="icons", _icoScale=100;
 const _icoEsc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -2579,23 +2579,55 @@ function _anchorIdx(a,f){
   }
   return hit;
 }
-function _expBar(idx,dir,n){
-  return `<div class=diffexp onclick="diffExpandMore(${idx},'${dir}')" title="show more of the file">`+
-         `${dir==='up'?ico('arrow-up'):ico('arrow-down')} ${n} more line${n===1?'':'s'} ${dir==='up'?'above':'below'}</div>`;
+// GitHub-style hunk header for the VISIBLE window around an anchored edit.
+// New side is exact (anchored in the current file); old side = same start, length
+// adjusted by the edit's +/- counts.
+function _hunkHeader(diff, w){
+  let add=0, del=0;
+  (diff||"").split("\n").forEach(l=>{ if(/^(\+\+\+|---)/.test(l)) return;
+    if(l[0]==="+") add++; else if(l[0]==="-") del++; });
+  const n=w.downEnd-w.upStart, s=w.upStart+1;
+  return `@@ -${s},${n-add+del} +${s},${n} @@`;
+}
+// ONE markup for the expand row, both renderers. dir 'up'|'down'; hd shown in the
+// code column (up bar only, GitHub puts nothing on the bottom expander); attrs is an
+// optional raw attribute string the caller owns (classic's inline onclick).
+function diffExpBarHTML(dir, n, hd, attrs){
+  const t=`${n} more line${n===1?'':'s'} ${dir==='up'?'above':'below'} — click for 20`;
+  return `<div class="dexp" data-dir="${dir}" role=button tabindex=0 title="${esc(t)}" aria-label="${esc(t)}"${attrs?' '+attrs:''}>`+
+         `<span class=dexp-gut>${ico(dir==='up'?'unfold-up':'unfold-down')}</span>`+
+         `<span class=dexp-hd>${esc(hd||'')}</span></div>`;
+}
+function _expBar(idx,dir,n,hd){
+  return diffExpBarHTML(dir,n,hd,`onclick="diffExpandMore(${idx},'${dir}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();diffExpandMore(${idx},'${dir}')}"`);
 }
 function _ctxWindow(at,len,fileLen,st){
   const end=at+len;
   return {upStart:Math.max(0,at-st.up), end:end, downEnd:Math.min(fileLen,end+st.down)};
 }
 function renderOpDiff(op,idx,fileLines){
-  const hunk=renderDiff(op.diff);
   const after=_afterLines(op), at=_anchorIdx(after,fileLines);
-  if(at<0) return hunk;                              // no reliable anchor → snippet only
+  if(at<0) return renderDiff(op.diff);              // no reliable anchor → snippet only
   const st=diffExpand[idx]||{up:0,down:0}, w=_ctxWindow(at,after.length,fileLines.length,st);
   const upStart=w.upStart, end=w.end, downEnd=w.downEnd;
+  const hd=_hunkHeader(op.diff,w);
+  // The up bar already carries the file/hunk header: drop the leading ---/+++
+  // pair and only the FIRST @@ line from the body. Later @@ lines separate
+  // hunks and stay. renderDiff is shared, so filter its input here.
+  let body=op.diff||"";
+  if(upStart>0){
+    const lines=body.split("\n");
+    const from=(lines.length>=2&&lines[0].startsWith("---")&&lines[1].startsWith("+++"))?2:0;
+    let firstHunk=true;
+    body=lines.slice(from).filter(l=>{
+      if(firstHunk&&l.startsWith("@@")){ firstHunk=false; return false; }
+      return true;
+    }).join("\n");
+  }
+  const hunk=renderDiff(body);
   const ctx=(a,b)=>fileLines.slice(a,b).map(l=>`<span class="dl dctx">${esc(l)||" "}</span>`).join("");
-  return (upStart>0?_expBar(idx,'up',upStart):"")+ctx(upStart,at)+hunk+
-         ctx(end,downEnd)+(downEnd<fileLines.length?_expBar(idx,'down',fileLines.length-downEnd):"");
+  return (upStart>0?_expBar(idx,'up',upStart,hd):"")+ctx(upStart,at)+hunk+
+         ctx(end,downEnd)+(downEnd<fileLines.length?_expBar(idx,'down',fileLines.length-downEnd,""):"");
 }
 function diffExpandMore(idx,dir){
   const e=diffExpand[idx]||(diffExpand[idx]={up:0,down:0});
@@ -3082,6 +3114,7 @@ document.addEventListener("click",_lnkCopyClick,true);
 function popOutEl(title,el){
   if(!el)return;
   const head=[...document.querySelectorAll("style, link[rel=stylesheet]")].map(e=>e.outerHTML).join("");
+  const sprite=document.querySelector('svg.brandsprite')?.outerHTML||'';   // <use href="#i-…"> needs the sprite in the new document
   const w=window.open("","_blank");
   if(!w){alert("Popup blocked — allow popups for this page to open in a new tab.");return;}
   const theme=document.documentElement.classList.contains("light")?" class=light":"";   // carry dark/light into the new tab
@@ -3096,7 +3129,7 @@ function popOutEl(title,el){
     `<meta name=viewport content="width=device-width, initial-scale=1">`+   // else mobile renders the tab at desktop width
     `<title>${esc(title)}</title>${head}`+
     `</head>`+
-    `<body><div class=pw><h1>${esc(title)}</h1>${wrapped}</div></body></html>`);
+    `<body>${sprite}<div class=pw><h1>${esc(title)}</h1>${wrapped}</div></body></html>`);
   w.document.close();
   w.focus();   // move keyboard focus to the popped-out tab, not the parent window
 }

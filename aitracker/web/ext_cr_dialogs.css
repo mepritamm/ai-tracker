@@ -507,7 +507,9 @@
 .cr .cr-navbtn { border: none; background: transparent; color: var(--text-secondary, #4A4237); cursor: pointer; display: grid; place-items: center; padding: 2px; }
 
 .cr .cr-popout-body { font-size: 11.5px; line-height: 1.75; max-height: 60vh; overflow: auto; border: 1px solid var(--line-subtle, #E7E2D5); border-radius: 6px; }
-.cr .cr-context-bar { padding: 5px 12px; background: var(--surface-provenance, #EDF2F3); color: var(--text-secondary, #4A4237); cursor: pointer; }
+.cr .cr-popout-body { --dexp-bg: var(--surface-provenance); --dexp-fg: var(--text-secondary);
+  --dexp-line: var(--line-subtle); --dexp-gut-bg: var(--fill-row-hover); --dexp-ico: var(--line-focus);
+  --dexp-ico-on: var(--surface-provenance); --dexp-gut-w: 68px; }
 .cr .cr-diffline { display: flex; }
 .cr .cr-diffline-no { flex: none; width: 54px; text-align: right; padding-right: 8px; color: var(--text-muted, #877866); user-select: none; }
 .cr .cr-diffline-prefix { flex: none; width: 14px; text-align: center; color: var(--text-muted, #877866); }

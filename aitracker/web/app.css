@@ -554,8 +554,15 @@ mark{background:var(--amber-deep,rgba(245,180,67,.28));color:var(--text);border-
 .decans.open{color:var(--amber);font-weight:600}
 .deck{color:var(--green2);font-weight:600;margin-right:4px}
 .dectime{margin-top:6px;font-size:11px;color:var(--dim);font-family:'JetBrains Mono',monospace}
-.diffexp{cursor:pointer;color:var(--blue);background:var(--blue-deep);border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:2px 12px;font-size:11px;user-select:none}
-.diffexp:hover{background:var(--glow)}
+.dexp{display:flex;align-items:stretch;min-height:1.5em;cursor:pointer;user-select:none;
+  background:var(--dexp-bg,var(--blue-deep));color:var(--dexp-fg,var(--muted));
+  border-top:1px solid var(--dexp-line,var(--line));border-bottom:1px solid var(--dexp-line,var(--line))}
+.dexp-gut{flex:none;width:var(--dexp-gut-w,40px);display:flex;align-items:center;justify-content:center;
+  background:var(--dexp-gut-bg,var(--blue-line));color:var(--dexp-ico,var(--blue))}
+.dexp-gut > svg,.dexp-gut > .ico{width:calc(16px * var(--ico-scale));height:calc(16px * var(--ico-scale))}
+.dexp-gut > .ico-glyph{width:auto;height:auto;font-size:calc(13px * var(--ico-scale))}
+.dexp-hd{flex:1;padding:0 12px;white-space:pre;overflow:hidden;text-overflow:ellipsis;align-self:center}
+.dexp:hover .dexp-gut,.dexp:focus-visible .dexp-gut{background:var(--dexp-ico,var(--blue));color:var(--dexp-ico-on,#fff)}
 /* mobile "Sessions" drawer affordances — hidden off-phone, activated in the ≤600 block below */
 .hbtn{display:none;align-items:center;justify-content:center;width:38px;height:38px;flex:0 0 auto;background:var(--chipbg);border:1px solid var(--line3);border-radius:9px;color:var(--head);font-size:17px;cursor:pointer;margin-bottom:12px;line-height:1}
 .hbtn:hover{border-color:var(--blue);color:var(--text)}
