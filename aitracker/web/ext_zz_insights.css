@@ -1,0 +1,11 @@
+#cr-view-insights { overflow:auto; }
+.insights-page { --insight-series-1:#257de0; --insight-series-2:#f47230; --insight-series-3:#00b894; --insight-series-4:#f2a600; --insight-series-5:#ee7fac; --insight-series-6:#008a17; --insight-series-7:#6a4ce2; --insight-series-8:#ec4647; max-width:1000px; padding:24px; overflow:auto; color:var(--text-primary); }
+.tracker-next.is-dark .insights-page { --insight-series-1:#338ced; --insight-series-2:#e76624; --insight-series-3:#00a888; --insight-series-4:#d28e05; --insight-series-5:#e24d8b; --insight-series-6:#0aac23; --insight-series-7:#9887ef; --insight-series-8:#eb6263; }
+.insights-controls { display:flex; gap:16px; flex-wrap:wrap; }
+.insights-panel { background:var(--surface-raised); margin:20px 0; padding:16px; border:1px solid var(--line-default); border-radius:8px; overflow:auto; }
+.insights-panel h2 { font-size:1.1em; }
+.insights-panel table { width:100%; border-collapse:collapse; font-size:.9em; }
+.insights-panel th,.insights-panel td { text-align:left; padding:6px; border-bottom:1px solid var(--line-default); }
+.insights-chart { display:block; width:100%; max-width:600px; color:var(--text-primary); overflow:visible; }
+.insights-legend { display:flex; gap:12px; flex-wrap:wrap; }
+.insights-swatch { display:inline-block; width:10px; height:10px; margin-right:5px; }

@@ -587,11 +587,11 @@ class TestTopbarSizingRealRender(unittest.TestCase):
     def test_topbar_renders(self):
         self.assertTrue(self.OUT["topbarFound"], "no .cr-topbar in the rendered shell")
 
-    def test_three_destination_pills_share_one_class(self):
-        """Board / Sessions / Terminals all carry `.cr-pill` -- the ONE rule
-        the min-width sizing fix landed on, so all three are sized the same
+    def test_four_destination_pills_share_one_class(self):
+        """Board / Sessions / Terminals / Insights all carry `.cr-pill` -- the ONE rule
+        the min-width sizing fix landed on, so all four are sized the same
         way by construction, not by three separate rules that could drift."""
-        self.assertEqual(self.OUT["pillCount"], 3)
+        self.assertEqual(self.OUT["pillCount"], 4)
 
     def test_terminals_and_flags_both_use_the_one_count_slot_class(self):
         """Two count slots exist (Terminals' live count, Flags' total) and

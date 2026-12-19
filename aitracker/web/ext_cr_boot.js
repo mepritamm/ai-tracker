@@ -294,11 +294,12 @@ window.CR = window.CR || {};
   // slots CR.board built inside the persistent shell (see ensureMounted),
   // never the shell itself — so the rail + top bar are never touched here.
   function showView(view) {
-    view = (view === 'detail') ? 'detail' : (view === 'sessions') ? 'sessions' : 'board';
+    view = (view === 'detail') ? 'detail' : (view === 'sessions') ? 'sessions' : (view === 'insights') ? 'insights' : 'board';
     state.view = view;
     if (els.viewBoard) els.viewBoard.hidden = (view !== 'board');
     if (els.viewSessions) els.viewSessions.hidden = (view !== 'sessions');
     if (els.viewDetail) els.viewDetail.hidden = (view !== 'detail');
+    if (els.viewInsights) els.viewInsights.hidden = (view !== 'insights');
   }
 
   function go(view, sessionId) {
@@ -315,6 +316,7 @@ window.CR = window.CR || {};
       var visibleSid = view === 'detail' ? state.sid : null;
       window.scheduleSeen(visibleSid, function () { return getUiMode() === 'next' && state.view === 'detail' && state.sid === visibleSid; });
     }
+    if (view === 'insights' && window.CR.insights && typeof window.CR.insights.load === 'function') window.CR.insights.load();
     if (view === 'board' || view === 'sessions') {
       if (typeof loadSide === 'function') loadSide();
     } else if (state.sid && typeof poll === 'function') {
@@ -885,6 +887,7 @@ window.CR = window.CR || {};
     });
   });
 
+  window.CR.openInsights = function () { setUiMode('next'); go('insights'); };
   window.CR.openSession = function (id) { if (getUiMode() === 'next') go('detail', id); else if (typeof pick === 'function') pick(id); };
 
   // Terminal model/effort controls from the detail view — REQUIRED ADDITION,
@@ -1007,6 +1010,8 @@ window.CR = window.CR || {};
     els.viewBoard = slots && slots.board;
     els.viewSessions = slots && slots.sessions;
     els.viewDetail = slots && slots.detail;
+    els.viewInsights = slots && slots.insights;
+    if (els.viewInsights && window.CR.insights && typeof window.CR.insights.mount === 'function') window.CR.insights.mount(els.viewInsights, ctx);
     if (!els.viewDetail) {
       // CR.board is missing or its own mount() threw before building the view
       // slots — fall back to a bare slot inside the shell so CR.detail still
@@ -1250,6 +1255,8 @@ window.CR = window.CR || {};
   function seenFirstRun() { try { return localStorage.getItem('tracker.next.seen') === '1'; } catch (e) { return false; } }
 
   function wireEntryButton() {
+    var insightsButton = document.getElementById('classicInsights');
+    if (insightsButton) insightsButton.addEventListener('click', function () { window.CR.openInsights(); });
     var btn = document.getElementById('tryNext');
     if (!btn) return;
     btn.addEventListener('click', function () {

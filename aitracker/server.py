@@ -6,6 +6,7 @@ from .store import sweep_sending
 from . import tunnel                       # runtime tunnel switch -- see tunnel.py's module docstring
 from . import tindex                       # indexed search; standalone bundle falls back to scanning
 from . import usage_acc                    # bounded background usage rollups
+from . import insights                     # cross-session rollup summaries
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, main_repo_root
 from .page import build_page
@@ -356,7 +357,7 @@ def _load_config_strict():
 # Read-only (tunnel) mode: GET paths a remote caller may still reach. Exact allow-list -- anything
 # else (incl. /api/file, /api/tunnel/reveal, /api/term/*, and any future route) is refused.
 _RO_GET_ALLOW = frozenset((
-    "/", "/api/list", "/api/session", "/api/narration", "/api/search", "/api/session_search",
+    "/", "/api/list", "/api/session", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/flags", "/api/tunnel",
     "/api/config", "/api/events",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
@@ -681,6 +682,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "refused: not a same-origin loopback request"}, 403)
             overrides = _load_json(config.CONFIG_FILE, {})
             self._json(config.tunnel_reveal(overrides))
+        elif p.path == "/api/insights":
+            qs = parse_qs(p.query, keep_blank_values=True)
+            try:
+                days = int(qs.get('days', ['7'])[0])
+                tz = int(qs.get('tz', ['0'])[0])
+                result = insights.build(days, tz, day=qs.get('day', [None])[0])
+            except (ValueError, OverflowError):
+                return self._json({'error': 'days must be 1..90 and tz must be -840..840 minutes'}, 400)
+            self._json(result)
         elif p.path == "/api/search":
             query = parse_qs(p.query).get("q", [""])[0]
             index = sys.modules.get('aitracker.tindex')

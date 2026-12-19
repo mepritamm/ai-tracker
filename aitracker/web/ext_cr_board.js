@@ -883,6 +883,8 @@ window.CR = window.CR || {};
       els.viewBoard = h('div', { class: 'cr-view cr-view--board', id: 'cr-view-board' });
       els.viewSessions = h('div', { class: 'cr-view cr-sessions-view', id: 'cr-view-sessions' });
       els.viewDetail = h('div', { class: 'cr-view', id: 'cr-view-detail' });
+      els.viewInsights = h('div', { class: 'cr-view', id: 'cr-view-insights' });
+      els.viewInsights.hidden = true;
       els.viewSessions.hidden = true;
       els.viewDetail.hidden = true;
 
@@ -933,6 +935,7 @@ window.CR = window.CR || {};
       els.content.appendChild(els.viewBoard);
       els.content.appendChild(els.viewSessions);
       els.content.appendChild(els.viewDetail);
+      els.content.appendChild(els.viewInsights);
 
       els.main.appendChild(els.topbar);
       els.main.appendChild(els.content);
@@ -2245,6 +2248,7 @@ window.CR = window.CR || {};
       var views = [
         {label: 'Board', run: function () { if (ctx && ctx.go) ctx.go('board'); }},
         {label: 'Sessions', run: function () { if (ctx && ctx.go) ctx.go('sessions'); }},
+        {label: 'Insights', run: function () { if (ctx && ctx.go) ctx.go('insights'); }},
         {label: 'Terminals', run: function () { if (ctx && ctx.emit) ctx.emit('nav:terminals'); }},
         {label: 'Config', run: function () { if (ctx && ctx.emit) ctx.emit('open:config'); }}
       ];
@@ -2336,7 +2340,7 @@ window.CR = window.CR || {};
     // a fourth destination. Terminals isn't a content-swap view (see buildTopBar
     // above) so it's left out of this active-state bookkeeping.
     function updateDestinationActive() {
-      [['board', els.pillBoard], ['sessions', els.pillSessions]].forEach(function (pair) {
+      [['board', els.pillBoard], ['sessions', els.pillSessions], ['insights', els.pillInsights]].forEach(function (pair) {
         var key = pair[0], btn = pair[1];
         if (!btn) return;
         var isActive = (lastTopLevelView === key);
@@ -2438,7 +2442,8 @@ window.CR = window.CR || {};
         class: 'cr-pill', type: 'button',
         onclick: function () { ctx && ctx.emit && ctx.emit('nav:terminals'); }
       }, ['Terminals', h('span', { class: 'cr-pill-count' }, [''])]);
-      var pills = h('div', { class: 'cr-dest-pills' }, [els.pillBoard, els.pillSessions, els.terminalsPill]);
+      els.pillInsights = h('button', {class: 'cr-pill', type: 'button', onclick: function () { if (ctx && ctx.go) ctx.go('insights'); }}, ['Insights']);
+      var pills = h('div', { class: 'cr-dest-pills' }, [els.pillBoard, els.pillSessions, els.terminalsPill, els.pillInsights]);
       els.topbar.appendChild(pills);
       updateDestinationActive();
 
@@ -3309,7 +3314,7 @@ window.CR = window.CR || {};
         ctx.on('view:changed', function (payload) {
           var view = (payload && payload.view) || 'board';
           currentView = view;
-          if (view === 'board' || view === 'sessions') lastTopLevelView = view;
+          if (view === 'board' || view === 'sessions' || view === 'insights') lastTopLevelView = view;
           updateDestinationActive();
           applyRailMode();   // recomputes the forced 56px orb rail for 'detail'
           if (view === 'sessions') renderSessionsView(lastState);
@@ -3395,7 +3400,7 @@ window.CR = window.CR || {};
       // that accessor. Same "expose internals for the bootstrap" pattern as
       // boardTiles/sessionState below, not a new mount contract: mount(root,
       // ctx)/update(state) are unchanged.
-      viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail }; },
+      viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail, insights: els.viewInsights }; },
       // exposed for tests / a bootstrap that wants the pure derivations directly
       boardTiles: boardTiles,
       sessionState: sessionState,
