@@ -2062,6 +2062,7 @@
 
   function renderConfig(payload) {
     var srv = (payload && payload.server) || {};
+    var retentionPromise = null;
     // Header subtitle: 5c gives Config the real server address (its mock shows
     // "localhost:8790") — not "ai-tracker". The honest source for that on THIS page
     // is the page's own location, not a guessed/invented config field or a request:
@@ -2527,6 +2528,21 @@
           readonlyField(String((srv.cfg && srv.cfg.PORT && srv.cfg.PORT.value != null) ? srv.cfg.PORT.value : 8790)), true));
         body.appendChild(cfgRow('Host', 'HOST', 'Same as Port — read-only.',
           readonlyField(String((srv.cfg && srv.cfg.HOST && srv.cfg.HOST.value) || '127.0.0.1')), true));
+        var retentionText = h('p', { class: 'cr-help-note', text: 'Loading transcript retention…' });
+        var retentionCopy = copyBtn(function () { return '"cleanupPeriodDays": ' + (retentionText.dataset.days || '30'); });
+        retentionCopy.disabled = true;
+        body.appendChild(cfgRow('Transcript retention', null, '', [retentionText, retentionCopy]));
+        if (!retentionPromise) retentionPromise = fetch('/api/retention').then(function (r) {
+          if (!r.ok) throw new Error('retention unavailable');
+          return r.json();
+        });
+        retentionPromise.then(function (status) {
+          retentionText.textContent = status.summary || 'Transcript retention unknown.';
+          if (typeof status.days === 'number') {
+            retentionText.dataset.days = String(status.days);
+            retentionCopy.disabled = false;
+          }
+        }, function () { retentionText.textContent = 'Transcript retention unavailable.'; });
         var loginEl = claudeLoginBlock();
         if (loginEl) body.appendChild(loginEl);
         var augEl = auggieLoginBlock();

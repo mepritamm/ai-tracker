@@ -7,6 +7,7 @@ from . import tunnel                       # runtime tunnel switch -- see tunnel
 from . import tindex                       # indexed search; standalone bundle falls back to scanning
 from . import usage_acc                    # bounded background usage rollups
 from . import insights                     # cross-session rollup summaries
+from .retention import claude_retention
 from .config import NARR_PAGE
 from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, main_repo_root
 from .page import build_page
@@ -359,7 +360,7 @@ def _load_config_strict():
 _RO_GET_ALLOW = frozenset((
     "/", "/api/list", "/api/session", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/flags", "/api/tunnel",
-    "/api/config", "/api/events",
+    "/api/config", "/api/events", "/api/retention",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
@@ -576,6 +577,8 @@ class Handler(BaseHTTPRequestHandler):
             if events is not None:
                 events.remember(rows)
             self._json(rows, headers=headers, etag=True)
+        elif p.path == "/api/retention":
+            self._json(claude_retention())
         elif p.path == "/api/flags":
             self._json(load_flags(), etag=True)
         elif p.path in ("/api/pending", "/api/pending/item"):
