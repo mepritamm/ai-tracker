@@ -158,8 +158,12 @@ class TestSidebarUsesServerNow(unittest.TestCase):
         self.assertIn("let listNow=", self.page)
 
     def test_loadside_reads_the_header(self):
+        # loadSide reads its response headers through applyListHeaders (shared with the
+        # page-hash/restart check), so the server clock must be read there.
         i = self.page.index("async function loadSide()")
-        seg = self.page[i:i + 400]
+        self.assertIn("applyListHeaders(res)", self.page[i:i + 400])
+        j = self.page.index("function applyListHeaders(")
+        seg = self.page[j:j + 400]
         self.assertIn("X-Server-Now", seg)
         self.assertIn("listNow", seg)
 

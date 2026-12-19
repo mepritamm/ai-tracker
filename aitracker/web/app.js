@@ -1628,6 +1628,58 @@ async function cachedJSON(url,options={}){
   } finally { if(_jsonLatest.get(url)===serial)_jsonLatest.delete(url); }
 }
 window.cachedJSON=cachedJSON;
+const LIST_POLL_MS=5000/*__LIST_POLL_MS__*/, LIST_GAP_MS=15000/*__LIST_GAP_MS__*/;
+const HIDDEN_RECOVERY_MS=60000/*__HIDDEN_RECOVERY_MS__*/, LIST_FAILURE_COUNT=2/*__LIST_FAILURE_COUNT__*/;
+const LIST_SLOW_START_MS=20000/*__LIST_SLOW_START_MS__*/;
+// Navigation timing captures the original page hash before the first list poll, including
+// a restart between the HTML response and that poll. Older browsers fall back to first list.
+function initialPageHash(){
+  try { const nav=performance.getEntriesByType("navigation")[0], entry=nav&&nav.serverTiming&&nav.serverTiming.find(x=>x.name==="pagehash"); return entry&&entry.description||null; } catch(e){return null;}
+}
+let listFailures=0, failureSince=0, pageHash=initialPageHash(), pageChanged=false, slept=false;
+let lastListTick=Date.now(), hiddenAt=null, lastRecovery=0;
+function recoveryBanner(message, reload){
+  const box=$("recovery-banner"), text=$("recovery-message"), button=$("recovery-reload");
+  if(!box||box.id!=="recovery-banner"||!text||!button)return;
+  text.textContent=message; button.hidden=!reload; box.hidden=!message;
+}
+function listFailed(error){
+  if(!listFailures)failureSince=Date.now();
+  listFailures++;
+  if(listFailures>=LIST_FAILURE_COUNT){
+    const slow=Date.now()-failureSince>=LIST_SLOW_START_MS;
+    recoveryBanner(slow?"Slow start… "+String(error&&error.message||error):"Server not answering — restarting?",false);
+  }
+}
+function listRecovered(res){
+  const h=res.headers.get("X-Page-Hash"), ss=res.headers.get("X-Server-Started");
+  if(h){ if(pageHash===null)pageHash=h; else if(h!==pageHash)pageChanged=true; }
+  if(ss && (h || serverStarted===null || ss===serverStarted)){
+    if(serverStarted!==null&&ss!==serverStarted && !pageChanged && typeof toast==="function")toast("Server restarted","");
+    serverStarted=ss;
+  }
+  listFailures=0; failureSince=0;
+  if(pageChanged)recoveryBanner("A new version is available.",true);
+  else if(slept)recoveryBanner("Connection recovered after a pause.",true);
+  else recoveryBanner("",false);
+}
+function recoverAfterPause(){
+  lastListTick=Date.now(); lastRecovery=lastListTick; slept=true;
+  recoveryBanner("Connection recovered after a pause.",true);
+  if(window.CR&&typeof window.CR.recoverStreams==="function")window.CR.recoverStreams();
+  if(typeof poll==="function")poll();
+  loadSide();
+}
+function sideTick(){
+  const now=Date.now(), gap=now-lastListTick; lastListTick=now;
+  // The stream slows the timer from 5s to 15s; allow the same extra delay before
+  // treating that longer interval as sleep, rather than flagging every normal tick.
+  if(gap>LIST_GAP_MS+(eventStreamOpen?15000-LIST_POLL_MS:0))recoverAfterPause(); else loadSide();
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="hidden")hiddenAt=Date.now();
+  else { const gap=hiddenAt===null?0:Date.now()-Math.max(hiddenAt,lastRecovery); hiddenAt=null; if(gap>HIDDEN_RECOVERY_MS)recoverAfterPause(); }
+});
 let sideBusy=false;
 let agentJobSeen=null;
 // /api/list's X-Agent-Job header ("<id>:<action>" while a background agent job runs, and for 60 s after): an alias
@@ -1644,20 +1696,23 @@ function applyReadOnly(res){
   try {trackerReadOnly=res.headers.get("X-Read-Only")==="1";document.documentElement.classList.toggle("tracker-readonly",trackerReadOnly);}catch(e){}
   noteAgentJob(res.headers.get("X-Agent-Job"));   // same response, read beside X-Read-Only (kept out of loadSide's guarded try)
 }
+function applyListHeaders(res){
+  const t=res.headers.get("X-Server-Now"); if(t)listNow=+t;
+  const st=res.headers.get("X-Snapshot-TTL"); if(st!==null)snapTtlMin=+st;
+  applyReadOnly(res);
+  return !res.headers.get("X-Page-Hash") && serverRestarted(res);
+}
 async function loadSide(){
   if(sideBusy)return;
   sideBusy=true;
   try{
     const res=await cachedJSON("/api/list");
-    const t=res.headers.get("X-Server-Now");   // the same clock /api/session's `now` uses
-    if(t)listNow=+t;
-    const tc=res.headers.get("X-Term-Count");   // absent -> no badge
-    termCount=tc!==null?+tc:null;
-    const st=res.headers.get("X-Snapshot-TTL"); if(st!==null)snapTtlMin=+st;   // server-owned age limit, live
-    applyReadOnly(res);
-    if(serverRestarted(res))return;
+    if(res.ok===false)throw new Error("HTTP "+res.status);
+    const tc=res.headers.get("X-Term-Count"); termCount=tc!==null?+tc:null;
+    if(applyListHeaders(res))return;
     sessions=await res.json();
-  }catch(e){return}
+    if(typeof listRecovered==="function")listRecovered(res);
+  }catch(e){if(typeof listFailed==="function")listFailed(e);return}
   finally{sideBusy=false;}
   renderSide();
   SIDE_EXT.forEach(f=>{try{f()}catch(e){console.error("side ext render",e)}});
@@ -1817,7 +1872,8 @@ async function start(){
   if(cur){$("sid").value=cur;track();renderSide(); if(!document.querySelector(".app").hidden)scheduleSeen(cur,()=>cur=== $("sid").value&&!document.querySelector(".app").hidden);}
   const savedQ=uiState.get('query','');   // resume a search started from the other view
   if(savedQ){ $("q").value=savedQ; doSearch(); }
-  sideTimer=setInterval(loadSide,eventStreamOpen?15000:5000);
+  lastListTick=Date.now();
+  sideTimer=setInterval(sideTick,eventStreamOpen?15000:LIST_POLL_MS);
 }
 function track(){
   const prev=cur;

@@ -232,6 +232,13 @@ SERVICE = False
 #
 # Every LIVE_WINDOW consumer reads `config.LIVE_WINDOW` at call time, so a browser change applies on the
 # next request; the SPA's `LIVE` is substituted into the page by `page.build_page()` on every page load.
+
+# Dashboard list poll and recovery policy, served to the browser by page.build_page().
+LIST_POLL_MS = 5000
+LIST_GAP_MS = 3 * LIST_POLL_MS
+HIDDEN_RECOVERY_MS = 60000
+LIST_FAILURE_COUNT = 2
+LIST_SLOW_START_MS = 20000
 #
 # TERM_APP / TERM_ALLOW are a different shape again: term_launch.py / term_run.py read
 # `os.environ.get("TRACKER_TERM_APP"/"TRACKER_TERM_ALLOW", ...)` directly on every call —

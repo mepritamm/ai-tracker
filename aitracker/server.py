@@ -267,6 +267,24 @@ def _same_site(handler):
 _CLAUDE_AUTH_KEYS = ("available", "logged_in", "auth_method", "subscription", "label", "error")
 
 _STARTED = "%.6f" % time.time()   # per-process; an in-place restart re-imports this, so open tabs see it change
+_PAGE_LOCK = threading.Lock()
+_PAGE_KEY = None
+_PAGE_BODY = b""
+_PAGE_HASH = ""
+
+
+def _page_response():
+    """Cache the exact served bytes and digest; rebuild when a page-baked setting changes."""
+    global _PAGE_KEY, _PAGE_BODY, _PAGE_HASH
+    key = (config.LIVE_WINDOW, config.TERM_THEME, config.TERM_TAB_HOSTS, bool(config.AUTH),
+           config.LIST_POLL_MS, config.LIST_GAP_MS, config.HIDDEN_RECOVERY_MS,
+           config.LIST_FAILURE_COUNT, config.LIST_SLOW_START_MS)
+    with _PAGE_LOCK:
+        if _PAGE_KEY != key:
+            body = build_page().encode()
+            _PAGE_BODY, _PAGE_HASH = body, hashlib.blake2b(body).hexdigest()
+            _PAGE_KEY = key
+        return _PAGE_BODY, _PAGE_HASH
 
 
 def _run_jobs():
@@ -504,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
         if ro and p.path not in _RO_GET_ALLOW:
             return self._json(_RO_BODY, 403)
         if p.path == "/":
-            body = build_page().encode()
+            body, page_hash = _page_response()
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -513,6 +531,8 @@ class Handler(BaseHTTPRequestHandler):
                 # doc and a plain reload serves the OLD page (new panels/JS never show until
                 # a hard refresh). no-store => every reload fetches the current page.
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Page-Hash", page_hash)
+                self.send_header("Server-Timing", 'pagehash;desc="%s"' % page_hash)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -535,7 +555,8 @@ class Handler(BaseHTTPRequestHandler):
             # pane does (see .claude/rules/conventions.md rule 5 -- server owns policy, client renders it).
             # X-Term-Count rides the same header-not-body trick, for the same reason -- see
             # _term_count()'s docstring above for why a header, and why it degrades to None/omitted.
-            headers = {"X-Server-Now": str(time.time()), "X-Server-Started": _STARTED}
+            headers = {"X-Server-Now": str(time.time()), "X-Server-Started": _STARTED,
+                       "X-Page-Hash": _page_response()[1]}
             # served live (read at request time), so a Config edit reaches every open page on its next list poll
             headers["X-Snapshot-TTL"] = str(config.SNAPSHOT_TTL_MIN)
             if ro:
@@ -1383,6 +1404,7 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     # than waiting for someone to open the Config dialog first).
     secure_config_file()    # chmod 600 config.json on every start (make serve and launchd both come through run())
     config.apply_overrides(_load_json(config.CONFIG_FILE, {}))
+    _page_response()  # bake and hash the page after startup configuration is applied
     signal.signal(signal.SIGTERM, _on_sigterm)
     srv = bind(host, port, strict=service, wait=SVC_WAIT, grace=SVC_GRACE)
     actual = srv.server_address[1]

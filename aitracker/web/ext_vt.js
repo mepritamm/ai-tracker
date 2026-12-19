@@ -111,6 +111,7 @@
 //   since/versioning -- see XtermTerminal below (search "SECOND, switchable render path") for the
 //   client half and its own documented gaps vs. the grid renderer.
 (function () {
+  var _openTermStreams = new Set();
   var esc = window.esc || function (s) { return (s || "").replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }); };
 
   // Icons are built as DOM NODES, never markup strings -- see icoEl/_textThenIcon/_iconThenText/
@@ -970,6 +971,7 @@
 
   Terminal.prototype._openStream = function () {
     var self = this;
+    if (typeof _openTermStreams !== "undefined") _openTermStreams.add(self);
     if (self.es) self.es.close();
     if (self._onStatusChange) self._onStatusChange("connecting…");
     self.es = new EventSource("/api/term/screen?" + ttyQuery(self.ttyId));
@@ -1319,6 +1321,7 @@
     });
   };
   Terminal.prototype.destroy = function () {
+    if (typeof _openTermStreams !== "undefined") _openTermStreams.delete(this);
     // Set FIRST, unconditionally: attach()'s deferred rAF may still be queued at this point, and
     // this is what makes it a no-op instead of opening an SSE stream on a destroyed terminal --
     // see the constructor's own comment on `this._destroyed`. Mirrors XtermTerminal.destroy().
@@ -1974,6 +1977,7 @@
   };
 
   XtermTerminal.prototype._openStream = function () {
+    if (typeof _openTermStreams !== "undefined") _openTermStreams.add(this);
     // No `starting` handling here, deliberately: /api/term/raw is a raw byte stream with no JSON
     // envelope, so it has no `starting` key to read -- that asymmetry with Terminal's grid-path
     // _openStream (below) is intentional, not an oversight.
@@ -2027,6 +2031,7 @@
   };
 
   XtermTerminal.prototype.destroy = function () {
+    if (typeof _openTermStreams !== "undefined") _openTermStreams.delete(this);
     // Set FIRST, unconditionally: covers both paths -- _build() already ran (this cleans up what
     // it created, below) and _build() is still pending behind attach()'s asset-load promise (this
     // makes that deferred call a no-op instead of building a leak onto a destroyed instance).
@@ -4023,6 +4028,15 @@
   }
 
   window.ExtVT = { open: openVT, manage: openManager };
+  window.CR = window.CR || {};
+  window.CR.recoverStreams = function () {
+    _openTermStreams.forEach(function (term) {
+      // CLOSED can mean a 409 after the pane changed hands; never silently rebind it.
+      if (!term._destroyed && term.es && term.es.readyState !== 2 && typeof term._openStream === "function") {
+        try { term._openStream(); } catch (e) { /* leave other panes recoverable */ }
+      }
+    });
+  };
   // mountInto is assigned separately, immediately after, rather than folded into the object
   // literal above: an existing test (test_term_vt_client.py) pins that literal's exact text, so
   // extending the object inline would break a passing assertion over a cosmetic difference. Same

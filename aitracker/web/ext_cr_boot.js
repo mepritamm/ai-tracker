@@ -383,9 +383,10 @@ window.CR = window.CR || {};
   }
   function applyStreamIntervals() {
     applyPollPref();
-    if (typeof sideTimer !== 'undefined' && sideTimer && typeof loadSide === 'function') {
+    if (typeof sideTimer !== 'undefined' && sideTimer && typeof sideTick === 'function') {
       clearInterval(sideTimer);
-      sideTimer = setInterval(loadSide, eventStreamOpen ? 15000 : 5000);
+      lastListTick = Date.now();
+      sideTimer = setInterval(sideTick, eventStreamOpen ? 15000 : LIST_POLL_MS);
     }
   }
   if (typeof EventSource !== 'undefined') {

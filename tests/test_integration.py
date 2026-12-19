@@ -2315,9 +2315,10 @@ class TestPollerInFlightGuard(unittest.TestCase):
             # unrelated finally{} further down the file
             self.assertLess(finally_idx - try_idx, 500, "finally{%s=false} is not the release for this try{}" % flag)
 
-    def test_intervals_preserve_polling_fallback(self):
-        # The stream now slows the list interval; the disconnected fallback stays at 5 s.
-        self.assertIn("setInterval(loadSide,eventStreamOpen?15000:5000);", self.src)
+    def test_intervals_preserve_polling_fallback_and_recovery(self):
+        # Stream slows polling; disconnected fallback and recovery both use the same timer.
+        self.assertEqual(config.LIST_POLL_MS, 5000)
+        self.assertIn("setInterval(sideTick,eventStreamOpen?15000:LIST_POLL_MS);", self.src)
         self.assertIn("timer=setInterval(poll,2000);", self.src)
 
 

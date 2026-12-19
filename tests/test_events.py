@@ -152,13 +152,14 @@ class EventClientTests(unittest.TestCase):
         boot = (Path(__file__).parents[1] / 'aitracker/web/ext_cr_boot.js').read_text()
         section = boot[boot.index('  function readPollMs()'):boot.index('  // track() (app.js)')]
         script = '''
-var cur='one', timer=1, sideTimer=2, eventStreamOpen=false;
+var cur='one', timer=1, sideTimer=2, eventStreamOpen=false, lastListTick=0, LIST_POLL_MS=5000;
 var localStorage={getItem:()=>JSON.stringify(1000)};
 var calls=[], intervals=[];
 function clearInterval(x){};
-function setInterval(f,ms){intervals.push(ms);return intervals.length+2;}
+function setInterval(f,ms){if(f!==poll && f!==sideTick)throw Error('incorrect timer callback');intervals.push(ms);return intervals.length+2;}
 function poll(){calls.push('detail');}
 function loadSide(){calls.push('list');}
+function sideTick(){loadSide();}
 function EventSource(url){this.url=url;this.handlers={};globalThis.source=this;}
 EventSource.prototype.addEventListener=function(n,f){this.handlers[n]=f;};
 ''' + section + '''

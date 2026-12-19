@@ -19,6 +19,12 @@ def build_page():
         return "\n".join(read(n) for n in names)
     html = read("index.html").replace(TERM_THEME_MARK, '<html data-term-theme="%s">' % config.TERM_THEME)
     js = (read("app.js") + read_ext(".js")).replace(LIVE_MARK, str(int(config.LIVE_WINDOW)))
+    for marker, value in (("5000/*__LIST_POLL_MS__*/", config.LIST_POLL_MS),
+                          ("15000/*__LIST_GAP_MS__*/", config.LIST_GAP_MS),
+                          ("60000/*__HIDDEN_RECOVERY_MS__*/", config.HIDDEN_RECOVERY_MS),
+                          ("2/*__LIST_FAILURE_COUNT__*/", config.LIST_FAILURE_COUNT),
+                          ("20000/*__LIST_SLOW_START_MS__*/", config.LIST_SLOW_START_MS)):
+        js = js.replace(marker, str(int(value)))
     # Login cookie is host-only (no Domain= attribute, see server.py) so *.localhost subdomains
     # would all hit the login page while auth is on -- force the flag off whenever AUTH is set.
     js = js.replace(TERM_TAB_MARK, "true" if (config.TERM_TAB_HOSTS and not config.AUTH) else "false")

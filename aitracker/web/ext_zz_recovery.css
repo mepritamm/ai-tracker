@@ -1,0 +1,4 @@
+/* Recovery banner is shared by classic and Control Room, independent of their layouts. */
+.recovery-banner { position:fixed; z-index:1000; top:12px; left:50%; transform:translateX(-50%); max-width:calc(100vw - 24px); display:flex; align-items:center; gap:12px; padding:10px 14px; color:var(--text); background:var(--raised); border:1px solid var(--amber); border-radius:8px; box-shadow:0 4px 18px #0006; }
+.recovery-banner[hidden], .recovery-banner button[hidden] { display:none; }
+.recovery-banner button { color:var(--text); background:var(--app); border:1px solid var(--line); border-radius:5px; padding:6px 10px; cursor:pointer; }
