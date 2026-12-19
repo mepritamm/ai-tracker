@@ -736,7 +736,7 @@ Scope: `aitracker/providers/claude.py` AskUserQuestion answer branch (:2263-2289
 
 **Verified (no defect):**
 - Boilerplate: 0 decisions/questions contain `Your questions have been answered` / `You can now continue` / `Read the answers carefully` / `STOP what you are doing` (the one `The user answered` hit is a question that quotes that phrase).
-- multiSelect joined (`2bda7c0d`: `pmondal@…, Merge Sim <…>, Bot commits (…), r <r@r>`); notes appended (`82ce95d1` D1: `Book + note (Recommended) — notes: check for the JIRA comment…`); a skipped question in a 4-question ask correctly has no `answer`; Declined forms: corpus has only the two `is_error` forms tested by I4 (19 + 5).
+- multiSelect joined (`2bda7c0d`: `the work account, Merge Sim <…>, Bot commits (…), r <r@r>`); notes appended (`82ce95d1` D1: `Book + note (Recommended) — notes: check for the JIRA comment…`); a skipped question in a 4-question ask correctly has no `answer`; Declined forms: corpus has only the two `is_error` forms tested by I4 (19 + 5).
 - Red proofs (each mutant → named test red): list join → I1; notes → I1; tail regex → I2+I1; `The user answered:` prefix → I2; `is_error` branch → I4; `the user said` capture → I4; per-q assignment → I1. `TestDecisions`: 5 tests OK.
 - Auggie: `auggie.py` unmodified; `:598`/`:675` still emit `{t, open, answer, questions:[{q, header, options}]}` with no per-q `answer`; the SPA's `qAnswer` falls back to `d.answer`.
 
