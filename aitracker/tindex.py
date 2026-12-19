@@ -288,6 +288,14 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                         # Keep the path-derived ID so the matcher can read the file
                         # and emit the actual session ID without losing coverage.
                         new_offset, texts, provider_restart, forced_scan = offset, [], False, True
+                    except (ValueError, TypeError):
+                        # A document the provider can't parse would stay pending forever and hold
+                        # the first build at "building"; if the file is stable, scan it directly
+                        # instead. One that changed during the read is mid-write: retry it.
+                        now = os.stat(path)
+                        if (now.st_ino, now.st_size, now.st_mtime_ns) != (st.st_ino, st.st_size, st.st_mtime_ns):
+                            continue
+                        new_offset, texts, provider_restart, forced_scan = offset, [], False, True
                     if provider_restart:
                         if old:
                             _remove_chunks(db, old[0])
@@ -342,7 +350,8 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         except OSError:
             recovered = False
         if recovered:
-            _STATE.update(state='building', docs=0, built_pct=0, reason='corrupt index quarantined')
+            _STATE.update(state='building', docs=0, total=0, pending=0, built_pct=0, swept_at=None,
+                          reason='corrupt index quarantined')
         else:
             _STATE.update(state='unavailable', reason=type(exc).__name__)
     except NoFileLock:

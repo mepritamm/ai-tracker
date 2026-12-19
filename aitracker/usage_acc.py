@@ -38,6 +38,8 @@ def _ensure_schema(db):
             db.execute('DROP TABLE IF EXISTS ' + table)
         db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('rebuilt_at', ?)", (str(time.time()),))
         db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('usage_schema_version', ?)", (_SCHEMA_VERSION,))
+        # The rebuilt cache has never been complete; an incomplete sweep is a first build again.
+        db.execute("DELETE FROM cache_meta WHERE key='usage_ready_at'")
     for sql in _SCHEMA:
         db.execute(sql)
 
@@ -368,10 +370,16 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             count = len(cursors)
             done = sum(offset >= size and 'skip_start' not in json.loads(pending)
                        for size, offset, pending in cursors)
+            # Same split as the index: after a first complete build, an incomplete sweep
+            # (a live transcript mid-write, a deadline) is catching up, not building.
+            ready_before = db.execute("SELECT 1 FROM cache_meta WHERE key='usage_ready_at'").fetchone() is not None
+            if not incomplete:
+                db.execute("INSERT OR IGNORE INTO cache_meta(key,value) VALUES('usage_ready_at', ?)", (str(time.time()),))
         pct = round(100 * done / len(docs)) if docs else 100
         if incomplete:
             pct = min(pct, 99)
-        _STATE.update(state='building' if incomplete else 'ready', docs=count, oversized=skipped,
+        state = 'ready' if not incomplete else ('stale' if ready_before else 'building')
+        _STATE.update(state=state, docs=count, oversized=skipped,
                       built_pct=pct, reason='', swept_at=time.time())
     except tindex.NoFileLock:
         _STATE.update(state='unavailable', reason=tindex.NO_FILE_LOCK)

@@ -114,6 +114,7 @@ def _progress_row(key, title, st, texts):
     ok, neutral, detail = texts[state]
     values = {k: st.get(k) for k in ('docs', 'total', 'pending', 'built_pct', 'reason')}
     values = {k: (v if v is not None else 0) for k, v in values.items()}
+    values['docs_s'] = '' if values['docs'] == 1 else 's'  # "1 document", "2 documents"
     row = _item(key, ok, title, detail.format(**values), None)
     row['state'] = 'unavailable' if state == 'unavailable-lock' else state
     row['neutral'] = neutral
@@ -128,9 +129,10 @@ _INDEX_TEXTS = {
     'unavailable-lock': (False, False, 'Unavailable on this platform (no file locking); search uses a direct scan.'),
     'idle': (None, False, 'Not checked yet. ' + _DIRECT),
     'unavailable': (False, False, _DIRECT),
-    'building': (None, True, 'Building: {docs:,} of {total:,} documents indexed ({built_pct}%); '
+    'building': (None, True, 'Building: {docs:,} of {total:,} documents covered (indexed or scanned directly) '
+                             '({built_pct}%); '
                              'search uses a direct scan for the rest meanwhile.'),
-    'ready': (True, False, 'Up to date: {docs:,} of {total:,} documents indexed.'),
+    'ready': (True, False, 'Up to date: {docs:,} of {total:,} documents covered (indexed or scanned directly).'),
     'stale': (True, True, '{pending:,} new or changed documents are searched directly until the next sweep '
                           'indexes them ({docs:,} of {total:,} indexed).'),
 }
@@ -139,8 +141,9 @@ _USAGE_TEXTS = {
     'unavailable-lock': (False, False, 'Unavailable on this platform (no file locking).'),
     'idle': (None, False, 'Not checked yet.'),
     'unavailable': (False, False, 'Unavailable: {reason}.'),
-    'building': (None, True, 'Building: {built_pct}% processed ({docs:,} documents).'),
-    'ready': (True, False, 'Up to date ({docs:,} documents).'),
+    'building': (None, True, 'Building: {built_pct}% processed ({docs:,} document{docs_s}).'),
+    'ready': (True, False, 'Up to date ({docs:,} document{docs_s}).'),
+    'stale': (True, True, 'Catching up on new activity ({built_pct}% processed).'),
 }
 
 

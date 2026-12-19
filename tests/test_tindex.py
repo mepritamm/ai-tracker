@@ -223,6 +223,38 @@ class IndexTest(unittest.TestCase):
             tindex.sweep(budget_bytes=100)
         self.assertEqual([100], calls)
 
+    def _complete_of(self, sid):
+        with tindex.sqlite3.connect(self.db) as db:
+            row = db.execute('SELECT complete FROM docs WHERE sid=?', (sid,)).fetchone()
+        return row and row[0]
+
+    def test_stable_malformed_document_scans_directly_and_does_not_stall_ready(self):
+        self.file('00-good.txt', b'alpha\n')
+        self.file('01-bad.txt', b'malformed\n')
+        class OneBad(FixtureProvider):
+            def index_text(self, path, offset, ino, max_bytes, deadline):
+                if path.endswith('01-bad.txt'):
+                    raise ValueError('malformed exchange')
+                return FixtureProvider.index_text(self, path, offset, ino, max_bytes, deadline)
+        with mock.patch('aitracker.registry.PROVIDERS', [OneBad(self.root)]):
+            result = tindex.sweep()
+            self.assertEqual(('ready', 0), (result['state'], result['pending']))
+            self.assertEqual(2, self._complete_of('fixture:01-bad.txt'))  # always scanned directly
+            self.assertIn('fixture:01-bad.txt', tindex.shortlist('fixture:', ['malformed']))
+
+    def test_malformed_document_that_changed_during_read_is_retried(self):
+        path = self.file('01-bad.txt', b'malformed\n')
+        class Growing(FixtureProvider):
+            def index_text(self, p, offset, ino, max_bytes, deadline):
+                with open(p, 'ab') as fh:
+                    fh.write(b'more\n')  # a rewrite in progress
+                raise ValueError('malformed exchange')
+        with mock.patch('aitracker.registry.PROVIDERS', [Growing(self.root)]):
+            result = tindex.sweep()
+        self.assertEqual('building', result['state'])
+        self.assertIsNone(self._complete_of('fixture:01-bad.txt'))
+        self.assertTrue(os.path.exists(path))
+
     def test_duplicate_ids_always_scan_and_resume_indexing_after_removal(self):
         a = self.file('a.txt', b'alpha\n')
         b = self.file('b.txt', b'beta\n')
@@ -390,9 +422,18 @@ class IndexTest(unittest.TestCase):
     @unittest.skipUnless(tindex.fcntl, 'directory flock unavailable')
     def test_corrupt_database_is_quarantined_and_rebuilt(self):
         self.file('one.txt', b'alpha\n')
+        ready = tindex.sweep()
+        self.assertEqual(('ready', 1), (ready['state'], ready['total']))
+        for suffix in ('-wal', '-shm'):
+            if os.path.exists(self.db + suffix):
+                os.remove(self.db + suffix)
         with open(self.db, 'wb') as f:
             f.write(b'not a sqlite database')
-        tindex.sweep()
+        quarantined = tindex.sweep()
+        # The old index's totals and sweep time describe a deleted index; don't show them.
+        self.assertEqual(('building', 0, 0, 0, None),
+                         (quarantined['state'], quarantined['docs'], quarantined['total'],
+                          quarantined['pending'], quarantined['swept_at']))
         self.assertTrue(os.path.isfile(self.db + '.bad'))
         with open(self.db + '.bad', 'rb') as f:
             self.assertEqual(b'not a sqlite database', f.read())

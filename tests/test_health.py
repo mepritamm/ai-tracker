@@ -148,11 +148,11 @@ class HealthChecks(unittest.TestCase):
                 self.assertEqual(row['progress'], {k: status[k] for k in ('docs', 'total', 'pending', 'built_pct', 'swept_at')})
                 if state == 'ready':
                     self.assertNotIn('direct scan', row['detail'])
-                    self.assertIn('1,250 of 1,250', row['detail'])
+                    self.assertIn('1,250 of 1,250 documents covered (indexed or scanned directly)', row['detail'])
                 elif state == 'stale':
                     self.assertIn('3 new or changed documents', row['detail'])
                 else:
-                    self.assertIn('600 of 1,250', row['detail'])
+                    self.assertIn('600 of 1,250 documents covered (indexed or scanned directly)', row['detail'])
                     self.assertIn('48%', row['detail'])
 
     def test_usage_row_progress_and_absent_module(self):
@@ -163,6 +163,11 @@ class HealthChecks(unittest.TestCase):
              None, 'building', True, '14%'),
             (usage({'state': 'ready', 'docs': 1250, 'built_pct': 100, 'swept_at': 60.0, 'reason': ''}),
              True, 'ready', False, '1,250 documents'),
+            # After a first complete build an incomplete sweep is catching up: ok, so the banner stays hidden.
+            (usage({'state': 'stale', 'docs': 1250, 'built_pct': 99, 'swept_at': 70.0, 'reason': ''}),
+             True, 'stale', True, 'Catching up'),
+            (usage({'state': 'ready', 'docs': 1, 'built_pct': 100, 'swept_at': 80.0, 'reason': ''}),
+             True, 'ready', False, '(1 document)'),
             (usage({'state': 'busy', 'reason': 'busy'}), None, 'updating', True, 'Updating'),
             (usage({'state': 'unavailable', 'reason': health.tindex.NO_FILE_LOCK}), False, 'unavailable', False, 'no file locking'),
             (usage({'state': 'unavailable', 'reason': 'OperationalError'}), False, 'unavailable', False, 'OperationalError'),
@@ -180,7 +185,8 @@ class HealthChecks(unittest.TestCase):
                 self.assertIs(row['neutral'], neutral, state)
                 self.assertIn(text, row['detail'])
                 self.assertIsNone(row['fix'])
-                if state in ('building', 'ready'):
+                self.assertNotIn('1 documents', row['detail'])
+                if state in ('building', 'ready', 'stale'):
                     self.assertEqual(row['progress']['swept_at'], module.status()['swept_at'])
                     self.assertIsNone(row['progress']['total'])
                 else:

@@ -86,3 +86,22 @@ unchanged (only this report differs).
 - The stale state is ok True, so the setup banner (which shows only ok False/None/optional rows) hides it,
   like any healthy row; only building/updating/unknown index states appear there.
 - Server + page change: a restart is needed to see it (`make serve`); the live service was not touched.
+
+## Applied review fixes (2026-12-20, on top of 00fae57)
+
+Source: `reports/live-fix-health-reconcile.md` (APPLY rows only) and `reports/live-fix-health-review.md`.
+F2 (rotate the sweep start) is DEFERRED to the search-performance session; the sweep order in `tindex.py` is
+unchanged. Every red below was taken by running the new test before the fix, or by a scoped edit revert that
+was then restored (no stash). Focused runs, one module per process, `unset TRACKER_AUTH OR_KEY_CMD`.
+
+| Item | Change | Test | Red (before fix / scoped revert) | Green |
+|---|---|---|---|---|
+| F1 usage `stale` | `usage_acc.sweep()` reads/sets a persisted `usage_ready_at` marker in its transaction; state = ready / stale (after a first complete build) / building. `health._USAGE_TEXTS['stale']` = ok True, neutral True, so the banner stays hidden. | `test_usage_acc::test_live_append_after_first_build_is_stale_not_building`, `::test_first_build_with_partial_line_is_building`; `test_health::test_usage_row_progress_and_absent_module` (stale case) | before fix: marker `unexpectedly None`; state-expression revert: `'stale' != 'building'`; health before fix: `False is not True : stale` | test_usage_acc 53 OK, test_health 17 OK |
+| Missed by both: marker vs usage schema rebuild | `_ensure_schema` deletes `usage_ready_at` when it drops the usage tables | `test_usage_acc::test_usage_schema_rebuild_clears_ready_marker` | before fix: marker `unexpectedly None`; revert of the DELETE: `'building' != 'stale'` | OK |
+| F3 malformed document | `tindex.sweep()`: `index_text` raising ValueError/TypeError on a stable file takes the existing `forced_scan` path (`complete = 2`, scanned directly); a file that changed during the read is retried with no row; OSError unchanged | `test_tindex::test_stable_malformed_document_scans_directly_and_does_not_stall_ready`, `::test_malformed_document_that_changed_during_read_is_retried` | before fix: `('ready', 0) != ('building', 1)`; stability-check revert: retried test `0 is not None` | test_tindex 34 OK |
+| L1 quarantine | quarantine branch resets `total`, `pending`, `swept_at` | `test_tindex::test_corrupt_database_is_quarantined_and_rebuilt` (now sweeps ready first) | before fix: `('building', 0, 1, 0, <ts>)` | OK |
+| L2 wording | index ready/building texts say "documents covered (indexed or scanned directly)" | `test_health::test_index_row_states_and_counts` | before fix: text not found in `'Up to date: 1,250 of 1,250 documents indexed.'` | OK |
+| Nit | empty-corpus usage assertion tightened to `ready`; usage texts pluralise server-side (`docs_s`) | `test_usage_acc::test_status_reports_swept_at_and_no_lock`; `test_health` 1-document ready case | tightened assertion was green before the fix (empty corpus already ready, as the review said); plural before fix: `'(1 document)' not found in 'Up to date (1 documents).'` | OK |
+
+Also green: test_index_search, test_insights, test_usage_mix (the usage `state` value is read only by health).
+Server change: a restart is needed to see it; the live service was not touched.

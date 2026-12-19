@@ -56,12 +56,69 @@ class UsageAccumulatorTests(unittest.TestCase):
              mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider()]):
             usage_acc.sweep()
             status = usage_acc.status()
-            self.assertIn(status['state'], ('ready', 'building'))
+            self.assertEqual('ready', status['state'])  # an empty corpus is deterministically ready
             self.assertIsInstance(status['swept_at'], float)
             self.assertGreaterEqual(status['swept_at'], before)
             with mock.patch.object(tindex, 'fcntl', None):
                 status = usage_acc.status()
             self.assertEqual(('unavailable', tindex.NO_FILE_LOCK), (status['state'], status['reason']))
+
+    def _usage_project(self):
+        project = os.path.join(self.tmp.name, 'projects', 'one')
+        os.makedirs(project)
+        return os.path.join(self.tmp.name, 'projects'), os.path.join(project, 'live.jsonl')
+
+    def _usage_sweeps(self, projects, n=3):
+        with mock.patch.object(config, 'PROJECTS', projects), \
+             mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider()]):
+            for _ in range(n):
+                state = usage_acc.sweep()
+        return state
+
+    def _usage_ready_marker(self):
+        with usage_acc.sqlite3.connect(self.db) as db:
+            return db.execute("SELECT value FROM cache_meta WHERE key='usage_ready_at'").fetchone()
+
+    _COMPLETE = json.dumps(_asst('2026-07-13T12:00:00Z', [], 'm1', {'input_tokens': 10, 'output_tokens': 1})) + '\n'
+    _PARTIAL = '{"type":"assistant","partial'
+
+    def test_live_append_after_first_build_is_stale_not_building(self):
+        projects, path = self._usage_project()
+        with open(path, 'w') as f:
+            f.write(self._COMPLETE)
+        with mock.patch.object(usage_acc, '_STATE', dict(usage_acc._STATE)):
+            self.assertEqual('ready', self._usage_sweeps(projects)['state'])
+            self.assertIsNotNone(self._usage_ready_marker())
+            with open(path, 'a') as f:
+                f.write(self._PARTIAL)  # a live transcript mid-write
+            state = self._usage_sweeps(projects)
+        self.assertEqual('stale', state['state'])
+        self.assertLess(state['built_pct'], 100)
+
+    def test_first_build_with_partial_line_is_building(self):
+        projects, path = self._usage_project()
+        with open(path, 'w') as f:
+            f.write(self._COMPLETE + self._PARTIAL)
+        with mock.patch.object(usage_acc, '_STATE', dict(usage_acc._STATE)):
+            state = self._usage_sweeps(projects)
+        self.assertEqual('building', state['state'])
+        self.assertIsNone(self._usage_ready_marker())
+
+    def test_usage_schema_rebuild_clears_ready_marker(self):
+        projects, path = self._usage_project()
+        with open(path, 'w') as f:
+            f.write(self._COMPLETE)
+        with mock.patch.object(usage_acc, '_STATE', dict(usage_acc._STATE)):
+            self.assertEqual('ready', self._usage_sweeps(projects)['state'])
+            self.assertIsNotNone(self._usage_ready_marker())
+            with usage_acc.sqlite3.connect(self.db) as db:
+                db.execute("UPDATE cache_meta SET value='0' WHERE key='usage_schema_version'")
+            with open(path, 'a') as f:
+                f.write(self._PARTIAL)
+            state = self._usage_sweeps(projects)
+        # The rebuilt cache has never been complete: a first build again, not catching up.
+        self.assertEqual('building', state['state'])
+        self.assertIsNone(self._usage_ready_marker())
 
     def test_legacy_cursor_migrates_without_losing_frozen_prices(self):
         project = os.path.join(self.tmp.name, 'projects', 'one')
