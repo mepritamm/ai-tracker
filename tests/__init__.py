@@ -29,7 +29,7 @@ import tempfile as _tempfile
 _ZDOTDIR = _tempfile.mkdtemp(prefix="aitracker-test-zdotdir-")
 _os.environ["ZDOTDIR"] = _ZDOTDIR
 # In-process cli.main() calls must not wrap the test runner's stdout/stderr with timestamps.
-_os.environ.setdefault("TRACKER_LOG_STAMP", "0")
+_os.environ["TRACKER_LOG_STAMP"] = "0"
 _atexit.register(_shutil.rmtree, _ZDOTDIR, True)
 
 # The suite never writes the real "Resume all prior terminals" record (aitracker/last_terms.json): the write

@@ -1419,32 +1419,39 @@ def log_stamp(t=None):
 
 class _Stamped:
     """Line-stamping proxy for a text stream. Splits on "\\n" only (never str.splitlines, which also
-    splits on \\r and friends and would stamp mid-line). Flushes the inner stream when a write ends a
-    line, so the launchd log (a block-buffered file) shows a line when it happens. Every other
-    attribute (fileno, isatty, encoding, buffer, flush) delegates to the wrapped stream."""
+    splits on \\r and friends and would stamp mid-line). Each thread assembles its own lines and the
+    inner stream gets whole stamped lines, one write per call under one lock, so print()'s separate
+    text and "\\n" writes from two threads never merge. Flushes the inner stream when a line
+    completes, so the launchd log (a block-buffered file) shows a line when it happens; flush() also
+    pushes out this thread's unterminated line. Known edge: a partial line a non-main thread never
+    flushes is dropped at exit. Every other attribute (fileno, isatty, encoding, buffer) delegates."""
 
     def __init__(self, stream):
-        self._s, self._bol, self._lock = stream, True, threading.Lock()
+        # RLock: a signal handler that prints while the main thread is inside write() must not deadlock.
+        self._s, self._tl, self._lock = stream, threading.local(), threading.RLock()
 
     def write(self, text):
         if not text:
             return 0
-        with self._lock:
-            parts = text.split("\n")
-            out = []
-            for i, part in enumerate(parts):
-                last = i == len(parts) - 1
-                if part and self._bol:
-                    out.append(log_stamp())
-                out.append(part if last else part + "\n")
-                if not last:
-                    self._bol = True
-                elif part:
-                    self._bol = False
-            self._s.write("".join(out))
-            if "\n" in text:
+        tl = self._tl
+        head, nl, tl.pend = (getattr(tl, "pend", "") + text).rpartition("\n")
+        if nl:
+            cont, tl.cont = getattr(tl, "cont", False), False
+            out = "".join(("" if (i == 0 and cont) or not ln else log_stamp()) + ln + "\n"
+                          for i, ln in enumerate(head.split("\n")))
+            with self._lock:
+                self._s.write(out)
                 self._s.flush()
         return len(text)
+
+    def flush(self):
+        tl = self._tl
+        pend = getattr(tl, "pend", "")
+        with self._lock:
+            if pend:
+                self._s.write(("" if getattr(tl, "cont", False) else log_stamp()) + pend)
+                tl.pend, tl.cont = "", True
+            self._s.flush()
 
     def __getattr__(self, name):
         return getattr(self._s, name)
@@ -1517,7 +1524,8 @@ class SweepLog:
                 % (self.worker, stop, extra, self._sweeps, self._busy, self._bytes, ms, self._max_ms))
         self._last_at, self._last_cls = now, cls
         self._reset()
-        print(line, file=sys.stderr, flush=True)
+        sys.stderr.write(line + "\n")   # one write: atomic even when the stamp wrapper is off
+        sys.stderr.flush()
         return line
 
     def after(self, status, started, nbytes=None):

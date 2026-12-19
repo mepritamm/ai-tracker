@@ -261,6 +261,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
         _STATE.update(state='unavailable', reason='sqlite unavailable')
         return dict(_STATE)
     if not _SWEEP_LOCK.acquire(blocking=False):
+        # ponytail: only the worker thread sweeps today, so this keeps the last _LAST_BYTES; move the reset above if a second caller appears.
         return dict(_STATE)
     _LAST_BYTES = 0
     try:

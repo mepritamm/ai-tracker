@@ -4,8 +4,10 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -40,6 +42,8 @@ class StampTests(unittest.TestCase):
             s = util._Stamped(inner)
             for chunk in ("a\nb", "c\n", "\n", "d"):
                 s.write(chunk)
+            self.assertEqual("T a\nT bc\n\n", inner.getvalue())   # "d" waits for its newline or a flush
+            s.flush()
         self.assertEqual("T a\nT bc\n\nT d", inner.getvalue())
 
     def test_stamped_print_gives_one_stamp_per_line(self):
@@ -89,6 +93,60 @@ class StampTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"TRACKER_LOG_STAMP": "1"}):
             cli.main()
         self.assertEqual([(True, True)], seen)
+
+    def test_stamped_threads_never_merge_lines(self):
+        # print() writes the text and the "\n" separately; another thread must not slip a line between them.
+        inner = io.StringIO()
+        old = sys.getswitchinterval()
+        try:
+            sys.setswitchinterval(1e-6)
+            with mock.patch.object(util, "log_stamp", return_value="T "):
+                w = util._Stamped(inner)
+                def run(i):
+                    for k in range(500):
+                        print("t%d l%d" % (i, k), file=w)
+                threads = [threading.Thread(target=run, args=(i,)) for i in range(8)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+        finally:
+            sys.setswitchinterval(old)
+        lines = inner.getvalue().split("\n")
+        self.assertEqual("", lines.pop())
+        bad = [ln for ln in lines if not re.fullmatch(r"T t\d+ l\d+", ln)]
+        self.assertEqual([], bad[:5])
+        self.assertEqual(4000, len(lines))
+
+    def test_stamped_flush_emits_partial_then_continues(self):
+        inner = io.StringIO()
+        with mock.patch.object(util, "log_stamp", return_value="T "):
+            s = util._Stamped(inner)
+            s.write("prompt> ")
+            self.assertEqual("", inner.getvalue())
+            s.flush()
+            self.assertEqual("T prompt> ", inner.getvalue())
+            s.write("answer\nnext\n")
+        self.assertEqual("T prompt> answer\nT next\n", inner.getvalue())
+
+    def test_stamped_stream_still_handed_to_subprocess(self):
+        # Code that passes sys.stdout/sys.stderr to a child needs fileno/isatty/encoding to pass through.
+        with tempfile.TemporaryFile("w+") as f:
+            s = util._Stamped(f)
+            self.assertEqual(f.fileno(), s.fileno())
+            self.assertEqual(f.isatty(), s.isatty())
+            self.assertEqual(f.encoding, s.encoding)
+            subprocess.run([sys.executable, "-c", "print('child')"], stdout=s, check=True)
+            f.seek(0)
+            self.assertEqual("child\n", f.read())
+
+    def test_test_suite_forces_stamps_off(self):
+        # A developer who exports TRACKER_LOG_STAMP=1 must not get stamped test output.
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env = dict(os.environ, TRACKER_LOG_STAMP="1")
+        out = subprocess.run([sys.executable, "-c", "import os, tests; print(os.environ['TRACKER_LOG_STAMP'])"],
+                             cwd=root, env=env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual("0", out.strip())
 
 
 def _lines(log, notes):
