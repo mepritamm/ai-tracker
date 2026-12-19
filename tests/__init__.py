@@ -44,6 +44,10 @@ _config.LAST_LOGIN_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-lastlogin-
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.LAST_LOGIN_FILE), True)
 _term_vt._real_start_remember = _term_vt.start_remember
 _term_vt.start_remember = lambda: False
+# server.run() adopts the children an earlier image of the same pid left behind; in a test that is the
+# runner itself, whose own Popen/pty children must never be waited on by the reaper.
+_term_vt._real_adopt_inherited = _term_vt.adopt_inherited
+_term_vt.adopt_inherited = lambda t0: 0
 from aitracker import term_notes as _term_notes
 _term_notes._real_start = _term_notes.start
 _term_notes.start = lambda: False

@@ -2738,6 +2738,11 @@ class TestIdleTimeout(unittest.TestCase):
         # slow python start is not.
         self.assertTrue(_wait_for(lambda: pt.done, 10), "finish() pinned on a child that outlived its pty")
         self.assertIsNone(pt.rc)
+        # finish() handed the pid to the orphan reaper (which survives nothing it can't re-find after an
+        # in-place exec), not to a thread of its own: it is reaped once it exits.
+        self.assertIn(pt.pid, term_vt._ORPHANS, "finish() did not hand the pid to the orphan reaper")
+        term_vt._kill_group(pt.pid)
+        self.assertTrue(_wait_for(lambda: pt.pid not in term_vt._ORPHANS, 3), "the orphan reaper kept the pid")
 
     def test_finish_still_records_rc(self):
         """U10: the bounded wait still records the exit status (green before and after)."""

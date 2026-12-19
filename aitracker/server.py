@@ -1498,6 +1498,11 @@ def _on_sigterm(signum, frame):
 
 
 def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
+    # FIRST, before any thread or subprocess: an in-place exec (the in-app Update) keeps this PID, so the
+    # children the previous image left are ours and nobody else waits on them. Wait on them by name.
+    tv = sys.modules.get("aitracker.term_vt")     # literal module name (the bundler forbids package-relative lookups here)
+    if tv is not None:
+        tv.adopt_inherited(float(_STARTED))       # via the module attribute, so tests/__init__.py's stub applies
     config.BIND_HOST = host    # term_gate reads this to know whether we're loopback-only
     config.BIND_PORT = port
     config.SERVICE = service

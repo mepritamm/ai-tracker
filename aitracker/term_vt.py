@@ -171,6 +171,7 @@ rotated regularly. That tradeoff is theirs to make; do not silently "fix" it bac
 """
 
 import base64
+import calendar
 import collections
 import contextlib
 import json
@@ -1664,7 +1665,7 @@ class Pty:
         """Close the master fd and reap the child -- always called from the reader thread, so
         `waitpid()` happens exactly once and nothing is left as a zombie. The wait is bounded
         (FINISH_REAP_WAIT): a child that outlives its pty must not pin the row, so the one waitpid
-        then moves to `_late_reap` on a thread of its own."""
+        then moves to the orphan reaper (`adopt_orphans`)."""
         got = self.input_lock.acquire(timeout=INPUT_LOCK_WAIT)
         try:
             with _LOCK:
@@ -1694,7 +1695,7 @@ class Pty:
                     break
                 if time.time() >= end:      # stuck in the kernel's exit, or outlived its tty: never pin the row on it
                     print("[ai-tracker] terminal %s: pid %d still not reaped %gs after its pty closed" % (self.id, pid, FINISH_REAP_WAIT))
-                    threading.Thread(target=_late_reap, args=(pid,), daemon=True).start()
+                    adopt_orphans([pid])
                     break
                 time.sleep(0.05)
         # DELIBERATELY does NOT clear `starting`. The refused child exiting is the NORMAL middle
@@ -1711,12 +1712,106 @@ class Pty:
         self.ended = time.time()
 
 
-def _late_reap(pid):
-    """finish() gave up waiting: keep the one waitpid, on a thread of its own, so it never becomes a zombie."""
+ORPHAN_POLL = 1.0       # s between WNOHANG passes over adopted pids
+ORPHAN_MAX = 4096       # cap on the adopted set; past it new pids are dropped with one log line
+_ORPHANS = set()        # pids this image waits on that no Pty/Job owns
+_ORPHAN_LOCK = threading.Lock()
+_ORPHAN_THREAD = None
+
+
+def adopt_orphans(pids):
+    """Wait on these pids -- our own children nobody else waits on -- from one daemon thread, WNOHANG,
+    every ORPHAN_POLL. Only ever waitpid(pid, WNOHANG) on a NAMED pid, never waitpid(-1), which would
+    steal a subprocess.Popen's status (Popen then reports returncode 0 for a failed git/gh/lsof).
+    Signals nothing. Returns how many were added; starts the thread when it is not running."""
+    global _ORPHAN_THREAD
+    added, dropped = 0, 0
+    with _ORPHAN_LOCK:
+        for pid in pids:
+            pid = int(pid)
+            if pid <= 0 or pid in _ORPHANS:
+                continue
+            if len(_ORPHANS) >= ORPHAN_MAX:
+                dropped += 1
+                continue
+            _ORPHANS.add(pid)
+            added += 1
+        if _ORPHANS and _ORPHAN_THREAD is None:
+            _ORPHAN_THREAD = threading.Thread(target=_orphan_loop, name="term-orphan-reaper", daemon=True)
+            _ORPHAN_THREAD.start()
+    if dropped:
+        print("[ai-tracker] orphan reaper full (%d): %d pid(s) not adopted" % (ORPHAN_MAX, dropped))
+    return added
+
+
+def _reap_now(pid):
+    """One waitpid(pid, WNOHANG) on a named pid: True once it is reaped, or is not (or no longer) our child."""
     try:
-        os.waitpid(pid, 0)
+        got, _ = os.waitpid(pid, os.WNOHANG)
     except (ChildProcessError, OSError):
-        pass
+        return True
+    return bool(got)
+
+
+def _orphan_pass():
+    """One WNOHANG pass over the adopted pids: drop each one `_reap_now` is done with."""
+    with _ORPHAN_LOCK:
+        pids = list(_ORPHANS)
+    gone = [pid for pid in pids if _reap_now(pid)]
+    if gone:
+        with _ORPHAN_LOCK:
+            _ORPHANS.difference_update(gone)
+
+
+def _orphan_loop():
+    """Thread body: a pass, then exit (clearing _ORPHAN_THREAD under the lock, so adopt_orphans restarts
+    it race-free) once nothing is left, else sleep ORPHAN_POLL."""
+    global _ORPHAN_THREAD
+    while True:
+        _orphan_pass()
+        with _ORPHAN_LOCK:
+            if not _ORPHANS:
+                _ORPHAN_THREAD = None
+                return
+        time.sleep(ORPHAN_POLL)
+
+
+def _parse_lstart(s):
+    """`ps -o lstart=` under LC_ALL=C TZ=UTC -> epoch seconds, or None when it does not parse."""
+    try:
+        return calendar.timegm(time.strptime(" ".join(s.split()), "%a %b %d %H:%M:%S %Y"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def adopt_inherited(t0):
+    """At startup: adopt every child of this process that started before this image (`t0`) -- one a
+    previous image of the same PID left behind across an in-place exec, zombie or still exiting. Lists
+    them with a read-only `ps -A -o pid=,ppid=,lstart=`; a row whose start time does not parse, or that is
+    not strictly before floor(t0), is skipped, so no child this image spawned is ever taken from its owner.
+    `ps` missing, slow or unparseable adopts nothing (one log line); never falls back to waitpid(-1)."""
+    me, cutoff = os.getpid(), int(t0)
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart="], capture_output=True, text=True,
+                             timeout=3, env=dict(os.environ, LC_ALL="C", TZ="UTC")).stdout or ""
+    except Exception as e:
+        print("[ai-tracker] could not list children left by a previous image: %s" % type(e).__name__)
+        return 0
+    pids = []
+    for ln in out.splitlines():
+        parts = ln.split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        if int(parts[1]) != me:
+            continue
+        born = _parse_lstart(parts[2])
+        if born is not None and born < cutoff:
+            pids.append(int(parts[0]))
+    if not pids:
+        return 0
+    adopt_orphans([p for p in pids if not _reap_now(p)])    # zombies go now; the still-exiting ones later
+    print("[ai-tracker] adopted %d children left by a previous image" % len(pids))
+    return len(pids)
 
 
 KILL_GRACE = 1.0
