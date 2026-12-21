@@ -1,7 +1,10 @@
 """Route-derived wrapper identity and one-shot resume choices."""
+import http.client
 import json
 import os
 import shlex
+import shutil
+import tempfile
 from unittest import mock
 
 from aitracker import config, gateway, models, registry, term_gate
@@ -548,6 +551,166 @@ class TestWrapperResolver(_Resume):
             self.assertTrue(registry.mcp_reload_hint(SID, meta)["allowed"])
 
 
+class TestResumeRepick(_Resume):
+    """Resume-time role re-picks land on the session's record, so every later resume re-applies them."""
+
+    def _repick(self, sid=SID, wrapper=None, roles=None):
+        return models.api_session_models({"id": sid, "wrapper": wrapper or self.mix_path,
+                                          "roles": roles if roles is not None else {"main": "claude-opus-5-5"}})
+
+    def _mix_bytes(self):
+        try:
+            with open(config.MIX_FILE, "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def test_repick_invalid_id_rejected(self):
+        self.route(SID)
+        before = self._mix_bytes()
+        code, out = self._repick(roles={"main": "bad id!"})
+        self.assertEqual(code, 400)
+        self.assertIn("error", out)
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_unknown_role_rejected(self):
+        self.route(SID)
+        before = self._mix_bytes()
+        code, out = self._repick(roles={"subagent": "claude-opus-5-5"})
+        self.assertEqual(code, 400)
+        self.assertIn("unknown role", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_role_not_pickable_rejected(self):
+        hard = self.wrapper("claude-hard", MIX_TEXT.replace("claude-mix", "claude-hard")
+                            .replace("4010", "4012").replace('  claude "$@"', '  claude --model pinned "$@"')
+                            + '\nexec claude "$@"\n')
+        self.yaml("claude-hard")
+        models.discover(refresh=True, wait=True)
+        self.route(SID)
+        before = self._mix_bytes()
+        code, out = self._repick(wrapper=hard, roles={"main": "claude-opus-5-5"})
+        self.assertEqual(code, 400)
+        self.assertIn("cannot pick", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_persists_and_plain_resume_reuses(self):
+        self.route(SID)
+        code, out = self._repick(roles={"main": "claude-opus-5-5"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["sid"], SID)
+        argv = models.resume_plan(SID)[0]
+        self.assertIn("ANTHROPIC_MODEL=claude-opus-5-5", argv)
+        self.assertIn("-u", argv)
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL", argv)
+        self.assertLess(argv.index("-u"), argv.index("ANTHROPIC_DEFAULT_SONNET_MODEL"))
+        self.assertNotIn("ANTHROPIC_DEFAULT_SONNET_MODEL=claude-opus-5-5", argv)
+
+    def test_repick_replaces_record_keeps_cwd_parent_at(self):
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {"main": "or-high"}, "/tmp/cwd", parent="parent-1")
+        before = models.mix_record(SID)
+        code, out = self._repick(roles={"implementer": "claude-sonnet-5-5"})
+        self.assertEqual(code, 200, out)
+        rec = models.mix_record(SID)
+        self.assertEqual(rec["wrapper"], self.mix_path)
+        self.assertEqual(rec["roles"], {"implementer": "claude-sonnet-5-5"})
+        self.assertEqual(rec["cwd"], "/tmp/cwd")
+        self.assertEqual(rec["parent"], "parent-1")
+        self.assertEqual(rec["at"], before["at"])
+        self.assertIsInstance(rec["repicked"], int)
+
+    def test_repick_creates_record_for_unrecorded_session(self):
+        self.route(SID)
+        self.assertIsNone(models.mix_record(SID))
+        code, out = self._repick(roles={"main": "claude-opus-5-5"})
+        self.assertEqual(code, 200, out)
+        rec = models.mix_record(SID)
+        self.assertEqual(rec["wrapper"], self.mix_path)
+        self.assertEqual(rec["roles"], {"main": "claude-opus-5-5"})
+        self.assertEqual(rec["cwd"], "")
+        self.assertNotIn("parent", rec)
+        self.assertIsInstance(rec["at"], int)
+        self.assertIsInstance(rec["repicked"], int)
+
+    def test_repick_wrapper_change_drops_roles(self):
+        other = self.wrapper("claude-mine", MIX_TEXT.replace("claude-mix", "claude-mine").replace("4010", "4011"))
+        self.yaml("claude-mine", YAML_TEXT.replace("or-high", "unique-mine"))
+        models.discover(refresh=True, wait=True)
+        self.route(SID)
+        code, _ = self._repick(roles={"main": "claude-opus-5-5"})
+        self.assertEqual(code, 200)
+        self.assertEqual(models.mix_record(SID)["roles"], {"main": "claude-opus-5-5"})
+        argv = models.resume_plan(SID, choice=other)[0]
+        self.assertFalse(any(a.startswith("ANTHROPIC_MODEL=") for a in argv))
+        self.assertEqual(argv[argv.index("--resume") - 1], other)
+
+    def test_repick_cross_class_refused(self):
+        self.route(SID, "anthropic", "login")
+        before = self._mix_bytes()
+        code, out = self._repick(roles={"main": "claude-opus-5-5"})
+        self.assertEqual(code, 400)
+        self.assertIn("only on a plain wrapper", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_silent_gateway_refused(self):
+        self.route(SID)
+        before = self._mix_bytes()
+        with mock.patch.object(models, "wrapper_for", return_value={"path": "/x/claude-or", "kind": "or-lib",
+                                                                   "silent_gateway": True}):
+            code, out = self._repick()
+        self.assertEqual(code, 400)
+        self.assertIn("guessed", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_missing_wrapper_refused(self):
+        gone = os.path.join(self.bin, "claude-gone")
+        self.route(SID)
+        models.record_session(SID, gone, {"main": "or-high"})
+        before = self._mix_bytes()
+        code, out = self._repick(wrapper=self.mix_path)
+        self.assertEqual(code, 400)
+        self.assertIn("Recreate", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_attach_target_refused(self):
+        self.route(SID)
+        before = self._mix_bytes()
+        with mock.patch.object(claude, "resume_target", return_value={"action": "attach", "sid": SID,
+                                                                      "short": "abc123", "why": "live-job"}):
+            code, out = self._repick()
+        self.assertEqual(code, 409)
+        self.assertIn("background job", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_repick_saves_on_retargeted_sid(self):
+        job = "job-1234"
+        self.route(SID)
+        self.route(job)
+        with mock.patch.object(claude, "resume_target", return_value={"action": "resume", "sid": job,
+                                                                      "short": "", "why": "job-conversation"}):
+            code, out = self._repick()
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["sid"], job)
+        self.assertIsNone(models.mix_record(SID))
+        self.assertEqual(models.mix_record(job)["roles"], {"main": "claude-opus-5-5"})
+
+    def test_repick_auggie_id_rejected(self):
+        before = self._mix_bytes()
+        code, out = self._repick(sid="auggie:au-1")
+        self.assertEqual(code, 400)
+        self.assertIn("Claude", out["error"])
+        self.assertEqual(self._mix_bytes(), before)
+
+    def test_pane_mix_and_resume_cmd_carry_repick(self):
+        self.route(SID)
+        code, _ = self._repick(roles={"main": "claude-opus-5-5"})
+        self.assertEqual(code, 200)
+        self.assertEqual(models.pane_mix(SID)["roles"], {"main": "claude-opus-5-5"})
+        cmd = registry.resume_cmd(SID, "claude-opus-5-5")
+        self.assertIn("ANTHROPIC_MODEL=claude-opus-5-5", cmd)
+
+
 from tests.test_models import _Launch
 from tests.test_cr_routes import _ServerCase, _write_claude, _write_auggie
 
@@ -606,6 +769,61 @@ class TestResumeChoiceTerminal(_Launch):
 
 
 class TestWrapperRoute(_ServerCase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.mkdtemp(prefix="wrapper-route-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        keys = ("MIX_FILE", "WRAPPER_BIN_DIR", "WRAPPER_CONFIG_ROOT", "MIX_WRAPPER", "MIX_MODELS",
+                "MIX_ROLES", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE")
+        saved = {k: getattr(config, k) for k in keys}
+        self.addCleanup(lambda: [setattr(config, k, v) for k, v in saved.items()])
+        config.MIX_FILE = os.path.join(self.tmp, "mix.json")
+        config.WRAPPER_BIN_DIR = os.path.join(self.tmp, "bin")
+        config.WRAPPER_CONFIG_ROOT = os.path.join(self.tmp, "cfg")
+        os.makedirs(config.WRAPPER_BIN_DIR)
+        os.makedirs(config.WRAPPER_CONFIG_ROOT)
+        config.MIX_WRAPPER = config.MIX_MODELS = config.MIX_ROLES = ""
+        config.OPENROUTER_LAUNCHER = config.OPENROUTER_SLOTS_FILE = ""
+        path0 = os.environ.get("PATH", "")
+        self.addCleanup(lambda: os.environ.__setitem__("PATH", path0))
+        os.environ["PATH"] = config.WRAPPER_BIN_DIR + os.pathsep + "/usr/bin" + os.pathsep + "/bin"
+        self.addCleanup(models._reset_scan)
+        models._reset_scan()
+
+    def wrapper(self, name, text):
+        p = os.path.join(config.WRAPPER_BIN_DIR, name)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o755)
+        return p
+
+    def yaml(self, name, text=YAML_TEXT):
+        d = os.path.join(config.WRAPPER_CONFIG_ROOT, name)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "litellm.yaml"), "w") as f:
+            f.write(text)
+
+    def _mix_session(self):
+        path = self.wrapper("claude-mix", MIX_TEXT)
+        self.yaml("claude-mix")
+        models.discover(refresh=True, wait=True)
+        sp = _write_claude(SID)
+        with open(sp, "a") as f:
+            f.write(json.dumps({"type": "api-request-route", "provider": "customEndpoint",
+                                "credential": "login"}) + "\n")
+        return path
+
+    def _post_raw(self, path, payload, headers=None):
+        body = json.dumps(payload)
+        h = {"Content-Type": "application/json", "Content-Length": str(len(body))}
+        h.update(headers or {})
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("POST", path, body=body, headers=h)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        return r.status, json.loads(raw)
+
     def test_meta_wrapper_null_for_auggie(self):
         _write_auggie("au-1", "Auggie test")
         status, data = self._get_json("/api/session?id=auggie:au-1")
@@ -643,6 +861,39 @@ class TestWrapperRoute(_ServerCase):
             self.assertEqual(result["wrapper"]["path"], p)
             self.assertEqual(models.resume_plan(SID)[0], routed_resume(p))
 
+    def test_session_wrapper_get_has_record_and_models_kind(self):
+        path = self._mix_session()
+        models.record_session(SID, path, {"main": "or-high"}, "/tmp")
+        status, result = self._get_json("/api/session/wrapper?id=" + SID)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["record"]["wrapper"], path)
+        self.assertEqual(result["record"]["roles"], {"main": "or-high"})
+        self.assertEqual(result["models_kind"], "mix")
+        self.assertIn("uncached", result["models_note"])
+
+    def test_session_models_route_saves_and_guards(self):
+        from aitracker import server as srv
+        path = self._mix_session()
+        body = {"id": SID, "wrapper": path, "roles": {"main": "claude-opus-5-5"}}
+        status, out = self._post("/api/session/models", body)
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["sid"], SID)
+        self.assertIs(out["live_pane"], False)
+        self.assertEqual(models.mix_record(SID)["roles"], {"main": "claude-opus-5-5"})
+        with open(config.MIX_FILE, "rb") as f:
+            saved = f.read()
+        status, _ = self._post_raw("/api/session/models", body, {"Origin": "http://evil.example"})
+        self.assertEqual(status, 403)
+        with mock.patch.object(config, "TERMINAL", False):
+            status, _ = self._post("/api/session/models", body)
+        self.assertEqual(status, 403)
+        with mock.patch.object(config, "resolve_tunnel_readonly", lambda _o: True):
+            status, out = self._post_raw("/api/session/models", body, {"X-Forwarded-For": "1.2.3.4"})
+        self.assertEqual(status, 403)
+        self.assertEqual(out, srv._RO_BODY)
+        with open(config.MIX_FILE, "rb") as f:
+            self.assertEqual(f.read(), saved)
+
     def test_heading_wrapper_chip_and_resume_picker(self):
         status, body = self._get("/")
         self.assertEqual(status, 200)
@@ -651,6 +902,8 @@ class TestWrapperRoute(_ServerCase):
         self.assertIn("resumeChoice", page)
         self.assertIn("mixresumewrap", page)
         self.assertIn("resume_wrapper", page)
+        self.assertIn("/api/session/models", page)
+        self.assertIn("mixresume-models", page)
         web = os.path.join(os.path.dirname(models.__file__), "web")
         for name in ("app.js", "ext_vt.js", "ext_launch.js", "ext_cr_term.js", "ext_cr_boot.js"):
             with open(os.path.join(web, name), encoding="utf8") as f:
@@ -660,6 +913,7 @@ class TestWrapperRoute(_ServerCase):
                 self.assertIn("resume_wrapper", source)
         with open(os.path.join(web, "ext_models.js"), encoding="utf8") as f:
             source = f.read()
+        self.assertNotIn("location.hostname", source)
         compare = source.index("shown !== w.path")
         self.assertLess(compare, source.index("if (!force && w.confidence === 'exact'", compare))
         self.assertIn("chip.dataset.sessionId === sid", source)

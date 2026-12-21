@@ -345,6 +345,27 @@ def record_session(sid, wrapper, roles, cwd="", parent=""):
     store._update_json(config.MIX_FILE, mut)
 
 
+def save_session_roles(sid, wrapper, roles):
+    """Replace `sid`'s record with the user's resume-time picks (wrapper + roles), keeping its `cwd`/`parent`/`at`
+    and stamping `repicked`. Unlike `record_session` (first-write-wins, which `_propagate_mix` relies on), this is the
+    deliberate re-pick: the one write a resume makes to an existing record. Validates exactly like a launch pick."""
+    entry, clean = validate(wrapper, roles, check_defaults=False, resume=True)
+    now = int(time.time())
+
+    def mut(d):
+        s = d.setdefault("sessions", {})
+        if not isinstance(s, dict):
+            s = d["sessions"] = {}
+        old = s.get(sid)
+        if isinstance(old, dict):
+            rec = dict(old, wrapper=entry["path"], roles=clean, repicked=now)
+        else:
+            rec = {"wrapper": entry["path"], "roles": clean, "cwd": "", "at": now, "repicked": now}
+        s[sid] = rec
+    store._update_json(config.MIX_FILE, mut)
+    return {"wrapper": entry["path"], "roles": clean}
+
+
 def _sessions():
     d = store._load_json(config.MIX_FILE, {})
     s = d.get("sessions") if isinstance(d, dict) else None
@@ -1138,6 +1159,24 @@ def resume_plan(sid, model=None, choice=None, gateway_path=None):
     else:
         info = wrapper_for(sid, model)
     return _resume_from_info(sid, info, rec, gateway_path=gateway_path), info
+
+
+def repick_kind(info):
+    """(kind, note) for a resume-time model re-pick. `kind` is the wrapper class the session's route puts it in, or
+    empty when picks cannot be saved for it: no resolved wrapper, a guessed Gateway=OpenRouter launcher, a missing
+    launch wrapper, or a wrapper kind with no role env table. Server-owned policy (conventions rule 5): the SPA only
+    compares a chosen wrapper's `kind` to this."""
+    if not info:
+        return "", "Unable to determine this session's wrapper"
+    if info.get("silent_gateway"):
+        return "", "This session's wrapper was guessed; models can't be saved"
+    if info.get("error"):
+        return "", ("Recreate the wrapper first" if info.get("recreate") else str(info["error"]))
+    kind = info.get("kind") or ""
+    if kind not in KIND_ENV:
+        return "", "This session's wrapper cannot pick models"
+    return kind, ("Switching models re-reads the whole conversation uncached on the next turn; "
+                  "a smaller-context model may not fit a long session.")
 
 
 def _default_launch():
@@ -2652,6 +2691,53 @@ def api_wrapper_action(body):
     except ModelError as e:
         return 400, {"error": str(e)}
     return 400, {"error": "unknown action"}
+
+
+def api_session_models(body):
+    """POST /api/session/models -> (http status, body): save the resume dialog's role picks onto the session's
+    mix.json record, then the caller resumes exactly as before. The request names only a session id, a scanned
+    wrapper and role ids; it never supplies argv, env names or paths. The caller has already applied
+    `term_gate.guard` (the same gate as `/api/term/pty`)."""
+    from . import registry
+    from .providers import claude
+    if not isinstance(body, dict):
+        return 400, {"error": "bad body: expected a JSON object"}
+    sid = body.get("id")
+    if not isinstance(sid, str) or not claude.safe_path_component(sid):
+        return 400, {"error": "a valid session id is required"}
+    provider = registry.provider_for(sid)
+    if provider is None or provider.prefix != "":
+        return 400, {"error": "only Claude sessions have model picks"}
+    wrapper, roles = body.get("wrapper"), body.get("roles")
+    if not isinstance(wrapper, str):
+        return 400, {"error": "a wrapper is required"}
+    if not isinstance(roles, dict):
+        return 400, {"error": "roles must be an object"}
+    rt = claude.resume_target(sid)
+    if rt.get("action") == "attach":
+        return 409, {"error": "This session is running in a background job; stop it first, then change its models."}
+    target = rt.get("sid") or sid
+    kind, note = repick_kind(wrapper_for(target))
+    if not kind:
+        return 400, {"error": note}
+    try:
+        entry, _clean = validate(wrapper, roles, check_defaults=False, resume=True)
+        if entry["kind"] != kind:
+            return 400, {"error": "Models can be saved only on a %s wrapper for this session; pick another wrapper "
+                                 "without Models for a one-off switch." % kind}
+        out = save_session_roles(target, wrapper, roles)
+    except ModelError as e:
+        return 400, {"error": str(e)}
+    live = False
+    tv = sys.modules.get("aitracker.term_vt")
+    if tv is not None:
+        try:
+            with tv._LOCK:
+                live = tv._session_pty(target) is not None
+        except Exception:
+            live = False
+    out = dict(out, sid=target, live_pane=live)
+    return 200, out
 
 
 def _missing_wrappers(present):

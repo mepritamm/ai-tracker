@@ -1,5 +1,6 @@
 """Model picker SPA (S8): the baked page carries the picker hooks and every changed JS file still parses
 (a throw or syntax error in one ext_* file silently kills every later file; make check otherwise misses it)."""
+import json
 import os
 import re
 import shutil
@@ -850,3 +851,137 @@ class TestConfigModelsSection(unittest.TestCase):
     def test_old_actions_blob_is_gone(self):
         self.assertNotIn("ExtModels.actions", self.page)
         self.assertNotIn("actions: actions", self.mdl)
+
+_RESUME_DOM = _DOM + r"""
+(function () {
+  var orig = mk;
+  mk = function (tag) {
+    var e = orig(tag);
+    e.parentNode = null;
+    e.appendChild = function (c) { e.children.push(c); c.parentNode = e; return c; };
+    e.removeChild = function (c) { var i = e.children.indexOf(c); if (i >= 0) e.children.splice(i, 1); c.parentNode = null; return c; };
+    e.remove = function () { if (e.parentNode) e.parentNode.removeChild(e); };
+    e.focus = function () { document.activeElement = e; };
+    e.removeEventListener = function (t, f) { e.listeners[t] = (e.listeners[t] || []).filter(function (x) { return x !== f; }); };
+    e.querySelectorAll = function () { return []; };
+    return e;
+  };
+  document.createElement = mk;
+  document.body = mk('body');
+  document.activeElement = null;
+  document.addEventListener = function () {};
+  document.removeEventListener = function () {};
+})();
+"""
+
+_RESUME_DATA = r"""
+var WRAPPER = {
+  wrapper: {path: '/b/w1', name: 'w1', kind: 'mix', confidence: 'exact', note: '', error: ''},
+  choices: [{path: 'claude', name: 'claude', kind: 'plain', label: 'claude'},
+            {path: '/b/w1', name: 'w1', kind: 'mix', label: 'w1'}],
+  models_kind: 'mix', models_note: 'server note',
+  record: {wrapper: '/b/w1', name: 'w1', roles: {main: 'm-old'}, labels: {}},
+  recreate: '', silent_gateway: false
+};
+var MODELS = {
+  roles: [{id: 'main', label: 'Supervisor', tier: null, hint: ''},
+          {id: 'implementer', label: 'Sonnet-tier', tier: 'sonnet', hint: ''}],
+  tier_labels: {sonnet: 'Sonnet'},
+  labels: {mapped: 'your mapping', none_in_tier: 'none'},
+  wrappers: [{path: '/b/w1', name: 'w1', kind: 'mix', pickable: ['main', 'implementer'],
+              servable_by_role: {main: ['m-1', 'm-old'], implementer: ['m-2']},
+              servable_tier: {'m-1': 'sonnet', 'm-old': 'sonnet'}, pinned: {}, blocked_by_role: {}, roles: {}}],
+  defaults: {roles: {}}, openrouter: {}
+};
+function stubFetch(postStatus, postBody) {
+  var state = {posts: [], order: []};
+  global.fetch = function (u, o) {
+    if (o && o.method === 'POST') {
+      state.posts.push({url: u, body: JSON.parse(o.body)});
+      state.order.push('post');
+      return Promise.resolve({ok: postStatus < 400, status: postStatus,
+                              json: function () { return Promise.resolve(postBody); }});
+    }
+    if (u === '/api/models') return Promise.resolve({ok: true, status: 200,
+      json: function () { return Promise.resolve(MODELS); }});
+    if (u.indexOf('/api/session/wrapper') === 0) return Promise.resolve({ok: true, status: 200,
+      json: function () { return Promise.resolve(WRAPPER); }});
+    return Promise.resolve({ok: false, status: 404, json: function () { return Promise.resolve({}); }});
+  };
+  return state;
+}
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestResumeDialogModels(unittest.TestCase):
+    """The resume dialog's collapsed Models section saves picks to /api/session/models before resolving."""
+
+    def run_js(self, body):
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_RESUME_DOM + _RESUME_DATA + body)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:1200])
+        return json.loads(r.stdout.split("OUT:", 1)[1])
+
+    def test_resume_dialog_saves_picks_before_resolving(self):
+        out = self.run_js(r"""
+(async function () {
+  var st = stubFetch(200, {ok: true, sid: 'session', wrapper: '/b/w1', roles: {main: 'm-1'}, live_pane: false});
+  var resolved = 'pending';
+  EM.resumeChoice('session', true).then(function (v) { resolved = v; st.order.push('resolve'); });
+  await flush(); await flush();
+  var sec = all(document.body, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var sels = all(sec, function (n) { return n.tag === 'select'; });
+  sels[0].value = 'm-1';
+  btn(document.body, 'Resume')[0].onclick();
+  await flush(); await flush(); await flush();
+  console.log('OUT:' + JSON.stringify({posts: st.posts, order: st.order, resolved: resolved, n: sels.length}));
+})();
+""")
+        self.assertEqual(out["n"], 2)
+        self.assertEqual(out["posts"], [{"url": "/api/session/models",
+                                         "body": {"id": "session", "wrapper": "/b/w1", "roles": {"main": "m-1"}}}])
+        self.assertEqual(out["order"], ["post", "resolve"])
+        self.assertEqual(out["resolved"], "/b/w1")
+
+    def test_resume_dialog_400_keeps_it_open_with_the_error(self):
+        out = self.run_js(r"""
+(async function () {
+  var st = stubFetch(400, {error: 'nope'});
+  var resolved = 'pending';
+  EM.resumeChoice('session', true).then(function (v) { resolved = v; });
+  await flush(); await flush();
+  var sec = all(document.body, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var sels = all(sec, function (n) { return n.tag === 'select'; });
+  sels[0].value = 'm-1';
+  btn(document.body, 'Resume')[0].onclick();
+  await flush(); await flush();
+  var errs = all(document.body, function (n) { return n.className === 'mixresume-error'; })
+    .map(function (n) { return n.textContent; });
+  console.log('OUT:' + JSON.stringify({resolved: resolved, errs: errs}));
+})();
+""")
+        self.assertEqual(out["resolved"], "pending")
+        self.assertIn("nope", out["errs"])
+
+    def test_resume_dialog_collapsed_models_posts_nothing(self):
+        out = self.run_js(r"""
+(async function () {
+  var st = stubFetch(200, {ok: true, live_pane: false});
+  var resolved = 'pending';
+  EM.resumeChoice('session', true).then(function (v) { resolved = v; });
+  await flush(); await flush();
+  btn(document.body, 'Resume')[0].onclick();
+  await flush(); await flush();
+  console.log('OUT:' + JSON.stringify({posts: st.posts, resolved: resolved}));
+})();
+""")
+        self.assertEqual(out["posts"], [])
+        self.assertEqual(out["resolved"], "/b/w1")

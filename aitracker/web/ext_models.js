@@ -44,6 +44,40 @@
     return d;
   }
 
+  // ---- role rows shared by the new-session picker and the resume dialog. `preset` pre-selects ids that are in
+  // that role's offered list; the server owns every label/id (nothing is hard-coded here).
+  function roleRows(rows, data, w, preset) {
+    var rsel = {};
+    rows.textContent = "";
+    (data.roles || []).forEach(function (r) {
+      var row = el("label", "mixrow"), s = el("select");
+      var label = el("span", "mixrole", r.label || r.id); label.appendChild(hint(r.hint)); row.appendChild(label);
+      var offKey = w && (w.default_blocked || {})[r.id];      // server label: blank here would launch an off-key model
+      s.appendChild(opt("", offKey ? "wrapper default \u2014 " + offKey : "wrapper default"));
+      var state = w ? (w.roles || {})[r.id] : null;
+      var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
+      var ids = can ? (w.servable_by_role || {})[r.id] || [] : [];
+      var mapped = ((w && w.pinned) || {})[r.id] || [], mark = (data.labels || {}).mapped;   // the user's existing mapping (server-owned)
+      var mopt = function (m) { return opt(m, mapped.indexOf(m) >= 0 && mark ? m + " \u2014 " + mark : m); };
+      if (r.tier == null) {
+        Object.keys(data.tier_labels || {}).forEach(function (tier) {
+          var group = el("optgroup"), matching = ids.filter(function (m) { return ((w.servable_tier || {})[m] || "unclassified") === tier; });
+          if (!matching.length) return;
+          group.label = data.tier_labels[tier]; matching.forEach(function (m) { group.appendChild(mopt(m)); }); s.appendChild(group);
+        });
+      } else ids.forEach(function (m) { s.appendChild(mopt(m)); });
+      if (can && r.tier != null && !ids.length && (data.labels || {}).none_in_tier) { var none = opt("", data.labels.none_in_tier); none.disabled = true; s.appendChild(none); }
+      (can ? (w.blocked_by_role || {})[r.id] || [] : []).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
+      if (can && preset && preset[r.id] && ids.indexOf(preset[r.id]) >= 0) s.value = preset[r.id];
+      s.disabled = !can;
+      rsel[r.id] = s;
+      row.appendChild(s);
+      if (w && !can) row.appendChild(el("span", "mixnote", state === "hard" ? "set by the wrapper" : "fixed"));
+      rows.appendChild(row);
+    });
+    return rsel;
+  }
+
   // ---- the new-session dialog's collapsed "Models" section. get() -> null (collapsed: the launch request
   // carries no wrapper, so the server applies its configured default) or {wrapper, roles} exactly as displayed.
   function mount(host) {
@@ -55,35 +89,8 @@
     var data = null, wsel = null, rsel = {}, warmed = false;
 
     function fillRoles(prefill) {
-      var w = byPath(data, wsel.value), rows = inner.querySelector(".mixroles");
-      rows.textContent = "";
       var defs = (data.defaults && data.defaults.roles) || {};
-      (data.roles || []).forEach(function (r) {
-        var row = el("label", "mixrow"), s = el("select");
-        var label = el("span", "mixrole", r.label || r.id); label.appendChild(hint(r.hint)); row.appendChild(label);
-        var offKey = w && (w.default_blocked || {})[r.id];      // server label: blank here would launch an off-key model
-        s.appendChild(opt("", offKey ? "wrapper default \u2014 " + offKey : "wrapper default"));
-        var state = w ? (w.roles || {})[r.id] : null;
-        var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
-        var ids = can ? (w.servable_by_role || {})[r.id] || [] : [];
-        var mapped = ((w && w.pinned) || {})[r.id] || [], mark = (data.labels || {}).mapped;   // the user's existing mapping (server-owned)
-        var mopt = function (m) { return opt(m, mapped.indexOf(m) >= 0 && mark ? m + " \u2014 " + mark : m); };
-        if (r.tier == null) {
-          Object.keys(data.tier_labels || {}).forEach(function (tier) {
-            var group = el("optgroup"), matching = ids.filter(function (m) { return ((w.servable_tier || {})[m] || "unclassified") === tier; });
-            if (!matching.length) return;
-            group.label = data.tier_labels[tier]; matching.forEach(function (m) { group.appendChild(mopt(m)); }); s.appendChild(group);
-          });
-        } else ids.forEach(function (m) { s.appendChild(mopt(m)); });
-        if (can && r.tier != null && !ids.length && (data.labels || {}).none_in_tier) { var none = opt("", data.labels.none_in_tier); none.disabled = true; s.appendChild(none); }
-        (can ? (w.blocked_by_role || {})[r.id] || [] : []).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
-        if (can && prefill && defs[r.id] && ids.indexOf(defs[r.id]) >= 0) s.value = defs[r.id];
-        s.disabled = !can;
-        rsel[r.id] = s;
-        row.appendChild(s);
-        if (w && !can) row.appendChild(el("span", "mixnote", state === "hard" ? "set by the wrapper" : "fixed"));
-        rows.appendChild(row);
-      });
+      rsel = roleRows(inner.querySelector(".mixroles"), data, byPath(data, wsel.value), prefill ? defs : {});
     }
 
     function build(d) {
@@ -552,6 +559,38 @@
           select.appendChild(opt(c.path, (c.label || c.name) + suffix));
         });
         select.value = w.path || ''; dialog.appendChild(select);
+        var sec = el('details', 'mixsec mixresume-models');
+        sec.appendChild(el('summary', null, 'Models'));
+        var mbody = el('div', 'mixbody'), mrows = el('div', 'mixroles');
+        mbody.appendChild(mrows); sec.appendChild(mbody); dialog.appendChild(sec);
+        var err = el('p', 'mixresume-error'), saved = el('p', 'mixnote');
+        err.hidden = saved.hidden = true;
+        dialog.appendChild(err); dialog.appendChild(saved);
+        var mdata = null, rsel = {}, rowShown = false;
+        function paintModels() {
+          mrows.textContent = '';
+          rsel = {}; rowShown = false;
+          err.hidden = true;
+          if (!mdata || mdata.error) {
+            mrows.appendChild(el('div', 'mixnote', (mdata && mdata.error) || 'loading...'));
+            return;
+          }
+          var choice = (data.choices || []).filter(function (c) { return c.path === select.value; })[0];
+          if (!choice || !data.models_kind || choice.kind !== data.models_kind) {
+            mrows.appendChild(el('div', 'mixnote', data.models_note || "Models can't be changed on this wrapper for this session"));
+            return;
+          }
+          var rec = data.record;
+          rsel = roleRows(mrows, mdata, byPath(mdata, select.value),
+                          rec && rec.wrapper === select.value ? rec.roles : {});
+          rowShown = !!byPath(mdata, select.value);
+          if (data.models_note) mrows.appendChild(el('div', 'mixnote', data.models_note));
+        }
+        sec.addEventListener('toggle', function () {
+          if (!sec.open) return;
+          if (mdata) { paintModels(); return; }
+          load(function (d) { mdata = d; paintModels(); });
+        });
         var buttons = el('div', 'mixresume-actions');
         if (data.recreate) {
           var recreate = el('button', null, 'Recreate ' + (w.name || 'wrapper')); recreate.type = 'button';
@@ -560,7 +599,7 @@
         }
         var cancel = el('button', null, 'Cancel'), ok = el('button', null, 'Resume');
         cancel.type = ok.type = 'button'; ok.disabled = !select.value;
-        select.onchange = function () { ok.disabled = !select.value; };
+        select.onchange = function () { ok.disabled = !select.value; if (sec.open && mdata) paintModels(); };
         function close() { backdrop.remove(); document.removeEventListener('keydown', key, true); if (previous && previous.focus) previous.focus(); }
         function finish(value) { close(); resolve(value); }
         function key(e) {
@@ -571,7 +610,39 @@
             else if (items.length && !e.shiftKey && document.activeElement === items[items.length - 1]) { e.preventDefault(); items[0].focus(); }
           }
         }
-        cancel.onclick = function () { finish(null); }; ok.onclick = function () { finish(select.value); };
+        function saveThenFinish() {
+          if (!sec.open || !rowShown) { finish(select.value); return; }
+          var roles = {};
+          Object.keys(rsel).forEach(function (k) { if (rsel[k].value) roles[k] = rsel[k].value; });
+          ok.disabled = true;
+          fetch('/api/session/models', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                        body: JSON.stringify({id: sid, wrapper: select.value, roles: roles})})
+            .then(function (r) {
+              return r.json().catch(function () { return {}; }).then(function (j) { return {status: r.status, body: j}; });
+            })
+            .then(function (res) {
+              ok.disabled = false;
+              if (res.status < 200 || res.status >= 300) {
+                err.textContent = (res.body && res.body.error) || 'could not save the models';
+                err.hidden = false;
+                return;
+              }
+              if (res.body && res.body.live_pane) {
+                saved.textContent = 'Saved. This session is open in a terminal now; the new models apply the next time it starts.';
+                saved.hidden = false;
+                ok.textContent = 'Continue';
+                ok.onclick = function () { finish(select.value); };
+                return;
+              }
+              finish(select.value);
+            })
+            .catch(function () {
+              ok.disabled = false;
+              err.textContent = "couldn't reach the server";
+              err.hidden = false;
+            });
+        }
+        cancel.onclick = function () { finish(null); }; ok.onclick = saveThenFinish;
         document.addEventListener('keydown', key, true); buttons.appendChild(cancel); buttons.appendChild(ok); dialog.appendChild(buttons); backdrop.appendChild(dialog); document.body.appendChild(backdrop); select.focus();
       });
     });

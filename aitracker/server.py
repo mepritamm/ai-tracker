@@ -832,8 +832,11 @@ class Handler(BaseHTTPRequestHandler):
                 provider = provider_for(sid)
                 w = models.wrapper_for(sid) if provider and provider.prefix == "" else None
                 choices = [models.plain_entry()] + models.discover()
+                mk, mn = models.repick_kind(w)
                 self._json({"wrapper": models.public_wrapper(w), "recreate": (w or {}).get("recreate", ""),
                             "silent_gateway": bool((w or {}).get("silent_gateway")),
+                            "record": models.session_mix(sid),
+                            "models_kind": mk, "models_note": mn,
                             "choices": [{k: e.get(k, "") for k in ("path", "name", "kind", "label")} for e in choices]})
             except Exception as e:
                 traceback.print_exc()
@@ -1030,6 +1033,18 @@ class Handler(BaseHTTPRequestHandler):
             if models is None:
                 return self._json({"error": "the model picker is not part of this build"}, 404)
             code, out = models.api_wrapper_action(body)
+            return self._json(out, code)
+        if p.path == "/api/session/models":
+            # Resume dialog's Models section: save role picks onto the session's record, then the ordinary resume
+            # path re-applies them. Same gate as /api/term/pty (resume works from a phone/tablet over the tunnel
+            # with auth); the body names only a session, a scanned wrapper and role ids.
+            tg = sys.modules.get("aitracker.term_gate")
+            m = sys.modules.get("aitracker.models")
+            if tg is None or m is None:
+                return self._json({"error": "the model picker is not part of this build"}, 404)
+            if not tg.guard(self):
+                return
+            code, out = m.api_session_models(body)
             return self._json(out, code)
         if p.path == "/api/config":
             # Writes a runtime setting into config.json (see config.py's big module comment
