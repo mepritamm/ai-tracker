@@ -470,20 +470,23 @@ def _extract_json(stdout):
 # (self-contained on purpose, like the rest of this file): unlike _JS_PREAMBLE
 # above (a single shared stubEl from querySelector, setTimeout a no-op so
 # init() never fires), this one hands back REAL, DISTINCT elements for the
-# five CLASSIC_SIBLINGS selectors and runs setTimeout's callback immediately
-# so ext_cr_boot.js's deferred `setTimeout(init, 0)` actually executes
-# setUiMode('next') for real, the same way test_cr_logic.py's theme-scope
-# driver does for its own scenario.
+# data-region roots and runs setTimeout's callback immediately so
+# ext_cr_boot.js's deferred init() actually calls UI.view.set('cr') for real,
+# the same way test_cr_logic.py's theme-scope driver does for its own scenario.
 # ---------------------------------------------------------------------------
 _UI_MODE_JS_PREAMBLE = r"""
 globalThis.window = globalThis;
 var _elMap = {};
-function makeEl(id, tag, cls) {
+function makeEl(id, tag, cls, region) {
+  var attrs = {};
+  if (region) attrs['data-region'] = region;
   var self = {
     id: id || null, tag: tag || null, cls: cls || null,
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    style: {}, dataset: {}, setAttribute() {}, getAttribute() { return null; },
-    removeAttribute() {},
+    style: {}, dataset: {},
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return (k in attrs) ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
     appendChild() {}, append() {}, remove() {}, insertBefore() {},
     addEventListener() {}, removeEventListener() {},
     querySelector: function() { return self; }, querySelectorAll: () => [self],
@@ -494,12 +497,14 @@ function makeEl(id, tag, cls) {
 }
 var stubEl = makeEl(null);
 
-// Real stand-ins for the classic chrome + the two shared overlays.
-var appEl = makeEl(null, 'div', 'app');
-var footerEl = makeEl(null, 'footer', 'foot');
-var toastsEl = makeEl('toasts');
-var diffmodalEl = makeEl('diffmodal');
-var msgmodalEl = makeEl('msgmodal');
+// Real stand-ins for the classic chrome + the shared host chrome. The
+// classic roots are data-region="classic"; the toast host and the two shared
+// overlays are data-region="host" and must survive the view switch untouched.
+var appEl = makeEl(null, 'div', 'app', 'classic');
+var footerEl = makeEl(null, 'footer', 'foot', 'classic');
+var toastsEl = makeEl('toasts', null, null, 'host');
+var diffmodalEl = makeEl('diffmodal', null, null, 'host');
+var msgmodalEl = makeEl('msgmodal', null, null, 'host');
 _elMap['toasts'] = toastsEl;
 _elMap['diffmodal'] = diffmodalEl;
 _elMap['msgmodal'] = msgmodalEl;
@@ -518,6 +523,7 @@ function matchesSelector(el, sel) {
   return false;
 }
 
+var _docListeners = {};
 window.document = {
   createElement: () => makeEl(null), createTextNode: () => makeEl(null),
   getElementById: function (id) { if (!_elMap[id]) _elMap[id] = makeEl(id); return _elMap[id]; },
@@ -528,8 +534,17 @@ window.document = {
     }
     return stubEl;
   },
-  querySelectorAll: () => [stubEl],
-  addEventListener() {}, dispatchEvent() {},
+  querySelectorAll: function (sel) {
+    if (sel === '[data-region]') return [appEl, footerEl, toastsEl, diffmodalEl, msgmodalEl];
+    if (sel === '[data-nav]') return [];
+    return [stubEl];
+  },
+  addEventListener: function (name, fn) { (_docListeners[name] = _docListeners[name] || []).push(fn); },
+  removeEventListener: function () {},
+  dispatchEvent: function (e) {
+    (_docListeners[e.type] || []).slice().forEach(function (fn) { fn(e); });
+    return true;
+  },
   documentElement: stubEl, body: stubEl, head: stubEl, readyState: "complete"
 };
 
@@ -540,7 +555,7 @@ window.localStorage = {
   removeItem: (k) => { delete _localStorage[k]; }
 };
 // Seeded BEFORE the bundle runs: a returning user already in 'next' mode, so
-// init()'s deferred call to setUiMode('next') actually fires for real.
+// init()'s deferred UI.view.set('cr') actually fires for real.
 window.localStorage.setItem('tracker.ui', 'next');
 
 window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {}, removeEventListener() {} });
@@ -914,12 +929,14 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
     def test_control_room_leaves_shared_overlays_unhidden_but_hides_classic_chrome(self):
         # #msgmodal/#diffmodal are shared overlays (invisible by default via
         # `.overlay { display: none }`, made visible only by their own openers'
-        # inline `style.display`) — not classic-only chrome. ext_cr_boot.js's
-        # CLASSIC_SIBLINGS must not force `hidden` onto them: combined with the
-        # stylesheet's `[hidden] { display: none !important }` rule, that beats
-        # any opener's inline `display:flex` and permanently hides the modal
-        # (the bug this test pins). `.app`/`footer.foot`/`#toasts` ARE classic
-        # chrome and must still be hidden in Control Room mode.
+        # inline `style.display`) — not classic-only chrome. UI.view only
+        # toggles data-region="classic"/"cr", so host chrome must survive the
+        # switch: forcing `hidden` onto it would combine with the stylesheet's
+        # `[hidden] { display: none !important }` rule, beat any opener's inline
+        # `display:flex` and permanently hide the modal (the bug this test
+        # pins). `.app`/`footer.foot` ARE classic regions and must still be
+        # hidden in Control Room mode; #toasts is host chrome (W5/X2), so the
+        # one shared toast surface stays visible in both views.
         returncode, stdout, stderr = _run_node(_ui_mode_driver_js())
         self.assertEqual(
             returncode, 0,
@@ -931,7 +948,7 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
         self.assertFalse(out["diffmodalHidden"], "#diffmodal must NOT be hidden in Control Room mode")
         self.assertTrue(out["appHidden"], ".app must still be hidden in Control Room mode")
         self.assertTrue(out["footerHidden"], "footer.foot must still be hidden in Control Room mode")
-        self.assertTrue(out["toastsHidden"], "#toasts must still be hidden in Control Room mode")
+        self.assertFalse(out["toastsHidden"], "#toasts is host chrome now; it must stay visible in Control Room mode")
 
 
 if __name__ == "__main__":

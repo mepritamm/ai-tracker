@@ -140,9 +140,9 @@ class UnreadHttpTests(UnreadTests):
 
 class UnreadPageTests(unittest.TestCase):
     def test_visibility_delay_and_switch(self):
-        source = (Path(__file__).parents[1] / 'aitracker/web/app.js').read_text()
+        source = (Path(__file__).parents[1] / 'aitracker/web/shared.js').read_text()
         start = source.index('let seenTimer=null, seenTarget=null;')
-        end = source.index('function pick(id)', start)
+        end = source.index('function renderImageGallery', start)
         js = """
 const assert = require('assert');
 let queue=[], posts=[];

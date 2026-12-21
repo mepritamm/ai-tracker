@@ -206,7 +206,7 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         """Owner correction: the Now card goes ABOVE the progress spine (the
         very first thing in the main session view under the header), not
         below it."""
-        notecard_close = self.js.index('data-act="note-queue-send">Queue</button>')
+        notecard_close = self.js.index('data-act="note-queue-send"')
         now_card = self.js.index('<div class="crd-now" hidden></div>')
         heartbeat_open = self.js.index('<section class="crd-panel crd-hb" data-panel="heartbeat">')
         spine_open = self.js.index('<div class="crd-spine" role="group"')

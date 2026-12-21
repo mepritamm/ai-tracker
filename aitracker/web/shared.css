@@ -1,0 +1,161 @@
+/* Shared widget styles moved verbatim from app.css land in S4. S5 re-points
+   them onto the semantic tokens; no view-private palette, no colour literal,
+   no z-index literal. */
+
+/* ---- usage/context (lifted verbatim from app.css, S4) ---- */
+
+.usage-mix{margin-top:1.25rem}.usage-mix-bar svg{display:block;width:100%;height:18px;background:var(--line-default);border-radius:4px}.usage-mix-s0{fill:var(--series-1);background:var(--series-1)}.usage-mix-s1{fill:var(--series-2);background:var(--series-2)}.usage-mix-s2{fill:var(--series-3);background:var(--series-3)}.usage-mix-s3{fill:var(--series-4);background:var(--series-4)}.usage-mix-bar rect{stroke:var(--surface-raised);stroke-width:.6;vector-effect:non-scaling-stroke}.usage-mix-swatch{display:inline-block;width:10px;height:10px;margin-right:.5em;border-radius:2px}.usage-mix table{width:100%}.usage-mix th,.usage-mix td{color:var(--text-primary)}
+.ctxpeak{display:inline-flex;align-items:center;gap:4px;color:var(--text-muted);white-space:nowrap}.ctxpeak-bar{width:40px;height:6px;background:var(--line-default);border-radius:3px}.ctxpeak-bar rect{fill:var(--series-1)}
+.ctx-history{display:inline-flex;align-items:center;gap:4px;position:relative}.ctx-series{width:90px;height:25px;overflow:visible}.ctx-series polyline{fill:none;stroke:var(--series-1);stroke-width:2;vector-effect:non-scaling-stroke}.ctx-point circle{fill:transparent;stroke:none}.ctx-point line{stroke:var(--text-muted);stroke-width:1;opacity:0;vector-effect:non-scaling-stroke;pointer-events:none}.ctx-point:hover line,.ctx-point:focus line{opacity:1}.ctx-data button{cursor:pointer;color:var(--text-muted)}.ctx-data table{position:absolute;top:100%;right:0;z-index:var(--z-popover);background:var(--surface-raised);color:var(--text-primary);max-height:240px;overflow:auto;display:block;white-space:nowrap}
+
+/* ---- prompt-complete (lifted verbatim from app.css, S4) ---- */
+
+.prompt-complete-host{position:relative}
+.prompt-complete{position:absolute;z-index:var(--z-popover);left:0;bottom:100%;max-height:180px;overflow:auto;background:var(--surface-raised);border:1px solid var(--line-default);border-radius:6px;min-width:160px}
+.prompt-complete button{display:block;width:100%;text-align:left;background:transparent;border:0;color:var(--text-primary);padding:7px;cursor:pointer}
+.prompt-complete button[aria-selected=true]{background:var(--surface-awaiting)}
+
+/* ---- msgbody-markdown (lifted verbatim from app.css, S4) ---- */
+
+.msgbody{flex:1 1 auto;min-height:0;padding:18px 22px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;font-size:14px;color:var(--text-primary)}
+.msgbody.cmdmode{white-space:normal}
+.msgbody.mdmode{white-space:normal}
+.msgbody .mdh{font-size:15px;font-weight:700;margin:18px 0 8px;color:var(--text-primary)}
+.msgbody .mdh:first-child{margin-top:0}
+.msgbody .mdp{margin:0 0 11px}
+.msgbody .mdul{margin:0 0 11px;padding-left:22px}
+.msgbody .mdul li{margin:3px 0}
+.msgbody .cblock{position:relative;margin:0 0 11px}
+.msgbody .cblock .mdpre{margin:0}
+.codecopy{position:absolute;top:6px;right:6px;z-index:var(--z-base);font:600 11px/1 'JetBrains Mono',monospace;color:var(--text-muted);background:var(--surface-raised);border:1px solid var(--line-strong);border-radius:6px;padding:5px 8px;cursor:pointer;opacity:.9}
+.codecopy:hover{opacity:1;border-color:var(--accent);color:var(--text-secondary)}
+.msgbody .mdq{margin:0 0 11px;padding:2px 0 2px 10px;border-left:3px solid var(--line-strong);color:var(--text-muted)}
+.msgbody .mdq .mdp:last-child{margin-bottom:0}
+.msgbody .cblock.dq .mdq{padding-right:72px;margin-bottom:0}
+
+/* ---- codecopy-ok (lifted verbatim from app.css, S4) ---- */
+
+.codecopy.ok{color:var(--state-working);border-color:var(--line-done);opacity:1}
+
+/* ---- lnkcopy (lifted verbatim from app.css, S4) ---- */
+
+.lnkcopy{position:static;margin-left:4px;padding:1px 5px;font-size:10px;vertical-align:baseline}
+.lnkcopy::after{content:"Copy"}.lnkcopy.ok::after{content:"Copied"}
+.pw .lnkcopy{display:none}
+
+/* ---- mermaid-markdown (lifted verbatim from app.css, S4) ---- */
+
+.mmd{background:var(--surface-sunken);border:1px solid var(--line-default);border-radius:8px;padding:12px;margin:0 0 11px;overflow-x:auto}
+.mmd .mmdsvg{display:block;max-width:100%;height:auto;margin:0 auto;font-family:'Source Sans 3',system-ui,sans-serif}
+/* real mermaid.js output (renderMermaid() in app.js) lands in the SAME .mmd card as the
+   hand-rolled .mmdsvg above -- just needs its own svg constrained the same way, since
+   mermaid sets its own width/height/viewBox attributes rather than a %-based size. */
+.mmd svg{display:block;max-width:100%;height:auto;margin:0 auto}
+/* the wrapper mdBlock()/entryHtml() emit around every mermaid fence purely to carry
+   data-mmd-src for renderMermaid()'s later upgrade -- contributes no box of its own so
+   it never double-pads either the hand-rolled .mmd/.cblock.mmdfall fallback or the
+   .cr-diagram-card pill row it wraps in ext_cr_detail.js. */
+.mmd-slot{display:contents}
+.mmdsvg .mmdn{fill:var(--surface-raised);stroke:var(--line-strong);stroke-width:1.4}
+.mmdsvg .mmdt{fill:var(--text-secondary);text-anchor:middle;dominant-baseline:auto}
+.mmdsvg .mmde{fill:none;stroke:var(--text-muted);stroke-width:1.4}
+.mmdsvg .mmde.dash{stroke-dasharray:5 4}
+.mmdsvg .mmde.thick{stroke-width:2.6;stroke:var(--accent)}
+.mmdsvg marker path{fill:var(--text-muted)}
+.mmdsvg .mmdlb{fill:var(--surface-sunken);stroke:var(--line-default);stroke-width:1}
+.mmdsvg .mmdlt{fill:var(--text-muted);text-anchor:middle;font-size:11px}
+/* mermaid sequence diagrams — same tokenised palette; classes are namespaced
+   .mms* so they don't collide with the flowchart's .mmd* rules */
+.mmdsvg .mmsp{fill:var(--surface-raised);stroke:var(--line-strong);stroke-width:1.4}
+.mmdsvg .mmspt{fill:var(--text-secondary);text-anchor:middle;font-weight:600;dominant-baseline:auto}
+.mmdsvg .mmsll{stroke:var(--line-strong);stroke-dasharray:3 4;stroke-width:1;fill:none}
+.mmdsvg .mmsm{fill:none;stroke:var(--text-muted);stroke-width:1.4}
+.mmdsvg .mmsm.dash{stroke-dasharray:5 4}
+.mmdsvg .mmsmt{fill:var(--text-secondary);text-anchor:middle;font-size:12px}
+.mmdsvg .mmsnote{fill:var(--surface-signal-fill);stroke:var(--line-agent);stroke-width:1}
+.mmdsvg .mmsnt{fill:var(--text-on-signal);text-anchor:middle;font-size:12px}
+.mmdsvg .mmsblk{fill:none;stroke:var(--line-strong);stroke-width:1.2;stroke-dasharray:4 3}
+.mmdsvg .mmsblkb{fill:var(--surface-top);stroke:var(--line-strong);stroke-width:1}
+.mmdsvg .mmsblkt{fill:var(--text-secondary);text-anchor:middle;font-size:11px;font-weight:600}
+.mmdsvg .mmsblkls{stroke:var(--line-strong);stroke-width:1;stroke-dasharray:3 3;fill:none}
+/* override the global "marker path{fill:muted}" for open/x/async heads that need
+   stroke, not fill, or they'd render as filled blobs */
+.mmdsvg marker#mmsarrowo path,.mmdsvg marker#mmsarrowx path,.mmdsvg marker#mmsarrowc path{fill:none;stroke:var(--text-muted)}
+/* Fallback tag for a ` ```mermaid ` fence whose diagram type has no dedicated renderer —
+   the source stays visible in a code block, but the tag makes the intent obvious (the reader
+   sees an intended mermaid <type>, not a mislabelled code fence). */
+.msgbody .cblock.mmdfall{position:relative}
+.msgbody .cblock .mmdftag{position:absolute;top:6px;left:10px;font:600 10px/1 'JetBrains Mono',monospace;letter-spacing:.4px;color:var(--text-awaiting);background:var(--surface-awaiting);border:1px solid var(--state-awaiting);border-radius:5px;padding:4px 8px;z-index:var(--z-base)}
+.msgbody .cblock.mmdfall .mdpre{padding-top:32px}
+.msgbody .mdpre{background:var(--surface-sunken);border:1px solid var(--line-default);border-radius:8px;padding:11px 13px;overflow:auto;margin:0 0 11px;white-space:pre}
+.msgbody .mdpre code{background:none;border:0;padding:0;margin:0;color:var(--text-secondary)}
+.msgbody .mdt{border-collapse:collapse;margin:4px 0 14px;font-size:13px;display:block;overflow-x:auto}
+.msgbody .mdt th,.msgbody .mdt td{border:1px solid var(--line-strong);padding:6px 11px;text-align:left;vertical-align:top}
+.msgbody .mdt th{background:var(--surface-top);font-weight:600;color:var(--text-primary)}
+
+/* ---- tsplit-unread-gallery (lifted verbatim from app.css, S4) ---- */
+
+/* Split button (termSplit in app.js): primary + joined menu button. One block for every caller. */
+.tsplit{display:inline-flex;flex-wrap:nowrap;align-items:stretch;gap:0;position:relative;white-space:nowrap}
+.tsplit[hidden],.tsplit-list[hidden],.tsplit [hidden]{display:none!important}
+.tsplit>button.tsplit-primary,.tsplit>button.tsplit-caret{align-self:stretch}
+.tsplit:not(.tsplit-solo):not(.tsplit-nomenu)>.tsplit-primary{border-top-right-radius:0;border-bottom-right-radius:0;border-right-width:0}
+.tsplit:not(.tsplit-solo):not(.tsplit-nomenu)>.tsplit-caret{border-top-left-radius:0;border-bottom-left-radius:0;
+  border-left:1px solid color-mix(in srgb,currentColor 35%,transparent);padding-left:6px;padding-right:6px;min-width:28px;box-sizing:border-box}
+.tsplit-caret{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.tsplit-solo-label{display:none}.tsplit-solo .tsplit-solo-label{display:inline}
+.tsplit-list{position:absolute;top:100%;right:0;left:auto;margin-top:4px;z-index:var(--z-popover);display:flex;flex-direction:column;
+  align-items:stretch;gap:2px;min-width:100%;padding:4px;background:var(--surface-raised);
+  border:1px solid var(--line-subtle);border-radius:8px;box-shadow:var(--shadow-overlay)}
+.tsplit.tsplit-start .tsplit-list{left:0;right:auto}
+
+.tsplit-item{display:flex;align-items:center;gap:12px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:none;
+  color:var(--text-primary);font:inherit;font-size:12px;text-align:left;white-space:nowrap;cursor:pointer}
+.tsplit-item:hover,.tsplit-item:focus-visible{background:var(--fill-row-hover)}
+.tsplit-item:focus-visible{outline:2px solid var(--line-focus);outline-offset:-2px}
+.tsplit-hint{margin-left:auto;color:var(--text-muted);font-size:11px}
+.unread-mark{display:inline-block;flex:none;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-inline:3px}
+.unread-action{border:0;background:none;padding:0}
+.unread-action:focus-visible{opacity:1;outline:2px solid var(--line-focus)}
+/* Shared session-image gallery, both detail views; kept after the theme declarations. */
+.image-gallery[hidden], .image-gallery-grid[hidden] { display: none; }
+.image-gallery { padding: 10px; }
+.image-gallery-toggle { color: var(--text-primary); background: transparent; border: 0; cursor: pointer; font: inherit; }
+.image-gallery-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(100px,1fr)); gap: 8px; margin-top: 8px; }
+.image-gallery-item { cursor: pointer; padding: 0; border: 1px solid var(--line-strong); background: var(--surface-sunken); }
+.image-gallery-item img { width: 100%; height: 92px; object-fit: contain; display: block; }
+.image-lightbox { position: fixed; inset: 0; z-index: var(--z-modal); background: color-mix(in srgb, var(--surface-inverse) 90%, transparent); display: flex; align-items: center; justify-content: center; padding: 40px 16px 16px; }
+.image-lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.image-lightbox button { position: absolute; right: 16px; top: 10px; cursor: pointer; }
+
+/* ---- diff/dexp (lifted verbatim from app.css, S4) ---- */
+.diffop{margin:0 12px 12px}
+.diffhd{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-muted);margin:10px 2px 6px}
+.diff{background:var(--surface-sunken);border:1px solid var(--line-default);border-radius:8px;overflow:auto;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5}
+.dl{display:block;white-space:pre-wrap;word-break:break-word;padding:0 12px;min-height:1.5em}
+.dl.dadd{background:var(--surface-done);color:var(--state-done)}
+.dl.ddel{background:var(--surface-failed);color:var(--state-failed)}
+.dl.dat{color:var(--accent)}
+.dl.dh{color:var(--text-faint)}
+.dl.dctx{color:var(--text-muted)}
+.dexp{display:flex;align-items:stretch;min-height:1.5em;cursor:pointer;user-select:none;
+  background:var(--dexp-bg,var(--surface-provenance));color:var(--dexp-fg,var(--text-muted));
+  border-top:1px solid var(--dexp-line,var(--line-default));border-bottom:1px solid var(--dexp-line,var(--line-default))}
+.dexp-gut{flex:none;width:var(--dexp-gut-w,40px);display:flex;align-items:center;justify-content:center;
+  background:var(--dexp-gut-bg,var(--line-dusk));color:var(--dexp-ico,var(--accent))}
+.dexp-gut > svg,.dexp-gut > .ico{width:calc(16px * var(--ico-scale));height:calc(16px * var(--ico-scale))}
+.dexp-gut > .ico-glyph{width:auto;height:auto;font-size:calc(13px * var(--ico-scale))}
+.dexp-hd{flex:1;padding:0 12px;white-space:pre;overflow:hidden;text-overflow:ellipsis;align-self:center}
+.dexp:hover .dexp-gut,.dexp:focus-visible .dexp-gut{background:var(--dexp-ico,var(--accent));color:var(--dexp-ico-on,var(--text-on-accent))}
+
+/* ---- shared note item + toggle (S5 J/K) ---- */
+.shared-note{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-3);border:1px solid var(--line-default);border-radius:var(--radius-md);background:var(--surface-raised);color:var(--text-primary);margin-bottom:var(--space-2)}
+.shared-note[data-pushed="true"]{border-color:var(--line-awaiting);background:var(--surface-awaiting);border-left:3px solid var(--state-thinking)}
+.shared-note__body{font-size:13px;color:var(--text-primary);white-space:pre-wrap;word-break:break-word}
+.shared-note__meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--text-faint)}
+.note-toggle{display:inline-flex;align-items:center;gap:var(--space-2);cursor:pointer;color:var(--text-secondary);font-size:.85em}
+.note-toggle input{accent-color:var(--accent)}
+.note-toggle__label{user-select:none}
+
+/* read-only: the one universal split rule (kept last, as in app.css) */
+html.tracker-readonly .tsplit{display:none!important}

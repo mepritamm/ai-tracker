@@ -128,8 +128,11 @@ class TestPendingWebContract(unittest.TestCase):
   console.log("@@OUT@@" + JSON.stringify(OUT));
 })().catch((e) => { console.log("@@ERR@@" + (e && e.stack || e)); });
 """
-        with open(_APP, encoding="utf-8") as fh:
-            src = fh.read()
+        web = os.path.dirname(_APP)
+        # S4: esc/md/openText and the other shared widgets live in shared.js;
+        # ui.js defines UI.esc for the shared esc wrapper.
+        src = "\n".join(open(os.path.join(web, name), encoding="utf-8").read()
+                        for name in ("ui.js", "shared.js", "app.js"))
         data = json.loads(json.dumps(self.data))
         if card_override:
             data["report"]["card"].update(card_override)

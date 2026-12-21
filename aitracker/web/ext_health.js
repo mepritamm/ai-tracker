@@ -8,14 +8,36 @@
     var rel = ago < 60 ? 'just now' : ago < 3600 ? Math.floor(ago / 60) + ' min ago' : Math.floor(ago / 3600) + ' h ago';
     return ' (last sweep ' + rel + ')';
   }
+  // The banner is the shared UI.banner primitive; the fallback keeps the
+  // widget usable in the standalone harnesses that load this file alone.
+  function bannerRoot() {
+    if (window.UI && typeof window.UI.banner === 'function') {
+      var root = window.UI.banner({kind: 'warn'});
+      if (root.classList && root.classList.add) root.classList.add('setup-health');
+      return root;
+    }
+    var fallback = document.createElement('div');
+    fallback.className = 'setup-health ui-banner';
+    fallback.setAttribute('data-kind', 'warn');
+    fallback.setAttribute('role', 'status');
+    return fallback;
+  }
+  function healthButton(label, onClick) {
+    if (window.UI && typeof window.UI.button === 'function') {
+      return window.UI.button(label, {kind: 'ghost', size: 'sm', onClick: onClick});
+    }
+    var el = document.createElement('button');
+    el.type = 'button';
+    el.textContent = label;
+    el.addEventListener('click', onClick);
+    return el;
+  }
   function mount() {
     [document.querySelector('main > .hd'), document.querySelector('.cr-topbar')].forEach(function (header) {
       if (!header || !header.parentNode) return;
       var root = header.nextElementSibling;
       if (!root || !root.classList.contains('setup-health')) {
-        root = document.createElement('div');
-        root.className = 'setup-health';
-        root.setAttribute('role', 'status');
+        root = bannerRoot();
         header.parentNode.insertBefore(root, header.nextSibling);
       }
       root.innerHTML = '';
@@ -32,23 +54,17 @@
         text.textContent = item.title + ': ' + item.detail + lastSweep(item.progress);
         row.appendChild(text);
         if (item.fix && item.fix.kind === 'dialog') {
-          var button = document.createElement('button');
-          button.type = 'button';
-          button.textContent = 'Fix';
-          button.addEventListener('click', function () {
-            if (window.CR && typeof window.CR.openConfigSection === 'function') {
-              window.CR.openConfigSection(item.fix.target);
+          row.appendChild(healthButton('Fix', function () {
+            // Cross-view navigation goes through the shared seam; UI.nav
+            // routes to whichever view owns Config (CR registers it).
+            if (window.UI && window.UI.nav && typeof window.UI.nav.open === 'function') {
+              window.UI.nav.open('config', {section: item.fix.target});
             }
-          });
-          row.appendChild(button);
+          }));
         }
         root.appendChild(row);
       });
-      var close = document.createElement('button');
-      close.type = 'button';
-      close.textContent = 'Dismiss';
-      close.addEventListener('click', function () { dismissed = true; mount(); });
-      root.appendChild(close);
+      root.appendChild(healthButton('Dismiss', function () { dismissed = true; mount(); }));
     });
   }
   function poll() {

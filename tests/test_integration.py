@@ -171,8 +171,8 @@ class TestBuildPage(unittest.TestCase):
         # every flag control stays usable from a phone/tunnel — flags are plain user data
         self.assertNotIn(".remote", p)
         # Background-work drawer adopts the sidebar's warm --side surface (palette parity, both themes)
-        self.assertIn(".bgdrawer .card{background:var(--side)}", p)
-        self.assertIn(".bgdrawer .agent{background:var(--side)}", p)
+        self.assertIn(".bgdrawer .card{background:var(--surface-sunken)}", p)
+        self.assertIn(".bgdrawer .agent{background:var(--surface-sunken)}", p)
         # in-session search: box in the Activity column + results card + click-through wiring,
         # served from the local endpoint (usable on phone/tunnel — no host gating)
         self.assertIn("id=dq", p)                       # the in-session search input
@@ -205,7 +205,7 @@ class TestBuildPage(unittest.TestCase):
         # …and declares a viewport, else a large narration opened in a new tab renders at desktop width on mobile
         _po = p.index("html${theme}")
         self.assertIn("name=viewport", p[_po:_po + 220])
-        self.assertIn(".pw h1{font:600 15px/1.3 inherit;color:var(--text)", p)
+        self.assertIn(".pw h1{font:600 15px/1.3 inherit;color:var(--text-primary)", p)
         # Collapsible panels: every card header carries a chevron and toggles its own body.
         # One shared CSS rule + one delegated handler cover all panels (State/Activity/background) —
         # no per-panel duplication, and state lives on the static .card so it survives re-renders.
@@ -223,10 +223,10 @@ class TestBuildPage(unittest.TestCase):
         self.assertIn("function mermaidSvg", p)                     # the renderer is baked into the page
         self.assertIn("mermaidSvg(src)", p)                         # …and mdBlock's fence branch calls it
         self.assertIn(".mmd .mmdsvg{", p)                           # its styling came along
-        self.assertIn(".mmdsvg .mmdn{fill:var(--card)", p)          # tokenised → readable in light and dark
+        self.assertIn(".mmdsvg .mmdn{fill:var(--surface-raised)", p)  # tokenised → readable in light and dark
         # Sequence diagrams share the dispatcher — same seam, second diagram type
         self.assertIn("function _mermaidSeqSvg", p)                 # the sequence renderer is baked in too
-        self.assertIn(".mmdsvg .mmsp{fill:var(--card)", p)          # its participant boxes are tokenised
+        self.assertIn(".mmdsvg .mmsp{fill:var(--surface-raised)", p)  # its participant boxes are tokenised
         # The REAL mermaid.js renderer — one shared function both UIs call, lazy-loaded
         # from the vendored (not CDN) path only when a diagram is about to render.
         self.assertIn("function renderMermaid(code, el)", p)

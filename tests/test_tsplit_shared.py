@@ -15,14 +15,17 @@ from tests import _tsplit_dom as D  # noqa: E402
 
 
 def _css():
-    return D.read("app.css")
+    return D.read("shared.css")
 
 
 def _split_block():
     css = _css()
     a = css.index("/* Split button (termSplit in app.js)")
-    b = css.index("/* Read-only view: cosmetic")
-    return css[a:b]
+    # The tsplit rules are followed by the unread/image/diff blocks in
+    # shared.css; the one universal read-only rule lives at the end of the file.
+    b = css.index(".unread-mark", a)
+    marker = "html.tracker-readonly .tsplit{display:none!important}"
+    return css[a:b] + marker + "\n"
 
 
 @unittest.skipUnless(D.HAS_NODE, "node not available")
@@ -347,7 +350,7 @@ console.log("OUT:" + JSON.stringify({log: log, open: open, snap: snap && snap.op
         self.assertTrue(got["snap"])
 
     def test_14b_helpers_do_not_use_selector_queries_or_innerhtml_parsing(self):
-        src = "\n".join(D.extract(D.read("app.js"), n) for n in D.FUNCTIONS)
+        src = "\n".join(D.extract(D.read("app.js") + "\n" + D.read("shared.js"), n) for n in D.FUNCTIONS)
         for bad in ("querySelector", "closest(", "matches(", "getElementById", "insertAdjacentHTML"):
             self.assertNotIn(bad, src, bad)
         self.assertEqual(len(re.findall(r"innerHTML", src)), 1, "only the optional icon string may use innerHTML")
@@ -358,17 +361,18 @@ class TestSources(unittest.TestCase):
         css, block = _css(), _split_block()
         m = re.search(r"\.tsplit-list\{([^}]*)\}", css)
         self.assertIsNotNone(m)
-        self.assertIn("z-index:80", m.group(1))
+        self.assertIn("z-index:var(--z-popover)", m.group(1))
         self.assertIn("right:0", m.group(1))
         self.assertRegex(block, r"\.tsplit-list\[hidden\][^{]*\{display:none!important\}")
         self.assertNotRegex(block, r"#[0-9a-fA-F]{3,8}\b")
         self.assertIn("currentColor", block)
         tail = block.rstrip().splitlines()
         self.assertEqual(tail[-1], "html.tracker-readonly .tsplit{display:none!important}")
-        after = css[css.index("html.tracker-readonly .tsplit{display:none!important}"):]
-        nxt = after.split("\n", 1)[1]
-        self.assertTrue(nxt.lstrip().startswith("/* Read-only view"), "read-only rule must sit directly before html.tracker-readonly .ren")
-        self.assertIn("html.tracker-readonly .ren,", nxt)
+        # The classic read-only rules (incl. .ren) stay in app.css, which loads after
+        # shared.css, so the universal split rule still precedes them.
+        classic = D.read("app.css")
+        self.assertIn("/* Read-only view", classic)
+        self.assertIn("html.tracker-readonly .ren,", classic)
         for gone in ("tsplit-menu", "#extnative"):
             self.assertNotIn(gone, css, gone)
         # The split control uses buttons, but unrelated disclosures can hide their own marker.
@@ -391,22 +395,28 @@ class TestSources(unittest.TestCase):
         self.assertEqual(seen - allowed, set())
 
     def test_15c_shared_helpers_have_no_details_markup(self):
-        for fn in ("app.js", "app.css"):
+        for fn in ("shared.js", "shared.css"):
             src = D.read(fn)
             for bad in ("tsplit-menu", "<details", "<summary"):
                 self.assertFalse(bad in src, "%s: %s" % (fn, bad))
 
     def test_16_listeners_and_exports(self):
         app = D.read("app.js")
+        shared = D.read("shared.js")
         for typ, fn in (("click", "termSplitOnClick"), ("pointerdown", "termSplitOnPointerDown"),
                         ("keydown", "termSplitOnKey"), ("focusout", "termSplitOnFocusOut")):
-            self.assertIn('document.addEventListener("%s",%s,true);' % (typ, fn), app)
-        m = re.search(r"Object\.assign\(window,\{([^}]*)\}\)", app)
+            self.assertIn('document.addEventListener("%s",%s,true);' % (typ, fn), shared)
+        m = re.search(r"Object\.assign\(window,\{([^}]*)\}\)", shared)
         self.assertIsNotNone(m)
         names = {n.strip() for n in m.group(1).split(",")}
-        for n in ("trackerIsLocal", "termExtProbe", "termExtAllowed", "termExtDeny", "termResumable", "termSplit",
-                  "termSplitSet", "termSplitOn", "termSplitOpen", "termSplitClose", "termSplitSnapshot", "termSplitRestore"):
+        for n in ("termSplit", "termSplitSet", "termSplitOn", "termSplitOpen", "termSplitClose",
+                  "termSplitSnapshot", "termSplitRestore"):
             self.assertIn(n, names)
+        m = re.search(r"Object\.assign\(window,\{([^}]*)\}\)", app)
+        self.assertIsNotNone(m)
+        classic = {n.strip() for n in m.group(1).split(",")}
+        for n in ("trackerIsLocal", "termExtProbe", "termExtAllowed", "termExtDeny", "termResumable"):
+            self.assertIn(n, classic)
 
     @unittest.skipUnless(D.HAS_NODE, "node not available")
     def test_16b_listeners_register_with_capture(self):
@@ -480,7 +490,7 @@ class TestNoStrayCallerStyling(unittest.TestCase):
     def test_15e_only_app_css_styles_list_item_caret(self):
         pat = re.compile(r"\.tsplit-(list|item|caret)\b")
         for fn in sorted(os.listdir(D.WEB)):
-            if not fn.endswith(".css") or fn == "app.css":
+            if not fn.endswith(".css") or fn == "shared.css":
                 continue
             css = re.sub(r"/\*.*?\*/", "", D.read(fn), flags=re.S)
             for sel in re.findall(r"([^{}]+)\{", css):

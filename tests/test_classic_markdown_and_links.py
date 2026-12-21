@@ -53,6 +53,8 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
 _HAS_NODE = shutil.which("node") is not None
 _APP_JS_PATH = os.path.join(_ROOT, "aitracker", "web", "app.js")
+_SHARED_JS_PATH = os.path.join(_ROOT, "aitracker", "web", "shared.js")
+_UI_JS_PATH = os.path.join(_ROOT, "aitracker", "web", "ui.js")
 
 sys.path.insert(0, _ROOT)
 
@@ -72,6 +74,22 @@ def _extract_script_content(html):
 def _read_app_js():
     with open(_APP_JS_PATH, encoding="utf-8") as fh:
         return fh.read()
+
+
+def _read_shared_js():
+    with open(_SHARED_JS_PATH, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _read_ui_js():
+    with open(_UI_JS_PATH, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _read_page_js():
+    # S4: the lifted widgets live in shared.js; ui.js defines UI.esc/UI.theme
+    # the shared esc wrapper and app.js's theme code call at load/call time.
+    return _read_ui_js() + "\n" + _read_shared_js() + "\n" + _read_app_js()
 
 
 def _run_node(js_source, timeout=30):
@@ -99,9 +117,11 @@ def _extract_after_marker(stdout, marker):
 class TestClassicAgentNarration(unittest.TestCase):
     def test_narration_label_modal_and_report_index(self):
         js = _read_app_js()
+        shared = _read_shared_js()
         self.assertIn("x.from_agent.name||'agent'", js)
-        self.assertIn('"Message from "+(n.from_agent.name||"agent")', js)
-        start, end = js.index('async function openAgent('), js.index('function closeMsg()')
+        self.assertIn('"Message from "+(n.from_agent.name||"agent")', shared)
+        start = js.index('async function openAgent(')
+        end = js.index('onSessionReset(function(){', start)
         modal = js[start:end]
         self.assertIn('d.report_index', modal)
         self.assertNotIn('d.narration?', modal)
@@ -109,8 +129,9 @@ class TestClassicAgentNarration(unittest.TestCase):
     @unittest.skipUnless(_HAS_NODE, 'node not available')
     def test_classic_modal_renders_report_once_and_label(self):
         js = _read_app_js()
-        agent = js[js.index('async function openAgent('):js.index('function closeMsg()')]
-        message = js[js.index('function openMsg('):js.index('\n', js.index('function openMsg('))]
+        shared = _read_shared_js()
+        agent = js[js.index('async function openAgent('):js.index('onSessionReset(function(){')]
+        message = shared[shared.index('function openMsg('):shared.index('\n', shared.index('function openMsg('))]
         harness = r'''
 var curAgents=[{aid:'a',running:false}], cur='s', STALE={}, curNarr=[{from_agent:{name:'worker'},text:'message'}];
 var nodes={}; function $(id){return nodes[id]||(nodes[id]={style:{},scrollTop:0});}
@@ -187,7 +208,7 @@ class TestClassicMarkdownEscapesBeforeTransforming(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        driver = _APP_JS_STUB_PREAMBLE + _read_app_js() + r"""
+        driver = _APP_JS_STUB_PREAMBLE + _read_page_js() + r"""
 var OUT = {};
 OUT["script_tag"] = md("<script>alert(1)</script>");
 OUT["img_onerror"] = md("<img src=x onerror=alert(1)>");
@@ -246,7 +267,7 @@ class TestMdSafeDropsAsteriskItalicsButKeepsEverythingElse(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        driver = _APP_JS_STUB_PREAMBLE + _read_app_js() + r"""
+        driver = _APP_JS_STUB_PREAMBLE + _read_page_js() + r"""
 var OUT = {};
 OUT["glob_line"] = mdSafe("ran ruff over *.py and *.js files");
 OUT["separator_line"] = mdSafe("*** 3 failed, 2 passed ***");
@@ -525,7 +546,7 @@ class TestClassicLinksPanelRenders(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        js = _APP_JS_STUB_PREAMBLE + _read_app_js() + _LINKS_PANEL_FIXTURE_JS
+        js = _APP_JS_STUB_PREAMBLE + _read_page_js() + _LINKS_PANEL_FIXTURE_JS
         returncode, stdout, stderr = _run_node(js)
         if returncode != 0:
             raise AssertionError("renderLinksPanel harness failed (exit %d)\n--- stdout ---\n%s\n--- stderr ---\n%s"
@@ -608,7 +629,7 @@ class TestMdAutolinksBareUrls(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        driver = _APP_JS_STUB_PREAMBLE + _read_app_js() + r"""
+        driver = _APP_JS_STUB_PREAMBLE + _read_page_js() + r"""
 var OUT = {};
 OUT["table"] = mdBlock("| Ticket | PR |\n|---|---|\n| PROJ-1 | https://github.com/o/r/pull/1106 |");
 OUT["trailing"] = md("see https://example.com/a?x=1&y=2.");
@@ -640,7 +661,10 @@ console.log(JSON.stringify(OUT));
         self.assertIn("</a></code>", self.OUT["code"])
 
     def test_quote_never_breaks_out_of_href(self):
-        self.assertNotRegex(self.OUT["quote"], r"<a [^>]*onmouseover")
+        # S4's esc delegates to UI.esc, which entity-escapes the quote, so the
+        # handler text stays inside the href value instead of breaking out.
+        self.assertNotIn('"onmouseover', self.OUT["quote"])
+        self.assertNotIn('href="https://a"', self.OUT["quote"])
 
     def test_non_http_scheme_is_not_linked(self):
         self.assertNotIn("<a ", self.OUT["js"])
@@ -654,7 +678,7 @@ class TestCodeSpansAndArtifactChip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         art = "https://claude.ai/artifact/abc-123"
-        driver = _APP_JS_STUB_PREAMBLE + _read_app_js() + r"""
+        driver = _APP_JS_STUB_PREAMBLE + _read_page_js() + r"""
 var OUT = {}, ART = %s;
 OUT["glob"] = md("run `rm *.pyc *.pyo` now");
 OUT["fmt"] = md("`git log --format=*%%h*`");

@@ -41,6 +41,8 @@ var document = { querySelector: function (s) { return s === "main" ? __main : nu
   dispatchEvent: function (e) { __events.push(e.detail); } };
 var localStorage = { setItem: function () {} };
 var uiState = { set: function () {} };
+// S4: app.js's session-stale seam is UI.nav.open('detail:stale', ...) now.
+var UI = { nav: { open: function () { return undefined; } } };
 function $(id) { return __els[id] || (__els[id] = { value: "", innerHTML: "", textContent: "", style: {}, dataset: {} }); }
 var __row = null, __added = [], __renderSideCalls = 0;
 var __sels = [], __oldRemoved = 0;
@@ -772,6 +774,9 @@ function fakeNode(path) {
 stubEl.replaceChildren = function () { this.children = []; this.textContent = ''; };
 window.__docL = {};
 document.addEventListener = function (t, f) { (window.__docL[t] = window.__docL[t] || []).push(f); };
+// S4/E: UI.view.set() announces the switch with a document event; the stock
+// preamble's dispatchEvent is a no-op, so deliver it to the registered listeners.
+document.dispatchEvent = function (e) { (window.__docL[e.type] || []).forEach(function (f) { f(e); }); };
 var __origCE = document.createElement;
 var __fetch0 = window.fetch;     // the board's first /api/list reply tells the page its snapshot TTL (30 min)
 window.fetch = function () {

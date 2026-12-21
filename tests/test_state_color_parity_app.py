@@ -157,25 +157,28 @@ class StateColorParityTest(unittest.TestCase):
     def setUpClass(cls):
         css = _style_block(build_page())
         stripped = _strip_comments(css)
-        # Classic: dark is the bare :root DEFAULT, light is the html.light OVERRIDE.
+        # PP0 (palette parity): the classic aliases are var() refs in the
+        # re-point block, so resolve them against the semantic block for the
+        # same mode. Classic and Control Room now share one palette.
         cls.app_dark = _extract_declarations(stripped, ":root")
-        cls.app_light = _extract_declarations(stripped, "html.light")
-        # Control room: light is the bare .tracker-next DEFAULT, dark is the
-        # .tracker-next.is-dark OVERRIDE. Inverted defaults vs. classic -- the
-        # documented trap this whole file exists to guard against.
-        cls.cr_light = _extract_declarations(stripped, ".tracker-next")
-        cls.cr_dark = _extract_declarations(stripped, ".tracker-next.is-dark")
+        cls.app_dark.update(_extract_declarations(stripped, ':root[data-theme="dark"]'))
+        cls.app_light = _extract_declarations(stripped, ":root")
+        cls.app_light.update(_extract_declarations(stripped, ':root:not([data-theme="dark"])'))
+        # Control room: S2 moved the semantic tokens to tokens.css. Light is
+        # :root:not([data-theme="dark"]), dark is :root[data-theme="dark"].
+        cls.cr_light = _extract_declarations(stripped, ':root:not([data-theme="dark"])')
+        cls.cr_dark = _extract_declarations(stripped, ':root[data-theme="dark"]')
 
     # ---- five states: classic token must resolve to the same hex as the
     # ---- control room's token, per theme ----------------------------------
 
     STATE_PAIRS = [
         # (label, classic token, control-room token, light hex, dark hex)
-        ("waiting-on-you", "--st-awaiting", "--state-awaiting", "#E58F3C", "#E58F3C"),
-        ("working/live", "--st-working", "--state-working", "#1C9163", "#29D398"),
-        ("landed/done", "--st-landed", "--state-done", "#3B5747", "#8FB187"),
-        ("flagged", "--st-flagged", "--state-flagged", "#C27950", "#C27950"),
-        ("failing", "--st-failed", "--state-failed", "#C0553A", "#D2735A"),
+        ("waiting-on-you", "--state-awaiting", "--state-awaiting", "#E58F3C", "#E58F3C"),
+        ("working/live", "--state-working", "--state-working", "#1C9163", "#29D398"),
+        ("landed/done", "--state-done", "--state-done", "#3B5747", "#8FB187"),
+        ("flagged", "--state-flagged", "--state-flagged", "#C27950", "#C27950"),
+        ("failing", "--state-failed", "--state-failed", "#C0553A", "#D2735A"),
     ]
 
     def test_state_hexes_match_between_classic_and_control_room(self):
@@ -207,7 +210,7 @@ class StateColorParityTest(unittest.TestCase):
             ("dark", self.app_dark, self.cr_dark, "#A8C0C9"),
         ):
             with self.subTest(theme=theme):
-                classic_val = _resolve("--pin-blue", app_table)
+                classic_val = _resolve("--accent-dusk", app_table)
                 cr_val = _resolve("--state-pinned", cr_table)
                 self.assertEqual(classic_val.upper(), expected.upper())
                 self.assertEqual(cr_val.upper(), expected.upper())
@@ -230,20 +233,25 @@ class StateColorParityTest(unittest.TestCase):
         header ring). The original #1F9D6B measured 2.82:1 here (below the floor); this pins
         the corrected #1C9163 at >=3:1, computed with the real WCAG relative-luminance formula
         (not eyeballed), so a future edit can't silently drift the token back under the floor."""
-        working = _resolve("--st-working", self.app_light)
-        side = _resolve("--side", self.app_light)
+        working = _resolve("--state-working", self.app_light)
+        side = _resolve("--surface-sunken", self.app_light)
         self.assertEqual(working.upper(), "#1C9163")
-        self.assertEqual(side.upper(), "#EFE8D8")
+        # PP0: --side is now the shared --surface-sunken, not classic's old
+        # literal #efe8d8.
+        self.assertEqual(side.upper(), "#F4F1E8")
         ratio = _contrast(working, side)
         self.assertGreaterEqual(ratio, 3.0,
                                  "working-state light colour %s only %.2f:1 against --side %s "
                                  "(WCAG 1.4.11 non-text floor is 3:1)" % (working, ratio, side))
-        # the old, wrong value must actually fail this same check (proves the assertion is
-        # load-bearing, not a tautology -- #1F9D6B really was below the floor)
-        old_ratio = _contrast("#1F9D6B", side)
+        # Historical proof the check is load-bearing, not a tautology: against classic's
+        # OLD light --side (#efe8d8) the pre-fix #1F9D6B measured 2.82:1, below the floor.
+        # (PP0 moved --side to the shared --surface-sunken, on which the old hex happens to
+        # clear 3:1 -- so the premise is checked against the surface it was measured on.)
+        old_ratio = _contrast("#1F9D6B", "#EFE8D8")
         self.assertLess(old_ratio, 3.0,
                          "sanity check failed: the pre-fix #1F9D6B unexpectedly clears 3:1 "
-                         "(%.2f:1) -- the floor-crossing premise for this test is wrong" % old_ratio)
+                         "(%.2f:1) against its original surface -- the floor-crossing premise "
+                         "for this test is wrong" % old_ratio)
 
     def test_working_not_confusable_with_landed(self):
         # The regression this change could cause: working is now green too, so it must
@@ -258,8 +266,8 @@ class StateColorParityTest(unittest.TestCase):
                 done = _resolve("--state-done", cr_table).upper()
                 self.assertNotEqual(working, done,
                                      "control-room working/landed collide in " + theme)
-                st_working = _resolve("--st-working", app_table).upper()
-                st_landed = _resolve("--st-landed", app_table).upper()
+                st_working = _resolve("--state-working", app_table).upper()
+                st_landed = _resolve("--state-done", app_table).upper()
                 self.assertNotEqual(st_working, st_landed,
                                      "classic working/landed collide in " + theme)
 
@@ -299,36 +307,24 @@ class StateColorParityTest(unittest.TestCase):
                                   "--state-working's rgb %s (from %s) -- the glow and the dot "
                                   "have drifted apart" % (glow_rgb, glow_val, state_rgb, state_hex))
 
-    def test_st_working_rgb_matches_st_working_hex(self):
-        """Same pairing, classic side: app.css's @keyframes pulseDot builds
-        rgba(var(--st-working-rgb),alpha) because custom properties can't be computed
-        from a hex inside a bare @keyframes rule -- --st-working-rgb has to be hand-kept in
-        step with --st-working's own hex. Pin that equality per theme so a future edit to one
-        without the other goes red instead of silently pulsing the wrong colour."""
-        rgb_re = re.compile(r"^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$")
-        for theme, table in (("light", self.app_light), ("dark", self.app_dark)):
-            working_hex = _resolve("--st-working", table).lstrip("#")
-            working_rgb = tuple(int(working_hex[i:i + 2], 16) for i in (0, 2, 4))
-            rgb_val = table["--st-working-rgb"]
-            m = rgb_re.match(rgb_val)
-            self.assertIsNotNone(m, "--st-working-rgb (%s) isn't a bare r,g,b triplet: %r"
-                                  % (theme, rgb_val))
-            pinned_rgb = tuple(int(x) for x in m.groups())
-            with self.subTest(theme=theme):
-                self.assertEqual(pinned_rgb, working_rgb,
-                                  "--st-working-rgb %s doesn't match --st-working's rgb %s "
-                                  "(from %s)" % (pinned_rgb, working_rgb, working_hex))
+    def test_classic_rgb_triples_stay_deleted(self):
+        """S7 (X1): the hand-kept `--st-working-rgb` / `--amber-rgb` triples
+        are deleted -- pulse/glow now resolve the state tokens directly, so a
+        re-introduced triplet would be a second, drift-prone source of truth."""
+        for table in (self.app_light, self.app_dark):
+            self.assertNotIn("--st-working-rgb", table)
+            self.assertNotIn("--amber-rgb", table)
 
     # ---- classic state consumers must point at the new state tokens, never at the
     # ---- shared --gold/--green/--green2/--red tokens (those still serve non-state UI) ----
 
     def test_classic_consumers_use_state_tokens_not_shared_tokens(self):
         css = _style_block(build_page())
-        self.assertIn(".sitem.waiting{border-left:3px solid var(--st-awaiting);"
-                      "background:var(--amber-bg)}", css)
-        self.assertIn(".sitem.done{border-left:3px solid var(--st-landed)}", css)
-        self.assertIn(".sitem.flagged{border-left:3px solid var(--st-flagged)}", css)
-        self.assertIn(".dot.live{background:var(--st-working);animation:pulseDot 1.8s infinite}",
+        self.assertIn(".sitem.waiting{border-left:3px solid var(--state-awaiting);"
+                      "background:var(--surface-awaiting)}", css)
+        self.assertIn(".sitem.done{border-left:3px solid var(--state-done)}", css)
+        self.assertIn(".sitem.flagged{border-left:3px solid var(--state-flagged)}", css)
+        self.assertIn(".dot.live{background:var(--state-working);animation:pulseDot 1.8s infinite}",
                       css)
         # and never the old shared tokens on these specific rules
         self.assertNotIn(".sitem.waiting{border-left:3px solid var(--gold)", css)
@@ -340,16 +336,16 @@ class StateColorParityTest(unittest.TestCase):
         # Guards against a blanket-redefine of --gold/--green/--green2/--red themselves
         # (which would repaint unrelated badges/links/mermaid UI). These tokens must still
         # appear on OTHER, non-state rules untouched by this change.
-        # NOTE: `.statusbadge.done{color:var(--green2);...}` used to be asserted HERE as
+        # NOTE: `.statusbadge.done{color:var(--state-done);...}` used to be asserted HERE as
         # correct -- it was actually the item-2 regression this file exists to catch (the
         # badge disagreed with its own row's --st-landed border). See
         # test_row_badges_match_their_own_row_border_dot_family below for the corrected assertion;
         # --green2 itself is still very much alive elsewhere (the ring/chip/todo uses below).
         css = _style_block(build_page())
-        self.assertIn(".sitem.agentrow .nm{color:var(--gold)}", css)
+        self.assertIn(".sitem.agentrow .nm{color:var(--state-thinking)}", css)
         self.assertIn(".flagbadge{", css)
-        self.assertIn(".chip.good b{color:var(--green2)}", css)
-        self.assertIn(".t-completed .ic{color:var(--green2)}", css)
+        self.assertIn(".chip.good b{color:var(--state-done)}", css)
+        self.assertIn(".t-completed .ic{color:var(--state-done)}", css)
 
     def _rule_block(self, css, selector):
         """The declaration text of the first top-level `<selector>{...}` rule."""
@@ -370,9 +366,9 @@ class StateColorParityTest(unittest.TestCase):
         # than having drifted back to an unrelated shared token like --green2/--red/--amber.
         ROW_BADGE_PAIRS = [
             # (label, row border selector, badge selector, dot token, badge text token)
-            ("done", ".sitem.done", ".statusbadge.done", "--st-landed", "--st-landed"),
-            ("flagged", ".sitem.flagged", ".flagbadge", "--st-flagged", "--st-flagged-text"),
-            ("waiting", ".sitem.waiting", ".statusbadge.waiting", "--st-awaiting", "--st-awaiting-text"),
+            ("done", ".sitem.done", ".statusbadge.done", "--state-done", "--state-done"),
+            ("flagged", ".sitem.flagged", ".flagbadge", "--state-flagged", "--text-flagged"),
+            ("waiting", ".sitem.waiting", ".statusbadge.waiting", "--state-awaiting", "--text-awaiting"),
         ]
         css = _style_block(build_page())
         for label, border_sel, badge_sel, dot_tok, text_tok in ROW_BADGE_PAIRS:
@@ -404,7 +400,7 @@ class StateColorParityTest(unittest.TestCase):
         block = self._rule_block(css, ".failbadge")
         m = re.search(r"color:var\((--[\w-]+)\)", block)
         self.assertIsNotNone(m, ".failbadge has no color:var(--...)")
-        self.assertEqual(m.group(1), "--st-failed-text",
+        self.assertEqual(m.group(1), "--text-failed",
                           ".failbadge colour token is %s, not --st-failed-text" % m.group(1))
         self.assertNotIn("color:var(--red)", block)
         for theme, app_table, cr_table in (
@@ -412,16 +408,16 @@ class StateColorParityTest(unittest.TestCase):
             ("dark", self.app_dark, self.cr_dark),
         ):
             with self.subTest(theme=theme):
-                self.assertEqual(_resolve("--st-failed", app_table),
+                self.assertEqual(_resolve("--state-failed", app_table),
                                   _resolve("--state-failed", cr_table))
 
     def test_state_tokens_defined_in_both_classic_theme_blocks(self):
         # A token given its only definition in one theme block silently borrows the other
         # theme's value when that theme is active -- the exact bug class test_state_colors.py
         # already guards against on the control-room side.
-        for tok in ("--st-awaiting", "--st-working", "--st-landed", "--st-flagged",
-                    "--st-failed", "--st-awaiting-text", "--st-flagged-text",
-                    "--st-failed-text"):
+        for tok in ("--state-awaiting", "--state-working", "--state-done", "--state-flagged",
+                    "--state-failed", "--text-awaiting", "--text-flagged",
+                    "--text-failed"):
             self.assertIn(tok, self.app_light, tok + " missing from classic light theme")
             self.assertIn(tok, self.app_dark, tok + " missing from classic dark theme")
 
@@ -438,14 +434,14 @@ class StateColorParityTest(unittest.TestCase):
         token dynamically from the assembled CSS (never hardcodes a hex) so it stays
         load-bearing against future edits to any of the tokens involved."""
         for theme, table in (("light", self.app_light), ("dark", self.app_dark)):
-            side = _resolve("--side", table)
+            side = _resolve("--surface-sunken", table)
 
             # .statusbadge.waiting: DOUBLE-composited -- .sitem.waiting washes the row in
             # --amber-bg, then .statusbadge.waiting washes AGAIN in the same --amber-bg.
-            amber_bg = _resolve("--amber-bg", table)
+            amber_bg = _resolve("--surface-awaiting", table)
             row_bg = _composite(amber_bg, side)
             waiting_badge_bg = _composite(amber_bg, row_bg)
-            waiting_fg = _resolve("--st-awaiting-text", table)
+            waiting_fg = _resolve("--text-awaiting", table)
             ratio = _contrast(waiting_fg, waiting_badge_bg)
             with self.subTest(theme=theme, badge="statusbadge.waiting"):
                 self.assertGreaterEqual(
@@ -455,8 +451,8 @@ class StateColorParityTest(unittest.TestCase):
 
             # .flagbadge: background is --chipbg, a SOLID hex (not translucent) -- no
             # compositing needed, but still resolved dynamically rather than hardcoded.
-            chipbg = _resolve("--chipbg", table)
-            flagged_fg = _resolve("--st-flagged-text", table)
+            chipbg = _resolve("--surface-sunken", table)
+            flagged_fg = _resolve("--text-flagged", table)
             ratio = _contrast(flagged_fg, _composite(chipbg, side))
             with self.subTest(theme=theme, badge="flagbadge"):
                 self.assertGreaterEqual(
@@ -466,9 +462,9 @@ class StateColorParityTest(unittest.TestCase):
 
             # .failbadge: single-composited -- --red-bg over --side (no row-level wash for
             # a failing state the way .sitem.waiting has one).
-            red_bg = _resolve("--red-bg", table)
+            red_bg = _resolve("--surface-failed", table)
             fail_badge_bg = _composite(red_bg, side)
-            failed_fg = _resolve("--st-failed-text", table)
+            failed_fg = _resolve("--text-failed", table)
             ratio = _contrast(failed_fg, fail_badge_bg)
             with self.subTest(theme=theme, badge="failbadge"):
                 self.assertGreaterEqual(
@@ -478,9 +474,9 @@ class StateColorParityTest(unittest.TestCase):
 
             # .statusbadge.done: single-composited -- --green-bg over --side. Kept on the
             # bare --st-landed dot colour (no separate text token) -- must still clear 4.5:1.
-            green_bg = _resolve("--green-bg", table)
+            green_bg = _resolve("--surface-done", table)
             done_badge_bg = _composite(green_bg, side)
-            done_fg = _resolve("--st-landed", table)
+            done_fg = _resolve("--state-done", table)
             ratio = _contrast(done_fg, done_badge_bg)
             with self.subTest(theme=theme, badge="statusbadge.done"):
                 self.assertGreaterEqual(
@@ -493,26 +489,26 @@ class StateColorParityTest(unittest.TestCase):
         foregrounds -- the bare --st-* dot colours -- really do fail the 4.5:1 floor against
         the same real backgrounds. If this ever stops failing, the premise for the fix (and the
         test above) is wrong."""
-        side = _resolve("--side", self.app_light)
-        amber_bg = _resolve("--amber-bg", self.app_light)
+        side = _resolve("--surface-sunken", self.app_light)
+        amber_bg = _resolve("--surface-awaiting", self.app_light)
         row_bg = _composite(amber_bg, side)
         waiting_badge_bg = _composite(amber_bg, row_bg)
-        old_waiting_ratio = _contrast(_resolve("--st-awaiting", self.app_light), waiting_badge_bg)
+        old_waiting_ratio = _contrast(_resolve("--state-awaiting", self.app_light), waiting_badge_bg)
         self.assertLess(old_waiting_ratio, 4.5,
                          "sanity check failed: the pre-fix --st-awaiting dot colour "
                          "unexpectedly clears 4.5:1 (%.2f:1) against the real waiting-badge "
                          "background -- the regression premise is wrong" % old_waiting_ratio)
 
-        chipbg = _resolve("--chipbg", self.app_light)
-        old_flagged_ratio = _contrast(_resolve("--st-flagged", self.app_light),
+        chipbg = _resolve("--surface-sunken", self.app_light)
+        old_flagged_ratio = _contrast(_resolve("--state-flagged", self.app_light),
                                        _composite(chipbg, side))
         self.assertLess(old_flagged_ratio, 4.5,
                          "sanity check failed: the pre-fix --st-flagged dot colour "
                          "unexpectedly clears 4.5:1 (%.2f:1) against .flagbadge's real "
                          "background -- the regression premise is wrong" % old_flagged_ratio)
 
-        red_bg = _resolve("--red-bg", self.app_light)
-        old_failed_ratio = _contrast(_resolve("--st-failed", self.app_light),
+        red_bg = _resolve("--surface-failed", self.app_light)
+        old_failed_ratio = _contrast(_resolve("--state-failed", self.app_light),
                                       _composite(red_bg, side))
         self.assertLess(old_failed_ratio, 4.5,
                          "sanity check failed: the pre-fix --st-failed dot colour "
@@ -528,28 +524,30 @@ class StateColorParityTest(unittest.TestCase):
         session showing two different greens on one page."""
         css = _style_block(build_page())
         block = self._rule_block(css, ".nowbanner.done")
-        self.assertIn("var(--st-landed)", block,
-                      ".nowbanner.done doesn't reference --st-landed at all: %r" % block)
+        self.assertIn("var(--state-done)", block,
+                      ".nowbanner.done doesn't reference --state-done at all: %r" % block)
         self.assertNotIn("var(--green)", block,
                          ".nowbanner.done still uses the shared --green: %r" % block)
         self.assertNotIn("var(--green2)", block,
                          ".nowbanner.done still uses the shared --green2: %r" % block)
 
         dot_block = self._rule_block(css, ".nowbanner.done .dot")
-        self.assertIn("background:var(--st-landed)", dot_block)
+        self.assertIn("background:var(--state-done)", dot_block)
         self.assertNotIn("var(--green)", dot_block)
 
         lbl_block = self._rule_block(css, ".nowbanner.done .lbl")
-        self.assertIn("color:var(--st-landed)", lbl_block)
+        self.assertIn("color:var(--state-done)", lbl_block)
         self.assertNotIn("var(--green2)", lbl_block)
 
     def test_nowbanner_done_lbl_clears_text_contrast_floor(self):
-        """.lbl's text sits on the .nowbanner.done gradient background (--green-deep to
-        --blue-deep) -- check --st-landed against BOTH gradient endpoints, both themes, since
-        the gradient means the real render is somewhere between them."""
+        """.lbl's text sits on the .nowbanner.done gradient background
+        (--surface-done to --surface-provenance) -- check --state-done against
+        BOTH gradient endpoints, both themes, since the gradient means the real
+        render is somewhere between them. (W5: the --green-deep/--blue-deep
+        classic aliases are deleted; the gradient reads semantic tokens.)"""
         for theme, table in (("light", self.app_light), ("dark", self.app_dark)):
-            landed = _resolve("--st-landed", table)
-            for end in ("--green-deep", "--blue-deep"):
+            landed = _resolve("--state-done", table)
+            for end in ("--surface-done", "--surface-provenance"):
                 bg = _resolve(end, table)
                 ratio = _contrast(landed, bg)
                 with self.subTest(theme=theme, gradient_end=end):

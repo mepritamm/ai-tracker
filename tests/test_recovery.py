@@ -58,7 +58,7 @@ class PageResponseTests(unittest.TestCase):
             self.assertEqual(h['X-Page-Hash'], hashlib.blake2b(body).hexdigest())
             self.assertIn(b'LIST_GAP_MS=98765', body)
             self.assertIn(b'id=recovery-banner', body)
-            self.assertIn(b'window.CR.recoverStreams', body)
+            self.assertIn(b"UI.nav.on('streams:recover'", body)
 
 
 @unittest.skipUnless(shutil.which('node'), 'node unavailable')
@@ -72,6 +72,10 @@ let elements={}; function $(s){return elements[s]||(elements[s]={id:s,hidden:tru
 let handlers={}; global.document={visibilityState:'visible',addEventListener:(n,f)=>handlers[n]=f};
 let serverStarted=null, polls=0, sides=0, recoveries=0, toasts=[];
 window.CR={recoverStreams:()=>recoveries++}; function poll(){polls++} function loadSide(){sides++}
+// S4: recoverAfterPause routes through UI.nav; CR registers this handler in
+// production, so stand the seam (and its handler) up in the harness.
+window.UI={nav:{_h:{}, on:function(n,f){ this.handler=f; this._h[n]=f; }, open:function(n,args){ var f=this._h[n]; return f?f(args):undefined; }}};
+window.UI.nav.on('streams:recover', function(){ if(window.CR&&typeof window.CR.recoverStreams==='function') window.CR.recoverStreams(); });
 function toast(s){toasts.push(s)}
 function res(hash, started){return {headers:{get:k=>k==='X-Page-Hash'?hash:k==='X-Server-Started'?started:null}}}
 function expect(x,m){if(!x)throw Error(m)}
@@ -135,20 +139,20 @@ listRecovered(res('a','1')); expect($('recovery-banner').hidden,'recovery');''')
         a = src.index('  XtermTerminal.prototype._openStream = function () {')
         b = src.index('  // Closes `this.es`', a)
         xterm = src[a:b]
-        a = src.index('  window.CR.recoverStreams = function () {')
-        b = src.index('  // mountInto is assigned separately', a)
+        a = src.index("    window.UI.nav.on('streams:recover', function () {")
+        b = src.index('\n  }\n  // mountInto is assigned separately', a)
         recovery = src[a:b]
         script = r'''let _openTermStreams=new Set(), opens=0, closes=0;
 function Terminal(){} function XtermTerminal(){} function ttyQuery(){return 'tty=1'}
 function _streamErrorStatus(){return 'reconnecting'}
 function EventSource(){opens++; this.close=()=>closes++; this.addEventListener=()=>{}; this.removeEventListener=()=>{}}
 XtermTerminal.prototype._closeStream=function(){if(this.es){this.es.close();this.es=null}};
-let window={CR:{}}; function expect(x,m){if(!x)throw Error(m)}
+let window={UI:{nav:{on:function(name, fn){ this.handler=fn; }}}}; function expect(x,m){if(!x)throw Error(m)}
 ''' + grid + xterm + recovery + r'''
 let a=new Terminal(),b=new XtermTerminal(); a._openStream(); b._openStream();
-window.CR.recoverStreams(); expect(opens===4&&closes===2,'both reopened');
-a._destroyed=true; window.CR.recoverStreams(); expect(opens===5&&closes===3,'destroyed skipped');
-b.es.readyState=2; window.CR.recoverStreams(); expect(opens===5&&closes===3,'closed pane must not rebind');
+window.UI.nav.handler(); expect(opens===4&&closes===2,'both reopened');
+a._destroyed=true; window.UI.nav.handler(); expect(opens===5&&closes===3,'destroyed skipped');
+b.es.readyState=2; window.UI.nav.handler(); expect(opens===5&&closes===3,'closed pane must not rebind');
 '''
         p = subprocess.run(['node', '-e', script], text=True, capture_output=True, timeout=15)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -156,11 +160,11 @@ b.es.readyState=2; window.CR.recoverStreams(); expect(opens===5&&closes===3,'clo
 
     def test_recovery_does_not_rebind_a_closed_stream(self):
         src = (WEB / 'ext_vt.js').read_text()
-        a = src.index('  window.CR.recoverStreams = function () {')
-        b = src.index('  // mountInto is assigned separately', a)
-        script = r'''let window={CR:{}}, opened=0, closed=0;
+        a = src.index("    window.UI.nav.on('streams:recover', function () {")
+        b = src.index('\n  }\n  // mountInto is assigned separately', a)
+        script = r'''let window={UI:{nav:{on:function(name, fn){ this.handler=fn; }}}}, opened=0, closed=0;
 let _openTermStreams=new Set([{es:{readyState:2},_openStream(){closed++}}, {es:{readyState:0},_openStream(){opened++}}]);
-''' + src[a:b] + r'''window.CR.recoverStreams(); if(closed!==0 || opened!==1) throw Error('closed stream rebound');'''
+''' + src[a:b] + r'''window.UI.nav.handler(); if(closed!==0 || opened!==1) throw Error('closed stream rebound');'''
         p = subprocess.run(['node', '-e', script], text=True, capture_output=True, timeout=15)
         self.assertEqual(p.returncode, 0, p.stderr)
 

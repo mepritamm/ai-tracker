@@ -14,7 +14,7 @@ import subprocess
 import unittest
 
 APP_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "aitracker", "web", "app.js")
+                      "aitracker", "web", "shared.js")
 NODE = shutil.which("node")
 
 # Minimal browser stubs: app.js runs `start()` at load and touches the DOM/location.
@@ -41,11 +41,20 @@ def _js(src, fn="mermaidSvg"):
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         h, s = os.path.join(d, "h.js"), os.path.join(d, "in.mmd")
+        combo = os.path.join(d, "combo.js")
         with open(h, "w") as f:
             f.write(_HARNESS)
         with open(s, "w") as f:
             f.write(src)
-        r = subprocess.run([NODE, h, APP_JS, s, fn], capture_output=True, text=True, timeout=30)
+        web = os.path.dirname(APP_JS)
+        with open(combo, "w") as f:
+            # mdBlock's code-fence branch calls ico(); the shared esc wrapper
+            # calls UI.esc, so load ui.js first and stub the icon helper.
+            f.write("function ico(){return ''};\n")
+            for name in ("ui.js", "shared.js"):
+                with open(os.path.join(web, name)) as sf:
+                    f.write(sf.read() + "\n")
+        r = subprocess.run([NODE, h, combo, s, fn], capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, r.stderr
         assert "load:" not in r.stderr, r.stderr          # app.js must evaluate cleanly
         return json.loads(r.stdout or "null")
@@ -74,7 +83,7 @@ class TestMermaidRender(unittest.TestCase):
                       "arbitrate", "per field", "bind the parsed value", "staged args"):
             self.assertIn(label, s, label)
         self.assertIn("parser BOUND", s)                     # edge label drawn
-        self.assertIn("phone = '12345678'", s)
+        self.assertIn("phone = &#39;12345678&#39;", s)
         self.assertEqual(5, s.count('marker-end="url(#mmdarrow)"'))  # one head per arrow
         self.assertIn("<defs>", s)
 
@@ -85,7 +94,7 @@ class TestMermaidRender(unittest.TestCase):
         # <br/> splits one node label into two <text> lines rather than a literal "<br/>"
         self.assertNotIn("br/", s)
         self.assertIn(">Advisor utterance<", s)
-        self.assertIn(">'add contact ZZ Plate'<", s)         # …and the wrapping quotes are stripped
+        self.assertIn(">&#39;add contact ZZ Plate&#39;<", s)  # …wrapping quotes stripped, then escaped
 
     def test_classdef_colours_reach_the_node_they_were_assigned(self):
         s = _js(FLOW)
@@ -387,9 +396,9 @@ class TestStateDiagram(unittest.TestCase):
         s = _js("stateDiagram-v2\n [*] --> A\n A --> [*]")
         self.assertIsNotNone(s)
         self.assertIn(">A<", s)
-        self.assertIn("fill:#5b6474", s)                     # the pseudostate class fill
+        self.assertIn("fill:var(--surface-inverse)", s)      # the pseudostate class fill
         # both pseudostates rendered (one before A, one after)
-        self.assertGreaterEqual(s.count("fill:#5b6474"), 2)
+        self.assertGreaterEqual(s.count("fill:var(--surface-inverse)"), 2)
 
     def test_plain_stateDiagram_keyword_also_matches(self):
         s = _js("stateDiagram\n A --> B: go")

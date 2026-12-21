@@ -3,10 +3,24 @@
 // Loaded before ext_vt.js and ext_cr_dialogs.js use it (lazily, at click time, via window.ExtModels).
 (function () {
   function el(tag, cls, text) {
+    // UI.h is the shared DOM builder; the fallback keeps this file usable in
+    // the standalone harnesses that load it without ui.js.
+    if (typeof window !== 'undefined' && window.UI && typeof window.UI.h === 'function') {
+      var attrs = {};
+      if (cls) attrs.class = cls;
+      if (text != null) attrs.text = text;        // server strings stay textContent, never innerHTML
+      return window.UI.h(tag, attrs);
+    }
     var e = document.createElement(tag);
     if (cls) e.className = cls;
-    if (text != null) e.textContent = text;       // server strings are always textContent, never innerHTML
+    if (text != null) e.textContent = text;
     return e;
+  }
+  function chip(text) {
+    if (typeof window !== 'undefined' && window.UI && typeof window.UI.chip === 'function') {
+      return window.UI.chip(text, {kind: 'badge', tone: 'model'});
+    }
+    return el('span', 'mixchip', text);
   }
 
   var cache = null, cacheAt = 0, saving = false;
@@ -383,10 +397,10 @@
       var row = el("div", "mixorrow"), head = el("div", "mixrow");
       head.appendChild(el("code", "mixorid", m.id));
       if (m.name && m.name !== m.id) head.appendChild(el("span", "mixnote", m.name));
-      if (m.free) head.appendChild(el("span", "mixchip", "free"));
+      if (m.free) head.appendChild(chip("free"));
       var bl = (ctx.catalog || []).filter(function (c) { return c.id === m.id && c.blocked; })[0];
-      if (bl) head.appendChild(el("span", "mixchip", "blocked: " + bl.blocked_reason));
-      if (m.basis) head.appendChild(el("span", "mixchip", m.basis));
+      if (bl) head.appendChild(chip("blocked: " + bl.blocked_reason));
+      if (m.basis) head.appendChild(chip(m.basis));
       row.appendChild(head);
       row.appendChild(el("div", "mixnote", "ctx " + fmtN(m.context) + " · out " + fmtN(m.max_output) + " · " + fmtP(m.in_per_m) + " / " + fmtP(m.out_per_m) + " per M" + (metrics || []).map(function (x) { return m[x.key] != null ? " · " + x.label + " " + m[x.key] : ""; }).join("") + ((m.params || []).length ? " · " + m.params.join(" ") : "")));
       if (m.id_ok) {

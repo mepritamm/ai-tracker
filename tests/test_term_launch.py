@@ -610,16 +610,17 @@ class TestRenamedLaunchButtonsAndNewControls(unittest.TestCase):
     def setUp(self):
         self.src = open(_EXT_LAUNCH_JS, encoding="utf-8").read()
         self.app = open(_APP_JS, encoding="utf-8").read()
+        self.shared = open(_SHARED_JS, encoding="utf-8").read()
 
     def test_here_pair_labels(self):
         self.assertIn('ico("play")', self.src)
         self.assertIn('ico("redo")', self.src)
-        self.assertIn('"Open terminal"', self.app)
-        self.assertIn('"Resume"', self.app)
+        self.assertIn('"Open terminal"', self.shared)
+        self.assertIn('"Resume"', self.shared)
 
     def test_external_pair_is_renamed(self):
-        self.assertIn("Resume externally", self.app)
-        self.assertIn("Open externally", self.app)
+        self.assertIn("Resume externally", self.shared)
+        self.assertIn("Open externally", self.shared)
         # the old, unqualified and old 'External ...' labels must not survive the rename
         self.assertNotIn("External terminal", self.src)
         self.assertNotIn("External resume", self.src)
@@ -712,6 +713,8 @@ class TestDirectoryPicker(unittest.TestCase):
         m = re.search(r'document\.addEventListener\("keydown", function \(ev\) \{\s*'
                        r'if \(ev\.key !== "Escape"\) return;\s*'
                        r'if \(!pkOverlay \|\| pkOverlay\.style\.display !== "flex"\) return;\s*'
+                       r'(?://[^\n]*\n\s*)*'
+                       r'if \(window\.UI && UI\.modals && UI\.modals\.front\(\)\) return;\s*'
                        r'closePicker\(\);', self.src)
         self.assertIsNotNone(m)
 
@@ -836,7 +839,9 @@ class TestRouteRegistered(unittest.TestCase):
 
 
 _APP_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                        "aitracker", "web", "app.js")
+                       "aitracker", "web", "app.js")
+_SHARED_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "aitracker", "web", "shared.js")
 
 
 class TestSidebarPollCarriesTermCount(unittest.TestCase):

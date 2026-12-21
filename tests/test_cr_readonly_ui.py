@@ -35,6 +35,11 @@ _PRE = r"""
 var __timers = [];
 window.setTimeout = function (fn) { __timers.push(fn); return 0; };
 window.localStorage.setItem('tracker.ui', 'next');
+// S4/E: UI.view.set() announces the switch with a document event; the stock
+// preamble's dispatchEvent is a no-op, so give the CR boot listener a real bus.
+window.__docListeners = {};
+document.addEventListener = function (t, f) { (window.__docListeners[t] = window.__docListeners[t] || []).push(f); };
+document.dispatchEvent = function (e) { (window.__docListeners[e.type] || []).forEach(function (f) { f(e); }); };
 """
 _END = r"""
 } catch (e) {
@@ -152,7 +157,7 @@ class TestReadonlyUI(unittest.TestCase):
         self.assertIn("classList.remove('is-on')", handler, "cancel must revert the toggle")
 
     def test_readonly_css_only_under_class(self):
-        for name in ("ext_cr.css", "app.css"):
+        for name in ("ext_cr.css", "app.css", "shared.css"):
             css = _strip_comments(_read(name))
             i = css.find("html.tracker-readonly")
             self.assertGreaterEqual(i, 0, name)
@@ -176,11 +181,12 @@ class TestReadonlyUI(unittest.TestCase):
         for s in (".tracker-next .cr-rail-pin", ".tracker-next .cr-rail-rename", ".tracker-next .crd-phone-input"):
             self.assertIn("html.tracker-readonly " + s, ext)
         app = [(sel, body) for sel, body in _rules(_read("app.css")) if sel.startswith("html.tracker-readonly")]
+        shared = [(sel, body) for sel, body in _rules(_read("shared.css")) if sel.startswith("html.tracker-readonly")]
         hidden = [sel for sel, body in app if "display:none" in body.replace(" ", "")]
+        shared_hidden = [sel for sel, body in shared if "display:none" in body.replace(" ", "")]
         self.assertIn("html.tracker-readonly .addflag", hidden)
-        # expected change: the header/toolbar/classic/board Resume split (termSplit) hides read-only
-        # through ONE universal rule in app.css, replacing the per-surface header selector in ext_cr.css.
-        self.assertIn("html.tracker-readonly .tsplit", hidden)
+        # S4 moved the split's one universal read-only rule to shared.css with the widget.
+        self.assertIn("html.tracker-readonly .tsplit", shared_hidden)
         self.assertIn("html.tracker-readonly .pin:not(.on)", hidden)
         self.assertNotIn("html.tracker-readonly .pin", hidden, "a pinned marker must stay visible")
         self.assertIn("html.tracker-readonly .pin", [s for s, b in app if "pointer-events:none" in b.replace(" ", "")])

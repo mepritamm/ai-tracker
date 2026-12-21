@@ -70,13 +70,13 @@ class TestSurfacesUseTheSharedSplit(unittest.TestCase):
 
 class TestSplitCss(unittest.TestCase):
     def test_group_never_wraps(self):
-        css = _read("app.css")
+        css = _read("shared.css")
         m = re.search(r"\.tsplit\{([^}]*)\}", css)
         self.assertTrue(m)
         self.assertIn("flex-wrap:nowrap", m.group(1))
 
     def test_no_band_hides_the_split_or_its_items(self):
-        for name in ("app.css", "ext_cr_detail.css", "ext_cr_term.css", "ext_launch.css", "ext_cr.css"):
+        for name in ("shared.css", "app.css", "ext_cr_detail.css", "ext_cr_term.css", "ext_launch.css", "ext_cr.css"):
             css = re.sub(r"/\*.*?\*/", "", _read(name), flags=re.S)
             for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
                 if "display:none" in body.replace(" ", "") and "tsplit" in sel and "readonly" not in sel:
@@ -93,14 +93,14 @@ class TestSplitCss(unittest.TestCase):
     def test_readonly_hides_the_whole_split_in_one_universal_rule(self):
         # expected change: one `html.tracker-readonly .tsplit` rule in app.js's stylesheet covers every
         # surface; the header-only selector in ext_cr.css is gone.
-        self.assertRegex(_read("app.css"), r"html\.tracker-readonly \.tsplit\{display:none!important\}")
+        self.assertRegex(_read("shared.css"), r"html\.tracker-readonly \.tsplit\{display:none!important\}")
         self.assertNotIn(".tsplit", _read("ext_cr.css"))
 
     def test_one_css_block_in_app_css(self):
-        css = _read("app.css")
+        css = _read("shared.css")
         self.assertEqual(css.count("*/"), css.count("/*"))
-        for n in ("ext_cr_detail.css", "ext_cr_term.css", "ext_launch.css", "ext_cr.css"):
-            self.assertNotIn(".tsplit-menu", _read(n), "the split's base rules live once, in app.css")
+        for n in ("app.css", "ext_cr_detail.css", "ext_cr_term.css", "ext_launch.css", "ext_cr.css"):
+            self.assertNotIn(".tsplit-menu", _read(n), "the split's base rules live once, in shared.css")
 
 
 class TestStatusBarAttachedKeepsExternalReachable(unittest.TestCase):

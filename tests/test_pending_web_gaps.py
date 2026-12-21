@@ -66,8 +66,11 @@ _DRV = r"""
 class TestClassicReadOnlyAndHostile(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(_APP, encoding="utf-8") as fh:
-            src = fh.read()
+        web = os.path.dirname(_APP)
+        # S4: shared widgets (esc/md/openText/...) live in shared.js; ui.js
+        # defines UI.esc for the shared esc wrapper.
+        src = "\n".join(open(os.path.join(web, name), encoding="utf-8").read()
+                        for name in ("ui.js", "shared.js", "app.js"))
         env = dict(os.environ, GAPS_IN=json.dumps({"img": IMG, "path": QPATH}))
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "h.js")

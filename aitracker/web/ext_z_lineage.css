@@ -1,6 +1,8 @@
-/* Session lineage follows the terminal theme declarations in the assembled page. */
+/* Session lineage follows the terminal theme declarations in the assembled page.
+   Lanes/connectors read the shared --flow-* identity hues (one hue per lane,
+   same in both modes); the current row sits on the shared accent surface. */
 .cr .cr-lineage-tree { overflow-x: auto; margin: 12px 0; }
 .cr .cr-lineage-row { display: flex; align-items: center; gap: 6px; min-width: max-content; min-height: 28px; }
-.cr .cr-lineage-row.is-current { color: var(--text-primary, #1e1b17); background: var(--surface-sunken, #f4f1e8); border-radius: 4px; }
-.cr .cr-lineage-connector { width: 16px; height: 20px; color: var(--text-muted, #877866); flex: none; }
-.cr .cr-lineage-relation { color: var(--text-muted, #877866); font-size: 11px; }
+.cr .cr-lineage-row.is-current { color: var(--text-primary); background: var(--accent-surface); border-radius: var(--radius-sm); }
+.cr .cr-lineage-connector { width: 16px; height: 20px; color: var(--flow-2); flex: none; }
+.cr .cr-lineage-relation { color: var(--text-muted); font-size: 11px; }

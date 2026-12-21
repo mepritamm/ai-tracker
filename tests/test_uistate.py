@@ -32,6 +32,17 @@ def _read_app_js():
         return fh.read()
 
 
+def _read_web(name):
+    with open(os.path.join(_WEB, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _bundle_js():
+    # esc (and the other shared primitives) moved out of app.js into shared.js,
+    # which calls UI.esc; load the same order the page serves them.
+    return _read_web("ui.js") + "\n" + _read_web("shared.js") + "\n" + _read_app_js()
+
+
 def _read_page():
     return page.build_page()
 
@@ -256,7 +267,7 @@ console.log("RESULTS:" + JSON.stringify(results));
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class TestUiStateBehaviour(unittest.TestCase):
     def _run(self, preseed):
-        js = _read_app_js()
+        js = _bundle_js()
         full = _PREAMBLE.replace("PRESEED", json.dumps(preseed)) + js + _EPILOGUE
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "harness.js")
@@ -504,7 +515,7 @@ _CLASSIC_TAIL = r"""
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class TestClassicDashboardBehaviour(unittest.TestCase):
     def _run(self, preseed):
-        js = _read_app_js()
+        js = _bundle_js()
         full = _CLASSIC_PREAMBLE.replace("PRESEED", json.dumps(preseed)) + js + _CLASSIC_INNER + _CLASSIC_TAIL
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "harness.js")

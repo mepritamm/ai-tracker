@@ -48,7 +48,9 @@ class RefreshButtonTest(unittest.TestCase):
         self.assertIn("'data-refresh'", blk)
         self.assertIn("refreshNow()", blk)
         self.assertIn("['Refresh']", blk)
-        self.assertIn("'aria-label': 'Refresh now'", blk)
+        # topIconButton maps ariaLabel -> the real aria-label attribute.
+        self.assertIn("ariaLabel: 'Refresh now'", blk)
+        self.assertIn("btn.setAttribute('aria-label', opts.ariaLabel)", self.page)
 
     def test_classic_button_in_served_page(self):
         m = re.search(r"<button[^>]*id=refreshbtn[^>]*>", self.page)

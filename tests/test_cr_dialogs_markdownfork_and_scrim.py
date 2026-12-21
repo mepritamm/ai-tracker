@@ -16,14 +16,12 @@ ext_cr_detail.js's mdHtml() already relies on for the exact same reason --
 see that file's own comment at ~line 203). `mdLite()` and its stale comment
 are deleted outright.
 
-TASK 2 -- the shared `--scrim` token (ext_cr.css, defined under
-`.tracker-next` / `.tracker-next.is-dark`) already had two of its three
-consumers repointed at it (ext_cr_dialogs.css's .cr-backdrop, ext_cr_boot.
-css's .cr-scrim). The third, ext_cr_board.css's `.cr-rail-scrim`, was still a
-bare `rgba(0, 0, 0, .35)` with no light/dark handling -- now repointed at
-`var(--scrim, rgba(0, 0, 0, .35))`, same "own prior literal value as
-fallback" pattern the other two sites already use. The token's own values
-are untouched.
+TASK 2 -- the shared `--scrim` token (tokens.css, defined per theme) is the
+only scrim source. All three consumers (ext_cr_dialogs.css's .cr-backdrop,
+ext_cr_boot.css's .cr-scrim and ext_cr_board.css's `.cr-rail-scrim`) reference
+the token directly; S7 (X1) removed the last inert literal fallback from the
+board's rail scrim, so no private scrim colour survives in any of them. The
+token's own values are untouched.
 
 Idiom: same "brace-match the real function text out of the assembled page
 bundle, run it under Node against hostile input" technique
@@ -144,7 +142,7 @@ class TestMdLiteForkIsDeleted(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 def _mdblock_xss_driver_js(bundle):
-    esc_src = re.search(r'const esc\s*=.*', bundle).group(0)
+    esc_src = _extract_function(bundle, "esc")
     md_src = _extract_function(bundle, "md")
     md_block_src = _extract_function(bundle, "mdBlock")
     # None of the hostile strings below contain a ``` fence, so mdBlock()'s
@@ -265,9 +263,9 @@ class TestRailScrimUsesSharedToken(unittest.TestCase):
         # only caught the empty display:none shell)
         idx = css.index(".cr-rail-scrim")
         window = css[idx:idx + 1200]
-        self.assertIn("var(--scrim, rgba(0, 0, 0, .35))", window,
-                      "cr-rail-scrim's background does not reference the shared --scrim token "
-                      "with its own prior literal value as fallback")
+        self.assertIn("background: var(--scrim);", window,
+                      "cr-rail-scrim's background must be the shared --scrim token "
+                      "with no private literal fallback")
 
     def test_all_three_scrim_sites_reference_the_shared_token(self):
         sites = {
@@ -280,12 +278,13 @@ class TestRailScrimUsesSharedToken(unittest.TestCase):
             idx = css.find(selector)
             self.assertGreaterEqual(idx, 0, "%s not found in %s" % (selector, fname))
             window = css[idx:idx + 1200]
-            self.assertIn("var(--scrim,", window, "%s does not reference var(--scrim, ...)" % label)
+            self.assertRegex(window, r"var\(--scrim\s*[,)]",
+                             "%s does not reference the shared --scrim token" % label)
 
     def test_scrim_token_values_are_unchanged(self):
         """This pass repoints consumers at the token -- it must never touch
         the token's own values."""
-        css = _read_web_file("ext_cr.css")
+        css = _read_web_file("tokens.css")
         self.assertIn("--scrim: rgba(30, 27, 23, .38);", css)
         self.assertIn("--scrim: rgba(16, 14, 12, .58);", css)
 

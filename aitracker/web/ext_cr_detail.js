@@ -86,10 +86,123 @@
 
   // ============================== small pure helpers ==============================
 
+  // S4/S5: one escape helper. UI.esc is the shared implementation; the
+  // null/undefined → "" normalisation the old local copy had is kept here so
+  // callers that pass an optional field don't start rendering "null".
   function esc(s) {
-    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-    });
+    return UI.esc(s == null ? "" : s);
+  }
+
+  // ---- shared primitive adapters -----------------------------------------
+  // The detail view builds its buttons/chips/segmented controls through the
+  // same UI.* primitives as the board (ui.js). Several regions here are
+  // string-built (skeletons, panel bodies), so these adapters return the
+  // primitive's HTML. Isolated renderer harnesses that lack a full DOM fall
+  // back to the equivalent markup with the same classes/attrs, so the view
+  // still renders there.
+  function uiPrimitiveReady(name) {
+    return typeof window !== "undefined" && window.UI &&
+      typeof window.UI[name] === "function" &&
+      typeof document !== "undefined" && !!document.createElement;
+  }
+
+  function uiAttrsString(attrs) {
+    if (!attrs) return "";
+    if (typeof attrs === "string") return attrs;
+    return Object.keys(attrs).map(function (k) {
+      var v = attrs[k];
+      if (v === null || v === undefined || v === false) return "";
+      return k + '="' + esc(v) + '"';
+    }).filter(Boolean).join(" ");
+  }
+
+  function uiApplyAttrs(el, attrs) {
+    if (!el || !attrs) return;
+    if (typeof attrs === "object") {
+      Object.keys(attrs).forEach(function (k) {
+        if (attrs[k] !== null && attrs[k] !== undefined) {
+          try { el.setAttribute(k, attrs[k]); } catch (e) {}
+        }
+      });
+      return;
+    }
+    var re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*"([^"]*)")?/g, m;
+    while ((m = re.exec(String(attrs)))) {
+      try { el.setAttribute(m[1], m[2] === undefined ? "" : m[2]); } catch (e2) {}
+    }
+  }
+
+  // Real DOM: outerHTML. Renderer shims: rebuild from the className/children
+  // the primitive set, plus the caller's attrs.
+  function uiPrimitiveHtml(el, attrs) {
+    if (!el) return "";
+    if (typeof el.outerHTML === "string") return el.outerHTML;
+    function serialize(node, isRoot) {
+      var tag = (node.tagName || "span").toLowerCase();
+      var out = "<" + tag;
+      var cls = node.className || "";
+      if (cls) out += ' class="' + esc(cls) + '"';
+      if (isRoot) {
+        var attrStr = uiAttrsString(attrs);
+        if (attrStr) out += " " + attrStr;
+      }
+      out += ">";
+      var rawKids = node.childNodes;
+      if (!rawKids || !rawKids.length) rawKids = node.children || [];
+      // The minimal renderer shim's `children` is [undefined] (its object
+      // literal reads `self` before assignment) or a self-reference.
+      var kids = [];
+      for (var k = 0; k < rawKids.length; k++) {
+        if (rawKids[k] && rawKids[k] !== node) kids.push(rawKids[k]);
+      }
+      if (kids.length) {
+        for (var i = 0; i < kids.length; i++) {
+          var c = kids[i];
+          if (c.nodeType === 3) out += esc(c.textContent || "");
+          else if (c.nodeType === 1) out += serialize(c, false);
+        }
+      } else {
+        out += node.innerHTML || "";
+      }
+      return out + "</" + tag + ">";
+    }
+    return serialize(el, true);
+  }
+
+  function uiButtonHtml(label, opts, attrs) {
+    opts = opts || {};
+    if (uiPrimitiveReady("button")) {
+      var el = window.UI.button(opts.html ? "" : label, opts);
+      if (opts.html) el.innerHTML = label;
+      else if (typeof el.outerHTML !== "string" && label) {
+        el.innerHTML = '<span class="ui-btn__label">' + esc(label) + "</span>";
+      }
+      uiApplyAttrs(el, attrs);
+      return uiPrimitiveHtml(el, attrs);
+    }
+    var cls = "ui-btn ui-button" + (opts.class ? " " + opts.class : "");
+    var attrStr = uiAttrsString(attrs);
+    return '<button type="button" class="' + cls + '" data-kind="' + (opts.kind || "outline") +
+      '" data-size="' + (opts.size || "md") + '"' + (attrStr ? " " + attrStr : "") + ">" +
+      (opts.html ? label : esc(label)) + "</button>";
+  }
+
+  function uiChipHtml(text, opts, attrs) {
+    opts = opts || {};
+    if (uiPrimitiveReady("chip")) {
+      var el = window.UI.chip(text, opts);
+      if (opts.html !== undefined) el.innerHTML = opts.html;
+      uiApplyAttrs(el, attrs);
+      return uiPrimitiveHtml(el, attrs);
+    }
+    var kind = opts.kind || "badge", tone = opts.tone || "meta";
+    var cls = "ui-chip" + (opts.class ? " " + opts.class : "");
+    var attrStr = uiAttrsString(attrs);
+    var tag = kind === "filter" ? "button" : "span";
+    return "<" + tag + (tag === "button" ? ' type="button"' : "") + ' class="' + cls +
+      '" data-kind="' + kind + '" data-tone="' + tone + '"' +
+      (attrStr ? " " + attrStr : "") + ">" +
+      (opts.html !== undefined ? opts.html : esc(text)) + "</" + tag + ">";
   }
 
   function fmtNum(n) {
@@ -1024,19 +1137,35 @@
 
   function statChip(label, value, opts) {
     opts = opts || {};
+    // Local adapter: test_header_and_cost_ui slices this function out of the
+    // file, so it must not depend on the module-level helper being in scope.
+    var chipHtml = (typeof uiChipHtml === "function") ? uiChipHtml : function (text, o, attrs) {
+      o = o || {};
+      var kind = o.kind || "badge", tone = o.tone || "meta";
+      var cls = "ui-chip" + (o.class ? " " + o.class : "");
+      var tag = kind === "filter" ? "button" : "span";
+      return "<" + tag + (tag === "button" ? ' type="button"' : "") + ' class="' + cls +
+        '" data-kind="' + kind + '" data-tone="' + tone + '"' + (attrs ? " " + attrs : "") + ">" +
+        (o.html !== undefined ? o.html : esc(text)) + "</" + tag + ">";
+    };
     // "mono" is the shared utility class (app.css) every other mono-set element
     // in this file already relies on for its font-family (.crd-metaline mono,
     // .crd-cmd-text mono, …) rather than each .crd-* rule redeclaring it.
-    var cls = "crd-statchip mono" + (opts.tint ? " crd-statchip-" + opts.tint : "");
-    var title = opts.title ? ' title="' + esc(opts.title) + '"' : "";
+    var cls = "crd-statchip mono" + (opts.tint ? " statchip-" + opts.tint : "");
     var inner = '<span class="crd-statchip-label">' + esc(label) + "</span> " +
       '<span class="crd-statchip-val">' + esc(value) + "</span>";
-    // opts.act: a real <button> (keyboard + touch), same look as its sibling spans
-    if (opts.act) {
-      return '<button type="button" class="' + cls + ' crd-statchip-' + esc(opts.act) + '" data-act="' +
-        esc(opts.act) + '"' + title + ">" + inner + "</button>";
-    }
-    return '<span class="' + cls + '"' + title + ">" + inner + "</span>";
+    // CR2 row 26: the interactive stat chips are ui-chip[filter]; the plain
+    // ones are ui-chip[badge]. Built on UI.chip; crd-statchip stays as the
+    // view's layout hook (the row CSS and the phone filter are keyed on it).
+    var chipCls = cls + (opts.act ? " crd-statchip-" + esc(opts.act) : "");
+    var attrs = (opts.act ? 'data-act="' + esc(opts.act) + '"' : "") +
+      (opts.title ? ' title="' + esc(opts.title) + '"' : "");
+    return chipHtml("", {
+      kind: opts.act ? "filter" : "badge",
+      tone: "meta",
+      class: chipCls,
+      html: inner
+    }, attrs);
   }
 
   function statChipsHtml(session) {
@@ -1227,6 +1356,11 @@
   function paintPinButton(node, ctx, pinned) {
     var btn = qs(node, ".crd-pin");
     if (!btn) return;
+    // CR2 row 13b: the pin toggle is a ui-btn[icon]; the crd-pin class stays
+    // (the served-page contract pins its exact skeleton markup).
+    btn.classList.add("ui-btn", "ui-button");
+    btn.setAttribute("data-kind", "outline");
+    btn.setAttribute("data-size", "sm");
     pinned = !!pinned;
     btn.classList.toggle("is-on", pinned);
     btn.setAttribute("aria-pressed", pinned ? "true" : "false");
@@ -1302,6 +1436,23 @@
     });
   }
 
+  // CR3: every detail card is a ui-card[panel]. The crd-* class names stay as
+  // the view's layout/behaviour hooks (and its tests), but the primitive class
+  // and its data contract are added here so the shared card styles apply.
+  function decoratePanel(wrap) {
+    if (!wrap || !wrap.classList) return wrap;
+    wrap.classList.add("ui-card");
+    wrap.setAttribute("data-kind", "panel");
+    wrap.setAttribute("data-density", "comfortable");
+    var head = qs(wrap, ".crd-panel-head");
+    if (head) head.classList.add("ui-card__head");
+    var body = qs(wrap, ".crd-panel-body");
+    if (body) body.classList.add("ui-card__body");
+    var label = qs(wrap, ".crd-panel-label");
+    if (label) label.classList.add("ui-card__title");
+    return wrap;
+  }
+
   function makePanel(ctx, sid, col, key, title, opts) {
     opts = opts || {};
     var defCollapsed = opts.defaultCollapsed === false ? false : defaultFolded();
@@ -1318,7 +1469,7 @@
       "</section>"
     );
     wrap.classList.toggle("is-collapsed", collapsed);
-    return wrap;
+    return decoratePanel(wrap);
   }
 
   function setPanelCollapsed(ctx, wrap, sid, val) {
@@ -1373,7 +1524,7 @@
             '<span class="crd-pill crd-pill-state"></span>' +
             '<span class="wrapchip" data-wrap-head="1" hidden></span>' +
             '<span class="crd-mcp-slot"></span>' +
-            // GAP CLOSE (owner ask: "make the N AGENTS RUNNING tab clickable ...
+            // GAP CLOSE (owner ask: "render the N AGENTS RUNNING tab clickable ...
             // track the agent live from the session header itself"): this used to
             // be a display-only <span>, inert no matter how many agents were
             // running. Now a real <button type=button data-act> — keyboard-
@@ -1391,16 +1542,27 @@
             // they're kept reachable here as small icon buttons rather than removed,
             // see the module report for exactly where they landed.
             '<span class="crd-row1-actions">' +
-              '<button class="crd-iconbtn" data-act="toggle-search" title="Search this session" aria-label="Search this session"><span class="crd-ico"></span><span class="crd-btn-label">Search</span></button>' +
-              '<button class="crd-iconbtn crd-flagbtn" data-act="toggle-flag" title="Flag an issue" aria-label="Flag an issue"><span class="crd-ico"></span><span class="crd-btn-label">Flag</span><span class="crd-flag-badge" hidden></span></button>' +
+              uiButtonHtml("", {
+                kind: "outline", size: "sm", class: "crd-iconbtn",
+                html: '<span class="crd-ico"></span><span class="crd-btn-label ui-btn__label">Search</span>'
+              }, 'data-act="toggle-search" title="Search this session" aria-label="Search this session"') +
+              uiButtonHtml("", {
+                kind: "outline", size: "sm", class: "crd-iconbtn",
+                html: '<span class="crd-ico"></span><span class="crd-btn-label ui-btn__label">Flag</span><span class="crd-flag-badge" hidden></span>'
+              }, 'data-act="toggle-flag" title="Flag an issue" aria-label="Flag an issue"') +
               // Split button: mountHeaderSplit() builds termSplit (app.js) into this slot.
               '<span class="crd-split-slot"></span>' +
-              '<button class="crd-btn crd-btn-ai" data-act="toggle-note">Queue a note</button>' +
+              uiButtonHtml("Queue a note", {
+                kind: "outline", size: "md", class: "crd-btn crd-btn-ai"
+              }, 'data-act="toggle-note"') +
             "</span>" +
           "</div>" +
           '<div class="crd-id-row2">' +
             '<h1 class="crd-goal"></h1>' +
-            '<button class="crd-rename" data-act="rename" type="button" title="Rename" aria-label="Rename session"><span class="crd-ico"></span><span class="crd-btn-label">Rename</span></button>' +
+            uiButtonHtml("", {
+              kind: "outline", size: "sm", class: "crd-rename",
+              html: '<span class="crd-ico"></span><span class="crd-btn-label">Rename</span>'
+            }, 'data-act="rename" title="Rename" aria-label="Rename session"') +
             // FIX (gap close): the PINNED marker used to be a display-only pill,
             // `hidden` outright whenever the session wasn't pinned -- so there was
             // no way to pin an unpinned session from this view at all, and no way
@@ -1461,7 +1623,9 @@
         '<textarea class="crd-flag-input" rows="2" placeholder="What needs a second look?"></textarea>' +
         '<div class="crd-flag-row">' +
           '<span class="crd-flag-note">View-only — this creates a flag entry; the tracker never writes to the session.</span>' +
-          '<button class="crd-btn crd-btn-solid" data-act="submit-flag">Flag it</button>' +
+          uiButtonHtml("Flag it", {
+            kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
+          }, 'data-act="submit-flag"') +
         "</div>" +
       "</div>" +
       // "Queue a note" (design-audit drift 2, new in 5b): opens this small card
@@ -1470,7 +1634,9 @@
       // bar already use — a third entry point onto one push path, not a second one.
       '<div class="crd-card crd-notecard" hidden>' +
         '<input class="crd-note-queue-input" type="text" placeholder="Queue a note for this session…">' +
-        '<button class="crd-btn crd-btn-solid" data-act="note-queue-send">Queue</button>' +
+        uiButtonHtml("Queue", {
+          kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
+        }, 'data-act="note-queue-send"') +
       "</div>" +
       // FIX (job 2, owner correction: ABOVE the spine, not below it): the live
       // "Now" card, directly above the progress spine so current state is the
@@ -1495,12 +1661,15 @@
       '<div class="crd-spine" role="group" aria-label="Progress spine">' +
         '<span class="crd-spine-sr" aria-live="polite"></span>' +
         '<div class="crd-spine-head">' +
-          '<span class="crd-spine-spans" role="group" aria-label="Spine zoom"></span>' +
+          '<span class="crd-spine-spans ui-seg" data-size="sm" data-role="toggle" role="group" aria-label="Spine zoom"></span>' +
           '<span class="crd-spine-hint mono">segment width = time actually spent · click to jump the chat there</span>' +
         "</div>" +
         '<div class="crd-spine-scroll">' +
           '<div class="crd-spine-track">' +
-            '<div class="crd-spine-bar"></div>' +
+            // CR3 row 52: the spine is a ui-meter; the crd-* classes stay as
+            // the view's layout hooks (the segments are custom, time-proportional
+            // meter parts, not UI.meter's equal-width parts).
+            '<div class="crd-spine-bar ui-meter" data-kind="stack" data-state="working"></div>' +
             '<div class="crd-spine-gutter"></div>' +
           "</div>" +
         "</div>" +
@@ -1588,6 +1757,10 @@
   Detail.prototype.mount = function (root, ctx) {
     root.innerHTML = "";
     var node = el(SKELETON);
+    // The two static panels (heartbeat, spine) and the image-gallery section
+    // are in SKELETON's string; decorate them here so their markup stays
+    // stable while they still pick up the shared card primitive.
+    qsa(node, ".crd-panel").forEach(decoratePanel);
     root.appendChild(node);
 
     var ui = {
@@ -1665,18 +1838,20 @@
           // + .is-active convention the all/talk preset buttons already use) instead
           // of static legend text. See timelineEntryVisible()/TIMELINE_KIND_MAP.
           '<span class="crd-timeline-filters">' +
+            // CR3 row 52: the timeline filters are ui-chip[filter]; the crd-*
+            // hooks stay for the delegated handler and the view's layout CSS.
             '<span class="crd-timeline-kinds">' +
-              '<button data-act="timeline-filter" data-mode="kind" data-kind="prompts">prompts</button>' +
-              '<button data-act="timeline-filter" data-mode="kind" data-kind="narration">narration</button>' +
-              '<button data-act="timeline-filter" data-mode="kind" data-kind="tools">tools</button>' +
-              '<button data-act="timeline-filter" data-mode="kind" data-kind="results">results</button>' +
+              '<button class="ui-chip" data-kind="filter" data-act="timeline-filter" data-mode="kind" data-filter-kind="prompts">prompts</button>' +
+              '<button class="ui-chip" data-kind="filter" data-act="timeline-filter" data-mode="kind" data-filter-kind="narration">narration</button>' +
+              '<button class="ui-chip" data-kind="filter" data-act="timeline-filter" data-mode="kind" data-filter-kind="tools">tools</button>' +
+              '<button class="ui-chip" data-kind="filter" data-act="timeline-filter" data-mode="kind" data-filter-kind="results">results</button>' +
             "</span>" +
             '<span class="crd-timeline-presets">' +
-              '<button class="is-active" data-act="timeline-filter" data-mode="all">all</button>' +
-              '<button data-act="timeline-filter" data-mode="talk">talk only</button>' +
+              '<button class="ui-chip is-active" data-kind="filter" data-act="timeline-filter" data-mode="all">all</button>' +
+              '<button class="ui-chip" data-kind="filter" data-act="timeline-filter" data-mode="talk">talk only</button>' +
               // FIX (defect 3): panel-level pop-out — opens the newest entry of
               // whatever's currently visible, same as the "⤒ latest" convo-nav button.
-              '<button class="crd-timeline-popout" data-act="timeline-popout" title="Pop out the newest entry" aria-label="Pop out the newest entry">' + svgIcon(ctx, "expand") + "</button>" +
+              '<button class="ui-btn ui-button crd-timeline-popout" data-kind="icon" data-size="sm" data-act="timeline-popout" title="Pop out the newest entry" aria-label="Pop out the newest entry">' + svgIcon(ctx, "expand") + "</button>" +
             "</span>" +
           "</span>" +
         "</header>" +
@@ -1692,6 +1867,7 @@
         "</div>" +
       "</section>"
     );
+    decoratePanel(timelineWrap);
     convoBody.appendChild(timelineWrap);
     ui.panels.timeline = timelineWrap;
 
@@ -1987,7 +2163,7 @@
           // timelineEntryVisible for how the two combine).
           var mode = t.getAttribute("data-mode");
           if (mode === "kind") {
-            var kind = t.getAttribute("data-kind");
+            var kind = t.getAttribute("data-filter-kind");
             ui.timelineKindsOn = ui.timelineKindsOn || {};
             ui.timelineKindsOn[kind] = !ui.timelineKindsOn[kind];
           } else {
@@ -2539,7 +2715,22 @@
 
     var st = stateOf(session, nowSec);
     var pill = qs(node, ".crd-pill-state");
-    pill.className = "crd-pill crd-pill-state crd-state-" + st.cls;
+    // CR2 row 26: the state pill is ui-chip[tone=state]; the crd-state-* class
+    // stays because the state colour/glow rules are keyed on it. Build it on
+    // the shared chip primitive, replacing the empty skeleton mount.
+    var stateChip = uiPrimitiveReady("chip") ? window.UI.chip("", {
+      kind: "badge", tone: "state", state: st.cls,
+      class: "crd-pill crd-pill-state crd-state-" + st.cls
+    }) : null;
+    if (stateChip) {
+      if (pill && pill.parentNode) pill.parentNode.replaceChild(stateChip, pill);
+      pill = stateChip;
+    } else {
+      pill.className = "crd-pill crd-pill-state ui-chip crd-state-" + st.cls;
+      pill.setAttribute("data-kind", "badge");
+      pill.setAttribute("data-tone", "state");
+      pill.setAttribute("data-state", st.cls);
+    }
     // Glyph needs its own tinted span (doc 01 table: hourglass awaiting -> tn-emo-a,
     // check done -> tn-emo-d) so plain textContent won't do — it can't parse the
     // wrapper markup. st.word/st.age are still escaped since they land in HTML now.
@@ -2575,6 +2766,10 @@
     // to work from a phone/tablet over a tunnel same as every other control here.
     var agentsRunning = (session.agents_bg || []).filter(function (a) { return a.running; }).length;
     var agentsPill = qs(node, ".crd-pill-agents");
+    // CR2: the agents pill is ui-chip[tone=agent].
+    agentsPill.classList.add("ui-chip");
+    agentsPill.setAttribute("data-kind", "badge");
+    agentsPill.setAttribute("data-tone", "agent");
     if (agentsRunning) {
       var agentsLabel = agentsRunning + " agent" + (agentsRunning === 1 ? "" : "s") + " running";
       var agentsHint = "Track " + agentsLabel + " live — jump to Agents & shells";
@@ -2749,7 +2944,7 @@
     }
 
     var bar = qs(node, ".crd-spine-bar");
-    bar.innerHTML = plan.segments.map(function (s, i) {
+    var segMeta = plan.segments.map(function (s, i) {
       var isFirst = i === 0, isLast = i === plan.segments.length - 1;
       var radiusCls = (isFirst ? " crd-seg-first" : "") + (isLast ? " crd-seg-last" : "");
       var title = s.kind === "grouped" ? s.label :
@@ -2769,9 +2964,41 @@
       } else if (s.kind === "grouped") {
         inner = '<span class="crd-seg-grouped mono">' + esc(s.label) + "</span>";
       }
-      return '<button class="crd-seg crd-seg-' + s.kind + radiusCls + '" style="flex-basis:' + s.widthPct.toFixed(3) +
-        '%" data-act="spine-segment" data-idx="' + s.idx + '" title="' + esc(title) + '">' + inner + "</button>";
-    }).join("");
+      return { radiusCls: radiusCls, title: title, inner: inner };
+    });
+    // Shared segmented control; the crd-seg* classes stay as the view's layout
+    // hooks (widths, state paint, animation selectors). UI.seg supplies the
+    // buttons, roving tabindex and aria-pressed semantics.
+    var seg = uiPrimitiveReady("seg") ? window.UI.seg(
+      plan.segments.map(function (s) { return { value: String(s.idx), label: "" }; }),
+      { size: "md", role: "toggle", class: "spine-segs" }
+    ) : null;
+    var segKids = [];
+    if (seg) {
+      var rawSegKids = seg.children || [];
+      for (var sk = 0; sk < rawSegKids.length; sk++) {
+        if (rawSegKids[sk] && rawSegKids[sk].tagName) segKids.push(rawSegKids[sk]);
+      }
+    }
+    if (seg && segKids.length === plan.segments.length) {
+      plan.segments.forEach(function (s, i) {
+        var btn = segKids[i], meta = segMeta[i];
+        btn.className += " crd-seg crd-seg-" + s.kind + meta.radiusCls;
+        btn.setAttribute("style", "flex-basis:" + s.widthPct.toFixed(3) + "%");
+        btn.setAttribute("data-act", "spine-segment");
+        btn.setAttribute("data-idx", s.idx);
+        btn.setAttribute("title", meta.title);
+        btn.innerHTML = meta.inner;
+      });
+      bar.innerHTML = uiPrimitiveHtml(seg);
+    } else {
+      bar.innerHTML = plan.segments.map(function (s, i) {
+        var meta = segMeta[i];
+        return '<button class="' + ("crd-seg ui-seg__item crd-seg-" + s.kind + meta.radiusCls) +
+          '" style="flex-basis:' + s.widthPct.toFixed(3) +
+          '%" data-act="spine-segment" data-idx="' + s.idx + '" title="' + esc(meta.title) + '">' + meta.inner + "</button>";
+      }).join("");
+    }
 
     var gutter = qs(node, ".crd-spine-gutter");
     gutter.innerHTML = plan.markers.map(function (m) {
@@ -2857,17 +3084,17 @@
     if (el.getAttribute("data-sig") === sig) return;
     el.setAttribute("data-sig", sig);
     if (!choices.length) { el.innerHTML = ""; return; }
-    var html = '<button type="button" class="crd-spine-span' + (cur == null ? " is-on" : "") +
+    var html = '<button type="button" class="crd-spine-span ui-seg__item' + (cur == null ? " is-on" : "") +
       '" data-act="spine-span" data-span="all" aria-pressed="' + (cur == null) +
       '" title="Fit the whole session in view">All</button>';
     choices.forEach(function (c) {
-      html += '<button type="button" class="crd-spine-span' + (cur === c.ms ? " is-on" : "") +
+      html += '<button type="button" class="crd-spine-span ui-seg__item' + (cur === c.ms ? " is-on" : "") +
         '" data-act="spine-span" data-span="' + c.ms + '" aria-pressed="' + (cur === c.ms) +
         '" title="Zoom in so ' + c.key + ' fills the view · then scroll or drag sideways">' +
         c.key + "</button>";
     });
     if (zoomed) {
-      html += '<button type="button" class="crd-spine-span crd-spine-live" data-act="spine-now"' +
+      html += '<button type="button" class="crd-spine-span ui-seg__item crd-spine-live" data-act="spine-now"' +
         ' title="Scroll to the live edge">now</button>';
     }
     el.innerHTML = html;
@@ -3052,39 +3279,109 @@
     var pushWhen = session.push_when || "none";
     var queue = session.note_queue || {};
     var sessionNotes = notes.filter(function(n){return !n.scope||n.scope==="session";});
-    var chip = pushWhen === "term" ? { text: "queued · on idle", cls: "crd-chip-quiet" } :
-      pushWhen === "turn" ? { text: "queued · lands at turn-end", cls: "crd-chip-quiet" } :
-      pushWhen === "wake" ? { text: "queued · on wake", cls: "crd-chip-sunken" } :
-      { text: "queued · copy it", cls: "crd-chip-sunken" };
+    var chip = pushWhen === "term" ? { text: "queued · on idle", cls: "note-tone-quiet" } :
+      pushWhen === "turn" ? { text: "queued · lands at turn-end", cls: "note-tone-quiet" } :
+      pushWhen === "wake" ? { text: "queued · on wake", cls: "note-tone-sunken" } :
+      { text: "queued · copy it", cls: "note-tone-sunken" };
+    // Local adapters: renderer harnesses slice this function out of the file,
+    // so it must not depend on the module-level helpers being in scope.
+    var chipHtml = (typeof uiChipHtml === "function") ? uiChipHtml : function (text, o, attrs) {
+      o = o || {};
+      var kind = o.kind || "badge", tone = o.tone || "meta";
+      var cls = "ui-chip" + (o.class ? " " + o.class : "");
+      var tag = kind === "filter" ? "button" : "span";
+      return "<" + tag + (tag === "button" ? ' type="button"' : "") + ' class="' + cls +
+        '" data-kind="' + kind + '" data-tone="' + tone + '"' + (attrs ? " " + attrs : "") + ">" +
+        (o.html !== undefined ? o.html : esc(text)) + "</" + tag + ">";
+    };
+    var buttonHtml = (typeof uiButtonHtml === "function") ? uiButtonHtml : function (label, o, attrs) {
+      o = o || {};
+      var cls = "ui-btn ui-button" + (o.class ? " " + o.class : "");
+      return '<button type="button" class="' + cls + '" data-kind="' + (o.kind || "outline") +
+        '" data-size="' + (o.size || "md") + '"' + (attrs ? " " + attrs : "") + ">" +
+        (o.html ? label : esc(label)) + "</button>";
+    };
+    // S5/Q11: the note row itself is the shared noteItem. It is looked up at
+    // call time so this file still works when loaded on its own (and in the
+    // renderer harnesses); the fallback below is the same markup the view has
+    // always emitted.
+    var useNoteItem = typeof noteItem === "function" && typeof document !== "undefined" && !!document.createElement;
+    var rowEls = [];
     var rows = notes.map(function (n, i) {
       // FIX 1 (capability #31: markdown rendering names "notes" explicitly).
       var scope=n.scope||"session", scoped=scope!=="session";
       var sessionIndex=sessionNotes.findIndex(function(x){return x.id===n.id;});
-      var state = scoped ? {text:"scope: " + (scope==="repo"?"repo":"all"),cls:"crd-chip-sunken"} : n.pushed ? chip : n.unconfirmed ? { text: "sent · not confirmed", cls: "crd-chip-sunken" } : null;
-      var expiry = n.expires_label ? '<span class="crd-note-chip">expires ' + esc(n.expires_label) + '</span>' : '';
+      var state = scoped ? {text:"scope: " + (scope==="repo"?"repo":"all"),cls:"note-tone-sunken"} : n.pushed ? chip : n.unconfirmed ? { text: "sent · not confirmed", cls: "note-tone-sunken" } : null;
+      var expiry = n.expires_label ? chipHtml("expires " + n.expires_label, { kind: "badge", tone: "scope" }) : "";
       var reason = session.note_hold === 'paused' ? 'paused — terminal and hook delivery held except Send now' : session.note_hold;
-      var hold = n.pushed && reason ? '<span class="crd-note-chip crd-chip-sunken">held: ' + esc(reason) + '</span>' : '';
+      var hold = n.pushed && reason ? chipHtml("held: " + reason, { kind: "badge", tone: "scope", class: "note-tone-sunken" }) : "";
       var disabled = !scoped && queue.typing === n.id ? ' disabled title="being typed"' : '';
-      var controls = !scoped && n.pushed ? '<button data-act="note-cancel" data-id="' + esc(n.id) + '"' + disabled + '>cancel</button>' +
+      var moveControls = !scoped && n.pushed ?
         '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="-1" aria-label="Move note earlier"' + disabled + (sessionIndex===0?' disabled':'') + '>' + svgIcon(ctx, "arrow-up") + '</button>' +
-        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="1" aria-label="Move note later"' + disabled + (sessionIndex===sessionNotes.length-1?' disabled':'') + '>' + svgIcon(ctx, "arrow-down") + '</button>' +
+        '<button data-act="note-move" data-id="' + esc(n.id) + '" data-dir="1" aria-label="Move note later"' + disabled + (sessionIndex===sessionNotes.length-1?' disabled':'') + '>' + svgIcon(ctx, "arrow-down") + '</button>' : '';
+      var controls = !scoped && n.pushed ? '<button data-act="note-cancel" data-id="' + esc(n.id) + '"' + disabled + '>cancel</button>' +
+        moveControls +
         '<button data-act="note-now" data-id="' + esc(n.id) + '"' + disabled + '>Send now</button>' : '';
-      return '<div class="crd-note-row"><div class="crd-note-body">' + mdHtml(ctx, n.text) + "</div>" +
-        (state ? '<span class="crd-note-chip ' + state.cls + '">' + state.text + "</span>" : '') + hold + expiry +
+      var stateHtml = (state ? chipHtml(state.text, { kind: "badge", tone: "scope", class: state.cls }) : "") + hold + expiry;
+      var rowHtml = '<div class="crd-note-row"><div class="crd-note-body">' + mdHtml(ctx, n.text) + "</div>" +
+        stateHtml +
         '<span class="crd-note-actions">' + controls +
           '<button data-act="note-copy" data-idx="' + i + '">copy</button>' +
           '<button data-act="note-remove" data-idx="' + i + '">remove</button>' +
         "</span></div>";
+      if (useNoteItem) {
+        try {
+          // noteItem renders the shared row and its standard actions. The
+          // callbacks are deliberately no-ops: its buttons carry the same
+          // data-act/data-id contract the view's delegated handler already
+          // understands, so the events fire once, through the one seam.
+          var item = noteItem(n, {
+            readonly: scoped,
+            stateLabel: chip.text,
+            heldLabel: (n.pushed && reason) ? "held: " + reason : "",
+            // pushed notes get noteItem's cancel button; an unpushed note is a
+            // reminder in this view, so no push button is requested.
+            onSend: (!scoped && n.pushed) ? function () {} : null,
+            onSendNow: (!scoped && n.pushed) ? function () {} : null,
+            onDelete: scoped ? null : function () {}
+          });
+          if (item && item.nodeType) {
+            // noteItem has no move/copy in its signature; those are CR-only
+            // extras. Scoped reminders are readonly, so their copy/remove
+            // controls are appended here too.
+            qsa(item, '[data-act="note-remove"]').forEach(function (b) {
+              b.setAttribute("data-idx", String(i));
+            });
+            item.appendChild(el('<span class="crd-note-actions">' + moveControls +
+              '<button data-act="note-copy" data-idx="' + i + '">copy</button>' +
+              (scoped ? '<button data-act="note-remove" data-idx="' + i + '">remove</button>' : '') +
+            "</span>"));
+            rowEls.push(item);
+            return "";
+          }
+        } catch (e) {}
+        rowEls.push(el(rowHtml));
+        return "";
+      }
+      return rowHtml;
     }).join("");
     var body = '<div class="crd-plan-head"><span class="tn-emo-n" aria-hidden="true">' + svgIcon(ctx, "note") + '</span> PLAN ON THE GO · ' + notes.length + ' notes <button data-act="note-pause">' + (queue.paused?'Resume queue':'Pause queue') + '</button></div>' +
-      (rows || emptyHtml("No notes queued", "Jot one below — it'll queue for delivery.")) +
+      (useNoteItem
+        ? (notes.length ? '<div class="crd-note-list"></div>' : emptyHtml("No notes queued", "Jot one below — it'll queue for delivery."))
+        : (rows || emptyHtml("No notes queued", "Jot one below — it'll queue for delivery."))) +
       '<div class="crd-plan-footer">' +
         '<input class="crd-plan-input" type="text" placeholder="Jot the next thing…">' +
         '<select class="crd-note-scope" aria-label="Note scope"><option value="session">This session</option><option value="repo">This repo</option><option value="global">All sessions</option></select>' +
         '<input type="date" class="crd-note-expiry" aria-label="Note expiry date">' +
-        '<button class="crd-btn crd-btn-solid" data-act="note-push">push</button>' +
+        buttonHtml("push", {
+          kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
+        }, 'data-act="note-push"') +
       "</div>";
     setPanelBody(wrap, body);
+    if (useNoteItem && rowEls.length) {
+      var list = qs(wrap, ".crd-note-list");
+      if (list) rowEls.forEach(function (row) { list.appendChild(row); });
+    }
     wrap._noteDraftSid = sid;
     if (old && typeof wrap.querySelector === "function") {
       var input = wrap.querySelector(".crd-plan-input"), scopeInput = wrap.querySelector(".crd-note-scope"),
@@ -3287,7 +3584,9 @@
     setPanelCount(wrap, "");
     setPanelBody(wrap,
       '<div class="crd-run-row"><input class="crd-run-input mono" type="text" placeholder="command…">' +
-      '<button class="crd-btn crd-btn-solid" data-act="run-submit">run</button></div>' +
+      uiButtonHtml("run", {
+        kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
+      }, 'data-act="run-submit"') + '</div>' +
       '<div class="crd-panel-footnote">No shell — argv only, against an allowlist. Runs in this session’s directory.</div>'
     );
   }
@@ -3380,8 +3679,12 @@
     var modelMark = modelUpd ? ' <span class="crd-model-update-mark" aria-hidden="true">↑</span>' : "";
     setPanelBody(wrap,
       '<div class="crd-term-row">' +
-        '<button class="crd-btn crd-btn-solid" ' + modelAttrs + '>model · ' + esc(modelLabel) + modelMark + "</button>" +
-        '<button class="crd-btn crd-btn-outline" ' + effortAttrs + '>effort · ' + esc(meta.effort || "—") + "</button>" +
+        uiButtonHtml('model · ' + esc(modelLabel) + modelMark, {
+          kind: "solid", size: "md", class: "crd-btn crd-btn-solid", html: true
+        }, modelAttrs) +
+        uiButtonHtml('effort · ' + (meta.effort || "—"), {
+          kind: "outline", size: "md", class: "crd-btn"
+        }, effortAttrs) +
         '<span class="crd-term-ctx mono">' + (ctxWin.current != null ? fmtK(ctxWin.current) : "—") + " / " +
           (ctxWin.limit != null ? fmtK(ctxWin.limit) : "—") + "</span>" +
       "</div>" +
@@ -3558,9 +3861,19 @@
   }
 
   function entryHtml(e, ctx, diagram, ui) {
+    // Local adapter: renderer harnesses slice this function out of the file.
+    var chipHtml = (typeof uiChipHtml === "function") ? uiChipHtml : function (text, o, attrs) {
+      o = o || {};
+      var kind = o.kind || "badge", tone = o.tone || "meta";
+      var cls = "ui-chip" + (o.class ? " " + o.class : "");
+      var tag = kind === "filter" ? "button" : "span";
+      return "<" + tag + (tag === "button" ? ' type="button"' : "") + ' class="' + cls +
+        '" data-kind="' + kind + '" data-tone="' + tone + '"' + (attrs ? " " + attrs : "") + ">" +
+        (o.html !== undefined ? o.html : esc(text)) + "</" + tag + ">";
+    };
     if (e.kind === "prompt") {
       return '<div class="crd-entry crd-entry-prompt"' + entryOpenAttrs(e) + '><span class="crd-entry-ts mono">' + fmtClock(e.t) + "</span>" +
-        '<div class="crd-bubble crd-bubble-prompt">' + (e.from_tracker ? '<div class="crd-note-chip">note delivered by tracker' + (e.at ? ' at ' + esc(new Date(e.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})) : '') + '</div>' : '') + mdHtml(ctx, e.text) + "</div></div>";
+        '<div class="crd-bubble crd-bubble-prompt">' + (e.from_tracker ? chipHtml("note delivered by tracker" + (e.at ? " at " + new Date(e.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : ""), { kind: "badge", tone: "scope" }) : '') + mdHtml(ctx, e.text) + "</div></div>";
     }
     if (e.kind === "narration") {
       var agentClass = e.from ? ' crd-entry-agentmsg' : '';
@@ -3765,7 +4078,7 @@
   // NONE of the four chips (chips unchanged), but the "talk only" PRESET now
   // includes it (user contract 2026-11-18: talk-only must include the
   // questions/decisions as well). A fifth "questions" chip would be the clean way
-  // to make it independently selectable — not invented here since it wasn't asked for.
+  // to render it independently selectable — not invented here since it wasn't asked for.
 
   function timelineActiveKinds(ui) {
     return TIMELINE_KIND_KEYS.filter(function (k) { return ui.timelineKindsOn && ui.timelineKindsOn[k]; });
@@ -3789,7 +4102,7 @@
     qsa(wrap, ".crd-timeline-filters button[data-mode]").forEach(function (b) {
       var mode = b.getAttribute("data-mode");
       if (mode === "kind") {
-        b.classList.toggle("is-active", active.indexOf(b.getAttribute("data-kind")) >= 0);
+        b.classList.toggle("is-active", active.indexOf(b.getAttribute("data-filter-kind")) >= 0);
       } else {
         b.classList.toggle("is-active", !active.length && ui.timelineFilter === mode);
       }

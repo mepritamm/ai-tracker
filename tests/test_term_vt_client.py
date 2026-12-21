@@ -285,7 +285,7 @@ class TestExtLaunchStillPassesTier1Contract(unittest.TestCase):
         # split's external item ("Resume externally" / "Open externally", labels in app.js), wired to
         # openTerm() through termSplitOn's `external` handler.
         self.assertIn("external: () => openTerm(", self.src)
-        app = _read("app.js")
+        app = _read("shared.js")
         self.assertIn("Resume externally", app)
         self.assertIn("Open externally", app)
 
@@ -506,8 +506,8 @@ class TestContextBarCss(unittest.TestCase):
 
     def test_reuses_existing_design_tokens_not_new_colors(self):
         body = self.css[self.css.index(".vtctxbar {"):self.css.index(".vtmodelitem.cur::after")]
-        self.assertIn("var(--chipbg)", body)
-        self.assertIn("var(--line3)", body)
+        self.assertIn("var(--surface-sunken)", body)
+        self.assertIn("var(--line-strong)", body)
         # the effort button/dropdown/item rules are GROUPED with the model ones (comma selectors),
         # not a forked second copy of the chrome -- both share these same literal declarations.
         self.assertIn(".vtmodelbtn, .vteffortbtn {", body)
@@ -807,11 +807,11 @@ class TestServerNoticeAdvisory(unittest.TestCase):
         notice_end = self.css.index("}", notice_start) + 1
         notice_block = self.css[notice_start:notice_end]
         # must be visually subtle (muted) not alarming (red/error)
-        self.assertIn("color: var(--dim);", notice_block)
+        self.assertIn("color: var(--text-faint);", notice_block)
         self.assertNotIn("color: var(--red);", notice_block)
         # advisory line styling (bg, border, padding, font-size)
-        self.assertIn("background: var(--side);", notice_block)
-        self.assertIn("border-bottom: 1px solid var(--line3);", notice_block)
+        self.assertIn("background: var(--surface-sunken);", notice_block)
+        self.assertIn("border-bottom: 1px solid var(--line-strong);", notice_block)
 
 
 class TestForkedAndNoticeResponsiveness(unittest.TestCase):
@@ -1995,23 +1995,20 @@ class TestThemeFlipperInTerminal(unittest.TestCase):
 
     def setUp(self):
         self.app_js = _read("app.js")
+        self.ui_js = _read("ui.js")
         self.src = _read("ext_vt.js")
 
     def test_setTheme_dispatches_themechange(self):
-        self.assertIn(
-            'document.dispatchEvent(new CustomEvent("themechange",{detail:{theme:t}}));',
-            self.app_js)
+        # UI.theme.apply owns the document-level dispatch now (S2); app.js's
+        # setTheme delegates to it.
+        self.assertIn('document.dispatchEvent(new CustomEvent("themechange"', self.ui_js)
 
     def test_dispatch_lives_inside_setTheme_so_every_caller_gets_it(self):
-        # setTheme/toggleTheme are each one statement per line in this file; slicing from
-        # setTheme's own start up to toggleTheme's definition isolates setTheme's body, and
-        # confirms there is exactly one dispatch site for the whole file -- not a second one
-        # bolted onto just the new button's click handler.
         start = self.app_js.index("function setTheme(t){")
         end = self.app_js.index("function toggleTheme(")
         body = self.app_js[start:end]
-        self.assertIn('CustomEvent("themechange"', body)
-        self.assertEqual(self.app_js.count('CustomEvent("themechange"'), 1)
+        self.assertIn("UI.theme.apply(t)", body)
+        self.assertEqual(self.ui_js.count('CustomEvent("themechange"'), 1)
 
     def test_theme_button_built_in_shared_toolbar_not_per_renderer(self):
         body = _function_body(self.src, "function buildToolbar(")
@@ -2068,6 +2065,7 @@ class TestThemeFlipperInTerminal(unittest.TestCase):
         page = build_page()
         self.assertIn("vtthemebtn", page)
         self.assertIn('document.dispatchEvent(new CustomEvent("themechange"', page)
+        self.assertIn("UI.theme.apply(t)", page)
 
 
 class TestObservePaneSharedResizeHelper(unittest.TestCase):

@@ -12,14 +12,15 @@
  * not the paraphrased contract summary: every selector below is scoped under
  * `.tracker-next`. `CR.board.mount()`'s root element (`#cr-shell`) never
  * carries the `tracker-next` class itself — it is always a DESCENDANT of
- * #nextRoot, which already carries it (and the JS-toggled `is-dark`), and
- * every selector below reaches it through that ancestor via a descendant
- * combinator (`.tracker-next .cr-app`, not `.tracker-next.cr-app`). An
- * earlier version of this file/board.js's mount() DID add `tracker-next`
- * directly to `#cr-shell` too, "defensively" — that duplicate declaration is
- * exactly what caused the shell (and everything under it) to re-declare the
- * LIGHT token block on itself, shadowing the dark values it should have
- * inherited from #nextRoot. Fixed; see ext_cr_board.js's buildShell().
+ * #nextRoot, which already carries it, and every selector below reaches it
+ * through that ancestor via a descendant combinator (`.tracker-next .cr-app`,
+ * not `.tracker-next.cr-app`). An earlier version of this file/board.js's
+ * mount() DID add `tracker-next` directly to `#cr-shell` too, "defensively" —
+ * that duplicate declaration is exactly what caused the shell (and everything
+ * under it) to re-declare the LIGHT token block on itself, shadowing the dark
+ * values it should have inherited from #nextRoot. Fixed; see
+ * ext_cr_board.js's buildShell(). (The root's dark marker was `.is-dark`
+ * before S7; it is now `:root[data-theme="dark"]`.)
  *
  * Component classes are still namespaced (`cr-*`) so nothing here can
  * collide with `app.css`'s classic-dashboard selectors, and every color /
@@ -42,7 +43,7 @@
   width: 100%;
   height: 100%;
   min-height: 100vh;
-  background: var(--surface-page);
+  background: var(--surface-page-tex);
   overflow: hidden;
 }
 
@@ -241,9 +242,9 @@
 .tracker-next .cr-topsearch-icon { border: 0; background: transparent; color: var(--text-muted); padding: 0; cursor: pointer; }
 .tracker-next .cr-topsearch-icon svg { width: calc(16px * var(--ico-scale)); height: calc(16px * var(--ico-scale)); }
 .tracker-next .cr-topsearch kbd { color: var(--text-muted); white-space: nowrap; }
-.tracker-next .cr-topsearch-pop { position: fixed; z-index: 1000; max-height: 60vh; overflow: auto; padding: 6px; border: 1px solid var(--line-default); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: 0 6px 24px #0005; }
+.tracker-next .cr-topsearch-pop { position: fixed; z-index: var(--z-popover); max-height: 60vh; overflow: auto; padding: 6px; border: 1px solid var(--line-default); border-radius: var(--radius-sm); background: var(--surface-raised); box-shadow: var(--shadow-overlay); }
 .tracker-next .cr-topsearch-pop[hidden] { display: none; }
-.tracker-next .cr-topsearch--float { position: fixed; z-index: 1001; top: 12px; left: max(4vw, calc((100vw - 640px) / 2)); width: min(640px, 92vw); }
+.tracker-next .cr-topsearch--float { position: fixed; z-index: calc(var(--z-popover) + 1); top: 12px; left: max(4vw, calc((100vw - 640px) / 2)); width: min(640px, 92vw); }
 .tracker-next .cr-topsearch-heading, .tracker-next .cr-topsearch-empty { padding: 6px 8px; color: var(--text-muted); }
 .tracker-next .cr-topsearch-view, .tracker-next .cr-topsearch-hit, .tracker-next .cr-topsearch-all { display: block; width: 100%; border: 0; border-radius: var(--radius-sm); padding: 7px 8px; background: transparent; color: var(--text-primary); text-align: left; cursor: pointer; font: inherit; }
 .tracker-next .cr-topsearch-hit small, .tracker-next .cr-topsearch-hit > span { display: block; }
@@ -275,6 +276,9 @@
 .tracker-next .cr-bell:hover,
 .tracker-next .cr-icon-btn:hover { background: var(--fill-row-hover); }
 .tracker-next .cr-flagcount { color: var(--state-flagged); }
+/* UI.button[data-kind=icon] fixes a square width; these top-bar controls
+   carry a visible label at wide tiers, so keep their natural width. */
+.tracker-next .cr-icon-btn { width: auto; }
 
 /* MUTE PARITY FIX: classic's own bell (app.css `.bell`, index.html #bell)
  * signals "muted" by swapping to the #i-bell-off symbol -- a bell glyph with
@@ -868,7 +872,7 @@
  * not "the session is green", and it read identically to an idle row at a
  * glance. Now takes the green surface too, the same surface+border pairing
  * `--waiting` already uses right above. `--surface-done` is an existing token
- * (ext_cr.css, light #EDF3EE / dark #22322A) that the board's own landed tile
+ * (ext_cr.css, defined per theme) that the board's own landed tile
  * (.cr-tile--landed) already paints with, so this is the control room's
  * established green in both palettes -- not a new colour invented here. */
 .tracker-next .cr-rail-row--done {
@@ -901,7 +905,7 @@
 .tracker-next .cr-rail-row--flagged {
   border-left: 3px solid var(--line-flagged);
 }
-/* classic's `.sitem.agentrow .nm{color:var(--gold)}` -- an agent-session row's
+/* classic's `.sitem.agentrow .nm{color:var(--state-thinking)}` -- an agent-session row's
  * own name reads in the agent tint, same token the pin-on state and the
  * agent-bucket header (.cr-rail-agentrow) already use. */
 .tracker-next .cr-rail-title--agent { color: var(--text-agent); }
@@ -1239,7 +1243,7 @@
     top: 54px;
     bottom: 0;
     left: 0;
-    z-index: 40;
+    z-index: var(--z-toast);
     width: var(--cr-rail-w);
     box-shadow: var(--shadow-overlay);
     transform: translateX(-100%);
@@ -1258,13 +1262,11 @@
 }
 
 /* Mobile rail scrim — sits behind the overlay-open rail, in front of the
- * board. Was a hardcoded rgba() with no light/dark handling — now the shared
- * `--scrim` token (ext_cr.css, defined per-theme under .tracker-next /
- * .tracker-next.is-dark), same as ext_cr_dialogs.css's .cr-backdrop and
- * ext_cr_boot.css's .cr-scrim. Fallback is this rule's own prior literal
- * value. Only present below 1024px, i.e. exactly the width band where the
- * rail is an overlay (see the tier-boundary note above the rail-overlay
- * media query). */
+ * board. Uses the shared `--scrim` token (tokens.css, defined per theme), the
+ * same token ext_cr_dialogs.css's .cr-backdrop and ext_cr_boot.css's .cr-scrim
+ * read. Only present below 1024px, i.e. exactly the width band where the rail
+ * is an overlay (see the tier-boundary note above the rail-overlay media
+ * query). */
 .tracker-next .cr-rail-scrim {
   display: none;
 }
@@ -1276,8 +1278,8 @@
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 39;
-    background: var(--scrim, rgba(0, 0, 0, .35));
+    z-index: calc(var(--z-toast) - 1);
+    background: var(--scrim);
     opacity: 0;
     pointer-events: none;
     transition: opacity .24s ease;
@@ -1613,18 +1615,16 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--state-thinking);
+  background: var(--state-working);
+  /* currentColor drives the shared ui-pulse ring, so the dot pulses in its
+     own state colour (PP2) instead of the old gold keyframe. */
+  color: var(--state-working);
 }
-@keyframes cr-board-pulse {
-  0%   { box-shadow: 0 0 0 0 rgba(217,184,85,.5); }
-  70%  { box-shadow: 0 0 0 8px rgba(217,184,85,0); }
-  100% { box-shadow: 0 0 0 0 rgba(217,184,85,0); }
-}
-.tracker-next .cr-tile-dot.is-working { animation: cr-board-pulse var(--motion-pulse-duration) infinite; }
+.tracker-next .cr-tile-dot.is-working { color: var(--state-working); }
 @media (prefers-reduced-motion: reduce) {
   .tracker-next .cr-tile-dot.is-working {
     animation: none;
-    outline: 2px solid var(--state-thinking);
+    outline: 2px solid var(--state-working);
     outline-offset: 2px;
   }
 }
@@ -1724,8 +1724,8 @@
 /* Item 1: 5a's side rail is a fixed-width COLUMN beside the main content,
    divided by a vertical border-left — not a horizontal strip stacked below
    it. Exact measurements off 5a's own inline style
-   (`flex:0 0 124px;border-left:1px solid var(--ads-line-subtle);
-   padding-left:17px;display:flex;flex-direction:column;gap:10px`). */
+   (124px basis, a 1px subtle left border, 17px left padding, a column flex
+   stack with a 10px gap). */
 .tracker-next .cr-tile-sidebar {
   flex: 0 0 124px;
   min-width: 0;

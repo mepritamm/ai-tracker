@@ -118,8 +118,9 @@ def _node_render_op_diff(op, file_lines, st=None):
     """Run the real classic renderOpDiff (with its bar/diff helpers) from the
     assembled bundle against one op + file text + expansion state."""
     bundle = _extract_script_content(_read_page())
-    parts = [_extract_const(bundle, name)
-             for name in ("esc", "_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
+    parts = [_extract_function(bundle, "esc")]
+    parts += [_extract_const(bundle, name)
+              for name in ("_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
     parts += [_extract_function(bundle, name) for name in (
         "_icoHTML", "ico", "_afterLines", "_anchorIdx", "_ctxWindow",
         "_hunkHeader", "diffExpBarHTML", "_expBar", "renderDiff", "renderOpDiff")]
@@ -314,11 +315,12 @@ class TestPopOutEl(unittest.TestCase):
     """Bug 2: the new tab must carry the rendered HTML, not raw text, and must
     re-create Control Room's scope so its CSS applies outside the app."""
 
-    def _run_popout(self, closest_expr):
+    def _run_popout(self, closest_expr, root_attrs=None):
         bundle = _extract_script_content(_read_page())
-        parts = [_extract_const(bundle, "esc"), _extract_function(bundle, "popOutEl")]
+        parts = [_extract_function(bundle, "esc"), _extract_function(bundle, "popOutEl")]
         js = "\n".join(parts) + "\n" + r"""
 var captured = [];
+var ROOT_ATTRS = %s;
 global.window = { open: function () { return {
   document: { write: function (s) { captured.push(s); }, close: function () {} },
   focus: function () {},
@@ -330,7 +332,8 @@ global.document = {
       ? { outerHTML: '<svg class=brandsprite><symbol id=i-unfold-up></symbol></svg>' }
       : null;
   },
-  documentElement: { classList: { contains: function () { return false; } } },
+  documentElement: { getAttribute: function (k) {
+    return Object.prototype.hasOwnProperty.call(ROOT_ATTRS, k) ? ROOT_ATTRS[k] : null; } },
 };
 global.alert = function () {};
 var el = {
@@ -340,7 +343,7 @@ var el = {
 };
 popOutEl('diff: x.md', el);
 console.log('RESULT ' + JSON.stringify(captured));
-""" % closest_expr
+""" % (json.dumps(root_attrs or {"data-theme": "dark"}), closest_expr)
         rc, out, err = _run_node(js)
         if rc != 0:
             raise AssertionError("node failed:\n" + err + "\n" + out)
@@ -361,6 +364,17 @@ console.log('RESULT ' + JSON.stringify(captured));
         self.assertIn('class="cr-popout-body"', html)
 
     @unittest.skipUnless(_HAS_NODE, "node not installed")
+    def test_popout_el_carries_theme_and_palette_attributes(self):
+        # The token layer keys off :root[data-theme]/[data-palette]; the legacy
+        # html.light class is never updated by UI.theme.apply, so the new tab
+        # must copy the attributes, not the class.
+        html = self._run_popout("null", {"data-theme": "light", "data-palette": "classic"})
+        self.assertIn('<html data-theme="light" data-palette="classic">', html)
+        self.assertNotIn("class=light", html)
+        html = self._run_popout("null", {"data-theme": "dark"})
+        self.assertIn('<html data-theme="dark">', html)
+
+    @unittest.skipUnless(_HAS_NODE, "node not installed")
     def test_popout_el_copies_the_icon_sprite_into_the_new_document(self):
         # The bar is drawn with <use href="#i-unfold-up">; without the sprite in
         # the new document that icon is blank (true of every sprite icon today).
@@ -374,8 +388,9 @@ class TestSharedExpandBar(unittest.TestCase):
 
     def _render_bar(self, direction, n, hd):
         bundle = _extract_script_content(_read_page())
-        parts = [_extract_const(bundle, name)
-                 for name in ("esc", "_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
+        parts = [_extract_function(bundle, "esc")]
+        parts += [_extract_const(bundle, name)
+                  for name in ("_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
         parts += [_extract_function(bundle, name)
                   for name in ("_icoHTML", "ico", "diffExpBarHTML")]
         args = json.dumps([direction, n, hd])
@@ -409,8 +424,9 @@ class TestSharedExpandBar(unittest.TestCase):
         # onkeydown with a fake event and prove Enter/Space call the same
         # diffExpandMore(idx,dir) the onclick calls, while other keys do nothing.
         bundle = _extract_script_content(_read_page())
-        parts = [_extract_const(bundle, name)
-                 for name in ("esc", "_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
+        parts = [_extract_function(bundle, "esc")]
+        parts += [_extract_const(bundle, name)
+                  for name in ("_icoEsc", "ICO_EMOJI", "ICO_TEXT")]
         parts += [_extract_function(bundle, name)
                   for name in ("_icoHTML", "ico", "diffExpBarHTML", "_expBar")]
         js = "\n".join(parts) + "\n" + r"""
@@ -471,9 +487,9 @@ class TestDiffPopoutStaticWiring(unittest.TestCase):
         self.assertIn("diffExpBarHTML(", _extract_function(bundle, "_expBar"))
 
     def test_bar_icon_is_size_constrained_in_every_scope(self):
-        css = _read_web_file("app.css")
+        css = _read_web_file("shared.css")
         m = re.search(r'\.dexp-gut\s*>\s*svg[^{]*\{([^}]*)\}', css)
-        self.assertIsNotNone(m, "no .dexp-gut > svg rule in app.css")
+        self.assertIsNotNone(m, "no .dexp-gut > svg rule in shared.css")
         self.assertIn("width:calc(16px * var(--ico-scale))", m.group(1))
         self.assertIn("height:calc(16px * var(--ico-scale))", m.group(1))
         # CR's old unsized bar is gone; its theme is now only token overrides.

@@ -268,7 +268,7 @@ class E {
   insertBefore(e, n) { this.children.push(e); e.parentNode=this; this.header.nextElementSibling=e; }
 }
 const a=new E(),b=new E(),pa=new E(),pb=new E(); pa.header=a; pb.header=b; a.parentNode=pa; b.parentNode=pb;
-global.window={CR:{openConfigSection:(section)=>{global.opened=['config',section]}}};
+global.window={UI:{nav:{open:(target,args)=>{global.opened=[target,args.section]}}}};
 global.document={readyState:'complete',querySelector:s=>s==='main > .hd'?a:b,createElement:()=>new E()};
 let ticker; global.setInterval=f=>{ticker=f}; global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([])});
 require(process.argv[1]);

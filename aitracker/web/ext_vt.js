@@ -718,10 +718,10 @@
     themeBtn.setAttribute("tabindex", "0");
     function renderThemeBtn() {
       // Mirrors app.js's own setTheme() convention exactly: moon icon while light (tap for dark),
-      // sun icon while dark (tap for light) -- read live off <html>'s class rather than cached, since
+      // sun icon while dark (tap for light) -- read live off <html>'s data-theme rather than cached, since
       // this can be re-rendered long after the button was built (top-bar toggle, another pane's
       // toggle, or this same button).
-      var a = _termThemeAttr(), light = a === "app" ? document.documentElement.classList.contains("light") : a === "light";
+      var a = _termThemeAttr(), light = a === "app" ? document.documentElement.getAttribute("data-theme") === "light" : a === "light";
       themeBtn.title = a === "app" ? "Toggle dark/light theme" : "Toggle this tab's terminal black/light (not saved; default is Config \u2192 Terminal colours)";
       _iconOnly(themeBtn, light ? 'moon' : 'sun');
       themeBtn.setAttribute("aria-pressed", light ? "true" : "false");
@@ -1941,17 +1941,25 @@
     return out;
   }
 
-  // xterm.js takes an explicit JS colour theme, not CSS -- read the app's own custom properties
-  // once so both light/dark themes (app.css's html.light) carry straight over instead of a second,
-  // hardcoded palette drifting from the SGR classes in ext_vt.css.
+  // xterm.js takes an explicit JS colour theme, not CSS -- read the terminal palette tokens
+  // (--term-bg/-fg/-cursor/-selection and the 16 --term-ansi-* slots) so both modes and the
+  // TERM_THEME=black pin carry straight over instead of a second, hardcoded palette drifting
+  // from the SGR classes in ext_vt.css.
   //
   // `el`: every caller passes the terminal's own wrap; with no `el` it reads the document root.
   function _xtermTheme(el) {
     var cs = getComputedStyle(el || document.documentElement);
-    function v(name, fallback) { var val = cs.getPropertyValue(name); return val ? val.trim() : fallback; }
+    function v(name) { var val = cs.getPropertyValue(name); return val ? val.trim() : ""; }
     return {
-      background: v("--app", "#0c0f15"), foreground: v("--text", "#e6edf3"),
-      cursor: v("--ring2", "#29d398"), selectionBackground: "rgba(76,141,255,.35)",
+      background: v("--term-bg"), foreground: v("--term-fg"),
+      cursor: v("--term-cursor"), selectionBackground: v("--term-selection"),
+      black: v("--term-ansi-0"), red: v("--term-ansi-1"), green: v("--term-ansi-2"),
+      yellow: v("--term-ansi-3"), blue: v("--term-ansi-4"), magenta: v("--term-ansi-5"),
+      cyan: v("--term-ansi-6"), white: v("--term-ansi-7"),
+      brightBlack: v("--term-ansi-8"), brightRed: v("--term-ansi-9"),
+      brightGreen: v("--term-ansi-10"), brightYellow: v("--term-ansi-11"),
+      brightBlue: v("--term-ansi-12"), brightMagenta: v("--term-ansi-13"),
+      brightCyan: v("--term-ansi-14"), brightWhite: v("--term-ansi-15"),
     };
   }
 
@@ -2381,6 +2389,9 @@
   document.addEventListener("keydown", function (ev) {
     if (ev.key !== "Escape") return;
     if (!overlay || overlay.style.display !== "flex") return;
+    // A UI.modals layer above this overlay owns the first Escape; closing the
+    // terminal underneath it would break the one-layer-per-press contract.
+    if (window.UI && UI.modals && UI.modals.front()) return;
     closeVT();
   });
 
@@ -2681,24 +2692,29 @@
   };
 
   // model-update-nudge: keeps the dropdown's own "a newer version is available" banner in sync
-  // with this.currentModelUpdate every poll, reusing ext_cr_dialogs.js's shared builder
-  // (window.CR.dialogs.modelUpdateNotice — see its own comment) instead of a second copy of the
-  // markup/behaviour. Looked up LAZILY (not at this file's own load time): ext_* files share one
-  // script tag, and a throw at load time would kill every file after it, so a missing/not-yet-
-  // ready builder is just a silent no-op here, same defensiveness as `toast` above. Always
-  // clears any previously-inserted notice first, so a Keep (which the shared builder removes
-  // from the DOM itself) or the server answering model_update: null on the next poll both leave
-  // exactly zero or one banner, never a stale duplicate.
+  // with this.currentModelUpdate every poll, reusing ext_cr_dialogs.js's shared builder through
+  // the UI.nav seam ('model-update-notice') instead of a second copy of the markup/behaviour.
+  // Looked up LAZILY (not at this file's own load time): ext_* files share one script tag, and a
+  // throw at load time would kill every file after it, so a missing/not-yet-ready builder is just
+  // a silent no-op here, same defensiveness as `toast` above. Always clears any previously-inserted
+  // notice first, so a Keep (which the shared builder removes from the DOM itself) or the server
+  // answering model_update: null on the next poll both leave exactly zero or one banner, never a
+  // stale duplicate.
   ContextBar.prototype._syncModelUpdateNotice = function () {
     if (this._modelUpdateEl && this._modelUpdateEl.parentNode) {
       this._modelUpdateEl.parentNode.removeChild(this._modelUpdateEl);
     }
     this._modelUpdateEl = null;
     if (!this.currentModelUpdate || !this.modelDd) return;
-    var builder = window.CR && window.CR.dialogs && window.CR.dialogs.modelUpdateNotice;
-    if (typeof builder !== "function") return;
     var self = this;
-    var notice = builder(this.currentModelUpdate, this.sid, function (id) { self._pickModel(id); });
+    var notice;
+    if (window.UI && window.UI.nav && typeof window.UI.nav.open === "function") {
+      notice = window.UI.nav.open('model-update-notice', {
+        update: this.currentModelUpdate,
+        sessionId: this.sid,
+        onSwitch: function (id) { self._pickModel(id); }
+      });
+    }
     if (!notice) return;
     this._modelUpdateEl = notice;
     this.modelDd.insertBefore(notice, this.modelDd.firstChild);
@@ -3458,18 +3474,17 @@
   // A native `alert` call BLOCKS the whole page -- per this project's own words it "will prevent the
   // extension from receiving any subsequent commands", freezing the 2s poll and any live PTY
   // stream for as long as it's up. "Popup blocked" is exactly the transient, dismiss-and-move-on
-  // notice a toast is for, so route it through whichever toast mechanism is actually mounted
-  // here: CR.dialogs.toast when the control room is up (this file also serves the CLASSIC
-  // dashboard, where CR is never mounted -- guarded the same way ext_cr_term.js checks before
-  // depending on CR.dialogs), else app.js's own toast() (the classic dashboard's real global --
-  // see this file's header comment), else -- both somehow missing -- a minimal non-blocking
-  // inline banner so this never throws and never silently drops the message.
+  // notice a toast is for, so route it through the UI.nav seam ('toast'): whichever view is up
+  // owns the toast surface. If nothing answers (or the classic toast global is the only one
+  // mounted, as on the classic dashboard) fall back to app.js's own toast(), then to a minimal
+  // non-blocking inline banner so this never throws and never silently drops the message.
   function _popupBlockedNotice() {
     var msg = "Popup blocked", sub = "allow popups for this page to open a new tab.";
-    if (window.CR && window.CR.dialogs && typeof window.CR.dialogs.toast === "function") {
-      window.CR.dialogs.toast({ title: msg, meta: sub });
-      return;
+    var handled;
+    if (window.UI && window.UI.nav && typeof window.UI.nav.open === "function") {
+      handled = window.UI.nav.open('toast', {title: msg, meta: sub});
     }
+    if (handled !== undefined) return;
     if (typeof toast === "function") { toast(msg, sub); return; }
     try {
       var el = document.createElement("div");
@@ -4083,16 +4098,25 @@
 
     // {background, foreground, cursor} -- lets a caller-owned palette (Control Room's own
     // light/dark toggle, independent of the classic app's) drive this ONE mount's colours. Grid's
-    // entire palette is already CSS custom properties (ext_vt.css's var(--app)/var(--text)/
-    // var(--ring2), inherited from :root) -- setting them as inline overrides on `container` alone
-    // repaints every descendant for free, no code change needed there. xterm.js takes an explicit
-    // JS colour object instead of CSS, so it needs an explicit push: `_xtermTheme(wrap)` reads the wrap,
-    // which inherits this override in app mode -- one read path for both renderers.
+    // palette is CSS custom properties inherited from :root (the --term-* terminal tokens, plus
+    // the --surface-page/--text-primary tokens its reverse-video rule still reads) -- setting them as
+    // inline overrides on `container` alone repaints every descendant for free, no code change
+    // needed there. xterm.js takes an explicit JS colour object instead of CSS, so it needs an
+    // explicit push: `_xtermTheme(wrap)` reads the wrap, which inherits this override in app mode
+    // -- one read path for both renderers.
     function setTheme(theme) {
       if (!theme) return;
-      if (theme.background) container.style.setProperty("--app", theme.background);
-      if (theme.foreground) container.style.setProperty("--text", theme.foreground);
-      if (theme.cursor) container.style.setProperty("--ring2", theme.cursor);
+      if (theme.background) {
+        container.style.setProperty("--term-bg", theme.background);
+        container.style.setProperty("--surface-page", theme.background);
+      }
+      if (theme.foreground) {
+        container.style.setProperty("--term-fg", theme.foreground);
+        container.style.setProperty("--text-primary", theme.foreground);
+      }
+      if (theme.cursor) {
+        container.style.setProperty("--term-cursor", theme.cursor);
+      }
       if (curRenderer === "xterm" && curTerm && curTerm.term) {
         curTerm.term.options.theme = _xtermTheme(wrap);
       }
@@ -4277,15 +4301,18 @@
   }
 
   window.ExtVT = { open: openVT, manage: openManager };
-  window.CR = window.CR || {};
-  window.CR.recoverStreams = function () {
-    _openTermStreams.forEach(function (term) {
-      // CLOSED can mean a 409 after the pane changed hands; never silently rebind it.
-      if (!term._destroyed && term.es && term.es.readyState !== 2 && typeof term._openStream === "function") {
-        try { term._openStream(); } catch (e) { /* leave other panes recoverable */ }
-      }
+  // Stream recovery is a cross-view action: app.js (classic) asks for it
+  // through UI.nav, and this shared module answers for both views.
+  if (window.UI && window.UI.nav && typeof window.UI.nav.on === "function") {
+    window.UI.nav.on('streams:recover', function () {
+      _openTermStreams.forEach(function (term) {
+        // CLOSED can mean a 409 after the pane changed hands; never silently rebind it.
+        if (!term._destroyed && term.es && term.es.readyState !== 2 && typeof term._openStream === "function") {
+          try { term._openStream(); } catch (e) { /* leave other panes recoverable */ }
+        }
+      });
     });
-  };
+  }
   // mountInto is assigned separately, immediately after, rather than folded into the object
   // literal above: an existing test (test_term_vt_client.py) pins that literal's exact text, so
   // extending the object inline would break a passing assertion over a cosmetic difference. Same

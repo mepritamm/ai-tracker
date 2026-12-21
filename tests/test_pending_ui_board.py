@@ -21,7 +21,15 @@ _WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "aitracker
 _PRE = r"""
 window.localStorage.setItem('tracker.ui', 'next');
 var __kd = null;
-document.addEventListener = function (t, fn) { if (t === 'keydown') __kd = fn; };
+var __docBus = {};
+document.addEventListener = function (t, fn) {
+  if (t === 'keydown') __kd = fn;
+  (__docBus[t] = __docBus[t] || []).push(fn);
+};
+document.dispatchEvent = function (e) {
+  (__docBus[e.type] || []).slice().forEach(function (fn) { fn(e); });
+  return true;
+};
 dummy.contains = function () { return false; };
 """
 
@@ -132,7 +140,7 @@ class TestPendingTokensAndHook(unittest.TestCase):
             return f.read()
 
     def test_tokens_in_both_theme_blocks_no_color_mix(self):
-        css = self._read("ext_cr.css")
+        css = self._read("tokens.css")
         for tok in ("--state-pending", "--surface-pending", "--line-pending"):
             self.assertEqual(len(re.findall(re.escape(tok) + r"\s*:", css)), 2, tok)
         self.assertNotIn("color-mix", self._read("ext_cr_board.css"))

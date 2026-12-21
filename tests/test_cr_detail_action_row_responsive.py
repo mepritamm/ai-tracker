@@ -71,10 +71,10 @@ class TestDetailActionRowCompactsBeforeItWraps(unittest.TestCase):
         four are NOT using the .crd-btn-label the 900px rule already covers."""
         # Expected change: Open terminal / Resume / External are now one termSplit (app.js) mounted by
         # mountHeaderSplit with the plain `crd-btn crd-btn-solid` classes -- no data-act buttons any more.
-        # "Queue a note" is still a hand-written plain button.
-        m = re.search(r'data-act="toggle-note"[^>]*>([^<]*)</button>', self.js)
-        self.assertIsNotNone(m, "button for data-act='toggle-note' not found")
-        self.assertNotIn("crd-btn-label", self.js[max(0, m.start() - 80):m.start()])
+        # "Queue a note" is a UI.button carrying the same crd-btn layout hook (no crd-btn-label).
+        m = re.search(r'uiButtonHtml\("Queue a note".*?data-act="toggle-note"\'\s*\)', self.js, re.S)
+        self.assertIsNotNone(m, "UI.button call for data-act='toggle-note' not found")
+        self.assertNotIn("crd-btn-label", m.group(0))
         a = self.js.index("function mountHeaderSplit")
         mount = self.js[a:self.js.index("function syncHeaderSplit")]
         self.assertIn('primaryCls: "crd-btn crd-btn-solid"', mount)

@@ -5,7 +5,7 @@ import json
 import unittest
 
 from tests.test_classic_markdown_and_links import (
-    _APP_JS_STUB_PREAMBLE, _HAS_NODE, _extract_after_marker, _read_app_js, _run_node)
+    _APP_JS_STUB_PREAMBLE, _HAS_NODE, _extract_after_marker, _read_app_js, _read_page_js, _run_node)
 from tests.test_cr_detail_agents_pill_and_markdown import _extract_function
 
 PASTE = ("**Prompt to paste into a fresh session:**\n\n> Continue the X work.\n> - step one\n> - step two")
@@ -94,7 +94,7 @@ console.log(JSON.stringify(OUT));
 class DraftCopyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        rc, out, err = _run_node(_APP_JS_STUB_PREAMBLE + _read_app_js() + DRIVER)
+        rc, out, err = _run_node(_APP_JS_STUB_PREAMBLE + _read_page_js() + DRIVER)
         if rc != 0:
             raise AssertionError("draft harness failed (%d)\n%s\n%s" % (rc, out, err))
         cls.OUT = _extract_after_marker(out, "===DRAFT_JSON_START===")
@@ -330,7 +330,7 @@ Promise.resolve().then(function () { return null; }).then(function () {
 class FloatingCopyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        rc, out, err = _run_node(_APP_JS_STUB_PREAMBLE + FLOAT_PRE + _read_app_js() + FLOAT_DRIVER)
+        rc, out, err = _run_node(_APP_JS_STUB_PREAMBLE + FLOAT_PRE + _read_page_js() + FLOAT_DRIVER)
         if rc != 0:
             raise AssertionError("float harness failed (%d)\n%s\n%s" % (rc, out, err))
         cls.OUT = _extract_after_marker(out, "===FLOAT_JSON_START===")

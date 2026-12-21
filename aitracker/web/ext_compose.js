@@ -7,7 +7,8 @@
     var sid=target.sid,tid=target.tid,closed=false,pending=false,session=null;
     if(host.classList)host.classList.add('compose-host');
     if(host._composeClose)host._composeClose();
-    var card=make('section','compose-card'),head=make('div','compose-head'),title=make('strong',null,'Compose'),close=make('button',null,'Close');
+    var card=make('section','compose-card ui-card'),head=make('div','compose-head'),title=make('strong',null,'Compose'),close=make('button',null,'Close');
+    card.setAttribute('data-kind','floating');
     close.type='button';head.appendChild(title);head.appendChild(close);card.appendChild(head);
     var input=make('textarea','compose-input');input.setAttribute('aria-label','Compose message');input.placeholder='Write a message or queue a note…';card.appendChild(input);
     var actions=make('div','compose-actions'),send=make('button',null,'Send when ready'),queue=make('button',null,'Queue for idle');

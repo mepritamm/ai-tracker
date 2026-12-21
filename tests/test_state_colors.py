@@ -46,7 +46,7 @@ def _extract_selector_blocks(css, selector):
     (the foundations token block, and a separate base/reset rule later in the
     file) -- both are included so nothing is silently dropped.
     """
-    pattern = re.compile(re.escape(selector) + r"\s*\{")
+    pattern = re.compile(re.escape(selector) + r"\s*(?:,[^{}]*)?\{")
     out = []
     pos = 0
     while True:
@@ -68,9 +68,9 @@ def _extract_selector_blocks(css, selector):
 
 
 def _theme_block(css, dark):
-    # Light tokens live in the bare `.tracker-next { ... }` rule(s); dark
-    # overrides in the `.tracker-next.is-dark { ... }` rule.
-    selector = ".tracker-next.is-dark" if dark else ".tracker-next"
+    # S2 moved the semantic declarations to tokens.css: light on
+    # :root:not([data-theme="dark"]), dark on :root[data-theme="dark"].
+    selector = ':root[data-theme="dark"]' if dark else ':root:not([data-theme="dark"])'
     return _extract_selector_blocks(css, selector)
 
 

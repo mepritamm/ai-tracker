@@ -2,8 +2,8 @@
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title>AI Session Tracker</title>
 <link rel=icon href="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%2032%2032%27%3E%3Crect%20x=%272.5%27%20y=%272.5%27%20width=%2727%27%20height=%2727%27%20rx=%278%27%20fill=%27%2311161f%27%20stroke=%27%23f5b443%27%20stroke-width=%272%27/%3E%3Cpath%20d=%27M6.5%2018h3.6l2-5.6%203%2010%202.2-6.3%201.5%201.9H25%27%20fill=%27none%27%20stroke=%27%23f5b443%27%20stroke-width=%272.3%27%20stroke-linecap=%27round%27%20stroke-linejoin=%27round%27/%3E%3Ccircle%20cx=%2723.4%27%20cy=%279%27%20r=%273%27%20fill=%27%2329d398%27/%3E%3C/svg%3E">
-<meta name=theme-color id=themecolor content="#0c0f15">
-<script>try{if(localStorage.theme==='light')document.documentElement.classList.add('light');var s=localStorage.iconStyle;if(s)document.documentElement.setAttribute('data-icon-style',s);var k=parseFloat(localStorage.iconScale);if(k>0)document.documentElement.style.setProperty('--ico-scale',k)}catch(e){}</script>
+<meta name=theme-color id=themecolor content="#24211C">
+<script>try{var d=document.documentElement;var t=null;try{t=localStorage.getItem('tracker.theme')}catch(e){}if(!t)try{t=localStorage.theme}catch(e){}if(t!=='light'&&t!=='dark'&&t!=='auto')t='auto';var dark=t==='dark'||(t==='auto'&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches);d.setAttribute('data-theme',dark?'dark':'light');var p=null;try{p=localStorage.getItem('tracker.palette')}catch(e){}if(!p)try{p=localStorage['tracker.palette']}catch(e){}if(p&&p!=='tracker')d.setAttribute('data-palette',p);var v=null;try{v=localStorage.getItem('tracker.ui')}catch(e){}if(!v)try{v=localStorage['tracker.ui']}catch(e){}try{var q=new URLSearchParams(location.search).get('ui');if(q==='next'||q==='classic')v=q}catch(e){}d.setAttribute('data-view',v==='next'?'cr':'classic');var s=localStorage.iconStyle;if(s)d.setAttribute('data-icon-style',s);var k=parseFloat(localStorage.iconScale);if(k>0)d.style.setProperty('--ico-scale',k)}catch(e){}</script>
 <meta name=mobile-web-app-capable content=yes>
 <meta name=apple-mobile-web-app-capable content=yes>
 <meta name=apple-mobile-web-app-status-bar-style content=black-translucent>
@@ -14,7 +14,7 @@
 <link rel=preconnect href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel=stylesheet>
 <style>__CSS__</style></head><body>
-<svg class=brandsprite aria-hidden=true focusable=false><symbol id=brandMark viewBox="0 0 32 32"><rect x='2.5' y='2.5' width='27' height='27' rx='8' fill='var(--brand-plate, transparent)' stroke='currentColor' stroke-width='2'/><path d='M6.5 18h3.6l2-5.6 3 10 2.2-6.3 1.5 1.9H25' fill='none' stroke='currentColor' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/><circle cx='23.4' cy='9' r='3' fill='var(--brand-dot, currentColor)'/></symbol>
+<svg class=brandsprite data-region=host aria-hidden=true focusable=false><symbol id=brandMark viewBox="0 0 32 32"><rect x='2.5' y='2.5' width='27' height='27' rx='8' fill='var(--brand-plate, transparent)' stroke='currentColor' stroke-width='2'/><path d='M6.5 18h3.6l2-5.6 3 10 2.2-6.3 1.5 1.9H25' fill='none' stroke='currentColor' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/><circle cx='23.4' cy='9' r='3' fill='var(--brand-dot, currentColor)'/></symbol>
 <symbol id=i-sun viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='12' cy='12' r='4'/><path d='M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4'/></symbol>
 <symbol id=i-moon viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5Z'/></symbol>
 <symbol id=i-bell-off viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M6 16v-4a6 6 0 0 1 9.5-4.9M18 12v4l1.5 2h-15'/><path d='M10 20a2 2 0 0 0 4 0'/><path d='M4 4l16 16'/></symbol>
@@ -74,7 +74,7 @@
 <symbol id=i-download viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3v11M7 9.5l5 5 5-5M5 20h14'/></symbol>
 <symbol id=i-return viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 9l-5 5 5 5M20 4v6a4 4 0 0 1-4 4H4'/></symbol>
 </svg>
-<div class=app>
+<div class=app data-region=classic>
 <aside class=side>
   <div class=sidehead>
     <div class=sidetop>
@@ -82,16 +82,16 @@
       <div class=ttl>Sessions and Terminals</div>
     </div>
     <div class=sidetop2>
-      <div class=livebadge id=livecount onclick=toggleLiveOnly() title="Click to show live sessions only">0 live</div>
-      <span class=themetoggle id=themebtn onclick=toggleTheme() title="Toggle light / dark" role=button aria-label="Toggle theme"><svg class=ico data-ico=sun viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-sun"/></span>
-      <span class=bell id=bell onclick=toggleSound() title="Completion sound: on"><svg class=ico data-ico=bell viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-bell"/></span>
-      <button type=button class=refreshbtn id=refreshbtn data-refresh onclick=refreshNow() title="Refresh now (r)" aria-label="Refresh now" aria-keyshortcuts="r"><svg class=ico data-ico=redo viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-redo"/></svg></button>
-      <span class=allflagsbtn id=allflagsbtn onclick=toggleAllFlags() title="Open flags across every session" role=button aria-label="All flags"><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/><span class=n id=allflagsn></span></span>
+      <div class="livebadge ui-chip" data-kind="badge" data-tone="count" id=livecount onclick=toggleLiveOnly() title="Click to show live sessions only">0 live</div>
+      <span class="themetoggle ui-btn ui-button" data-kind="icon" data-size="sm" id=themebtn onclick=toggleTheme() title="Toggle light / dark" role=button aria-label="Toggle theme"><svg class=ico data-ico=sun viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-sun"/></span>
+      <span class="bell ui-btn ui-button" data-kind="icon" data-size="sm" id=bell onclick=toggleSound() title="Completion sound: on"><svg class=ico data-ico=bell viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-bell"/></span>
+      <button type=button class="refreshbtn ui-btn ui-button" data-kind="icon" data-size="sm" id=refreshbtn data-refresh onclick=refreshNow() title="Refresh now (r)" aria-label="Refresh now" aria-keyshortcuts="r"><svg class=ico data-ico=redo viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-redo"/></svg></button>
+      <span class="allflagsbtn ui-btn ui-button" data-kind="icon" data-size="sm" id=allflagsbtn onclick=toggleAllFlags() title="Open flags across every session" role=button aria-label="All flags"><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/><span class=n id=allflagsn></span></span>
     </div>
     <div id=ext_launch_side></div>
     <div class=searchbox>
       <span class=ic onclick=doSearch()><svg class=ico data-ico=search viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-search"/></span>
-      <input id=q placeholder="search sessions…" autocomplete=off>
+      <input id=q class=ui-input data-kind=search placeholder="search sessions…" autocomplete=off>
       <span class=ic id=qclear onclick=clearSearch() style=display:none><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span>
     </div>
   </div>
@@ -100,30 +100,30 @@
   <div class=allflags id=allflags style=display:none><div class=empty>no flags yet</div></div>
   <div class=pendside id=pendside role=button tabindex=0 hidden></div>
   <div class=slist id=slist><div class=empty>loading…</div></div>
-  <div class=sidefoot><span id=hostlbl>localhost:8790</span><span style=color:var(--green)>● connected</span></div>
+  <div class=sidefoot><span id=hostlbl>localhost:8790</span><span style=color:var(--state-working)>● connected</span></div>
 </aside>
 <div class=scrim id=scrim onclick=closeDrawer()></div>
 <main>
 <header class=hd>
-  <button class=hbtn id=drawerBtn onclick=toggleDrawer() aria-label="Open sessions and terminals" title="Sessions and Terminals"><svg class=ico data-ico=menu viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-menu"/></button>
+  <button class="hbtn ui-btn ui-button" data-kind="icon" id=drawerBtn onclick=toggleDrawer() aria-label="Open sessions and terminals" title="Sessions and Terminals"><svg class=ico data-ico=menu viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-menu"/></button>
   <div class=hero>
     <div class=ring>
       <svg width=122 height=122 viewBox="0 0 122 122">
-        <circle cx=61 cy=61 r=51 fill=none stroke="#1b2230" stroke-width=11></circle>
+        <circle cx=61 cy=61 r=51 fill=none style="stroke:var(--line-subtle)" stroke-width=11></circle>
         <circle id=ring cx=61 cy=61 r=51 fill=none stroke="url(#g1a)" stroke-width=11 stroke-linecap=round stroke-dasharray=320.4 stroke-dashoffset=320.4></circle>
-        <defs><linearGradient id=g1a x1=0 y1=0 x2=1 y2=1><stop offset=0 style="stop-color:var(--ring1)"></stop><stop offset=1 style="stop-color:var(--ring2)"></stop></linearGradient></defs>
+        <defs><linearGradient id=g1a x1=0 y1=0 x2=1 y2=1><stop offset=0 style="stop-color:var(--series-ink)"></stop><stop offset=1 style="stop-color:var(--series-2)"></stop></linearGradient></defs>
       </svg>
       <div class=ringctr><div class=ringpct><span id=ringpct>0</span><span>%</span></div><div class=ringsub id=ringsub>0 of 0 tasks</div></div>
     </div>
     <div class=htitle>
-      <div class=htop><h2 id=htitle>Pick a session</h2><span class=activebadge id=activebadge style=display:none><span class=dot></span>active</span><span class=wrapchip id=hwrap data-wrap-head="1" hidden></span><span id=ov_mcpchip></span><button class=srchbtn id=dsearchbtn onclick=toggleDetailSearch() title="Search in this session" aria-label="Search in this session"><svg class=ico data-ico=search viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-search"/></button><span class=tn-pair><button class=tn-entry id=classicInsights type=button>Insights</button><button class=tn-entry id=tryNext title="Open the new Control Room experience"><svg class=ico data-ico=spark viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-spark"/> Try the new experience</button><button class=flagbtn id=flagbtn onclick=toggleFlags() title="Flag an issue or gap in this session"><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/> Flag an issue<span id=flagbtnc></span></button></span></div>
+      <div class=htop><h2 id=htitle>Pick a session</h2><span class="activebadge ui-chip" data-kind="badge" data-tone="count" id=activebadge style=display:none><span class=dot></span>active</span><span class=wrapchip id=hwrap data-wrap-head="1" hidden></span><span id=ov_mcpchip></span><button class="srchbtn ui-btn ui-button" data-kind="icon" data-size="sm" id=dsearchbtn onclick=toggleDetailSearch() title="Search in this session" aria-label="Search in this session"><svg class=ico data-ico=search viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-search"/></button><span class=tn-pair><button class="tn-entry ui-btn ui-button" data-kind="outline" data-size="sm" id=classicInsights type=button data-nav=insights>Insights</button><button class="tn-entry ui-btn ui-button" data-kind="outline" data-size="sm" id=tryNext data-nav=first-run title="Open the new Control Room experience"><svg class=ico data-ico=spark viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-spark"/> Try the new experience</button><button class="flagbtn ui-btn ui-button" data-kind="outline" data-size="sm" id=flagbtn onclick=toggleFlags() title="Flag an issue or gap in this session"><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/> Flag an issue<span id=flagbtnc></span></button></span></div>
       <div class=hmeta id=hmeta>Pick a recent session or search on the left.</div>
       <div class=titlenote id=titlenote style=display:none></div>
       <div class=chips id=chips></div>
     </div>
   </div>
   <div class=nowbanner id=nowbanner style=display:none onclick="openNow()" title="Open the latest activity — follows the session live">
-    <span class=dot></span>
+    <span class="dot ui-dot" data-state="working" data-pulse="true"></span>
     <div style="min-width:0;flex:1">
       <div class=lbl id=nowlbl>Now working on</div>
       <div class=txt id=nowtext></div>
@@ -138,14 +138,14 @@
     <div class=cbody style=max-height:52vh>
       <div class="searchbox dsearch">
         <span class=ic><svg class=ico data-ico=search viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-search"/></span>
-        <input id=dq placeholder="search narration, prompts, files, commands…" autocomplete=off oninput=doDetailSearch()>
+        <input id=dq class=ui-input data-kind=search placeholder="search narration, prompts, files, commands…" autocomplete=off oninput=doDetailSearch()>
         <span class=ic id=dqclear onclick=clearDetailSearch() style=display:none><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span>
       </div>
       <div id=dresults style=display:none></div>
     </div>
   </div>
-  <div class="card span2" id=flagcard style=display:none>
-    <h2><span><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/> Flag an issue — report a gap in this session</span><span class=cnt id=flagc style=color:var(--red)></span></h2>
+  <div class="card span2 ui-card" data-kind=panel id=flagcard style=display:none>
+    <h2><span><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/> Flag an issue — report a gap in this session</span><span class=cnt id=flagc style=color:var(--state-failed)></span></h2>
     <div class=cbody style=max-height:300px>
       <div class=flagwrap id=flags><div class=empty>—</div></div>
       <button class=addflag onclick=addFlag()><svg class=ico data-ico=flag viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-flag"/> Flag an issue or gap</button>
@@ -156,32 +156,32 @@
   <div id=ext_vt></div>
   <div class=statecol>
     <div class=band>◐ State</div>
-    <div class=card id=card_todos>
+    <div class="card ui-card" data-kind=panel id=card_todos>
       <h2><span>Progress</span><span class=cnt id=todoc></span></h2>
       <div class=cbody style="padding:6px 8px;max-height:300px" id=todos><div class=empty>—</div></div>
     </div>
-    <div class=card id=prpanel style=display:none>
-      <h2><span><svg class=ico data-ico=branch viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-branch"/> Pull requests</span><span class=cnt id=prc style=color:var(--amber)></span></h2>
+    <div class="card ui-card" data-kind=panel id=prpanel style=display:none>
+      <h2><span><svg class=ico data-ico=branch viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-branch"/> Pull requests</span><span class=cnt id=prc style=color:var(--state-awaiting)></span></h2>
       <div class=cbody style="padding:6px 8px;max-height:230px" id=prs><div class=empty>—</div></div>
     </div>
-    <div class=card id=notespanel>
-      <h2><span><svg class=ico data-ico=compass viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-compass"/> Plan on the go</span><span class=cnt id=notec style=color:var(--violet)></span></h2>
+    <div class="card ui-card" data-kind=panel id=notespanel>
+      <h2><span><svg class=ico data-ico=compass viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-compass"/> Plan on the go</span><span class=cnt id=notec style=color:var(--state-pending)></span></h2>
       <div class=notesub>Add small notes for this session.</div>
       <div class=cbody style=max-height:320px>
         <div class=flagwrap id=notes_list><div class=empty>no notes yet</div></div>
         <div class=noteadd>
-          <textarea id=noteinput placeholder="Plan ahead — type a note for this session…" rows=2></textarea>
-          <select id=note-scope aria-label="Note scope"><option value=session>This session</option><option value=repo>This repo</option><option value=global>All sessions</option></select>
-          <input type=date id=note-expiry aria-label="Note expiry date">
+          <textarea id=noteinput class=ui-input data-kind=area placeholder="Plan ahead — type a note for this session…" rows=2></textarea>
+          <select id=note-scope class=ui-input data-kind=text aria-label="Note scope"><option value=session>This session</option><option value=repo>This repo</option><option value=global>All sessions</option></select>
+          <input type=date id=note-expiry class=ui-input data-kind=text aria-label="Note expiry date">
           <button class=addnote onclick=addNote()><svg class=ico data-ico=note viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-note"/> Add note</button>
         </div>
       </div>
     </div>
-    <div class=card id=decpanel style=display:none>
-      <h2><span><svg class=ico data-ico=compass viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-compass"/> Decisions &amp; open questions</span><span class=cnt id=decc style=color:var(--amber)></span></h2>
+    <div class="card ui-card" data-kind=panel id=decpanel style=display:none>
+      <h2><span><svg class=ico data-ico=compass viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-compass"/> Decisions &amp; open questions</span><span class=cnt id=decc style=color:var(--state-awaiting)></span></h2>
       <div class=cbody style="padding:8px 10px;max-height:340px" id=dec><div class=empty>—</div></div>
     </div>
-    <div class=card id=card_summary>
+    <div class="card ui-card" data-kind=panel id=card_summary>
       <h2>Session summary</h2>
       <div class=ov>
         <div class=ovrow id=ov_hlrow style=display:none><span class=ovk>Status</span><span id=ov_hl class=ovv></span></div>
@@ -194,20 +194,20 @@
   </div>
   <div class=actcol>
     <div class=band>◑ Activity</div>
-    <div class=card id=card_narr>
+    <div class="card ui-card" data-kind=panel id=card_narr>
       <h2><span>Narration — what Claude is doing, in its own words</span><button class=mini onclick=toggleRaw()>&lt;/&gt; debug</button></h2>
       <div class=cbody style="padding:6px 8px;max-height:230px" id=narr><div class=empty>—</div></div>
       <pre id=raw class=raw style=display:none></pre>
     </div>
-    <div class=card>
+    <div class="card ui-card" data-kind=panel>
       <h2><span>Prompts</span><span class=cnt id=reqc></span></h2>
       <div class=cbody id=reqs><div class=empty>—</div></div>
     </div>
-    <div class=card id=card_files>
+    <div class="card ui-card" data-kind=panel id=card_files>
       <h2><span>Files</span><span class=cnt id=filec></span></h2>
       <div class=cbody id=files><div class=empty>—</div></div>
     </div>
-    <div class=card id=card_cmds>
+    <div class="card ui-card" data-kind=panel id=card_cmds>
       <h2><span>Commands</span><span class=cnt id=cmdc></span></h2>
       <div class=cbody id=cmds><div class=empty>—</div></div>
     </div>
@@ -217,34 +217,31 @@
 <div class=bgscrim id=bgscrim onclick=closeBgDrawer()></div>
 <aside class=bgdrawer id=bgdrawer data-tab=agents aria-label="Background work">
   <div class=bgdh><span aria-hidden=true><svg class=ico data-ico=agent viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-agent"/></span><div class=bgdtitle>Background work</div><span class=x onclick=closeBgDrawer() title="Close (Esc)"><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span></div>
-  <div class=bgtabs>
-    <div class="bgtab on" id=bgtab_agents onclick="setBgTab('agents')"><svg class=ico data-ico=agent viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-agent"/> Agents</div>
-    <div class=bgtab id=bgtab_shells onclick="setBgTab('shells')"><svg class=ico data-ico=keyboard viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-keyboard"/> Shells</div>
-  </div>
+  <div class=bgtabs id=bgtabs></div>
   <div class=bgdbody>
-    <div class="card span2" id=bgpanel style=display:none>
-      <h2><span><svg class=ico data-ico=agent viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-agent"/> Background agents</span><span class=cnt id=bgc style=color:#f5b443></span></h2>
+    <div class="card span2 ui-card" data-kind=panel id=bgpanel style=display:none>
+      <h2><span><svg class=ico data-ico=agent viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-agent"/> Background agents</span><span class="cnt cnt-await" id=bgc></span></h2>
       <div class=bggrid id=bg></div>
     </div>
-    <div class="card span2" id=shpanel style=display:none>
-      <h2><span><svg class=ico data-ico=keyboard viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-keyboard"/> Background shells</span><span class=cnt id=shc style=color:#f5b443></span></h2>
+    <div class="card span2 ui-card" data-kind=panel id=shpanel style=display:none>
+      <h2><span><svg class=ico data-ico=keyboard viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-keyboard"/> Background shells</span><span class="cnt cnt-await" id=shc></span></h2>
       <div class=bggrid id=sh></div>
     </div>
   </div>
 </aside></div>
-<div id=nextRoot class="tracker-next cr" hidden></div>
-<footer class=foot>Made with <svg class=ico data-ico=heart viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-heart"/> in Bengaluru. Developed by <a href="https://tinyurl.com/pritamm93" target=_blank rel=noopener>Pritam</a>.</footer>
-<div class=toasts id=toasts></div>
-<div id=recovery-banner class=recovery-banner role=status hidden><span id=recovery-message></span><button id=recovery-reload type=button onclick="location.reload()">Reload</button></div>
-<div class=overlay id=diffmodal onclick="if(event.target===this)closeDiff()">
+<div id=nextRoot class="tracker-next cr" data-region=cr hidden></div>
+<footer class=foot data-region=classic>Made with <svg class=ico data-ico=heart viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-heart"/> in Bengaluru. Developed by <a href="https://tinyurl.com/pritamm93" target=_blank rel=noopener>Pritam</a>.</footer>
+<div class="toasts ui-toasts" id=toasts data-region=host></div>
+<div id=recovery-banner data-region=host class=recovery-banner role=status hidden><span id=recovery-message></span><button id=recovery-reload type=button onclick="location.reload()">Reload</button></div>
+<div class=overlay id=diffmodal data-region=host onclick="if(event.target===this)closeDiff()">
   <div class=modal>
-    <div class=mh><span class=fn id=diffname>file</span><span class=pp id=diffpath></span><span class=mnav><span class=mbtn onclick="navModal(-1)" title="Previous"><svg class=ico data-ico=chevron-left viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron-left"/></span><span id=diffnav class=mpos></span><span class=mbtn onclick="navModal(1)" title="Next"><svg class=ico data-ico=chevron viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron"/></span><span class=mbtn onclick="navFirst()" title="Jump to latest"><svg class=ico data-ico=jump-top viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-jump-top"/></span></span><span class=mdbtn onclick="copyModal('diffbody',this)" title="Copy to clipboard"><svg class=ico data-ico=copy viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-copy"/> Copy</span><span class=mdbtn onclick="popOut('diffname','diffbody')" title="Open in a new tab"><svg class=ico data-ico=expand viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-expand"/> New tab</span><span class=mdbtn id=diffall onclick=toggleDiffAll() title="Show the whole file around every edit" style=display:none><svg class=ico data-ico=expand-vertical viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-expand-vertical"/> Expand all</span><span class=mdbtn id=diffmd onclick=toggleDiffMd() style=display:none><svg class=ico data-ico=layout viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-layout"/> Rendered</span><span class=x onclick=closeDiff()><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span></div>
+    <div class=mh><span class=fn id=diffname>file</span><span class=pp id=diffpath></span><span class=mnav><span class="mbtn ui-btn ui-button" data-kind="icon" data-size="sm" onclick="navModal(-1)" title="Previous"><svg class=ico data-ico=chevron-left viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron-left"/></span><span id=diffnav class=mpos></span><span class="mbtn ui-btn ui-button" data-kind="icon" data-size="sm" onclick="navModal(1)" title="Next"><svg class=ico data-ico=chevron viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron"/></span><span class="mbtn ui-btn ui-button" data-kind="icon" data-size="sm" onclick="navFirst()" title="Jump to latest"><svg class=ico data-ico=jump-top viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-jump-top"/></span></span><span class="mdbtn ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="copyModal('diffbody',this)" title="Copy to clipboard"><svg class=ico data-ico=copy viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-copy"/> Copy</span><span class="mdbtn ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="popOut('diffname','diffbody')" title="Open in a new tab"><svg class=ico data-ico=expand viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-expand"/> New tab</span><span class="mdbtn ui-btn ui-button" data-kind="ghost" data-size="sm" id=diffall onclick=toggleDiffAll() title="Show the whole file around every edit" style=display:none><svg class=ico data-ico=expand-vertical viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-expand-vertical"/> Expand all</span><span class="mdbtn ui-btn ui-button" data-kind="ghost" data-size="sm" id=diffmd onclick=toggleDiffMd() style=display:none><svg class=ico data-ico=layout viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-layout"/> Rendered</span><span class=x onclick=closeDiff()><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span></div>
     <div class=mb id=diffbody></div>
   </div>
 </div>
-<div class=overlay id=msgmodal onclick="if(event.target===this)closeMsg()">
+<div class=overlay id=msgmodal data-region=host onclick="if(event.target===this)closeMsg()">
   <div class=modal>
-    <div class=mh><span class=fn id=msgtitle>Narration</span><span class=pp id=msgwhen></span><span class=mnav><span class=mbtn onclick="navModal(-1)" title="Previous"><svg class=ico data-ico=chevron-left viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron-left"/></span><span id=msgnav class=mpos></span><span class=mbtn onclick="navModal(1)" title="Next"><svg class=ico data-ico=chevron viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron"/></span><span class=mbtn onclick="navFirst()" title="Jump to latest"><svg class=ico data-ico=jump-top viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-jump-top"/></span></span><span class=mdbtn onclick="copyModal('msgbody',this)" title="Copy to clipboard"><svg class=ico data-ico=copy viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-copy"/> Copy</span><span class=mdbtn onclick="popOut('msgtitle','msgbody')" title="Open in a new tab"><svg class=ico data-ico=expand viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-expand"/> New tab</span><span class=x onclick=closeMsg()><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span></div>
+    <div class=mh><span class=fn id=msgtitle>Narration</span><span class=pp id=msgwhen></span><span class=mnav><span class="mbtn ui-btn ui-button" data-kind="icon" data-size="sm" onclick="navModal(-1)" title="Previous"><svg class=ico data-ico=chevron-left viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron-left"/></span><span id=msgnav class=mpos></span><span class="mbtn ui-btn ui-button" data-kind="icon" data-size="sm" onclick="navModal(1)" title="Next"><svg class=ico data-ico=chevron viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-chevron"/></span><span class="mbtn ui-btn ui-button" data-kind="icon" data-size="sm" onclick="navFirst()" title="Jump to latest"><svg class=ico data-ico=jump-top viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-jump-top"/></span></span><span class="mdbtn ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="copyModal('msgbody',this)" title="Copy to clipboard"><svg class=ico data-ico=copy viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-copy"/> Copy</span><span class="mdbtn ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="popOut('msgtitle','msgbody')" title="Open in a new tab"><svg class=ico data-ico=expand viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-expand"/> New tab</span><span class=x onclick=closeMsg()><svg class=ico data-ico=close viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-close"/></span></div>
     <div class=msgbody id=msgbody></div>
   </div>
 </div>

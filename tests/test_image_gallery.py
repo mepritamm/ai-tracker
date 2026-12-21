@@ -135,9 +135,9 @@ class ImageGalleryTests(unittest.TestCase):
     def test_gallery_interactions(self):
         import shutil, subprocess
         if not shutil.which('node'): self.skipTest('node unavailable')
-        script_path=os.path.join(os.path.dirname(os.path.dirname(__file__)),'aitracker','web','app.js')
-        with open(script_path) as fh: src=fh.read()
-        helper=src[src.index('function renderImageGallery('):src.index('function render(d){')]
+        from tests import _websrc
+        # S4 lifted the gallery + lightbox to shared.js.
+        helper='\n'.join(_websrc.find_def(n)[1] for n in ('renderImageGallery','openImageLightbox'))
         js=r'''
 class El {
  constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.hidden=false;}
@@ -145,6 +145,7 @@ class El {
  setAttribute(k,v){this.attrs[k]=v;} remove(){this.removed=true;} focus(){this.focused=true;}
 }
 global.document={body:new El('body'),createElement:t=>new El(t),addEventListener(){},removeEventListener(){}};
+global.window={UI:{modals:{open:function(opts){ global.__modal=opts; }}}};
 ''' + helper + r'''
 const host=new El('section');
 renderImageGallery(host,'auggie:xyz',[{ref:'0:0'}]);
@@ -154,9 +155,9 @@ if(!grid.hidden || grid.children[0].children[0].loading!=='lazy') throw Error('n
 toggle.onclick(); if(grid.hidden||toggle.attrs['aria-expanded']!=='true') throw Error('toggle');
 renderImageGallery(host,'auggie:xyz',[{ref:'0:0'}, {ref:'1:0'}]);
 if(host.children[1].hidden || host.children[0].attrs['aria-expanded'] !== 'true') throw Error('gallery collapsed');
-grid.children[0].onclick();const modal=document.body.children[0];
-if(modal.attrs.role!=='dialog'||!modal.children[1].src.includes('auggie%3Axyz')) throw Error('lightbox');
-modal.children[0].onclick(); if(!modal.removed) throw Error('close');
+grid.children[0].onclick();const modal=global.__modal;
+if(!modal || modal.size!=='media' || !modal.body.src.includes('auggie%3Axyz')) throw Error('lightbox');
+if(modal.title!=='Image 1') throw Error('title');
 renderImageGallery(host,'auggie:xyz',[]); if(!host.hidden)throw Error('empty');
 renderImageGallery(host,'auggie:xyz',[{ref:'0:0'}]);if(host.children.length!==2)throw Error('restore');
 '''

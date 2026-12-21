@@ -112,7 +112,7 @@ class TestModelUpdateNoticeCallers(unittest.TestCase):
 
     def test_vt_dropdown_reuses_the_shared_builder(self):
         src = _read("ext_vt.js")
-        self.assertIn("CR.dialogs.modelUpdateNotice", src)
+        self.assertIn("UI.nav.open('model-update-notice'", src)
         self.assertIn("meta.model_update", src)
 
 

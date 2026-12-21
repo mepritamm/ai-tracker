@@ -103,147 +103,62 @@ window.CR = window.CR || {};
   // "where they disagree, the doc wins" rule.
   // ----------------------------------------------------------------------
   function getThemePref() {
-    try { return localStorage.getItem('tracker.theme') || 'auto'; } catch (e) { return 'auto'; }
+    return (window.UI && UI.theme) ? UI.theme.current() : 'auto';
   }
   function setThemePref(v) {
     if (v !== 'light' && v !== 'dark' && v !== 'auto') v = 'auto';
-    try { localStorage.setItem('tracker.theme', v); } catch (e) {}
-    applyTheme();
-  }
-  function systemPrefersDark() {
-    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    if (window.UI && UI.theme) UI.theme.apply(v, 'cr');
+    emit('theme:changed', { theme: resolveTheme() });
   }
   function resolveTheme() {
-    var pref = getThemePref();
-    return (pref === 'dark' || (pref === 'auto' && systemPrefersDark())) ? 'dark' : 'light';
+    return (window.UI && UI.theme) ? UI.theme.resolved() : 'light';
   }
 
-  // Re-entrancy guard for the two-way classic<->Control Room theme sync below.
-  var _syncingClassicTheme = false;
-
-  // Pushes the resolved light/dark theme into the CLASSIC dashboard via its
-  // OWN setTheme() (app.js:3) — never reimplemented here (conventions.md rule
-  // 4: land a capability once, at the real function, not a second fork of it).
-  // setTheme() already dispatches the 'themechange' CustomEvent ext_vt.js's
-  // live xterm re-theme listener depends on, so this call replaces (not
-  // duplicates) what used to be a manual `document.dispatchEvent(...)` here.
-  // Guarded so the 'themechange' listener a few lines down — which exists so
-  // a change made in CLASSIC also updates Control Room's own preference —
-  // never re-enters this same call.
-  function syncClassicTheme(resolved) {
-    if (typeof setTheme !== 'function') return false;
-    _syncingClassicTheme = true;
-    try { setTheme(resolved); } finally { _syncingClassicTheme = false; }
-    return true;
-  }
-
+  // UI.theme (ui.js) owns the document-level work: data-theme, meta#themecolor,
+  // persistence and the document 'themechange' event. CR's own entry point
+  // only re-emits the internal bus event the board/detail/term modules use.
   function applyTheme() {
-    var resolved = resolveTheme();
-    var dark = resolved === 'dark';
-    // Defensive (found via a real theme-shadowing bug: `#cr-shell` briefly
-    // carried a redundant bare `tracker-next` class alongside #nextRoot,
-    // re-declaring ext_cr.css's LIGHT token block directly on itself and
-    // shadowing every dark value it should have inherited — see
-    // ext_cr_board.js's buildShell() for the actual fix). ext_cr.css's dark
-    // override only wins over the bare `.tracker-next` rule on an element
-    // that ALSO carries `is-dark` itself (`.tracker-next.is-dark` has higher
-    // specificity than `.tracker-next` alone) — inheritance of the CSS
-    // *custom properties* is not enough once something re-declares them.
-    // Toggling `is-dark` on EVERY element carrying `.tracker-next`, not just
-    // #nextRoot, means a future stray `tracker-next` class (anywhere, for
-    // any reason) can never again silently render half the app in the wrong
-    // theme: whatever picks up the scope class also and always gets `is-dark`
-    // kept in sync with it. The first-run scrim (buildFirstRun() below) is a
-    // deliberate SECOND, independent scope root — it lives outside #nextRoot
-    // entirely and already manages its own `is-dark` via a live
-    // 'theme:changed' listener; this sweep also covers it once it exists,
-    // redundantly but harmlessly (classList.toggle(_, dark) is idempotent).
-    var scopes = document.querySelectorAll('.tracker-next');
-    for (var i = 0; i < scopes.length; i++) scopes[i].classList.toggle('is-dark', dark);
-    if (!syncClassicTheme(resolved)) {
-      // Defensive fallback only — should be unreachable, since app.js (and
-      // its setTheme) is always concatenated before this file (page.py's
-      // build_page(): app.js first, then every ext_*.js sorted by filename).
-      document.dispatchEvent(new CustomEvent('themechange', { detail: { theme: resolved } }));
-    }
-    // Internal ctx bus uses ONE name, 'theme:changed' (cr_board.js's original
-    // name — cr_term.js's listener was updated to match, see ext_cr_term.js's
-    // _wireThemeReactivity). The document-level 'themechange' CustomEvent
-    // dispatched by setTheme() above is a SEPARATE, classic-facing signal.
-    emit('theme:changed', { theme: resolved });
-  }
-  if (window.matchMedia) {
-    var mql = window.matchMedia('(prefers-color-scheme: dark)');
-    var onSystemChange = function () { if (getThemePref() === 'auto') applyTheme(); };
-    if (mql.addEventListener) mql.addEventListener('change', onSystemChange);
-    else if (mql.addListener) mql.addListener(onSystemChange); // Safari <14 fallback
+    if (window.UI && UI.theme) UI.theme.apply(getThemePref(), 'cr');
+    emit('theme:changed', { theme: resolveTheme() });
   }
 
-  // Classic's OWN toggle button (toggleTheme(), app.js) can change the theme
-  // independently of Control Room's control. React to its 'themechange' the
-  // same way an OS scheme flip is reacted to above, so a change made in
-  // EITHER UI leaves the other consistent: an explicit classic choice becomes
-  // Control Room's explicit override too. `_syncingClassicTheme` stops this
-  // from re-entering syncClassicTheme()'s own call to setTheme() above —
-  // without it, applyTheme() -> syncClassicTheme() -> setTheme() ->
-  // 'themechange' -> this listener -> applyTheme() -> ... would loop forever.
+  // A theme change made in classic (or by UI.theme's own auto/OS listener)
+  // reaches the CR bus here. CR-originated changes already emitted above.
   document.addEventListener('themechange', function (e) {
-    if (_syncingClassicTheme) return;
+    if (e && e.detail && e.detail.source === 'cr') return;
     var t = e && e.detail && e.detail.theme;
     if (t !== 'light' && t !== 'dark') return;
-    if (getThemePref() === t) return;   // already in sync (e.g. a redundant re-dispatch)
-    setThemePref(t);   // persists + calls applyTheme(), which re-syncs classic
-                        // (a guarded no-op since it's already `t`) and repaints
-                        // the theme control + #nextRoot.
+    emit('theme:changed', { theme: t });
   });
-
-  // First-paint sync, run SYNCHRONOUSLY at script-eval time (not deferred via
-  // setTimeout like init() below). index.html's own pre-paint inline script
-  // (its own file, not this one — see the report) only knows classic's binary
-  // `localStorage.theme` key: it can't resolve `tracker.theme`'s 'auto' value
-  // or consult matchMedia, so classic can start a page in the wrong theme
-  // whenever the stored `tracker.theme` preference disagrees with whatever
-  // classic last painted. index.html's one big concatenated script tag is the
-  // very last thing before the closing body/html tags (page.py's build_page()), so every
-  // element this touches already exists and nothing has painted yet —
-  // correcting classic here means the brief window where classic is the only
-  // thing visible (before this file's own deferred init() unhides #nextRoot)
-  // already shows the resolved theme, eliminating the flash without touching
-  // index.html.
-  syncClassicTheme(resolveTheme());
 
   // ----------------------------------------------------------------------
   // UI-mode switch (02-shell-and-board.md "Mode switching")
-  // localStorage key: 'tracker.ui' = 'classic' | 'next' (default 'classic').
+  // UI.view (ui.js) owns the document-level work: html[data-view], the
+  // data-region toggles, persistence ('tracker.ui' = 'classic' | 'next') and
+  // the 'ui:view' event. CR only reacts to that event to mount/refresh itself.
   // No reload: both roots stay in the DOM, `hidden` toggles which is shown —
   // a reload would drop the terminal's open PTY streams.
   // ----------------------------------------------------------------------
-  // #diffmodal/#msgmodal are NOT listed here: they're shared overlays (already
-  // invisible by default via `.overlay { display: none }`, made visible only
-  // by their own openers setting an inline display), not classic-only chrome.
-  // Force-hiding them by `[hidden]` (CSS below has `!important`) would beat
-  // that inline display and permanently break their reuse from Control Room —
-  // see the report. The CSS rule for them is left in place (harmless once the
-  // attribute is no longer set here) in case anything else ever sets it.
-  var CLASSIC_SIBLINGS = ['.app', 'footer.foot', '#toasts'];
   function getUiMode() {
+    if (window.UI && UI.view && typeof UI.view.current === 'function') {
+      return UI.view.current() === 'cr' ? 'next' : 'classic';
+    }
     try { return localStorage.getItem('tracker.ui') || 'classic'; } catch (e) { return 'classic'; }
   }
-  function setUiMode(mode) {
-    mode = (mode === 'next') ? 'next' : 'classic';
-    try { localStorage.setItem('tracker.ui', mode); } catch (e) {}
-    var nextRoot = document.getElementById('nextRoot');
-    var isNext = mode === 'next';
-    if (nextRoot) nextRoot.hidden = !isNext;
-    CLASSIC_SIBLINGS.forEach(function (sel) {
-      var el = document.querySelector(sel);
-      if (el) el.hidden = isNext;
-    });
-    if (isNext) {
-      // Edge case the removal above introduces: a modal left open in classic
-      // when the user switches to Control Room would now stay on screen (it's
-      // no longer force-hidden by attribute). Close it via the classic UI's
-      // own closers rather than inventing new hide logic here.
+  // UI.view.set() announces the switch with a document event. In a real
+  // browser that dispatch is synchronous; in the standalone harnesses
+  // document.dispatchEvent is a no-op, so every boot entry point calls
+  // setView() which also invokes the handler directly. The mode guard makes
+  // the real-browser double call (event + direct) idempotent.
+  var _lastViewMode = null;
+  function onUiView(e) {
+    var mode = e && e.detail && e.detail.mode === 'cr' ? 'cr' : 'classic';
+    if (mode === _lastViewMode) return;
+    _lastViewMode = mode;
+    if (mode === 'cr') {
+      // Shared overlays (#msgmodal/#diffmodal) are host chrome, not classic
+      // regions, so the region toggle leaves them alone. Close a modal left
+      // open in classic via the classic UI's own closers.
       if (typeof closeMsg === 'function') closeMsg();
       if (typeof closeDiff === 'function') closeDiff();
       ensureMounted();
@@ -255,7 +170,16 @@ window.CR = window.CR || {};
       if (typeof cur !== 'undefined' && cur && typeof poll === 'function') poll();
       showView(state.view);
     }
-    emit('ui:modeChanged', { mode: mode });
+    // CR's internal bus keeps its pre-S4 names ('next'|'classic');
+    // ext_cr_term.js's ui:modeChanged consumer keys off 'next'.
+    emit('ui:modeChanged', { mode: mode === 'cr' ? 'next' : 'classic' });
+  }
+  document.addEventListener('ui:view', onUiView);
+
+  function setView(mode) {
+    mode = mode === 'cr' ? 'cr' : 'classic';
+    if (window.UI && UI.view && typeof UI.view.set === 'function') UI.view.set(mode);
+    onUiView({ detail: { mode: mode } });
   }
 
   // ----------------------------------------------------------------------
@@ -498,7 +422,7 @@ window.CR = window.CR || {};
   // cr_term.js emit (verified by reading both files, not guessed from the
   // abstract brief) that nothing else in the codebase currently handles.
   // ----------------------------------------------------------------------
-  on('ui:backToClassic', function () { setUiMode('classic'); });
+  on('ui:backToClassic', function () { setView('classic'); });
 
   on('open:help', function () { dialog('help', {}); });
   // Fix 2e: Config's payload contract (cr_dialogs.js's own doc-comment on renderConfig)
@@ -898,8 +822,8 @@ window.CR = window.CR || {};
     });
   });
 
-  window.CR.openConfigSection = function (section) { setUiMode('next'); dialog('config', {section: section}); };
-  window.CR.openInsights = function () { setUiMode('next'); go('insights'); };
+  window.CR.openConfigSection = function (section) { setView('cr'); dialog('config', {section: section}); };
+  window.CR.openInsights = function () { setView('cr'); go('insights'); };
   window.CR.openSession = function (id) { if (getUiMode() === 'next') go('detail', id); else if (typeof pick === 'function') pick(id); };
 
   // Terminal model/effort controls from the detail view — REQUIRED ADDITION,
@@ -1174,25 +1098,14 @@ window.CR = window.CR || {};
   // (gated on soundOn) and, only while the tab is hidden, raises a desktop
   // Notification (also gated on soundOn) — both exactly as classic does,
   // unchanged, and already firing regardless of UI mode. Its own toast()
-  // call writes into the classic `#toasts` div, which setUiMode('next')
-  // hides — invisible in Control Room. So the one thing missing here is a
-  // VISIBLE toast, added by wrapping notifyDone exactly like `track()` a
-  // few lines up (call the real implementation, then do the CR-specific
-  // extra) — reuse, not a second implementation of the detector.
-  //
-  // Double-notification guard: skip the CR toast while `document.hidden` is
-  // true. At that point `_origNotifyDone` above already raised the (soundOn-
-  // gated) desktop Notification; cr_dialogs.js's own toast() ALSO raises its
-  // own separate Notification() whenever `document.hidden`, UNGATED by
-  // soundOn (verified by reading that function) — emitting 'notify' here too
-  // would double THAT desktop alert. Nobody is looking at either toast stack
-  // while the tab is hidden anyway, so skipping the CR one costs nothing.
+  // goes through UI.toast into the shared toast host, which is host chrome
+  // now (visible in both views), so no CR-specific toast is needed. The one
+  // CR-only extra left is the notification nudge.
   var _origNotifyDone = (typeof notifyDone === 'function') ? notifyDone : null;
   if (_origNotifyDone) {
     notifyDone = function (title, sub) {
-      _origNotifyDone(title, sub);   // unchanged: classic toast (hidden here) + soundOn-gated beep/Notification
+      _origNotifyDone(title, sub);   // unchanged: shared toast + soundOn-gated beep/Notification
       if (getUiMode() !== 'next' || !mounted) return;
-      if (!document.hidden) emit('notify', { title: title, meta: sub || '' });
       if (window.CR.dialogs && typeof window.CR.dialogs.showNudgeIfNeeded === 'function') {
         window.CR.dialogs.showNudgeIfNeeded();
       }
@@ -1223,11 +1136,15 @@ window.CR = window.CR || {};
   function buildFirstRun() {
     if (frScrim) return;
     frScrim = document.createElement('div');
-    // `tracker-next` (+ live `is-dark`) directly on this element: it is
-    // appended to <body>, not inside #nextRoot (which is still hidden here —
-    // classic mode hasn't switched yet), so it needs its own token scope
-    // rather than inheriting one from a hidden ancestor.
-    frScrim.className = 'cr-scrim tracker-next' + (resolveTheme() === 'dark' ? ' is-dark' : '');
+    // `tracker-next` directly on this element: it is appended to <body>,
+    // not inside #nextRoot (which is still hidden here — classic mode
+    // hasn't switched yet), so it needs its own token scope rather than
+    // inheriting one from a hidden ancestor. Dark values come from
+    // `:root[data-theme="dark"]` now, so no per-element theme class is
+    // needed. Deliberately NO data-region: it is an overlay, not a view
+    // root — setView('cr') would otherwise re-show it after Skip (its
+    // visibility is hideFirstRun()'s).
+    frScrim.className = 'cr-scrim tracker-next';
     frScrim.hidden = true;
     frScrim.innerHTML =
       '<div class="cr-firstrun" role="dialog" aria-modal="true" aria-labelledby="crFrHeading">' +
@@ -1256,26 +1173,52 @@ window.CR = window.CR || {};
       '</div>';
     document.body.appendChild(frScrim);
     frScrim.addEventListener('click', function (e) { if (e.target === frScrim) hideFirstRun(); });
-    document.getElementById('crFrOpen').addEventListener('click', function () { hideFirstRun(); setUiMode('next'); });
+    document.getElementById('crFrOpen').addEventListener('click', function () { hideFirstRun(); setView('cr'); });
     document.getElementById('crFrSkip').addEventListener('click', function () { hideFirstRun(); });
-    on('theme:changed', function (payload) {
-      frScrim.classList.toggle('is-dark', payload && payload.theme === 'dark');
-    });
   }
   function hideFirstRun() { if (frScrim) frScrim.hidden = true; }
   function markSeen() { try { localStorage.setItem('tracker.next.seen', '1'); } catch (e) {} }
   function seenFirstRun() { try { return localStorage.getItem('tracker.next.seen') === '1'; } catch (e) { return false; } }
 
-  function wireEntryButton() {
-    var insightsButton = document.getElementById('classicInsights');
-    if (insightsButton) insightsButton.addEventListener('click', function () { window.CR.openInsights(); });
-    var btn = document.getElementById('tryNext');
-    if (!btn) return;
-    btn.addEventListener('click', function () {
-      if (seenFirstRun()) { setUiMode('next'); return; }
-      buildFirstRun();
-      markSeen(); // "Show once" (doc) — never reappears after the first click, either button.
-      frScrim.hidden = false;
+  // The classic header's entry buttons carry data-nav (index.html); UI.view
+  // binds their clicks to UI.nav. CR registers the two targets here.
+  function firstRun() {
+    if (seenFirstRun()) { setView('cr'); return; }
+    buildFirstRun();
+    markSeen(); // "Show once" (doc) — never reappears after the first click, either button.
+    frScrim.hidden = false;
+  }
+
+  // ----------------------------------------------------------------------
+  // Cross-view navigation targets (UI.nav). One handler per target; the
+  // shared modules call UI.nav.open(...) and never reach into a view.
+  // ----------------------------------------------------------------------
+  function registerNav() {
+    if (!(window.UI && UI.nav && typeof UI.nav.on === 'function')) return;
+    UI.nav.on('insights', function () {
+      if (typeof window.CR.openInsights === 'function') window.CR.openInsights();
+    });
+    UI.nav.on('first-run', firstRun);
+    UI.nav.on('session', function (args) {
+      if (window.CR && typeof window.CR.openSession === 'function') window.CR.openSession(args && args.id);
+      return true;
+    });
+    UI.nav.on('config', function (args) {
+      if (window.CR && typeof window.CR.openConfigSection === 'function') {
+        window.CR.openConfigSection(args && args.section);
+      }
+    });
+    UI.nav.on('detail:stale', function (args) {
+      if (window.CR && CR.detail && typeof CR.detail.stale === 'function') {
+        CR.detail.stale(args && args.id, args && args.label);
+      }
+    });
+    UI.nav.on('model-update-notice', function (args) {
+      args = args || {};
+      if (window.CR && CR.dialogs && typeof CR.dialogs.modelUpdateNotice === 'function') {
+        return CR.dialogs.modelUpdateNotice(args.update, args.sessionId, args.onSwitch);
+      }
+      return undefined;
     });
   }
 
@@ -1295,9 +1238,9 @@ window.CR = window.CR || {};
   // ----------------------------------------------------------------------
   function init() {
     buildRoots();
-    wireEntryButton();
+    registerNav();
     applyQueryOverride();
-    if (getUiMode() === 'next') setUiMode('next'); // mounts, themes, refreshes, shows
+    if (getUiMode() === 'next') setView('cr'); // mounts, themes, refreshes, shows
   }
   setTimeout(init, 0);
 })();

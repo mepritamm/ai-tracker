@@ -1,41 +1,32 @@
 """Regression tests for three control-room polish fixes in this pass:
 
-1. THE NARRATION DIALOG RENDERED WHITE IN DARK THEME.
+1. THE NARRATION DIALOG'S PALETTE BRIDGE.
    Ground truth (read from the real call path, not assumed): a narration
    entry opened from the control view (ext_cr_detail.js's openTimelineEntry())
    never opens one of ext_cr_dialogs.js's own `.cr`-scoped dialogs -- it calls
    app.js's shared openText()/#msgmodal, the SAME static overlay classic's own
    "Narration" row (openMsg(), app.js) has always used. #msgmodal is a real
    node in index.html, a SIBLING of #nextRoot -- never its descendant -- so it
-   never inherited Control Room's `--surface-*`/`--text-*` tokens, and instead
-   rendered classic's OWN (differently-hued, but separately theme-synced)
-   palette -- a dialog opened FROM the control view that didn't "clearly
-   maintain the color theme for the dark-themed control view."
-   THE FIX (aitracker/web/ext_cr_boot.css): a block of rules repointing
-   #msgmodal's own children at Control Room's real dark tokens, every one
-   gated with the general sibling combinator on
-   `#nextRoot.is-dark:not([hidden]) ~ #msgmodal` -- `.is-dark` is Control
-   Room's own resolved-dark flag, `:not([hidden])` is "the 'next' UI is the
-   one currently shown" -- so classic's own default appearance (#nextRoot
-   hidden, whichever theme its own button last picked) can never match this
-   selector and is left completely untouched.
-   What's asserted below: every rule this fix added that mentions #msgmodal
-   carries that exact gate (nothing can leak into classic's default), and
-   that #nextRoot genuinely precedes #msgmodal in the served page's DOM order
-   (the general sibling combinator `~` only matches a LATER sibling -- if a
-   future edit reordered index.html, this fix would silently stop firing).
-   A real "does this actually paint dark in a browser" check is NOT something
+   never inherited Control Room's `--surface-*`/`--text-*` tokens.
+   W4 PP0 (palette parity) made classic and Control Room resolve the same
+   semantic tokens from the `:root` blocks, so the old dark bridge became a
+   redundant token clone and W5/X2 deleted it. The light bridge survived as a
+   token-only bridge until the review fix wave, when it was deleted too: it
+   re-pointed the shared dialog to different semantic tokens in CR vs classic.
+   What's asserted below: no rule that mentions #msgmodal is scoped by
+   #nextRoot (or any other id), so the two views cannot diverge again, and
+   #nextRoot genuinely precedes #msgmodal in the served page's DOM order.
+   A real "does this actually paint in a browser" check is NOT something
    this stdlib-only, browser-less test suite can perform -- said plainly per
    this task's own instructions, rather than faked with a hollow assertion.
 
 2. THREE HARDCODED SCRIM/BACKDROP COLOURS, NO LIGHT/DARK HANDLING.
    ext_cr_dialogs.css's .cr-backdrop and ext_cr_boot.css's .cr-scrim were both
-   a bare rgba() with no theme awareness. THE FIX: one new `--scrim` token
-   (ext_cr.css), defined under both `.tracker-next` (light) and
-   `.tracker-next.is-dark` (dark), with both sites repointed at it (a literal
-   fallback kept for safety, matching this file's own existing var()-with-
-   fallback convention). ext_cr_board.css's third site (.cr-rail-scrim) is
-   OUT OF SCOPE here -- owned by another agent this pass.
+   a bare alpha colour with no theme awareness. THE FIX: one new `--scrim`
+   token (tokens.css), defined per theme, with both sites repointed at it.
+   W5/X2 removed the last inert literal fallback from ext_cr_boot.css's
+   .cr-scrim, so it is token-only now. ext_cr_board.css's third site
+   (.cr-rail-scrim) is OUT OF SCOPE here -- owned by another agent this pass.
 
 3. THE TERMINAL "CLOSE" BUTTON HAD NO VISIBLE LABEL.
    Every sibling in the same terminal header/control-bar chrome (Config,
@@ -121,57 +112,33 @@ class TestTerminalCloseButtonHasVisibleLabel(unittest.TestCase):
         self.assertNotIn("btn-danger", opening_tag)
 
 
-class TestMsgModalDarkThemeBridgeScopedToControlRoom(unittest.TestCase):
-    """Task 1: aitracker/web/ext_cr_boot.css's #msgmodal dark-theme bridge."""
-
-    GATE = "#nextRoot.is-dark:not([hidden]) ~ #msgmodal"
+class TestMsgModalBridgeRemoved(unittest.TestCase):
+    """The #msgmodal light bridge is deleted: both views resolve the shared
+    :root semantic tokens, so no view-scoped colour rule may return."""
 
     def setUp(self):
         self.css = _read_web_file("ext_cr_boot.css")
 
-    def test_the_gated_bridge_rules_exist(self):
-        self.assertGreaterEqual(
-            self.css.count(self.GATE), 10,
-            "expected a full set of #msgmodal dark-theme bridge rules, all under the same gate",
-        )
-
-    def test_every_msgmodal_selector_is_the_pre_existing_hidden_rule_or_gated(self):
-        # Every selector line that opens a rule mentioning #msgmodal must
-        # either be the pre-existing [hidden] display:none rule (predates
-        # this task) or start with the exact control-room-dark gate above --
-        # proof that nothing this fix added can ever apply outside a
-        # genuinely-active, genuinely-dark control room, i.e. never bleeds
-        # into classic's own default #msgmodal appearance.
-        selector_lines = re.findall(r"^([^\n{]*#msgmodal[^\n{]*)\{", self.css, re.MULTILINE)
-        self.assertGreater(len(selector_lines), 0, "no #msgmodal selectors found at all")
+    def test_no_msgmodal_selector_is_scoped_by_another_id(self):
+        selector_lines = re.findall(
+            r"^([^\n{]*#(?:msgmodal|diffmodal)[^\n{]*)\{", self.css, re.MULTILINE)
+        self.assertGreater(len(selector_lines), 0,
+                           "no #msgmodal/#diffmodal selectors found at all")
+        bad = []
         for raw in selector_lines:
             sel = raw.strip()
             if "[hidden]" in sel:
                 continue
-            self.assertTrue(
-                sel.startswith(self.GATE),
-                "found a #msgmodal selector not gated to control-room dark mode: %r" % sel,
-            )
+            bad.append(sel)
+        self.assertEqual(
+            bad, [],
+            "found #msgmodal/#diffmodal selector(s) outside the [hidden] rule: %r" % bad,
+        )
 
-    def test_bridge_rules_only_use_real_control_room_dark_tokens(self):
-        # Every var() this fix introduces must be one of the doc-defined
-        # tokens ext_cr.css's `.tracker-next.is-dark` block already carries --
-        # never an invented name. Spot-check a representative sample rather
-        # than the entire token set.
-        cr_css = _read_web_file("ext_cr.css")
-        for token in (
-            "--surface-raised", "--surface-sunken", "--surface-top",
-            "--text-primary", "--text-secondary", "--text-muted", "--text-link", "--text-dusk",
-            "--line-default", "--line-subtle", "--line-focus",
-        ):
-            self.assertIn(token + ":", cr_css, "%s is not a real token in ext_cr.css" % token)
-            self.assertIn(token, self.css, "%s introduced in the bridge is never used" % token)
+    def test_the_dark_token_clone_is_gone(self):
+        self.assertNotIn("#nextRoot.is-dark", self.css)
 
     def test_nextroot_precedes_msgmodal_in_served_dom_order(self):
-        # The fix relies on the CSS general sibling combinator (`~`), which
-        # only matches when #nextRoot appears BEFORE #msgmodal among their
-        # shared parent's children -- if a future edit reordered index.html,
-        # this fix would silently stop firing with no visible error.
         html = _read_page()
         next_root_at = html.index("id=nextRoot")
         msgmodal_at = html.index("id=msgmodal")
@@ -182,13 +149,17 @@ class TestSharedScrimToken(unittest.TestCase):
     """Task 2: the shared `--scrim` token and its two owned call sites."""
 
     def setUp(self):
-        self.cr_css = _read_web_file("ext_cr.css")
+        self.cr_css = _read_web_file("tokens.css")
 
     def _block(self, selector, after=None):
         text = self.cr_css if after is None else self.cr_css[after:]
-        start = text.index(selector + " {")
+        # PP0: the semantic blocks lead a comma list of scope selectors.
+        match = re.search(re.escape(selector) + r"\s*(?:,[^{}]*)?\{", text)
+        if not match:
+            raise AssertionError("block not found for %r" % selector)
+        start = match.start()
         depth = 0
-        for i in range(start, len(text)):
+        for i in range(match.end() - 1, len(text)):
             if text[i] == "{":
                 depth += 1
             elif text[i] == "}":
@@ -198,9 +169,8 @@ class TestSharedScrimToken(unittest.TestCase):
         raise AssertionError("unterminated block for %r" % selector)
 
     def test_scrim_token_defined_for_both_light_and_dark(self):
-        light_block = self._block(".tracker-next")
-        dark_start = self.cr_css.index(".tracker-next.is-dark {")
-        dark_block = self._block(".tracker-next.is-dark")
+        light_block = self._block(':root:not([data-theme="dark"])')
+        dark_block = self._block(':root[data-theme="dark"]')
         self.assertIn("--scrim:", light_block)
         self.assertIn("--scrim:", dark_block)
         # Different values per theme (the whole point of a token here) --
@@ -215,8 +185,8 @@ class TestSharedScrimToken(unittest.TestCase):
     def test_owned_backdrop_sites_use_the_token(self):
         dialogs_css = _read_web_file("ext_cr_dialogs.css")
         boot_css = _read_web_file("ext_cr_boot.css")
-        self.assertIn("var(--scrim,", dialogs_css)
-        self.assertIn("var(--scrim,", boot_css)
+        self.assertIn("var(--scrim", dialogs_css)
+        self.assertIn("var(--scrim", boot_css)
         # The two rules these replaced (.cr-backdrop / .cr-scrim) no longer
         # hardcode a bare, un-themed rgba() as their *only* value.
         backdrop = re.search(r"\.cr \.cr-backdrop \{([^}]*)\}", dialogs_css).group(1)

@@ -580,6 +580,7 @@ window.CR = window.CR || {};
   // always wrong. Kept, not deleted, so the next markup-bound interpolation has the
   // right helper to hand rather than reaching for a raw template string.
   function esc(s) {
+    if (window.UI && typeof window.UI.esc === 'function') return window.UI.esc(s);
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
@@ -778,16 +779,26 @@ window.CR = window.CR || {};
 
     // Model marker chip: the server's display label (registry.py model_label -- server owns
     // the label, so no JS re-derivation), raw id in the tooltip; null when unknown.
+    // Built on the shared UI.chip primitive (tone=model); the cr-model-chip class
+    // stays as the layout hook both views already style.
     function modelChip(s) {
-      return s && s.model_label
-        ? h('span', { class: 'cr-model-chip', title: s.model || null }, [s.model_label]) : null;
+      if (!s || !s.model_label) return null;
+      if (window.UI && typeof window.UI.chip === 'function') {
+        return window.UI.chip(s.model_label, {
+          kind: 'badge', tone: 'model', class: 'cr-model-chip', title: s.model || null
+        });
+      }
+      return h('span', { class: 'cr-model-chip', title: s.model || null }, [s.model_label]);
     }
 
     function wrapChip(s) {
       return window.wrapperChipEl ? window.wrapperChipEl(s && s.wrapper) : null;
     }
 
+    // Shared DOM builder. UI.h is the one primitive; the local fallback keeps
+    // isolated harnesses (which load this file without ui.js) working.
     function h(tag, attrs, children) {
+      if (window.UI && typeof window.UI.h === 'function') return window.UI.h(tag, attrs, children);
       var el = document.createElement(tag);
       attrs = attrs || {};
       Object.keys(attrs).forEach(function (k) {
@@ -803,7 +814,25 @@ window.CR = window.CR || {};
       return el;
     }
 
+    // Shared status dot. UI.dot owns the state colour and the one ui-pulse
+    // animation; the cr-* class stays as the layout/state hook the board CSS
+    // and the existing selectors use.
+    function dotEl(state, cls, pulse) {
+      if (window.UI && typeof window.UI.dot === 'function') {
+        return window.UI.dot(state, { class: cls, pulse: !!pulse });
+      }
+      return h('span', {
+        class: ('ui-dot ' + (cls || '')).replace(/\s+$/, ''),
+        'data-state': state || 'idle',
+        'data-pulse': pulse ? 'true' : 'false'
+      });
+    }
+
     function icon(name, fallbackPath) {
+      if (window.UI && typeof window.UI.icon === 'function') {
+        var shared = window.UI.icon(name);
+        if (shared) return shared;
+      }
       if (ctx && typeof ctx.icon === 'function') {
         var svg = ctx.icon(name);
         if (svg) {
@@ -856,8 +885,8 @@ window.CR = window.CR || {};
       // BUG FIX (theme shadowing): this used to also add `tracker-next` here
       // ("defensively", per this file's old header comment) — but `root` (the
       // `#cr-shell` element boot.js hands in) is always a DESCENDANT of
-      // #nextRoot, which already carries `tracker-next` (and the JS-toggled
-      // `is-dark`). ext_cr.css's `.tracker-next { --surface-raised: #FFFFFF; ... }`
+      // #nextRoot, which already carries `tracker-next` (dark mode is
+      // :root[data-theme="dark"] since S7). ext_cr.css's `.tracker-next { ... }`
       // rule is unconditional: any element that ALSO carries the bare class
       // re-declares every light-theme custom property directly on itself,
       // shadowing the dark values it would otherwise inherit from #nextRoot —
@@ -1804,7 +1833,7 @@ window.CR = window.CR || {};
         onclick: function () { openSession(s.id); }
       }, [
         initials(s),
-        h('span', { class: 'cr-orb-pip ' + pipClassFor(s, now) }),
+        dotEl(sessionState(s, now), 'cr-orb-pip ' + pipClassFor(s, now)),
       ]);
     }
 
@@ -2038,7 +2067,7 @@ window.CR = window.CR || {};
         // instead of competing with it. Same fields as before -- nothing was
         // dropped, only re-laid out.
         h('div', { class: 'cr-rail-r1' }, [
-          h('span', { class: 'cr-rail-dot ' + dotClass }),
+          dotClass ? dotEl(state, 'cr-rail-dot ' + dotClass) : h('span', { class: 'cr-rail-dot' }),
           s.unread ? h('span', { class: 'unread-mark', title: 'Unread', 'aria-label': 'Unread' }) : null,
           h('span', { class: 'cr-rail-title' + (s.agent ? ' cr-rail-title--agent' : '') }, titleChildren),
           // The badge has a THIRD kind, 'failing'. Without it a live session whose
@@ -2382,6 +2411,29 @@ window.CR = window.CR || {};
       }
     }
 
+    // Shared button primitive for the top bar's icon controls. The cr-*
+    // class stays as the layout hook; UI.button supplies the primitive
+    // semantics (type, aria-pressed, focus ring).
+    function topIconButton(opts, kids) {
+      var btn;
+      if (window.UI && typeof window.UI.button === 'function') {
+        btn = window.UI.button('', {
+          kind: 'icon', class: opts.class, title: opts.title, onClick: opts.onclick
+        });
+      } else {
+        btn = h('button', {
+          class: opts.class, type: 'button', title: opts.title,
+          'aria-label': opts.ariaLabel, onclick: opts.onclick
+        });
+      }
+      if (opts.ariaLabel) btn.setAttribute('aria-label', opts.ariaLabel);
+      if (opts.attrs) Object.keys(opts.attrs).forEach(function (k) {
+        btn.setAttribute(k, opts.attrs[k]);
+      });
+      (kids || []).forEach(function (k) { if (k) btn.appendChild(k); });
+      return btn;
+    }
+
     function buildTopBar() {
       els.topbar.innerHTML = '';
 
@@ -2449,11 +2501,28 @@ window.CR = window.CR || {};
       updateDestinationActive();
 
       els.topbar.appendChild(h('span', { class: 'cr-topbar-spacer' }));
-      els.topSearchInput = h('input', {type: 'search', id: 'cr-topsearch-input', placeholder: 'Search sessions',
-        'aria-label': 'Search every session', role: 'combobox', 'aria-autocomplete': 'list',
-        'aria-controls': 'cr-topsearch-list', 'aria-expanded': 'false', autocomplete: 'off',
-        onfocus: openTopSearch, onkeydown: topSearchKey,
-        oninput: function (e) { topSearchActive = -1; uiState.set('query', e.target.value); openTopSearch(); }});
+      var topSearchAttrs = {id: 'cr-topsearch-input', role: 'combobox', 'aria-autocomplete': 'list',
+        'aria-controls': 'cr-topsearch-list', 'aria-expanded': 'false', autocomplete: 'off'};
+      if (window.UI && typeof window.UI.input === 'function') {
+        els.topSearchInput = window.UI.input({
+          kind: 'search', class: 'cr-topsearch-input', placeholder: 'Search sessions',
+          ariaLabel: 'Search every session',
+          onInput: function (value) { topSearchActive = -1; uiState.set('query', value); openTopSearch(); }
+        });
+        Object.keys(topSearchAttrs).forEach(function (k) {
+          els.topSearchInput.setAttribute(k, topSearchAttrs[k]);
+        });
+        els.topSearchInput.addEventListener('focus', openTopSearch);
+        els.topSearchInput.addEventListener('keydown', topSearchKey);
+      } else {
+        els.topSearchInput = h('input', {
+          type: 'search', id: 'cr-topsearch-input', placeholder: 'Search sessions',
+          'aria-label': 'Search every session', role: 'combobox', 'aria-autocomplete': 'list',
+          'aria-controls': 'cr-topsearch-list', 'aria-expanded': 'false', autocomplete: 'off',
+          onfocus: openTopSearch, onkeydown: topSearchKey,
+          oninput: function (e) { topSearchActive = -1; uiState.set('query', e.target.value); openTopSearch(); }
+        });
+      }
       els.topSearchInput.value = searchQuery;
       els.topSearchPop = h('div', {class: 'cr-topsearch-pop', id: 'cr-topsearch-list', role: 'listbox'});
       els.topSearchPop.hidden = true;
@@ -2509,22 +2578,22 @@ window.CR = window.CR || {};
       paintBell();
 
       // Refresh now: re-runs the shared loadSide()/poll() (app.js refreshNow) -- no fetch of its own.
-      els.topbar.appendChild(h('button', {
-        class: 'cr-icon-btn cr-refresh', type: 'button', 'data-refresh': '',
-        title: 'Refresh now (r)', 'aria-label': 'Refresh now', 'aria-keyshortcuts': 'r',
+      els.topbar.appendChild(topIconButton({
+        class: 'cr-icon-btn cr-refresh', title: 'Refresh now (r)', ariaLabel: 'Refresh now',
+        attrs: { 'data-refresh': '', 'aria-keyshortcuts': 'r' },
         onclick: function () { if (typeof refreshNow === 'function') refreshNow(); }
       }, [glyph('redo', ''), h('span', { class: 'cr-topbar-label' }, ['Refresh'])]));
 
       // BLOCKER 1: 'Config'/'Help' labels wrapped in `.cr-topbar-label` so the
       // phone-tier CSS can drop to icon-only — `title`/`aria-label` already
       // carry the full text so the accessible name is unaffected.
-      els.topbar.appendChild(h('button', {
-        class: 'cr-icon-btn', type: 'button', title: 'Config', 'aria-label': 'Config',
+      els.topbar.appendChild(topIconButton({
+        class: 'cr-icon-btn', title: 'Config', ariaLabel: 'Config',
         onclick: function () { ctx && ctx.emit && ctx.emit('open:config'); }
       }, [glyph('gear', ''), h('span', { class: 'cr-topbar-label' }, ['Config'])]));
 
-      els.topbar.appendChild(h('button', {
-        class: 'cr-icon-btn', type: 'button', title: 'Help', 'aria-label': 'Help',
+      els.topbar.appendChild(topIconButton({
+        class: 'cr-icon-btn', title: 'Help', ariaLabel: 'Help',
         onclick: function () { ctx && ctx.emit && ctx.emit('open:help'); }
       }, [glyph('help', ''), h('span', { class: 'cr-topbar-label' }, ['Help'])]));
 
@@ -2558,8 +2627,8 @@ window.CR = window.CR || {};
       // BUG FIX: this used to snapshot `matchMedia(...).matches` ONCE at mount
       // time into a local `systemDark` var, so this control's own highlight
       // went stale the moment the OS scheme flipped while on auto — even
-      // though #nextRoot's real .is-dark class (driven by boot.js's own
-      // resolveTheme(), a live read) updated correctly. Delegating to
+      // though #nextRoot's real data-theme value (driven by UI.theme.apply,
+      // a live read) updated correctly. Delegating to
       // ctx.theme.resolved() (boot.js's real resolveTheme(), re-read fresh on
       // every call) means this button row can never disagree with the theme
       // actually applied to the page. The inline fallback below (same
@@ -2571,10 +2640,32 @@ window.CR = window.CR || {};
         return (p === 'dark' || (p === 'auto' && sysDark)) ? 'dark' : 'light';
       }
       var wrap = h('div', { class: 'cr-theme' });
-      var autoBtn = h('button', { type: 'button', title: 'Follow the system theme' }, ['Auto']);
-      var lightBtn = h('button', { type: 'button', title: 'Light theme' }, ['Light']);
-      var darkBtn = h('button', { type: 'button', title: 'Dark theme' }, ['Dark']);
-      var seg = h('div', { class: 'cr-theme-seg' }, [autoBtn, lightBtn, darkBtn]);
+      var autoBtn, lightBtn, darkBtn, seg;
+      if (window.UI && typeof window.UI.seg === 'function') {
+        // Shared segmented control; .cr-theme-seg keeps the board's pill
+        // geometry and the .is-on paint below keeps the auto/resolved rule.
+        seg = window.UI.seg([
+          { value: 'auto', label: 'Auto' },
+          { value: 'light', label: 'Light' },
+          { value: 'dark', label: 'Dark' }
+        ], {
+          size: 'sm', role: 'toggle', value: pref(), class: 'cr-theme-seg',
+          onChange: function (v) { choose(v); }
+        });
+        var segKids = seg.children || [];
+        autoBtn = segKids[0]; lightBtn = segKids[1]; darkBtn = segKids[2];
+        if (autoBtn) autoBtn.title = 'Follow the system theme';
+        if (lightBtn) lightBtn.title = 'Light theme';
+        if (darkBtn) darkBtn.title = 'Dark theme';
+      }
+      // Isolated DOM harnesses may not expose UI.seg's child buttons; fall
+      // back to the same three-button markup so the control still works.
+      if (!autoBtn || !lightBtn || !darkBtn) {
+        autoBtn = h('button', { type: 'button', title: 'Follow the system theme' }, ['Auto']);
+        lightBtn = h('button', { type: 'button', title: 'Light theme' }, ['Light']);
+        darkBtn = h('button', { type: 'button', title: 'Dark theme' }, ['Dark']);
+        seg = h('div', { class: 'cr-theme-seg' }, [autoBtn, lightBtn, darkBtn]);
+      }
       wrap.appendChild(seg);
 
       // Colour never carries meaning alone (01-foundations.md contrast
@@ -2690,17 +2781,32 @@ window.CR = window.CR || {};
       // --line-agent (wheat-4 analog, still gold-family but distinct from the
       // final glow colour) -> --state-thinking (wheat-5, the pre-existing
       // final-bar colour+glow, unchanged from before this fix).
+      // The bars are a UI.spark (bars) primitive; the recency ramp and the
+      // 4..30px heights stay board-local (the spark's default series colours
+      // and percentage heights are overridden per bar below).
+      var barRoot = null;
+      if (window.UI && typeof window.UI.spark === 'function') {
+        barRoot = window.UI.spark(hist.bins, { kind: 'bars' });
+        els.histBars.appendChild(barRoot);
+      }
       hist.bins.forEach(function (v, i) {
         var fromEnd = n - 1 - i;   // 0 = last (newest) bar
-        var cls = 'cr-hist-bar';
         var h1 = 4 + (hist.peak ? Math.round((v / hist.peak) * 26) : 0);
-        var bar = h('span', { class: cls, style: 'height:' + h1 + 'px' });
+        var bar;
+        if (barRoot) {
+          bar = barRoot.children[i];
+          if (!bar) return;
+          bar.className = (bar.className ? bar.className + ' ' : '') + 'cr-hist-bar';
+          bar.style.height = h1 + 'px';
+        } else {
+          bar = h('span', { class: 'cr-hist-bar', style: 'height:' + h1 + 'px' });
+          els.histBars.appendChild(bar);
+        }
         if (fromEnd === 5) bar.style.background = 'var(--line-default)';
         else if (fromEnd === 4 || fromEnd === 3) bar.style.background = 'var(--line-strong)';
         else if (fromEnd === 2 || fromEnd === 1) bar.style.background = 'var(--line-agent)';
         else if (fromEnd === 0) bar.style.background = 'var(--state-thinking)';
         if (fromEnd === 0) bar.classList.add('is-glow');
-        els.histBars.appendChild(bar);
       });
       els.histBars.setAttribute('aria-label', 'Activity, last hour: peak ' + hist.peak + ' events per minute');
     }
@@ -2798,7 +2904,9 @@ window.CR = window.CR || {};
     function pendingTile(card) {
       var t = { kind: 'pending', card: card };
       var attrs = tileBaseAttrs(t);
-      attrs.class = 'cr-tile cr-tile--pending cr-tile--span2';
+      attrs.class = 'cr-tile cr-tile--pending cr-tile--span2 ui-card';
+      attrs['data-kind'] = 'tile';
+      attrs['data-density'] = 'compact';
       return h('div', attrs, [
         h('div', { class: 'cr-tile-title' }, [card.title || 'Pending work']),
         h('div', { class: 'cr-tile-line' }, [card.summary || '']),
@@ -2873,7 +2981,7 @@ window.CR = window.CR || {};
     // BUG FIX: pr_num/pr_url/pr_repo/pr_state (Claude-only today, empty for other
     // providers — registry.py's shared list dict) reached the SPA but had zero render
     // call sites. Doc 02's tile anatomy: a Landed tile shows "PR number if any" — quiet,
-    // subordinate metadata, so a bare "#123" (linked when pr_url exists), nothing at all
+    // subordinate metadata, so a bare PR number (linked when pr_url exists), nothing at all
     // when pr_num is empty. Never a placeholder.
     //
     // Split pure decision (prInfo, exported below for tests/test_cr_logic.py) from DOM
@@ -2921,7 +3029,7 @@ window.CR = window.CR || {};
       if (s.pinned) kids.push(glyph('pin', '', 'Pinned'));
       var head = h('div', { class: 'cr-tile-head', 'data-state': state }, kids);
       if (state === 'working') {
-        var dot = h('span', { class: 'cr-tile-dot is-working' });
+        var dot = dotEl('working', 'cr-tile-dot is-working', true);
         head.insertBefore(dot, head.firstChild);
       }
       // NOTE: 01-foundations.md's state vocabulary bakes the age straight into the
@@ -3042,7 +3150,9 @@ window.CR = window.CR || {};
       // in ext_cr_board.css now carries border+glow directly; the owner reversed
       // the prior "only when s.bg > 0" restriction that used to live here.)
       var attrs = tileBaseAttrs(t);
-      attrs.class = cls;
+      attrs.class = cls + ' ui-card';
+      attrs['data-kind'] = 'tile';
+      attrs['data-density'] = 'compact';
       attrs.title = (s.prompt || s.title || '(no prompt)') + '\n' + (s.cwd || '') +
         (s.model ? '\nModel: ' + s.model : '');
 
@@ -3119,7 +3229,9 @@ window.CR = window.CR || {};
     // "expand" as its own trailing line.
     function agentGroupTile(t, now) {
       var attrs = tileBaseAttrs(t);
-      attrs.class = 'cr-tile cr-tile--agentgroup';
+      attrs.class = 'cr-tile cr-tile--agentgroup ui-card';
+      attrs['data-kind'] = 'tile';
+      attrs['data-density'] = 'compact';
       attrs.title = 'Agents · ' + t.label;
       var total = t.sessions.length;
       var live = t.sessions.filter(function (s) { return sessionState(s, now) !== 'idle'; }).length;

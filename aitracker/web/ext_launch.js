@@ -147,7 +147,7 @@
   // set. Building it as a body-level sibling (same as #diffmodal/#msgmodal in index.html, and
   // the same reasoning as ext_vt.js's own overlay, whose #ext_vt mount already lives outside
   // .side) sidesteps that trap entirely.
-  var pkOverlay = null, pkTitleEl = null, pkBodyEl = null, pkMix = null;   // pkMix: ExtModels.mount() of the open "new" picker
+  var pkOverlay = null, pkTitleEl = null, pkBodyEl = null, pkMix = null, pkLayer = null;   // pkMix: ExtModels.mount() of the open "new" picker
 
   function buildPicker() {
     pkOverlay = document.createElement("div");
@@ -184,11 +184,15 @@
     document.addEventListener("keydown", function (ev) {
       if (ev.key !== "Escape") return;
       if (!pkOverlay || pkOverlay.style.display !== "flex") return;
+      // UI.modals owns Escape for adopted overlays: when any modal is open it
+      // is the router's to close, never this legacy listener's.
+      if (window.UI && UI.modals && UI.modals.front()) return;
       closePicker();
     });
   }
 
   function closePicker() {
+    if (pkLayer) { var layer = pkLayer; pkLayer = null; layer.close(); }
     if (pkOverlay) pkOverlay.style.display = "none";
   }
 
@@ -217,7 +221,7 @@
         var p = (c && typeof c.path === "string") ? c.path : "";
         if (!p) return;
         var label = (c && typeof c.label === "string" && c.label) ? c.label : p;
-        html += '<button type=button class="cwditem" data-path="' + esc(p) + '" title="' + esc(p) + '">' +
+        html += '<button type=button class="cwditem ui-btn ui-button" data-kind="ghost" data-path="' + esc(p) + '" title="' + esc(p) + '">' +
           '<span class="cwdlabel">' + esc(label) + "</span>" +
           '<span class="cwdpath">' + esc(p) + "</span></button>";
       });
@@ -228,8 +232,8 @@
       '<div class="cwdfreewrap">' +
       '<label class="cwdfreelbl" for=cwdfreeinput>Or type a path</label>' +
       '<div class="cwdfreerow">' +
-      '<input id=cwdfreeinput placeholder="/path/to/project or ~/project" autocomplete=off>' +
-      '<button type=button class="mini" id=cwdfreebtn>Open</button>' +
+      '<input id=cwdfreeinput class="ui-input" data-kind=text placeholder="/path/to/project or ~/project" autocomplete=off>' +
+      '<button type=button class="mini ui-btn ui-button" data-kind="outline" data-size="sm" id=cwdfreebtn>Open</button>' +
       "</div>" +
       '<div class="cwderrmsg" id=cwderrmsg style="display:none"></div>' +
       "</div>";
@@ -252,15 +256,22 @@
   }
 
   function openPicker(mode) {
-    // On a phone, these buttons only exist INSIDE the open sidebar drawer (.side, z-index 60) --
-    // the picker's own overlay reuses app.css's shared .overlay class (z-index 50), same as
-    // every other modal in this app, so left open the drawer would sit ON TOP of the picker and
-    // hide it entirely. Every other place that leaves the drawer (e.g. app.js's own pick())
-    // already closes it first; this does the same rather than bumping z-index for one modal.
+    // On a phone, these buttons only exist INSIDE the open sidebar drawer (.side, the modal
+    // layer minus 3) -- the picker's own overlay reuses app.css's shared .overlay class (the
+    // modal layer), same as every other modal in this app, so left open the drawer would sit ON
+    // TOP of the picker and hide it entirely. Every other place that leaves the drawer (e.g.
+    // app.js's own pick()) already closes it first; this does the same rather than bumping the
+    // layer for one modal.
     if (typeof closeDrawer === "function") closeDrawer();
     if (!pkOverlay) buildPicker();
     pkTitleEl.textContent = (mode === "new" ? "New Claude session" : "New terminal") + " — choose a directory";
     renderPickerBody(mode, { loading: true });
+    // UI.modals owns the stack (Escape, scrim, focus); the legacy display line stays so the
+    // picker still opens in shells that load ext_launch.js without ui.js.
+    if (window.UI && UI.modals) {
+      if (pkLayer) { pkLayer.close(); pkLayer = null; }
+      pkLayer = UI.modals.open({ adopt: pkOverlay, size: "md", onClose: function () { pkLayer = null; } });
+    }
     pkOverlay.style.display = "flex";
     // Server-owned (conventions rule 5): the list of recent directories, already de-duplicated,
     // filtered to ones that still exist, and ordered most-recent-first, comes from the server —

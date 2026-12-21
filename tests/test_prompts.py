@@ -91,7 +91,7 @@ class TestPromptUI(unittest.TestCase):
         web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
- const src=fs.readFileSync(root+'/app.js','utf8'),a=src.indexOf('function attachPromptComplete('),b=src.indexOf('// prompt-complete end',a);
+ const src=fs.readFileSync(root+'/shared.js','utf8'),a=src.indexOf('function attachPromptComplete('),b=src.indexOf('// prompt-complete end',a);
  if(a<0||b<0)throw Error('prompt completion helper missing');
  const calls=[];
  function element(tag){return {tag,children:[],style:{},handlers:{},appendChild(x){this.children.push(x);x.parentElement=this;return x;},remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(x=>x!==this);},addEventListener(n,fn){this.handlers[n]=fn;},setAttribute(){}};}

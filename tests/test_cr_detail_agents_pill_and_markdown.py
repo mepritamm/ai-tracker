@@ -287,7 +287,7 @@ def _md_xss_driver_js(bundle):
     # references to `esc`/`mdBlock` are real reachable globals in production.
     # Pulled from the SAME assembled bundle, not retyped, so a change to
     # either stays honestly pinned.
-    esc_src = re.search(r'const esc\s*=.*', bundle).group(0)
+    esc_src = _extract_function(bundle, "esc")
     md_src = _extract_function(bundle, "md")
     return r"""
 %s
@@ -403,7 +403,7 @@ class TestMarkdownRendererEscapesBeforeTransforming(unittest.TestCase):
 
 def _md_html_safe_driver_js(bundle):
     md_html_safe_src = _extract_function(bundle, "mdHtmlSafe")
-    esc_src = re.search(r'const esc\s*=.*', bundle).group(0)
+    esc_src = _extract_function(bundle, "esc")
     md_src = _extract_function(bundle, "md")
     md_safe_src = _extract_function(bundle, "mdSafe")
     return r"""

@@ -59,6 +59,23 @@
     });
   }
 
+  // CR5: build a terminal action button on the shared UI.button primitive. The
+  // data-action attribute keeps the one delegated _wireStaticHandlers() dispatch
+  // (and the source-level wiring tests) intact; `cls` carries only the layout /
+  // touch-target hooks the terminal CSS still owns.
+  function mkAction(label, action, opts) {
+    opts = opts || {};
+    var btn = UI.button(label, {
+      kind: opts.kind || "ghost",
+      size: opts.size || "md",
+      icon: opts.icon,
+    });
+    btn.setAttribute("data-action", action);
+    if (opts.cls) btn.className = UI.cx(btn.className, opts.cls);
+    if (opts.disabled) btn.disabled = true;
+    return btn;
+  }
+
   var root = null;      // rootEl passed to mount()
   var ctx = null;
   var el = {};           // DOM refs, filled by _build()
@@ -134,21 +151,19 @@
         '<div class="cr-term-resumecmd" data-el="resumecmd" hidden></div>' +
         '<div class="cr-term-homenote" data-el="homenote" hidden></div>' +
       '</div>' +
+      // The Close button stays a literal button with its own cr-term-close class
+      // (never Kill's): test_cr_dialog_theme_and_close_label pins that markup,
+      // and it is the one header control the UI primitives do not own.
       '<div class="cr-term-head-actions">' +
-        '<button type="button" class="cr-term-headpill" data-action="config">' +
-          '<span class="cr-emo tn-emo" aria-hidden="true">' + ico('gear') + '</span>Config</button>' +
-        '<button type="button" class="cr-term-headpill" data-action="help">' +
-          '<span class="cr-emo tn-emo" aria-hidden="true">' + ico('help') + '</span>Help</button>' +
-        // FIX: every OTHER header/control-bar button already pairs icon + a
-        // visible word (Config/Help right above, External terminal/resume, New
-        // tab/terminal/session, Manage terminals, Theme, Copy, Kill below) —
-        // this one shipped icon-only, readable only via title/aria-label. Same
-        // label markup those siblings use (an aria-hidden icon span, then a
-        // plain text node), same `cr-term-close` class (kept distinct from
-        // Kill's own class so it never inherits Kill's destructive styling —
-        // see ext_cr_term.css's own comment on that button's CSS).
         '<button type="button" class="cr-term-close" data-action="close" title="Close — detaches, does not kill" aria-label="Close terminal — detaches, does not kill"><span class="cr-emo tn-emo" aria-hidden="true">' + ico('close') + '</span>Close</button>' +
       '</div>';
+    var headActions = head.querySelector(".cr-term-head-actions");
+    headActions.insertBefore(
+      mkAction("Help", "help", { icon: "help", size: "sm", cls: "cr-term-headpill" }),
+      headActions.firstChild);
+    headActions.insertBefore(
+      mkAction("Config", "config", { icon: "gear", size: "sm", cls: "cr-term-headpill" }),
+      headActions.firstChild);
     shell.appendChild(head);
 
     // ---- control bar — every button from doc 05's table, nothing dropped ----
@@ -160,45 +175,66 @@
       // Split button (termSplit, app.js) is mounted into this group right after the innerHTML.
       '<div class="cr-term-group" data-group="primary"></div>' +
       '<div class="cr-term-divider"></div>' +
-      '<div class="cr-term-group" data-group="windows">' +
-        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="new-tab" disabled>' + ico('expand') + ' New tab</button>' +
-        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="new-terminal">' + ico('plus') + ' New terminal</button>' +
-        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="new-claude">' + ico('plus') + ' New Claude session</button>' +
-        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="compose">Compose</button>' +
-      '</div>' +
+      '<div class="cr-term-group" data-group="windows"></div>' +
       '<div class="cr-term-divider"></div>' +
       '<div class="cr-term-group" data-group="manage">' +
-        '<button type="button" class="cr-term-btn cr-term-btn-ghost" data-action="lineage">Lineage</button>' +
-        '<button type="button" class="cr-term-btn cr-term-btn-ghost cr-term-btn-manage" data-action="manage">' +
-          '<span class="cr-emo" aria-hidden="true">' + ico('menu') + '</span> Manage terminals' +
-          '<span class="cr-term-badge" data-el="badge" hidden>0</span>' +
-        '</button>' +
+        // test_lineage.py pins this literal toolbar entry; keep it as a
+        // UI-classed button rather than a UI.button() node.
+        '<button type="button" class="ui-btn ui-button" data-kind="ghost" data-action="lineage">Lineage</button>' +
       '</div>' +
       '<div class="cr-term-right">' +
-        '<div class="cr-term-seg" role="group" aria-label="Renderer">' +
-          '<button type="button" data-renderer="xterm" aria-pressed="true">xterm.js</button>' +
-          '<button type="button" data-renderer="grid" aria-pressed="false">grid</button>' +
-        '</div>' +
-        '<button type="button" class="cr-term-themebtn" data-action="theme">' +
-          '<span class="cr-emo tn-emo" aria-hidden="true">' + ico('sun') + '</span>Theme</button>' +
+        '<button type="button" class="ui-btn ui-button cr-term-themebtn" data-kind="ghost" data-action="theme">' +
+          '<span class="cr-emo tn-emo" aria-hidden="true">' + ico('sun') + '</span>' +
+          '<span class="ui-btn__label">Theme</span></button>' +
       '</div>';
+    var windowsGroup = bar.querySelector('[data-group="windows"]');
+    windowsGroup.appendChild(mkAction("New tab", "new-tab", { icon: "expand", disabled: true }));
+    windowsGroup.appendChild(mkAction("New terminal", "new-terminal", { icon: "plus" }));
+    windowsGroup.appendChild(mkAction("New Claude session", "new-claude", { icon: "plus" }));
+    windowsGroup.appendChild(mkAction("Compose", "compose", {}));
+    var manageGroup = bar.querySelector('[data-group="manage"]');
+    var manageBtn = mkAction("Manage terminals", "manage", { icon: "menu", cls: "cr-term-btn-manage" });
+    var badge = document.createElement("span");
+    badge.className = "cr-term-badge";
+    badge.setAttribute("data-el", "badge");
+    badge.hidden = true;
+    badge.textContent = "0";
+    manageBtn.appendChild(badge);
+    manageGroup.appendChild(manageBtn);
+    var rendererSeg = UI.seg(
+      [{ value: "xterm", label: "xterm.js" }, { value: "grid", label: "grid" }],
+      { value: st.renderer, class: "cr-term-seg", onChange: function (v) { _setRenderer(v); } }
+    );
+    rendererSeg.setAttribute("aria-label", "Renderer");
+    bar.querySelector(".cr-term-right").insertBefore(
+      rendererSeg, bar.querySelector(".cr-term-themebtn"));
     shell.appendChild(bar);
 
     // ---- fork / notice banner (conditional) — owned by the MOUNT POINT, per doc 05's
     // "Behaviour that must survive the redesign": a renderer switch must leave it on screen. ----
-    var notice = document.createElement("div");
-    notice.className = "cr-term-notice";
+    var notice = UI.banner({
+      kind: "warn",
+      text: " ",
+      class: "cr-term-notice",
+      actions: [{
+        label: "See lineage",
+        kind: "ghost",
+        onClick: function () { _openLineageDialog(); },
+      }],
+    });
     notice.hidden = true;
-    notice.innerHTML =
-      '<span class="cr-term-notice-text" data-el="noticetext"></span>' +
-      '<button type="button" class="cr-term-notice-link" data-action="lineage">See lineage</button>';
     shell.appendChild(notice);
 
-    // ---- PTY pane — dark in both themes ----
+    // ---- PTY pane — dark in both themes (PP3) ----
+    // data-force-theme re-resolves the semantic tokens to their dark values for
+    // this subtree (tokens.css owns the scope), so the pane and status bar read
+    // the same dark tokens as the rest of the app instead of a frozen palette.
     var frame = document.createElement("div");
     frame.className = "cr-term-paneframe";
+    frame.setAttribute("data-force-theme", "dark");
     var pane = document.createElement("div");
     pane.className = "cr-term-pane";
+    pane.setAttribute("data-force-theme", "dark");
     pane.innerHTML =
       '<div class="cr-term-pane-placeholder" data-el="placeholder">No terminal open yet.</div>' +
       '<div class="cr-term-pane-blank" data-el="blank" hidden>' +
@@ -211,15 +247,36 @@
     var status = document.createElement("div");
     status.className = "cr-term-statusbar";
     status.hidden = true;
+    status.setAttribute("data-force-theme", "dark");
+    // The /login pill stays a literal <button> (test_cr_term_login_pill.py pins
+    // its markup); it wears the ui-chip class contract. Model/effort are built
+    // with UI.chip and inserted ahead of it.
     status.innerHTML =
       '<div class="cr-term-ctxreadout" data-el="ctxreadout"></div>' +
       '<div class="cr-term-status-right">' +
-        '<button type="button" class="cr-term-pill cr-term-pill-model" data-action="model" hidden data-el="modelpill">model</button>' +
-        '<button type="button" class="cr-term-pill cr-term-pill-effort" data-action="effort" hidden data-el="effortpill">effort</button>' +
-        '<button type="button" class="cr-term-pill cr-term-pill-login" data-action="login" hidden data-el="loginpill" title="Types /login into Claude Code. Use when Claude is idle at its prompt. Signs in for every Claude Code session on this machine — choosing a different login method signs out the existing claude.ai login.">/login</button>' +
-        '<button type="button" class="cr-term-iconbtn" data-action="copy">' + ico('copy') + ' Copy</button>' +
-        '<button type="button" class="cr-term-iconbtn cr-term-kill" data-action="kill">' + ico('stop') + ' Kill</button>' +
+        '<button type="button" class="ui-chip cr-term-pill cr-term-pill-login" data-kind="filter" data-tone="model" data-action="login" hidden data-el="loginpill" title="Types /login into Claude Code. Use when Claude is idle at its prompt. Signs in for every Claude Code session on this machine — choosing a different login method signs out the existing claude.ai login.">/login</button>' +
       '</div>';
+    var statusRight = status.querySelector(".cr-term-status-right");
+    var modelPill = UI.chip("model", {
+      kind: "filter", tone: "model", class: "cr-term-pill cr-term-pill-model",
+    });
+    modelPill.setAttribute("data-action", "model");
+    modelPill.setAttribute("data-el", "modelpill");
+    modelPill.hidden = true;
+    var effortPill = UI.chip("effort", {
+      kind: "filter", tone: "model", class: "cr-term-pill",
+    });
+    effortPill.setAttribute("data-action", "effort");
+    effortPill.setAttribute("data-el", "effortpill");
+    effortPill.hidden = true;
+    statusRight.insertBefore(effortPill, statusRight.firstChild);
+    statusRight.insertBefore(modelPill, statusRight.firstChild);
+    statusRight.appendChild(mkAction("Copy", "copy", {
+      icon: "copy", size: "sm", cls: "cr-term-iconbtn",
+    }));
+    statusRight.appendChild(mkAction("Kill", "kill", {
+      icon: "stop", kind: "danger", size: "sm", cls: "cr-term-iconbtn cr-term-kill",
+    }));
     shell.appendChild(status);
 
     // ---- footnote + dialog triggers ----
@@ -258,14 +315,14 @@
       rendererSeg: bar.querySelector(".cr-term-seg"),
       themeBtn: bar.querySelector('[data-action="theme"]'),
       notice: notice,
-      noticeText: notice.querySelector('[data-el="noticetext"]'),
+      noticeText: notice.querySelector(".ui-banner__text"),
       pane: pane,
       placeholder: pane.querySelector('[data-el="placeholder"]'),
       blank: pane.querySelector('[data-el="blank"]'),
       status: status,
       ctxreadout: status.querySelector('[data-el="ctxreadout"]'),
-      modelPill: status.querySelector('[data-el="modelpill"]'),
-      effortPill: status.querySelector('[data-el="effortpill"]'),
+      modelPill: modelPill,
+      effortPill: effortPill,
       loginPill: status.querySelector('[data-el="loginpill"]'),
       copyBtn: status.querySelector('[data-action="copy"]'),
       killBtn: status.querySelector('[data-action="kill"]'),
@@ -276,11 +333,16 @@
     // Split button (termSplit, app.js). Its buttons carry no data-action, so _wireStaticHandlers never
     // double-wires them; the shared document-level listeners handle keys/outside presses.
     var ts = termSplit({
-      key: "cr-term", primaryCls: "cr-term-btn cr-term-btn-solid", caretCls: "cr-term-btn cr-term-btn-solid",
+      key: "cr-term", primaryCls: "ui-btn ui-button", caretCls: "ui-btn ui-button",
       resumable: false,
       titles: { resume: "Resume this session in a terminal right here (claude --resume)",
                 open: "Open a terminal right here, cd'd to this session's folder" },
     });
+    // UI.button's variant attributes are data-*; termSplit only takes class
+    // strings, so set the solid variant on its three button nodes directly.
+    ts._ts.res.setAttribute("data-kind", "solid");
+    ts._ts.open.setAttribute("data-kind", "solid");
+    ts._ts.caret.setAttribute("data-kind", "solid");
     bar.querySelector('[data-group="primary"]').appendChild(ts);
     termSplitOn(ts, {
       resume: function () { _openInline(st.sessionId, "resume"); },
@@ -296,9 +358,6 @@
   function _wireStaticHandlers() {
     el.overlay.querySelectorAll("[data-action]").forEach(function (btn) {
       btn.addEventListener("click", function () { _onAction(btn.getAttribute("data-action")); });
-    });
-    el.rendererSeg.querySelectorAll("[data-renderer]").forEach(function (btn) {
-      btn.addEventListener("click", function () { _setRenderer(btn.getAttribute("data-renderer")); });
     });
   }
 
@@ -365,22 +424,28 @@
     return null;
   }
 
-  // ===== FIX 1: force the PTY pane dark in both app themes (doc 05 "Layout") =================
-  // mountInto()'s `opts` argument only ever reads `opts.renderer` (see the seam comment above) —
-  // passing {theme:"dark"} there, as this file used to, was silently ignored. The grid renderer's
-  // palette instead comes from var(--app)/var(--text)/var(--ring2) (ext_vt.css:94,106), which flip
-  // with the CLASSIC dashboard's <html>.light class — a class ext_cr_boot.js deliberately never
-  // touches — so a user who had ever set classic to light mode saw this inline pane render light,
-  // contradicting the doc. Fixed caller-side via the handle's real setTheme(), called once the
-  // handle actually resolves (see _openInline's onForked below) and again after any renderer
-  // switch (see _setRenderer below). The values are the SAME frozen dark literals ext_cr_term.css
-  // already uses for this pane/status bar — not a second, invented palette:
-  //   background #12100E — cr_term.css's own frozen --surface-inverse (.cr-term-pane's background)
-  //   foreground #E4D8CA — cr_term.css's own frozen --text-primary (.cr-term-pane's color)
-  //   cursor     #E5CB79 — the one frozen accent literal in that file (.cr-term-ctxbarfill)
-  var DARK_PANE_THEME = { background: "#12100E", foreground: "#E4D8CA", cursor: "#E5CB79" };
+  // ===== force the PTY pane dark in both app themes (doc 05 "Layout", PP3) ==================
+  // The pane root carries data-force-theme="dark", so the semantic tokens (and
+  // the --term-* terminal tokens S6 adds) resolve to their dark values there.
+  // The engine's own theme is read back off the pane at apply time — never a
+  // second, literal palette in this file. The semantic fallbacks keep the pane
+  // usable if the terminal token set is absent.
+  function _paneToken(name) {
+    try {
+      if (!el.pane || typeof window.getComputedStyle !== "function") return "";
+      var v = window.getComputedStyle(el.pane).getPropertyValue(name);
+      return v ? String(v).trim() : "";
+    } catch (e) { return ""; }
+  }
+  function _paneTheme() {
+    return {
+      background: _paneToken("--term-bg") || _paneToken("--surface-inverse"),
+      foreground: _paneToken("--term-fg") || _paneToken("--text-primary"),
+      cursor: _paneToken("--term-cursor") || _paneToken("--text-thinking"),
+    };
+  }
   function _applyDarkTheme(handle) {
-    if (handle && typeof handle.setTheme === "function") handle.setTheme(DARK_PANE_THEME);
+    if (handle && typeof handle.setTheme === "function") handle.setTheme(_paneTheme());
   }
 
   // ===== open / close ========================================================================
@@ -986,8 +1051,9 @@
     _updateFootnote();
   }
   function _syncRendererSeg() {
-    el.rendererSeg.querySelectorAll("[data-renderer]").forEach(function (btn) {
-      var active = btn.getAttribute("data-renderer") === st.renderer;
+    if (!el.rendererSeg) return;
+    el.rendererSeg.querySelectorAll("[data-value]").forEach(function (btn) {
+      var active = btn.getAttribute("data-value") === st.renderer;
       btn.setAttribute("aria-pressed", active ? "true" : "false");
     });
   }

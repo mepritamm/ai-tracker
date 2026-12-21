@@ -1334,13 +1334,15 @@ class TestCRLogic(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Theme-scope regression: "selecting Dark leaves the whole app light".
 #
-# Root cause (measured live): ext_cr.css's dark tokens are declared as
+# Root cause (measured live): ext_cr.css's dark tokens used to be declared as
 # `.tracker-next.is-dark`, and the light tokens as a BARE `.tracker-next`.
-# `#cr-shell` used to carry its own bare `tracker-next` class in addition to
+# `#cr-shell` carried its own bare `tracker-next` class in addition to
 # `#nextRoot` (its ancestor) — so it re-declared the light token block
 # directly on itself, shadowing every dark value it should have inherited.
-# The invariant that must hold from now on: once the theme has resolved to
-# dark, EVERY element carrying `.tracker-next` also carries `.is-dark`.
+# W4 PP0 moved the semantic palettes to `:root` / `:root[data-theme="dark"]`,
+# and W5/X2 stopped UI.theme.apply toggling `.is-dark` at all. The invariant
+# now: dark is resolved once on the root element, and no `.tracker-next`
+# element needs (or gets) a per-element theme class.
 #
 # This exercises the REAL init -> ensureMounted -> CR.board.mount ->
 # applyTheme flow (not just the pure derivations TestCRLogic reaches into
@@ -1438,6 +1440,7 @@ function makeReal(tag) {
 }
 
 var docBody = makeReal('body');
+var docRoot = makeReal('html');
 var nextRoot = makeReal('div');
 nextRoot.id = 'nextRoot';
 nextRoot.className = 'tracker-next cr';
@@ -1452,7 +1455,7 @@ window.document = {
   querySelector: function (sel) { return queryAllReal(docBody, sel)[0] || null; },
   querySelectorAll: function (sel) { return queryAllReal(docBody, sel); },
   addEventListener: function () {}, removeEventListener: function () {}, dispatchEvent: function () {},
-  documentElement: dummy, body: docBody, head: dummy, readyState: "complete"
+  documentElement: docRoot, body: docBody, head: dummy, readyState: "complete"
 };
 
 var _THEME_STORAGE = {};
@@ -1505,11 +1508,11 @@ _THEME_JS_MID = r"""
 """
 
 _THEME_JS_TAIL = r"""
-var out = { scopes: [], mountedIds: Object.keys(_idRegistry) };
+var out = { scopes: [], mountedIds: Object.keys(_idRegistry),
+            rootTheme: docRoot.getAttribute('data-theme') };
 queryAllReal(docBody, '.tracker-next').forEach(function (el) {
   out.scopes.push({ id: el.id || null, classes: Array.from(el._classes).sort() });
 });
-out.nextRootIsDark = nextRoot.classList.contains('is-dark');
 console.log("===CR_THEME_JSON_START===");
 console.log(JSON.stringify(out));
 """
@@ -1551,7 +1554,8 @@ class TestCRThemeScope(unittest.TestCase):
         cls.OUT = _extract_theme_json(stdout)
 
     def test_nextroot_resolves_dark(self):
-        self.assertTrue(self.OUT["nextRootIsDark"], "resolved theme should be dark per seeded localStorage")
+        self.assertEqual(self.OUT["rootTheme"], "dark",
+                         "UI.theme.apply should resolve dark on the root element per seeded localStorage")
 
     def test_shell_actually_mounted(self):
         """Sanity check so the invariant below can't pass VACUOUSLY on an empty
@@ -1562,15 +1566,17 @@ class TestCRThemeScope(unittest.TestCase):
         self.assertIn("cr-shell", self.OUT["mountedIds"],
                       "CR.board.mount() should have built #cr-shell; ids seen: %r" % self.OUT["mountedIds"])
 
-    def test_every_tracker_next_element_also_carries_is_dark(self):
-        """The actual regression guard: no element carrying `.tracker-next` may
-        lack `is-dark` once the theme has resolved to dark -- otherwise that
-        element's own bare `.tracker-next {...}` rule (ext_cr.css) re-declares
-        the LIGHT token block directly on itself, shadowing the dark values it
-        should inherit from its #nextRoot ancestor (the live bug this pins:
-        `#cr-shell` used to carry a redundant bare `tracker-next` class)."""
-        offenders = [s for s in self.OUT["scopes"] if "is-dark" not in s["classes"]]
-        self.assertEqual(offenders, [], "these elements carry tracker-next without is-dark: %r" % offenders)
+    def test_no_tracker_next_element_needs_a_theme_class(self):
+        """The actual regression guard for the new mechanism: dark lives on
+        `:root[data-theme="dark"]`, so no `.tracker-next` element may carry a
+        per-element `is-dark` class. If one reappears, a component is
+        re-introducing the old shadowing mechanism (the live bug this test
+        was born from: `#cr-shell` re-declaring the light token block on
+        itself). The scope list must be non-empty so this cannot pass
+        vacuously."""
+        self.assertTrue(self.OUT["scopes"], "no .tracker-next elements mounted")
+        offenders = [s for s in self.OUT["scopes"] if "is-dark" in s["classes"]]
+        self.assertEqual(offenders, [], "these elements still carry is-dark: %r" % offenders)
 
 
 # ---------------------------------------------------------------------------

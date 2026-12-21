@@ -130,7 +130,7 @@ class ClassicReducedMotionTest(unittest.TestCase):
         """
         # Find the index of the `.dot.live{` rule that sets the pulseDot animation
         dot_live_match = re.search(
-            r"\.dot\.live\{[^}]*background:var\(--st-working\)[^}]*animation:pulseDot",
+            r"\.dot\.live\{[^}]*background:var\(--state-working\)[^}]*animation:pulseDot",
             self.css_stripped
         )
         self.assertIsNotNone(
@@ -141,7 +141,7 @@ class ClassicReducedMotionTest(unittest.TestCase):
 
         # Find the index of the .dot.amber rule
         dot_amber_match = re.search(
-            r"\.dot\.amber\{[^}]*background:var\(--amber\)[^}]*animation:pulseAmber",
+            r"\.dot\.amber\{[^}]*background:var\(--state-awaiting\)[^}]*animation:pulseAmber",
             self.css_stripped
         )
         self.assertIsNotNone(
@@ -269,7 +269,7 @@ class ClassicReducedMotionTest(unittest.TestCase):
     def test_dot_live_has_outline_fallback_in_reduced_motion(self):
         """A live dot must stay identifiable without motion, not just stop moving."""
         decls = self._rm_rule(".dot.live")
-        self.assertRegex(decls, r"outline\s*:\s*2px\s+solid\s+var\(\s*--st-working\s*\)",
+        self.assertRegex(decls, r"outline\s*:\s*2px\s+solid\s+var\(\s*--state-working\s*\)",
                          ".dot.live missing outline fallback in reduced-motion block")
         self.assertRegex(decls, r"outline-offset\s*:\s*2px",
                          ".dot.live missing outline-offset in reduced-motion block")
@@ -277,7 +277,7 @@ class ClassicReducedMotionTest(unittest.TestCase):
     def test_dot_amber_has_outline_fallback_in_reduced_motion(self):
         """Same for the amber (waiting) dot."""
         decls = self._rm_rule(".dot.amber")
-        self.assertRegex(decls, r"outline\s*:\s*2px\s+solid\s+var\(\s*--amber\s*\)",
+        self.assertRegex(decls, r"outline\s*:\s*2px\s+solid\s+var\(\s*--state-awaiting\s*\)",
                          ".dot.amber missing outline fallback in reduced-motion block")
         self.assertRegex(decls, r"outline-offset\s*:\s*2px",
                          ".dot.amber missing outline-offset in reduced-motion block")
@@ -291,7 +291,7 @@ class ClassicReducedMotionTest(unittest.TestCase):
 
     def test_nowbanner_dot_has_outline_fallback_in_reduced_motion(self):
         decls = self._rm_rule(".nowbanner .dot")
-        self.assertRegex(decls, r"outline\s*:\s*2px\s+solid\s+var\(\s*--blue\s*\)",
+        self.assertRegex(decls, r"outline\s*:\s*2px\s+solid\s+var\(\s*--accent\s*\)",
                          ".nowbanner .dot missing outline fallback in reduced-motion block")
         self.assertRegex(decls, r"outline-offset\s*:\s*2px",
                          ".nowbanner .dot missing outline-offset in reduced-motion block")
@@ -318,7 +318,7 @@ class ClassicReducedMotionTest(unittest.TestCase):
         """The animation stops, but the element must stay identifiable -- a static
         box-shadow standing in for the flashcard keyframe's peak, not silence."""
         decls = self._rm_rule(".flash")
-        self.assertRegex(decls, r"box-shadow\s*:\s*0\s+0\s+0\s+3px\s+rgba\(",
+        self.assertRegex(decls, r"box-shadow\s*:\s*0\s+0\s+0\s+3px\s+color-mix\(",
                          ".flash missing a static box-shadow fallback in reduced-motion block")
 
     def test_pulse_animations_still_exist_outside_reduced_motion(self):
@@ -332,10 +332,10 @@ class ClassicReducedMotionTest(unittest.TestCase):
         # .dot.live and .dot.amber should still reference the animations.
         # The rules might have been updated but must still exist with animation references.
         self.assertRegex(self.css_stripped,
-                        r"\.dot\.live\{[^}]*background:var\(--st-working\)[^}]*animation:pulseDot",
+                        r"\.dot\.live\{[^}]*background:var\(--state-working\)[^}]*animation:pulseDot",
                         ".dot.live animation rule was deleted or the animation reference changed")
         self.assertRegex(self.css_stripped,
-                        r"\.dot\.amber\{[^}]*background:var\(--amber\)[^}]*animation:pulseAmber",
+                        r"\.dot\.amber\{[^}]*background:var\(--state-awaiting\)[^}]*animation:pulseAmber",
                         ".dot.amber animation rule was deleted or the animation reference changed")
 
     def test_override_relationship_in_both_directions(self):

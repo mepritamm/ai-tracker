@@ -13,9 +13,9 @@
  *
  * The mounted root carries BOTH classes together — `<div id=nextRoot class="tracker-next
  * cr">` (aitracker/web/index.html:170) — so `.tracker-next`'s custom properties are
- * visible to anything scoped under `.cr` on the same element; `.is-dark` toggles onto
- * that same node (aitracker/web/ext_cr_boot.css:12), so `.cr.is-dark …` below is a valid
- * compound selector for dark-theme overrides.
+ * visible to anything scoped under `.cr` on the same element. Dark-theme overrides
+ * key off `:root[data-theme="dark"]` (S7), since UI.theme.apply no longer toggles
+ * the legacy `.is-dark` class.
  *
  * cr.css also defines a type/spacing/radius/motion scale beyond raw colors
  * (`--fs-*`, `--space-*`, `--gap-*`, `--radius-*`, `--motion-*`, mostly as min/max
@@ -137,7 +137,9 @@
   border-color: var(--line-agent);
   color: var(--text-thinking);
   box-shadow: var(--glow-working, var(--glow-agent-soft));
-  animation: crd-pulse 2.4s infinite;
+  /* PP2: the one shared pulse, coloured by currentColor (was the private
+     crd-pulse gold keyframe). */
+  animation: ui-pulse 2.4s infinite;
 }
 .cr .crd-pill-state.crd-state-flagged {
   background: var(--surface-flagged);
@@ -287,14 +289,14 @@
    ext_cr_detail.js) is now a real toggle, always rendered in both states.
    Pinned reads as visibly "on" the same way the row1 icon buttons'
    `.is-active` state does elsewhere in this file, but with the solid-action
-   fill (`--fill-action`/`--text-on-action`, same as `.crd-btn-solid`) rather
-   than the flagged tokens, since "pinned" isn't a flagged/warning state. */
+   fill (`--fill-action`/`--text-on-action`) rather than the flagged tokens,
+   since "pinned" isn't a flagged/warning state. */
 .cr .crd-pin.is-on {
   background: var(--fill-action);
   border-color: transparent;
   color: var(--text-on-action);
 }
-.cr.is-dark .crd-pin.is-on {
+[data-theme="dark"] .cr .crd-pin.is-on {
   background: var(--text-primary);
   color: var(--surface-inverse);
 }
@@ -337,12 +339,12 @@
    own tint) — brick surface/border/text
    when failing. Everything else stays neutral, so a coloured chip always means
    something." */
-.cr .crd-statchip-failing {
+.cr .statchip-failing {
   background: var(--surface-failed);
   border-color: var(--line-failed);
 }
-.cr .crd-statchip-failing .crd-statchip-label,
-.cr .crd-statchip-failing .crd-statchip-val {
+.cr .statchip-failing .crd-statchip-label,
+.cr .statchip-failing .crd-statchip-val {
   color: var(--text-failed);
 }
 
@@ -389,7 +391,6 @@
   cursor: pointer;
   flex: 0 0 auto;
 }
-.cr .crd-flagbtn.is-active,
 .cr .crd-iconbtn.is-active {
   background: var(--surface-flagged);
   border-color: var(--line-flagged);
@@ -442,20 +443,13 @@
   white-space: nowrap;
 }
 
+/* Same paint as the board's UI.button[data-kind="solid"] (--accent), so the
+   detail and board solid buttons match in both themes. The old
+   [data-theme="dark"] .crd-btn-solid inversion is gone. */
 .cr .crd-btn-solid {
-  background: var(--fill-action);
+  background: var(--accent);
   color: var(--text-on-action);
-  border-color: transparent;
-}
-.cr.is-dark .crd-btn-solid,
-.cr.is-dark .crd-btn-outline {
-  background: var(--text-primary);
-  color: var(--surface-inverse);
-}
-.cr .crd-btn-outline {
-  background: transparent;
-  color: var(--text-primary);
-  border-color: var(--line-strong);
+  border-color: var(--accent);
 }
 .cr .crd-btn-bare {
   background: none;
@@ -492,7 +486,7 @@
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--line-default);
-  background: var(--surface-page);
+  background: var(--surface-page-tex);
   color: var(--text-primary);
 }
 .cr .crd-search-results { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
@@ -545,7 +539,7 @@
   padding: 8px 10px;
   border-radius: 6px;
   border: 1px solid var(--line-default);
-  background: var(--surface-page);
+  background: var(--surface-page-tex);
   color: var(--text-primary);
 }
 
@@ -636,14 +630,32 @@
   height: 26px;
   display: flex;
   gap: 2px;
+  /* ui-meter clips its parts; the spine's leading edge deliberately sits
+     4px proud of the bar, so the meter's overflow is opened back up. */
+  overflow: visible;
 }
 
+/* UI.seg supplies the spine's buttons/keyboard semantics; the crd-seg*
+   classes stay as the view's layout hooks (widths, state paint, animation). */
+.cr .spine-segs {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
 .cr .crd-seg {
   position: relative;
   flex-grow: 0;
   flex-shrink: 0;
   border: none;
+  border-radius: 0;
   padding: 0;
+  min-height: 0;
+  font-size: inherit;
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -688,7 +700,8 @@
   height: 7px;
   border-radius: 999px;
   background: var(--state-thinking);
-  animation: crd-pulse 2.4s infinite;
+  color: var(--state-thinking);
+  animation: ui-pulse 2.4s infinite;
   flex: 0 0 auto;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -702,6 +715,10 @@
     animation: none;
     outline: 2px solid var(--state-working);
     outline-offset: 2px;
+  }
+  .cr .crd-state-dot.is-working,
+  .cr .crd-phone-orb.crd-state-working {
+    animation: none;
   }
 }
 .cr .crd-seg-edge {
@@ -730,11 +747,8 @@
   outline-offset: 2px;
 }
 
-@keyframes crd-pulse {
-  0%   { box-shadow: 0 0 0 0 rgba(217,184,85,.5); }
-  70%  { box-shadow: 0 0 0 8px rgba(217,184,85,0); }
-  100% { box-shadow: 0 0 0 0 rgba(217,184,85,0); }
-}
+/* PP2: the private crd-pulse keyframe is gone; every dot in this file now uses
+   the shared ui-pulse (tokens.css), coloured by currentColor. */
 
 .cr .crd-spine-gutter {
   position: relative;
@@ -918,9 +932,10 @@
 .cr .crd-spine-scroll.is-panning .crd-seg,
 .cr .crd-spine-scroll.is-panning .crd-mark { transition: none; } /* follow the finger */
 
-/* a light sweep across the running segment -- the "still working" tell */
-.cr .crd-spine { --crd-shimmer: rgba(255,255,255,.55); }
-.tracker-next.is-dark .crd-spine { --crd-shimmer: rgba(255,235,180,.14); }
+/* a light sweep across the running segment -- the "still working" tell.
+   PP0: --shimmer is a token (light/dark values in tokens.css); the private
+   per-mode literal pair is gone. */
+.cr .crd-spine { --crd-shimmer: var(--shimmer); }
 /* NO `overflow: hidden` on the segment here, deliberately: .crd-seg-edge is
    absolutely positioned to sit 4px PROUD of the bar (top/bottom: -4px), so
    clipping the segment would silently amputate the design's leading edge. It is
@@ -930,7 +945,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 0; /* under the label, over the fill -- never washing out the text */
+  z-index: var(--z-base); /* under the label, over the fill -- never washing out the text */
   pointer-events: none;
   background: linear-gradient(100deg, transparent 22%, var(--crd-shimmer) 50%, transparent 78%);
   background-size: 220% 100%;
@@ -940,8 +955,8 @@
    classes rather than a blanket child rule, because .crd-seg-edge is absolutely
    positioned and `position: relative` would knock it out of place. */
 .cr .crd-seg-running .crd-seg-running-label,
-.cr .crd-seg-running .crd-seg-running-elapsed { position: relative; z-index: 1; }
-.cr .crd-seg-running .crd-seg-edge { z-index: 2; }
+.cr .crd-seg-running .crd-seg-running-elapsed { position: relative; z-index: var(--z-raised); }
+.cr .crd-seg-running .crd-seg-edge { z-index: var(--z-sticky); }
 /* the running segment's leading edge and the NOW tick breathe on the same 2.4s
    clock as the dot, so the three read as one heartbeat rather than three */
 .cr .crd-seg-edge { animation: crd-edge-breathe var(--motion-pulse-duration, 2.4s) ease-in-out infinite; }
@@ -1221,14 +1236,8 @@
 }
 .cr .crd-note-row:last-of-type { border-bottom: none; }
 .cr .crd-note-body { font-size: 13px; margin-bottom: 6px; }
-.cr .crd-note-chip {
-  display: inline-block;
-  font-size: 10px;
-  padding: 2px 8px;
-  border-radius: 999px;
-}
-.cr .crd-chip-quiet { background: var(--surface-agent-quiet); color: var(--text-thinking); }
-.cr .crd-chip-sunken { background: var(--surface-sunken); color: var(--text-muted); }
+.cr .note-tone-quiet { background: var(--surface-agent-quiet); color: var(--text-thinking); }
+.cr .note-tone-sunken { background: var(--surface-sunken); color: var(--text-muted); }
 .cr .crd-note-actions { margin-left: 10px; }
 .cr .crd-note-actions button svg { width: calc(1em * var(--ico-scale)); height: calc(1em * var(--ico-scale)); }
 .cr .crd-note-actions button:disabled { opacity: .5; cursor: not-allowed; }
@@ -1327,7 +1336,7 @@
 }
 .cr .crd-agent-row-item:last-child { border-bottom: none; }
 .cr .crd-state-dot { width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; }
-.cr .crd-state-dot.is-working { background: var(--state-thinking); animation: crd-pulse 2.4s infinite; }
+.cr .crd-state-dot.is-working { background: var(--state-thinking); color: var(--state-thinking); animation: ui-pulse 2.4s infinite; }
 .cr .crd-state-dot.is-done { background: var(--state-idle); }
 .cr .crd-state-dot.is-waiting { background: transparent; box-shadow: inset 0 0 0 1.5px var(--state-thinking); }
 .cr .crd-agent-title {
@@ -1381,7 +1390,7 @@
   border-radius: 6px;
   padding: 7px 9px;
   font-size: 12.5px;
-  background: var(--surface-page);
+  background: var(--surface-page-tex);
   color: var(--text-primary);
 }
 
@@ -1395,7 +1404,7 @@
 /* model-update-nudge: the model chip's "a newer version exists" marker — the chip's own
    title attribute names it; this is just the visible ↑, in the same tone as the dialog's
    .cr-model-update-notice (ext_cr_dialogs.css). */
-.cr .crd-model-update-mark { color: var(--text-awaiting, #9A4F19); font-weight: 700; }
+.cr .crd-model-update-mark { color: var(--text-awaiting); font-weight: 700; }
 
 /* ============================== conversation timeline ============================== */
 
@@ -1490,7 +1499,7 @@
    unbreakable tokens actually break once the box CAN shrink; prose still wraps
    at normal word boundaries first since that's preferred over an arbitrary
    mid-token break. */
-.cr .crd-entry-agentmsg { border-left: 2px solid var(--state-working, #1c9163); padding-left: 8px; }
+.cr .crd-entry-agentmsg { border-left: 2px solid var(--state-working); padding-left: 8px; }
 .cr .crd-agentmsg-head { font-size: 11px; font-weight: 600; color: var(--text-muted); }
 .cr .crd-agentmsg-head svg { width: calc(12px * var(--ico-scale, 1)); height: calc(12px * var(--ico-scale, 1)); }
 .cr .crd-narration-text {
@@ -1557,7 +1566,7 @@
 .cr .cblock .mmdftag {
   position: absolute; top: 6px; left: 10px; font: 600 10px/1 var(--font-mono);
   letter-spacing: .4px; color: var(--text-awaiting); background: var(--surface-awaiting);
-  border: 1px solid var(--line-awaiting); border-radius: 5px; padding: 4px 8px; z-index: 2;
+  border: 1px solid var(--line-awaiting); border-radius: 5px; padding: 4px 8px; z-index: var(--z-sticky);
 }
 .cr .cblock.mmdfall .mdpre { padding-top: 32px; }
 .cr .codecopy {
@@ -1751,7 +1760,7 @@
      on top of both, so a toast/nudge can still cover the *screen* but never
      the primary input action. This does not fix the toast/nudge overlapping
      EACH OTHER — that needs a change on their own side (not owned here). */
-  z-index: 960;
+  z-index: var(--z-phonebar);
 }
 .cr .crd-phone-input {
   flex: 1 1 auto;
@@ -2009,8 +2018,9 @@
   .cr .crd-phone-orb.crd-state-working {
     background: var(--surface-agent-active);
     border-color: var(--line-agent);
+    color: var(--state-working);
     box-shadow: var(--glow-agent);
-    animation: crd-pulse 2.4s infinite;
+    animation: ui-pulse 2.4s infinite;
   }
   .cr .crd-phone-orb.crd-state-flagged {
     background: var(--surface-flagged);
@@ -2179,7 +2189,7 @@
    `::before` overlay where the visual glyph must stay small.
    ============================================================ */
 @media (max-width: 480px) {
-  /* Search/Flag icon buttons (`.crd-iconbtn`, incl. `.crd-flagbtn`): explicit
+  /* Search/Flag icon buttons (`.crd-iconbtn`): explicit
      28x28 box, `position: relative` already set. A `::before` overlay
      expands the invisible hit area without enlarging the visible circle or
      disturbing `.crd-flag-badge` (a real DOM child, unaffected by a sibling
@@ -2307,8 +2317,8 @@
 
 /* Session switch: hide the previous session's panels until the new one paints (cache hit or fetch). */
 .cr .crd.crd-is-loading .crd-col-body, .cr .crd.crd-is-loading .crd-header { visibility: hidden; }
-.cr .crd.crd-is-loading::after { content: "Loading session…"; display: block; padding: 24px; color: var(--cr-muted, #888); animation: sessLoadShow 0s .15s both; }
+.cr .crd.crd-is-loading::after { content: "Loading session…"; display: block; padding: 24px; color: var(--text-muted); animation: sessLoadShow 0s .15s both; }
 .cr .crd.crd-is-error .crd-col-body, .cr .crd.crd-is-error .crd-header { visibility: hidden; }
-.cr .crd.crd-is-error::after { content: attr(data-err); display: block; padding: 24px; color: var(--cr-bad, #c33); }
+.cr .crd.crd-is-error::after { content: attr(data-err); display: block; padding: 24px; color: var(--text-failed); }
 .cr .crd.crd-is-refreshing .crd-header { opacity: .7; }
-.cr .crd.crd-is-refreshing .crd-header::after { content: attr(data-snap); display: block; font-size: 11px; color: var(--cr-muted, #888); }
+.cr .crd.crd-is-refreshing .crd-header::after { content: attr(data-snap); display: block; font-size: 11px; color: var(--text-muted); }

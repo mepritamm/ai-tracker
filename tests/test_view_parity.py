@@ -11,8 +11,9 @@ provider (providers/claude.py, providers/auggie.py) already emits.
 DEFECT B -- classic's pinned row (`app.css` `.sitem.pinned`) painted amber
 (`var(--amber-bg)`) while the control room's pinned marker (`--state-pinned` in ext_cr.css,
 aliased to `--text-dusk`) is blue, per the owner's explicit "pin -- blue" instruction. Fixed
-by defining classic's own `--pin-blue`/`--pin-blue-bg` tokens in app.css (both themes, same
-resolved hex values as ext_cr.css's --state-pinned) and using them on `.sitem.pinned`.
+by pointing `.sitem.pinned` at the shared `--accent-surface` token (S7 later deleted the
+`--pin-blue`/`--pin-blue-bg` aliases it originally used); both themes inherit the shared
+accent tokens, which resolve to the same --text-dusk hue CR's --state-pinned uses.
 
 Idiom: static CSS-source checks (no node needed) for DEFECT B, mirroring
 TestCollapsedRailAlignmentCss in tests/test_cr_rail_polish.py. DEFECT A is proven by running
@@ -85,28 +86,27 @@ class TestPinnedMarkerTokenParity(unittest.TestCase):
     def setUpClass(cls):
         cls.css = _extract_style_content(_read_page())
 
-    def test_pin_blue_defined_in_dark_default_root(self):
-        # dark is the DEFAULT (bare :root, not html.light) in this file -- confirmed by
-        # reading app.css's own :root/html.light split before writing this.
-        self.assertIn("--pin-blue:#A8C0C9", self.css)
+    def test_pin_blue_aliases_are_deleted(self):
+        # S7 (X1): the classic pin aliases are gone; the pinned row reads the
+        # shared accent tokens directly, so both themes inherit one hue.
+        self.assertNotIn("--pin-blue:", self.css)
+        self.assertNotIn("--pin-blue-bg:", self.css)
+        self.assertIn(".sitem.pinned{background:var(--accent-surface)}", self.css)
 
-    def test_pin_blue_defined_in_light_theme(self):
-        self.assertIn("--pin-blue:#395D6A", self.css)
-
-    def test_pin_blue_bg_wash_defined_in_both_themes(self):
-        self.assertIn("--pin-blue-bg:rgba(168,192,201,.16)", self.css)
-        self.assertIn("--pin-blue-bg:rgba(57,93,106,.14)", self.css)
+    def test_accent_dusk_is_the_text_dusk_hue_in_both_themes(self):
+        # --accent-dusk aliases --text-dusk; --text-dusk itself is dual-themed.
+        self.assertGreaterEqual(self.css.count("--accent-dusk: var(--text-dusk)"), 2)
+        self.assertIn("--text-dusk: #395D6A", self.css)   # light
+        self.assertIn("--text-dusk: #A8C0C9", self.css)   # dark
 
     def test_pinned_row_rule_uses_the_blue_token_not_amber(self):
-        self.assertIn(".sitem.pinned{background:var(--pin-blue-bg)}", self.css)
+        self.assertIn(".sitem.pinned{background:var(--accent-surface)}", self.css)
         self.assertNotIn(".sitem.pinned{background:var(--amber-bg)}", self.css)
 
-    def test_token_not_defined_in_only_one_theme_block(self):
-        # A colour with only one definition would borrow the wrong theme's token whenever the
-        # OTHER theme is active. Both hex values (dark #A8C0C9, light #395D6A) must each appear
-        # exactly once as a --pin-blue assignment.
-        self.assertEqual(self.css.count("--pin-blue:#A8C0C9"), 1)
-        self.assertEqual(self.css.count("--pin-blue:#395D6A"), 1)
+    def test_cr_state_pinned_resolves_to_the_same_hue(self):
+        # CR's own pinned marker is the same --text-dusk alias, so classic and CR
+        # resolve to one colour per theme by construction.
+        self.assertGreaterEqual(self.css.count("--state-pinned: var(--text-dusk)"), 2)
 
 
 # ---------------------------------------------------------------------------

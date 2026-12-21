@@ -33,10 +33,39 @@
   var _idSeq = 0;
 
   // ---------------------------------------------------------------------------
+  // Shared UI adapters (S3/CR4)
+  //
+  // ui.js is loaded before this file in the real page, so the production path
+  // delegates the DOM builder, icons, the modal host and the toast host to the
+  // shared primitives. The legacy implementations below are kept as a fallback
+  // for the standalone harnesses that load this file on its own (no ui.js), and
+  // for the CR-specific chrome UI.modals does not model (glyph/title/context
+  // header, per-dialog Escape hooks, session-scoped teardown).
+  // ---------------------------------------------------------------------------
+
+  function uiModals() {
+    try {
+      if (typeof window !== 'undefined' && window.UI && window.UI.modals &&
+          typeof window.UI.modals.open === 'function') return window.UI.modals;
+    } catch (e) {}
+    return null;
+  }
+
+  function uiToast() {
+    try {
+      if (typeof window !== 'undefined' && window.UI && typeof window.UI.toast === 'function') return window.UI.toast;
+    } catch (e) {}
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
   // small utilities
   // ---------------------------------------------------------------------------
 
   function h(tag, attrs, children) {
+    if (typeof window !== 'undefined' && window.UI && typeof window.UI.h === 'function') {
+      return window.UI.h.apply(window.UI, arguments);
+    }
     var el = document.createElement(tag);
     attrs = attrs || {};
     for (var k in attrs) {
@@ -82,6 +111,9 @@
   }
 
   function icon(name, cls) {
+    if (typeof window !== 'undefined' && window.UI && typeof window.UI.icon === 'function') {
+      return window.UI.icon(name, { class: 'cr-glyph' + (cls ? ' ' + cls : ''), cls: cls || '' });
+    }
     if (_ctx && typeof _ctx.icon === 'function') {
       // ctx.icon(name) returns an SVG STRING, not a DOM node (see ext_cr_boot.js's
       // icon()) — wrap it to get a real element, matching cr_board.js's icon().
@@ -273,6 +305,21 @@
   function toast(opts) {
     if (typeof opts === 'string') opts = { title: opts };
     opts = opts || {};
+    var shared = uiToast();
+    if (shared) {
+      // CR4: the shared toast owns the stack, timing and a11y. CR's extra
+      // payload shapes map onto it: `text` is the notify-bus alias for title,
+      // `meta` the sub-line, `duration` the lifetime, and an action/onClick
+      // becomes the toast's action button.
+      var sharedOpts = { sub: opts.meta, kind: opts.kind || 'info', ms: opts.duration || 8000 };
+      if (opts.actionLabel && typeof opts.onAction === 'function') {
+        sharedOpts.action = { label: opts.actionLabel, onClick: opts.onAction };
+      } else if (typeof opts.onClick === 'function') {
+        sharedOpts.action = { label: opts.actionLabel || 'Open', onClick: opts.onClick };
+      }
+      shared(opts.title || opts.text || 'Finished', sharedOpts);
+      return function () {};
+    }
     if (!_toastHost) return;
     var title = opts.title || opts.text || 'Finished';
     var dismissed = false;
@@ -368,7 +415,10 @@
     _toastHost = h('div', { class: 'cr-toast-host', 'aria-live': 'polite' });
     _root.appendChild(_layer);
     _root.appendChild(_toastHost);
-    document.addEventListener('keydown', onDocKeydown);
+    // UI.modals installs the one document Escape router in the real page.
+    // The legacy router is only for standalone harnesses that load this file
+    // without ui.js (and for the extracted-function tests).
+    if (!uiModals()) document.addEventListener('keydown', onDocKeydown);
     if (ctx && typeof ctx.on === 'function') {
       // Shared bus convention (documented in the handoff report): any module can raise
       // a toast without depending on this module directly by emitting 'notify'.
@@ -431,6 +481,66 @@
     return { backdrop: backdrop, panel: panel, body: body };
   }
 
+  // CR4: host a CR dialog in the shared UI.modals stack via its adopt path.
+  // The CR wrap becomes UI's scrim (`.ui-scrim`), and the builder's own
+  // `.cr-dialog` panel becomes UI's `.modal` layer element — so every builder
+  // keeps a live `chrome.panel` (isConnected, title/context updates, terminal
+  // focus) while UI owns stacking, Escape, focus trap and scroll lock.
+  // `entry.rawClose` bypasses the agent-map Escape hook; the wrapped
+  // `layer.close` is what UI's Escape router calls, so the hook still gets
+  // first refusal (close the slide-over pane, not the dialog).
+  function openHosted(modals, name, payload, built, opener) {
+    var wrap = h('div', { class: 'cr-dialog-wrap' });
+    var panel = built.panel;
+    if (panel && panel.classList && panel.classList.add) panel.classList.add('modal');
+    if (wrap.appendChild) wrap.appendChild(panel);
+    if (_layer && _layer.appendChild) _layer.appendChild(wrap);
+    var entry = {
+      name: name, wrap: wrap, panel: panel, opener: opener, update: built.update,
+      wantsPoll: !!built.wantsPoll,
+      sid: (payload && payload.sessionId) || '',
+      wantsSession: !!built.wantsSession,
+      onEscape: built.onEscape, onClose: built.onClose,
+      hosted: true,
+    };
+    var layer = modals.open({
+      adopt: wrap,
+      onClose: function () {
+        var i = _stack.indexOf(entry);
+        if (i >= 0) _stack.splice(i, 1);
+        if (wrap && typeof wrap.remove === 'function') wrap.remove();
+        if (typeof entry.onClose === 'function') { try { entry.onClose(); } catch (e) {} }
+        if (!_stack.length && _layer) _layer.setAttribute('aria-hidden', 'true');
+        if (entry.opener && typeof entry.opener.focus === 'function') {
+          try { entry.opener.focus({ preventScroll: true }); } catch (e2) {}
+        }
+        if (_ctx && typeof _ctx.emit === 'function') _ctx.emit('dialog:closed', { name: entry.name });
+      },
+    });
+    entry.layer = layer;
+    entry.rawClose = layer.close;
+    layer.close = function () {
+      if (typeof entry.onEscape === 'function' && entry.onEscape() === true) return;
+      entry.rawClose();
+    };
+    // A scrim click is a plain dismiss (the old .cr-backdrop called close()
+    // directly), not an Escape: bypass the onEscape hook.
+    if (wrap && typeof wrap.addEventListener === 'function') {
+      wrap.addEventListener('click', function (e) {
+        if (!e || e.target !== wrap) return;
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        entry.rawClose();
+      }, true);
+    }
+    if (_layer && _layer.setAttribute) _layer.setAttribute('aria-hidden', 'false');
+    _stack.push(entry);
+    if (typeof built.onPanel === 'function') built.onPanel(panel);
+    var f = panel && panel.querySelector ? panel.querySelector(FOCUSABLE) : null;
+    try { (f || panel).focus({ preventScroll: true }); } catch (e3) {}
+    if (!f && panel && panel.setAttribute) panel.setAttribute('tabindex', '-1');
+    if (_ctx && typeof _ctx.emit === 'function') _ctx.emit('dialog:opened', { name: name });
+  }
+
   // CR.dialogs.open(name, payload)
   //
   // Ground-truth check against the sibling modules already on disk (cr_detail.js,
@@ -453,6 +563,12 @@
     var opener = document.activeElement;
     var built = builder(payload || {});
     if (!built) return;
+    var sharedModals = null;
+    try {
+      if (typeof window !== 'undefined' && window.UI && window.UI.modals &&
+          typeof window.UI.modals.open === 'function') sharedModals = window.UI.modals;
+    } catch (e) {}
+    if (sharedModals) { openHosted(sharedModals, name, payload || {}, built, opener); return; }
     var wrap = h('div', { class: 'cr-dialog-wrap' }, [built.backdrop, built.panel]);
     _layer.appendChild(wrap);
     _layer.setAttribute('aria-hidden', 'false');
@@ -465,6 +581,7 @@
       sid: (payload && payload.sessionId) || '',   // '' = session-less (flags, help, config...)
       wantsSession: !!built.wantsSession, onEscape: built.onEscape, onClose: built.onClose };
     _stack.push(entry);
+    if (typeof built.onPanel === 'function') built.onPanel(built.panel);
     // Focus the first focusable control, else the panel itself.
     var f = built.panel.querySelector(FOCUSABLE);
     (f || built.panel).focus({ preventScroll: true });
@@ -472,10 +589,14 @@
     if (_ctx && typeof _ctx.emit === 'function') _ctx.emit('dialog:opened', { name: name });
   }
 
-  // CR.dialogs.close() — closes the topmost dialog only.
+  // CR.dialogs.close() — closes the topmost dialog only. The hosted path goes
+  // through UI.modals (rawClose bypasses the agent-map Escape hook, matching
+  // the old direct close()); UI's onClose does the shared teardown.
   function close() {
-    var entry = _stack.pop();
+    var entry = topEntry();
     if (!entry) return;
+    if (entry.hosted) { entry.rawClose(); return; }
+    _stack.pop();
     entry.untrap();
     entry.wrap.remove();
     if (typeof entry.onClose === 'function') { try { entry.onClose(); } catch (e) {} }
@@ -490,14 +611,16 @@
   // other than keepSid (same teardown as close()). Session-less dialogs (sid '') stay open.
   function closeSession(keepSid) {
     if (!_layer) return;
-    for (var i = _stack.length - 1; i >= 0; i--) {
-      var entry = _stack[i];
-      if (!entry.sid || entry.sid === keepSid) continue;
-      _stack.splice(i, 1);
+    // Iterate a copy: the hosted onClose splices the live stack.
+    _stack.slice().forEach(function (entry) {
+      if (!entry.sid || entry.sid === keepSid) return;
+      if (entry.hosted) { entry.rawClose(); return; }
+      var i = _stack.indexOf(entry);
+      if (i >= 0) _stack.splice(i, 1);
       entry.untrap();
       entry.wrap.remove();
       if (_ctx && typeof _ctx.emit === 'function') _ctx.emit('dialog:closed', { name: entry.name });
-    }
+    });
     if (!_stack.length) _layer.setAttribute('aria-hidden', 'true');
   }
 
@@ -1984,12 +2107,18 @@
     var tty = payload.tty;
     var chrome = buildChrome('claude-login', payload.title || 'Claude Code login', 'gear', '~', true);
     chrome.panel.classList.add('cr-dialog-login');
+    var mountedPanel = chrome.panel;
     // Capture phase: runs before the terminal's own keydown handler, which would send Esc to claude.
-    chrome.panel.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
-      e.preventDefault(); e.stopPropagation();
-      var t = topEntry(); if (t && t.panel === chrome.panel) close();
-    }, true);
+    // Attached through onPanel so the same handler lands on the UI.modals host
+    // when the dialog is hosted (the builder's panel is the adopted layer).
+    function onPanel(panel) {
+      mountedPanel = panel;
+      panel.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape' || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault(); e.stopPropagation();
+        var t = topEntry(); if (t && t.panel === mountedPanel) close();
+      }, true);
+    }
     var statusEl = h('div', { class: 'cr-claude-login-status' }, ['Complete the login in the terminal below. Closing this window ends this terminal.']);
     var connEl = h('div', { class: 'cr-claude-login-conn' });
     var termEl = h('div', { class: 'cr-login-term' });
@@ -2010,7 +2139,7 @@
         if (r.status === 404) {
           gone = true; teardown();
           var t = topEntry();
-          if (t && t.panel === chrome.panel) close();
+          if (t && t.panel === mountedPanel) close();
           else statusEl.textContent = 'This login terminal has ended. Close this window.';
           return;
         }
@@ -2026,7 +2155,7 @@
       if (wasGone) fin();
       else Promise.resolve(crCall('/api/term/close', 'POST', window.ExtVT.ttyBody(tty, {}, ''))).then(fin, fin);
     }
-    return { backdrop: chrome.backdrop, panel: chrome.panel, onClose: onClose };
+    return { backdrop: chrome.backdrop, panel: chrome.panel, onClose: onClose, onPanel: onPanel };
   }
 
   function quickPromptsBlock() {
@@ -2301,6 +2430,18 @@
           segmented([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], themeVal, function (v) {
             if (_ctx && _ctx.theme && _ctx.theme.set) _ctx.theme.set(v);
           })));
+        // Palette picker: lists the shared registry (UI.palettes). The
+        // `classic` entry is a global [data-palette] block that applies to
+        // both views; `tracker` is the default and removes the attribute.
+        var paletteApi = (window.UI && window.UI.palette) ? window.UI.palette : null;
+        var palettes = (window.UI && window.UI.palettes) || [];
+        if (paletteApi && palettes.length) {
+          var paletteVal = (typeof paletteApi.current === 'function') ? paletteApi.current() : 'tracker';
+          body.appendChild(cfgRow('Palette', null, 'Colour palette for both views.',
+            segmented(palettes.map(function (p) { return [p.id, p.name || p.id]; }), paletteVal, function (v) {
+              if (typeof paletteApi.apply === 'function') paletteApi.apply(v);
+            })));
+        }
         // Re-applies the last server-known-good icon style/scale -- used to snap the
         // LIVE preview (applyIconStyle, applied instantly by the two rows below, ahead
         // of any server round-trip) back if a save is rejected. serverRow's own
@@ -3648,6 +3789,8 @@
         var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 0 16 20'); svg.setAttribute('aria-hidden', 'true');
         svg.setAttribute('class', 'cr-lineage-connector');
+        // One identity hue per lane (depth), wrapping at the five --flow-* tokens.
+        svg.style.color = 'var(--flow-' + ((depth - 1) % 5 + 1) + ')';
         var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         path.setAttribute('d', 'M2 0 V10 H15'); path.setAttribute('fill', 'none');
         path.setAttribute('stroke', 'currentColor'); svg.appendChild(path); line.appendChild(svg);

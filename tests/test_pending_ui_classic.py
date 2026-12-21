@@ -199,10 +199,13 @@ _DRIVER = r"""
   find($("msgbody"), (e) => e.textContent === "Open session: T").onclick();
   OUT.picked = picked;
   var viaCR = [];
-  window.CR = { openSession: (id) => { viaCR.push(id); } };
+  // S4: pendingOpenSession goes through UI.nav; CR registers the 'session'
+  // handler in production, so stand that handler up here.
+  var offSession = UI.nav.on('session', (args) => { viaCR.push(args.id); return true; });
   await openPendingItem("abc123abc123");
   find($("msgbody"), (e) => e.textContent === "Open session: T").onclick();
   OUT.via_cr = viaCR;
+  offSession();
   openPendingList({ items: [{ id: "abc123abc123", label: "l", path: "/w/x", branch: "b", session_note: "created this worktree: <b>T</b>" }], tmp: [], running: false });
   var note = find($("msgbody"), (e) => e.className === "ps" && e.textContent.indexOf("created this worktree") === 0);
   OUT.note_text = note ? note.textContent : null;
@@ -236,8 +239,11 @@ _DRIVER = r"""
 class TestPendingUiClassic(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(_APP, encoding="utf-8") as fh:
-            src = fh.read()
+        web = os.path.dirname(_APP)
+        # S4: shared widgets (esc/md/openText/...) live in shared.js; ui.js
+        # defines UI.esc for the shared esc wrapper. Load in page order.
+        src = "\n".join(open(os.path.join(web, name), encoding="utf-8").read()
+                        for name in ("ui.js", "shared.js", "app.js"))
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "h.js")
             with open(path, "w", encoding="utf-8") as fh:
@@ -271,7 +277,7 @@ class TestPendingUiClassic(unittest.TestCase):
         self.assertEqual(self.O["launched_session"], [["/w", "resume", "go", {"session": "S1"}]])
         self.assertEqual(self.O["bar_labels"][:3], ["Resume", "Copy prompt", "Open session: T"])
         self.assertEqual(self.O["picked"], ["S1"])      # no window.CR -> classic pick()
-        self.assertEqual(self.O["via_cr"], ["S1"])      # window.CR.openSession preferred
+        self.assertEqual(self.O["via_cr"], ["S1"])      # UI.nav 'session' handler preferred
         self.assertEqual(self.O["note_text"], "created this worktree: <b>T</b>")
         self.assertTrue(self.O["note_html_untouched"])  # textContent, not innerHTML
 

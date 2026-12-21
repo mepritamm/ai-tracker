@@ -161,11 +161,13 @@ _LISTENER_RE = re.compile(r'^document\.addEventListener\("(?:click|pointerdown|k
 
 
 def helpers_js(with_listeners=True):
-    app = read("app.js")
+    # S4 lifted the split-button widget to shared.js; the terminal-launch helpers
+    # it calls (trackerIsLocal, termExt*) stay in app.js. Read both, in page order.
+    src = read("app.js") + "\n" + read("shared.js")
     parts = ["const TERM_EXT={allowed:null,probe:null}; const TSPLITS={}; var sessions=[];"]
-    parts += [extract(app, n) for n in FUNCTIONS]
+    parts += [extract(src, n) for n in FUNCTIONS]
     if with_listeners:
-        parts += [m.group(0) for m in _LISTENER_RE.finditer(app)]
+        parts += [m.group(0) for m in _LISTENER_RE.finditer(src)]
     return "\n".join(parts)
 
 

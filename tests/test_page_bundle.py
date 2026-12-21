@@ -226,6 +226,15 @@ class TestPageBundle(unittest.TestCase):
             f"--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
         )
 
+    def test_single_toast_host_uses_shared_geometry(self):
+        html = _read_page()
+        hosts = re.findall(r"<div[^>]*\bid=toasts\b[^>]*>", html)
+        self.assertEqual(len(hosts), 1)
+        self.assertIn("ui-toasts", hosts[0])
+        with open(os.path.join(_WEB, "app.css"), encoding="utf-8") as fh:
+            app_css = fh.read()
+        self.assertNotRegex(app_css, r"\.toasts\b")
+
     def test_no_bare_cr_assignments(self):
         """Scan ext_cr_*.js files for bare CR. assignments (missing window. prefix)."""
         # Regex to find `CR.` at the start of a line (after whitespace).

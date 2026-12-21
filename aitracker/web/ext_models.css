@@ -1,23 +1,23 @@
-.mixsec { margin: 8px 0; border: 1px solid var(--line3); border-radius: 8px; padding: 6px 10px; }
+.mixsec { margin: 8px 0; border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 10px; }
 .mixsec > summary { cursor: pointer; font-size: 13px; }
 .mixbody { margin-top: 6px; font-size: 13px; }
 .mixrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
-.mixrole { min-width: 110px; color: var(--muted); }
+.mixrole { min-width: 110px; color: var(--text-muted); }
 .mixrow select, .mixrow input { max-width: 100%; min-width: 0; }
-.mixnote { color: var(--muted); font-size: 12px; }
+.mixnote { color: var(--text-muted); font-size: 12px; }
 .mixhint { display: inline-block; margin-left: 4px; }
-.mixhint > summary { list-style: none; cursor: pointer; color: var(--muted); font-size: 12px; }
+.mixhint > summary { list-style: none; cursor: pointer; color: var(--text-muted); font-size: 12px; }
 .mixhint > summary::-webkit-details-marker { display: none; }
 .mixhint[open] > div { max-width: 42ch; }
 .mixactions { margin: 8px 0; }
-.mixwrapper { margin: 6px 0; padding: 6px 0; border-bottom: 1px solid var(--border, rgba(128,128,128,.25)); }
+.mixwrapper { margin: 6px 0; padding: 6px 0; border-bottom: 1px solid var(--line-default); }
 .mixpath { word-break: break-all; }
 .mixhead { margin-top: 18px; }
 .mixorgroup { margin: 8px 0; }
 .mixorgroup > summary { cursor: pointer; font-weight: 600; }
-.mixorrow { padding: 4px 0; border-bottom: 1px solid var(--border, rgba(128,128,128,.25)); }
+.mixorrow { padding: 4px 0; border-bottom: 1px solid var(--line-default); }
 .mixorid { font-family: ui-monospace, monospace; word-break: break-all; }
-.mixchip { font-size: 11px; padding: 0 6px; border: 1px solid var(--line3); border-radius: 8px; color: var(--muted); }
+.mixchip { font-size: 11px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text-muted); }
 @media (max-width: 600px) {
   .mixorrow .mixrow { align-items: flex-start; }
   .mixresume .mixrow { flex-wrap: wrap; }
@@ -25,11 +25,11 @@
 }
 .mixorlist.is-busy button { pointer-events: none; opacity: .5; }
 .mixtest { margin: 4px 0 4px 12px; }
-.mixchk.is-fail { color: var(--bad, #c0392b); }
-.mixdlg { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 100000; }
-.mixdlgbox { background: var(--panel, var(--bg, #fff)); color: inherit; border: 1px solid var(--line3); border-radius: 8px; padding: 14px; max-width: min(560px, 92vw); max-height: 80vh; overflow: auto; }
-.mixresume-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; z-index: 100000; }
-.mixresume { background: var(--panel, var(--bg, #fff)); border: 1px solid var(--line3); border-radius: 8px; padding: 16px; max-width: min(560px, 92vw); max-height: 85vh; overflow: auto; }
+.mixchk.is-fail { color: var(--text-failed); }
+.mixdlg { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; z-index: var(--z-modal); }
+.mixdlgbox { background: var(--surface-raised); color: inherit; border: 1px solid var(--line-strong); border-radius: 8px; padding: 14px; max-width: min(560px, 92vw); max-height: 80vh; overflow: auto; }
+.mixresume-backdrop { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; z-index: var(--z-modal); }
+.mixresume { background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 8px; padding: 16px; max-width: min(560px, 92vw); max-height: 85vh; overflow: auto; }
 .mixresume select { max-width: 100%; }
 .mixresume-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-.mixresume-error { color: var(--bad, #c0392b); }
+.mixresume-error { color: var(--text-failed); }

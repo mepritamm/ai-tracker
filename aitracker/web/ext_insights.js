@@ -4,13 +4,23 @@ window.CR.insights = (function () {
   'use strict';
   var root, ctx, serial = 0, days = 7, day = '';
   var NS = 'http://www.w3.org/2000/svg';
-  function el(tag, text) { var n = document.createElement(tag); if (text != null) n.textContent = String(text); return n; }
+  function el(tag, text) {
+    if (window.UI && typeof window.UI.h === 'function') return window.UI.h(tag, {}, text == null ? [] : [String(text)]);
+    var n = document.createElement(tag); if (text != null) n.textContent = String(text); return n;
+  }
   function svg(tag) { return document.createElementNS(NS, tag); }
   function title(node, text) { var t = svg('title'); t.textContent = text; node.appendChild(t); }
   function chart(label, height) { var s = svg('svg'); s.setAttribute('viewBox', '0 0 600 ' + Math.max(height, 28)); s.setAttribute('role', 'img'); s.setAttribute('aria-label', label); s.classList.add('insights-chart'); return s; }
+  // One shared series ramp for both views (tokens.css): --series-1..8, then
+  // --series-other for the ninth-and-later fold. No private insight palette.
+  function seriesFill(slot) {
+    return (slot === 'other' || slot == null || slot >= 8)
+      ? 'var(--series-other)'
+      : 'var(--series-' + (slot + 1) + ')';
+  }
   function rect(s, x, y, w, h, label, slot) {
     var r = svg('rect'); r.setAttribute('x', x); r.setAttribute('y', y); r.setAttribute('width', Math.max(0, w)); r.setAttribute('height', h);
-    r.setAttribute('rx', '2'); r.setAttribute('fill', slot == null ? 'currentColor' : 'var(--insight-series-' + (slot + 1) + ')');
+    r.setAttribute('rx', '2'); r.setAttribute('fill', slot == null ? 'currentColor' : seriesFill(slot));
     title(r, label); s.appendChild(r); return r;
   }
   function table(headers, rows) {
@@ -19,7 +29,33 @@ window.CR.insights = (function () {
     rows.forEach(function (row) { var r = el('tr'); row.forEach(function (x) { r.appendChild(el('td', x)); }); body.appendChild(r); });
     t.appendChild(body); return t;
   }
-  function section(name) { var s = el('section'); s.className = 'insights-panel'; s.appendChild(el('h2', name)); return s; }
+  function section(name) {
+    var s = el('section');
+    s.className = 'insights-panel ui-card';
+    s.setAttribute('data-kind', 'panel');
+    s.setAttribute('data-density', 'comfortable');
+    s.appendChild(el('h2', name));
+    return s;
+  }
+  // Window picker: the shared segmented control (tabs role) when the
+  // primitive layer is present; a plain select in isolated harnesses.
+  function windowControl() {
+    var values = [1, 2, 7, 30, 90];
+    if (window.UI && typeof window.UI.seg === 'function') {
+      return window.UI.seg(values.map(function (n) {
+        return { value: n, label: n + (n === 1 ? ' day' : ' days') };
+      }), {
+        role: 'tabs',
+        value: days,
+        class: 'insights-window',
+        onChange: function (v) { days = Number(v); day = ''; load(); }
+      });
+    }
+    var label = el('label', 'Window '), select = el('select'); select.setAttribute('aria-label', 'Usage window');
+    values.forEach(function (n) { var option = el('option', n + (n === 1 ? ' day' : ' days')); option.value = n; if (n === days) option.selected = true; select.appendChild(option); });
+    select.addEventListener('change', function () { days = Number(select.value); day = ''; load(); }); label.appendChild(select);
+    return label;
+  }
   function money(n) { return '$' + Number(n || 0).toFixed(4); }
   function seriesName(x) { return x.model + (x.who ? ' (sub-agent)' : ''); }
   function draw(data) {
@@ -28,9 +64,7 @@ window.CR.insights = (function () {
     var page = el('div'); page.className = 'insights-page'; root.appendChild(page);
     page.appendChild(el('h1', 'Insights'));
     var controls = el('div'); controls.className = 'insights-controls';
-    var label = el('label', 'Window '), select = el('select'); select.setAttribute('aria-label', 'Usage window');
-    [1, 2, 7, 30, 90].forEach(function (n) { var option = el('option', n + (n === 1 ? ' day' : ' days')); option.value = n; if (n === days) option.selected = true; select.appendChild(option); });
-    select.addEventListener('change', function () { days = Number(select.value); day = ''; load(); }); label.appendChild(select); controls.appendChild(label);
+    controls.appendChild(windowControl());
     var dayLabel = el('label', 'Timeline day '), dayInput = el('input'); dayInput.type = 'date'; dayInput.value = data.day || ''; if (data.day_min) dayInput.min = data.day_min; if (data.day_max) dayInput.max = data.day_max;
     dayInput.addEventListener('change', function () { day = dayInput.value; load(); }); dayLabel.appendChild(dayInput); controls.appendChild(dayLabel); page.appendChild(controls);
     if (data.note) page.appendChild(el('p', data.note));
@@ -44,14 +78,14 @@ window.CR.insights = (function () {
       var rows = [];
       buckets.forEach(function (bucket, i) {
         var x = 0; bucket.series.forEach(function (item) {
-          var ix = names.indexOf(seriesName(item)); if (ix < 0) ix = 7;
+          var ix = names.indexOf(seriesName(item)); if (ix < 0) ix = 'other';
           var width = max ? item.usd * 600 / max : 0;
           rect(graph, x, i * 22, width, 16, bucket.label + ' ' + seriesName(item) + ': ' + money(item.usd), ix); x += width;
           rows.push([bucket.label, seriesName(item), money(item.usd)]);
         });
       }); spend.appendChild(graph);
       var legendEl = el('div'); legendEl.className = 'insights-legend';
-      names.forEach(function (name, i) { var item = el('span'), mark = el('span'); mark.className = 'insights-swatch'; mark.style.background = 'var(--insight-series-' + (i + 1) + ')'; item.appendChild(mark); item.appendChild(document.createTextNode(name)); legendEl.appendChild(item); });
+      names.forEach(function (name, i) { var item = el('span'), mark = el('span'); mark.className = 'insights-swatch'; mark.style.background = seriesFill(i); item.appendChild(mark); item.appendChild(document.createTextNode(name)); legendEl.appendChild(item); });
       spend.appendChild(legendEl);
       spend.appendChild(table(['Period', 'Model', 'Cost'], rows));
     } else spend.appendChild(el('p', 'No recorded spend in this window.'));

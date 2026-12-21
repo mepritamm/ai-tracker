@@ -1,4 +1,5 @@
-/* Recovery banner is shared by classic and Control Room, independent of their layouts. */
-.recovery-banner { position:fixed; z-index:1000; top:12px; left:50%; transform:translateX(-50%); max-width:calc(100vw - 24px); display:flex; align-items:center; gap:12px; padding:10px 14px; color:var(--text); background:var(--raised); border:1px solid var(--amber); border-radius:8px; box-shadow:0 4px 18px #0006; }
+/* Recovery banner is shared by classic and Control Room, independent of their layouts.
+   It is the ui-banner recovery variant (class/data-kind added by shared.js). */
+.recovery-banner { position:fixed; z-index:var(--z-popover); top:12px; left:50%; transform:translateX(-50%); max-width:calc(100vw - 24px); display:flex; align-items:center; gap:12px; padding:10px 14px; color:var(--text-primary); background:var(--surface-done); border:1px solid var(--line-done); border-radius:var(--radius-md); box-shadow:var(--shadow-overlay); }
 .recovery-banner[hidden], .recovery-banner button[hidden] { display:none; }
-.recovery-banner button { color:var(--text); background:var(--app); border:1px solid var(--line); border-radius:5px; padding:6px 10px; cursor:pointer; }
+.recovery-banner button { color:var(--text-primary); background:var(--surface-raised); border:1px solid var(--line-default); border-radius:5px; padding:6px 10px; cursor:pointer; }
