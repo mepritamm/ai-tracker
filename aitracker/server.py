@@ -14,6 +14,7 @@ from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
 from .registry import all_sessions, parse_any, search_all, search_session, drill, _attached_pty, provider_for, lineage
+from .providers import claude as claude_provider
 from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, SVC_WAIT, SVC_GRACE
@@ -830,12 +831,17 @@ class Handler(BaseHTTPRequestHandler):
                 if models is None:
                     return self._json({"wrapper": None, "recreate": "", "choices": []})
                 provider = provider_for(sid)
-                w = models.wrapper_for(sid) if provider and provider.prefix == "" else None
+                rt = claude_provider.resume_target(sid)
+                target = rt.get("sid") or sid
+                w = models.wrapper_for(target) if provider and provider.prefix == "" else None
                 choices = [models.plain_entry()] + models.discover()
-                mk, mn = models.repick_kind(w)
+                if rt.get("action") == "attach":
+                    mk, mn = "", "This session is running in a background job"
+                else:
+                    mk, mn = models.repick_kind(w)
                 self._json({"wrapper": models.public_wrapper(w), "recreate": (w or {}).get("recreate", ""),
                             "silent_gateway": bool((w or {}).get("silent_gateway")),
-                            "record": models.session_mix(sid),
+                            "record": models.session_mix(target),
                             "models_kind": mk, "models_note": mn,
                             "choices": [{k: e.get(k, "") for k in ("path", "name", "kind", "label")} for e in choices]})
             except Exception as e:

@@ -1172,6 +1172,8 @@ def repick_kind(info):
         return "", "This session's wrapper was guessed; models can't be saved"
     if info.get("error"):
         return "", ("Recreate the wrapper first" if info.get("recreate") else str(info["error"]))
+    if info.get("source") == "model" and (info.get("path") or "") != PLAIN:
+        return "", "This session's wrapper is guessed; models can't be saved"
     kind = info.get("kind") or ""
     if kind not in KIND_ENV:
         return "", "This session's wrapper cannot pick models"

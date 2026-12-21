@@ -9,7 +9,7 @@
     return e;
   }
 
-  var cache = null, cacheAt = 0;
+  var cache = null, cacheAt = 0, saving = false;
   function load(cb, force, rescan) {       // rescan: GET /api/models?refresh=1 (the server restarts its wrapper scan)
     if (!force && cache && Date.now() - cacheAt < 5000) { cb(cache); return; }
     fetch(rescan ? "/api/models?refresh=1" : "/api/models").then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
@@ -588,7 +588,7 @@
         }
         sec.addEventListener('toggle', function () {
           if (!sec.open) return;
-          if (mdata) { paintModels(); return; }
+          if (mdata && !mdata.scanning) { paintModels(); return; }
           load(function (d) { mdata = d; paintModels(); });
         });
         var buttons = el('div', 'mixresume-actions');
@@ -599,7 +599,7 @@
         }
         var cancel = el('button', null, 'Cancel'), ok = el('button', null, 'Resume');
         cancel.type = ok.type = 'button'; ok.disabled = !select.value;
-        select.onchange = function () { ok.disabled = !select.value; if (sec.open && mdata) paintModels(); };
+        select.onchange = function () { ok.disabled = saving || !select.value; if (sec.open && mdata) paintModels(); };
         function close() { backdrop.remove(); document.removeEventListener('keydown', key, true); if (previous && previous.focus) previous.focus(); }
         function finish(value) { close(); resolve(value); }
         function key(e) {
@@ -611,16 +611,19 @@
           }
         }
         function saveThenFinish() {
-          if (!sec.open || !rowShown) { finish(select.value); return; }
+          var wrapper = select.value;
+          if (!sec.open || !rowShown) { finish(wrapper); return; }
           var roles = {};
           Object.keys(rsel).forEach(function (k) { if (rsel[k].value) roles[k] = rsel[k].value; });
+          saving = true;
           ok.disabled = true;
           fetch('/api/session/models', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                        body: JSON.stringify({id: sid, wrapper: select.value, roles: roles})})
+                                        body: JSON.stringify({id: sid, wrapper: wrapper, roles: roles})})
             .then(function (r) {
               return r.json().catch(function () { return {}; }).then(function (j) { return {status: r.status, body: j}; });
             })
             .then(function (res) {
+              saving = false;
               ok.disabled = false;
               if (res.status < 200 || res.status >= 300) {
                 err.textContent = (res.body && res.body.error) || 'could not save the models';
@@ -631,12 +634,13 @@
                 saved.textContent = 'Saved. This session is open in a terminal now; the new models apply the next time it starts.';
                 saved.hidden = false;
                 ok.textContent = 'Continue';
-                ok.onclick = function () { finish(select.value); };
+                ok.onclick = function () { finish(wrapper); };
                 return;
               }
-              finish(select.value);
+              finish(wrapper);
             })
             .catch(function () {
+              saving = false;
               ok.disabled = false;
               err.textContent = "couldn't reach the server";
               err.hidden = false;

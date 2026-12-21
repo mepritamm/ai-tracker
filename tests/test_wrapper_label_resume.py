@@ -663,6 +663,21 @@ class TestResumeRepick(_Resume):
         self.assertIn("guessed", out["error"])
         self.assertEqual(self._mix_bytes(), before)
 
+    def test_repick_orlib_model_guess_refused(self):
+        l1 = self.wrapper("claude-or1", OR_TEXT)
+        l2 = self.wrapper("claude-or2", OR_TEXT)
+        models.discover(refresh=True, wait=True)
+        self.session(SID, "openai/gpt-x")
+        with mock.patch.object(claude, "route_absence_proven", return_value=False), \
+             mock.patch.object(models.gateway, "launcher", return_value=l1):
+            info = models.wrapper_for(SID)
+            self.assertEqual((info["kind"], info["source"], info["path"]), ("or-lib", "model", l1))
+            self.assertEqual(models.repick_kind(info)[0], "")
+            code, out = self._repick(wrapper=l2, roles={"main": "or-high"})
+        self.assertEqual(code, 400)
+        self.assertIn("guessed", out["error"])
+        self.assertIsNone(models.mix_record(SID))
+
     def test_repick_missing_wrapper_refused(self):
         gone = os.path.join(self.bin, "claude-gone")
         self.route(SID)
@@ -870,6 +885,28 @@ class TestWrapperRoute(_ServerCase):
         self.assertEqual(result["record"]["roles"], {"main": "or-high"})
         self.assertEqual(result["models_kind"], "mix")
         self.assertIn("uncached", result["models_note"])
+
+    def test_session_wrapper_get_uses_retargeted_sid(self):
+        path = self._mix_session()
+        job = "job-1234"
+        models.record_session(job, path, {"main": "or-high"}, "/tmp")
+        with mock.patch.object(claude, "resume_target", return_value={"action": "resume", "sid": job,
+                                                                      "short": "", "why": "job-conversation"}):
+            status, result = self._get_json("/api/session/wrapper?id=" + SID)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["record"]["wrapper"], path)
+        self.assertEqual(result["record"]["roles"], {"main": "or-high"})
+        # moved-from: the requested id has no transcript; the target does, so models_kind is resolvable.
+        old = "cccccccc-1111-2222-3333-444444444444"
+        old_path = _write_claude(old)
+        with open(old_path, "a") as f:
+            f.write(json.dumps({"type": "api-request-route", "provider": "customEndpoint",
+                                "credential": "login"}) + "\n")
+        with mock.patch.object(claude, "resume_target", return_value={"action": "resume", "sid": old,
+                                                                      "short": "", "why": "moved-from"}):
+            status, result = self._get_json("/api/session/wrapper?id=dddddddd-1111-2222-3333-444444444444")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["models_kind"], "mix")
 
     def test_session_models_route_saves_and_guards(self):
         from aitracker import server as srv

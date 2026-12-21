@@ -985,3 +985,85 @@ class TestResumeDialogModels(unittest.TestCase):
 """)
         self.assertEqual(out["posts"], [])
         self.assertEqual(out["resolved"], "/b/w1")
+
+    def test_resume_dialog_save_is_atomic_on_the_wrapper_it_started_for(self):
+        out = self.run_js(r"""
+(async function () {
+  WRAPPER.choices.push({path: '/b/w2', name: 'w2', kind: 'mix', label: 'w2'});
+  MODELS.wrappers.push({path: '/b/w2', name: 'w2', kind: 'mix', pickable: ['main', 'implementer'],
+                        servable_by_role: {main: ['m-1', 'm-old'], implementer: ['m-2']},
+                        servable_tier: {'m-1': 'sonnet', 'm-old': 'sonnet'}, pinned: {}, blocked_by_role: {}, roles: {}});
+  var posts = [], resolvers = [];
+  global.fetch = function (u, o) {
+    if (o && o.method === 'POST') {
+      posts.push({url: u, body: JSON.parse(o.body)});
+      return new Promise(function (res) {
+        resolvers.push(function () { res({ok: true, status: 200,
+          json: function () { return Promise.resolve({ok: true, live_pane: false}); }}); });
+      });
+    }
+    if (u === '/api/models') return Promise.resolve({ok: true, status: 200,
+      json: function () { return Promise.resolve(MODELS); }});
+    if (u.indexOf('/api/session/wrapper') === 0) return Promise.resolve({ok: true, status: 200,
+      json: function () { return Promise.resolve(WRAPPER); }});
+    return Promise.resolve({ok: false, status: 404, json: function () { return Promise.resolve({}); }});
+  };
+  var resolved = 'pending';
+  EM.resumeChoice('session', true).then(function (v) { resolved = v; });
+  await flush(); await flush();
+  var sec = all(document.body, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var sels = all(sec, function (n) { return n.tag === 'select'; });
+  sels[0].value = 'm-1';
+  var resume = btn(document.body, 'Resume')[0];
+  resume.onclick();
+  await flush();
+  var wsel = all(document.body, function (n) { return n.tag === 'select'; })[0];
+  wsel.value = '/b/w2'; if (wsel.onchange) wsel.onchange(); wsel.fire('change');
+  var disabledDuring = resume.disabled;
+  if (!resume.disabled) resume.onclick();          // a real click on a disabled button does nothing
+  await flush();
+  resolvers.forEach(function (f) { f(); });
+  await flush(); await flush(); await flush();
+  console.log('OUT:' + JSON.stringify({posts: posts, resolved: resolved, disabledDuring: disabledDuring}));
+})();
+""")
+        self.assertEqual(out["posts"], [{"url": "/api/session/models",
+                                         "body": {"id": "session", "wrapper": "/b/w1", "roles": {"main": "m-1"}}}])
+        self.assertEqual(out["resolved"], "/b/w1")
+        self.assertIs(out["disabledDuring"], True)
+
+    def test_resume_dialog_scanning_listing_refetches_on_reopen(self):
+        out = self.run_js(r"""
+(async function () {
+  var calls = 0;
+  var scanBody = {scanning: true, wrappers: [], roles: MODELS.roles, tier_labels: MODELS.tier_labels,
+                  labels: MODELS.labels, defaults: MODELS.defaults};
+  global.fetch = function (u, o) {
+    if (u === '/api/models') {
+      calls++;
+      var body = calls === 1 ? scanBody : MODELS;
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve(body); }});
+    }
+    if (u.indexOf('/api/session/wrapper') === 0) return Promise.resolve({ok: true, status: 200,
+      json: function () { return Promise.resolve(WRAPPER); }});
+    return Promise.resolve({ok: false, status: 404, json: function () { return Promise.resolve({}); }});
+  };
+  EM.resumeChoice('session', true);
+  await flush(); await flush();
+  var sec = all(document.body, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var sels = all(sec, function (n) { return n.tag === 'select'; });
+  var first = {disabled: sels[0].disabled, n: sels.length};
+  sec.open = false; sec.fire('toggle');
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var sels2 = all(sec, function (n) { return n.tag === 'select'; });
+  console.log('OUT:' + JSON.stringify({first: first, after: {disabled: sels2[0].disabled, n: sels2.length}, calls: calls}));
+})();
+""")
+        self.assertEqual(out["first"]["disabled"], True)
+        self.assertEqual(out["after"], {"disabled": False, "n": 2})
+        self.assertEqual(out["calls"], 2)
