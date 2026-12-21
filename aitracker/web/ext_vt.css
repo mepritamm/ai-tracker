@@ -281,8 +281,9 @@
    .vtpane's box (flex/min-height/background/overflow) so it sits identically to the grid pane
    under the same .vttoolbar/.vtctxbar siblings; xterm.js manages its own internal cell grid via
    its <canvas>, so none of .vtpane's monospace/line-height text-layout rules apply here. ---- */
-.vtxpane { padding: 4px 6px; }
-.vtxpane .xterm { height: 100%; }
+.vtxpane { padding: 4px 6px; display: flex; flex-direction: column; }
+.vtxhost { flex: 1 1 auto; min-height: 0; min-width: 0; position: relative; padding: 0; }
+.vtxhost .xterm { height: 100%; }
 .vtxpane .xterm-viewport { background: transparent !important; }   /* let .vtxpane's own --app show */
 
 /* ---- context bar: docked to the bottom of the terminal pane (see ContextBar in ext_vt.js) --

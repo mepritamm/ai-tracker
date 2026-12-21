@@ -218,6 +218,8 @@ MAX_REPLIES = 8192
 this only matters if nobody ever calls `pop_replies()` -- a `Screen` used bare in a test, or a
 pty whose write side died. Bounded rather than unbounded is the whole point."""
 
+RAW_BOOT_SCROLLBACK = 1000
+
 SCROLLBACK_MAX = 5000
 """ponytail: hard cap on retained scrollback lines per `Screen` (primary screen only -- see
 `Screen._scroll_up`). Each retained line is a `(text, runs)` pair, small on its own, but a
@@ -267,6 +269,8 @@ class Screen:
         self.scroll_bot = rows - 1
 
         self.autowrap = True
+        self.app_cursor = False
+        self.app_keypad = False
         self.cursor_visible = True
         self.bracketed_paste = False   # DEC private mode `?2004` -- reported in snapshot(), the
                                         # actual ESC[200~/201~ wrapping is the client's job
@@ -424,6 +428,65 @@ class Screen:
         window = list(self.scrollback)[start:bottom + 1]
         rows = [[i, text, runs] for i, (text, runs) in enumerate(window)]
         return {"rows": rows, "total": total, "offset": offset}
+
+    @staticmethod
+    def _paint_line(text, runs):
+        out, pos = [], 0
+        for start, end, code in runs:
+            if start > pos:
+                out.append("\x1b[0m" + text[pos:start])
+            out.append("\x1b[0m\x1b[" + code + "m" + text[start:end])
+            pos = end
+        out.append("\x1b[0m" + text[pos:] + "\x1b[0m")
+        return "".join(out)
+
+    def serialize(self, scrollback=0):
+        """Paint a bounded snapshot and parser tail without mutating screen state."""
+        out = ["\x1bc\x1b[?7l"]
+        count = max(0, int(scrollback))
+        history = list(self.scrollback)[-count:] if count else []
+        primary = history + [self._encode_row(row) for row in self.primary]
+        out.append("\x1b[0m\r\n".join(self._paint_line(*row) for row in primary))
+        if self.scroll_top or self.scroll_bot != self.rows - 1:
+            out.append("\x1b[%d;%dr" % (self.scroll_top + 1, self.scroll_bot + 1))
+
+        def position(r, c, origin):
+            out.append("\x1b[?6%s" % ("h" if origin else "l"))
+            out.append("\x1b[%d;%dH" % (r - self.scroll_top + 1 if origin else r + 1, c + 1))
+
+        def save(slot, escape):
+            if slot is not None:
+                position(slot.r, slot.c, slot.origin)
+                code = self._sgr_for(slot.attrs)
+                out.append("\x1b[0m" + ("\x1b[" + code + "m" if code else "") + escape)
+
+        if self.alt:
+            save(self._saves[0], "")
+            out.append("\x1b[?1049h\x1b[?6l")
+            for r, row in enumerate(self.alt_grid):
+                out.append("\x1b[%d;1H" % (r + 1) + self._paint_line(*self._encode_row(row)))
+            save(self._saves[1], "\x1b7")
+        else:
+            save(self._saves[0], "\x1b7")
+        for enabled, mode in ((self.autowrap, 7), (self._mouse_1000, 1000),
+                              (self._mouse_1002, 1002), (self._mouse_1003, 1003),
+                              (self.mouse_sgr, 1006), (self.focus_events, 1004),
+                              (self.bracketed_paste, 2004), (self.app_cursor, 1)):
+            if enabled:
+                out.append("\x1b[?%dh" % mode)
+        if not self.cursor_visible:
+            out.append("\x1b[?25l")
+        if self.app_keypad:
+            out.append("\x1b=")
+        if self.title:
+            title = "".join(ch for ch in self.title if ord(ch) >= 32 and not 127 <= ord(ch) < 160)
+            out.append("\x1b]0;" + title + "\x07")
+        position(self.cur_r, self.cols - 1 if self.pending_wrap else self.cur_c, self.origin_mode)
+        if self.pending_wrap:
+            ch, code = self.grid[self.cur_r][self.cols - 1]
+            out.append("\x1b[0m" + ("\x1b[" + code + "m" if code else "") + ch)
+        out.append("\x1b[0m" + ("\x1b[" + self._cur_code + "m" if self._cur_code else ""))
+        return "".join(out).encode("utf-8") + self._pending
 
     def resize(self, cols, rows):
         """Change the grid dimensions in place, preserving whatever fits from the top-left.
@@ -600,6 +663,9 @@ class Screen:
             return 2
         if b1 == 0x38:   # '8' DECRC
             self._restore_cursor()
+            return 2
+        if b1 in (0x3D, 0x3E):  # application / numeric keypad
+            self.app_keypad = b1 == 0x3D
             return 2
         if b1 == 0x63:   # 'c' RIS -- full reset
             self._reset()
@@ -832,6 +898,8 @@ class Screen:
                     self._enter_alt()
                 else:
                     self._leave_alt()
+            elif code == 1:                               # DECCKM
+                self.app_cursor = set_
             elif code == 6:                               # DECOM -- origin mode
                 self.origin_mode = set_
                 self._home()                              # setting or resetting DECOM homes
@@ -1002,27 +1070,14 @@ class Screen:
         self.fg = None
         self.bg = None
 
+    @staticmethod
+    def _sgr_for(attrs):
+        parts = [str(code) for enabled, code in zip(attrs[:7], (1, 2, 3, 4, 5, 7, 9)) if enabled]
+        parts.extend(color for color in attrs[7:] if color)
+        return ";".join(parts)
+
     def _recompute_code(self):
-        parts = []
-        if self.bold:
-            parts.append("1")
-        if self.dim:
-            parts.append("2")
-        if self.italic:
-            parts.append("3")
-        if self.underline:
-            parts.append("4")
-        if self.blink:
-            parts.append("5")
-        if self.reverse:
-            parts.append("7")
-        if self.strike:
-            parts.append("9")
-        if self.fg:
-            parts.append(self.fg)
-        if self.bg:
-            parts.append(self.bg)
-        self._cur_code = ";".join(parts)
+        self._cur_code = self._sgr_for(self._attrs())
 
     def _sgr(self, params):
         if not params:
@@ -1955,24 +2010,22 @@ def spawn(cwd, argv, cols, rows, login=""):
     return pt
 
 
-def _tee_raw(pt, data):
-    """Push `data` (bytes) onto every open `raw_stream()` viewer's queue in `pt.raw_queues`,
-    drop-oldest on overflow. The ONE enqueue path for that list -- `_reader()` uses it to tee real
-    PTY output, `_feed_note()` uses it to tee a synthesized notice line -- so a slow/stalled raw
-    viewer is handled identically no matter which of the two produced the bytes; neither caller
-    writes to the deques directly. MUST be called with `pt.lock` held, exactly like every other
-    mutator of `pt.raw_queues`/`pt.screen` (both callers already hold it).
+def _tee_raw(pt, item):
+    """Queue bytes or a size event for every raw viewer; drop the oldest item on overflow.
+
+    The reader, notice producer and resize route call this with pt.lock held, ordering each item
+    against screen mutation and subscription.
     """
     for q in pt.raw_queues:
         try:
-            q.put_nowait(data)
+            q.put_nowait(item)
         except queue.Full:
             try:
-                q.get_nowait()          # drop the oldest queued chunk...
+                q.get_nowait()
             except queue.Empty:
                 pass
             try:
-                q.put_nowait(data)       # ...to make room for this one
+                q.put_nowait(item)
             except queue.Full:
                 pass
 
@@ -2806,13 +2859,8 @@ def _feed_note(pt, text):
     2. `_tee_raw(pt, line)` -- the SAME bytes pushed onto every currently-open `raw_stream()`
        viewer's queue, exactly the way `_reader()` tees genuine PTY output (see that function and
        `_tee_raw`'s own docstring): this is what makes the note visible to a `raw_stream()`/
-       xterm.js-renderer viewer, closing what used to be a standing gap in
-       TRACKER_TERM_RENDERER=xterm mode. Unlike (1), this delivery is LIVE-ONLY by construction --
-       `pt.raw_queues` holds one `queue.Queue` per viewer ALREADY attached at the moment this
-       runs, so a raw viewer that attaches AFTER the note fired never receives it retroactively;
-       there is no raw-byte scrollback to replay it from (see `raw_stream()`'s own "KNOWN GAP"
-       paragraph -- this is the same live-only nature, not a new one). This is a real, intended
-       difference between the two renderers, not an oversight left to paper over.
+       xterm.js-renderer viewer. The raw tee itself is live-only, but a later viewer reconstructs
+       visible and retained text through the serialized screen bootstrap.
        **Never write `line` to `pt.fd`** -- these bytes are a synthesized notice for viewers, not
        input to the child process; writing them to the pty would send them to the running program
        as keystrokes.
@@ -2821,11 +2869,8 @@ def _feed_note(pt, text):
        alongside `screen.snapshot()`'s own fields, never inside `Screen` itself -- the queue lives
        on `Pty`, `Screen` has no notion of it), and `_raw_stream_body()` walks the SAME queue to
        emit a named `event: notice\\ndata: <json>\\n\\n` frame on the raw byte SSE connection --
-       see that function's own docstring for the mechanism. This is what gives a `raw_stream()`/
-       xterm.js viewer a REPLAY channel despite (2) above being live-only-by-construction: a raw
-       viewer that attaches or reconnects AFTER this fires still receives the notice from this
-       queue, even though it never saw the tee'd bytes (2) pushed to viewers already attached at
-       the time.
+       see that function's own docstring for the mechanism. This replays the structured notice
+       independently of the reconstructed screen text on a later attach.
 
     All three happen under ONE `pt.lock` acquisition -- the same lock `_tee_raw`'s other caller
     (`_reader`) and every other mutator of `pt.screen`/`pt.raw_queues` already holds -- so a
@@ -5096,8 +5141,11 @@ def resize_pty(handler, parsed, body):
             with pt.lock:
                 cols = _clamp_int(body.get("cols"), MIN_COLS, MAX_COLS, pt.screen.cols)
                 rows = _clamp_int(body.get("rows"), MIN_ROWS, MAX_ROWS, pt.screen.rows)
+                changed = (cols, rows) != (pt.screen.cols, pt.screen.rows)
                 _set_winsize(pt.fd, rows, cols)
                 pt.screen.resize(cols, rows)
+                if changed:
+                    _tee_raw(pt, ("size", cols, rows))
     if missing:
         return handler._json({"error": "no such terminal"}, 404)
     if not owned:
@@ -6549,14 +6597,10 @@ def raw_stream(handler, parsed):
     its own VT100 interpretation, so unlike `screen_stream()` there is no JSON envelope and no
     `since`/versioning concept here at all: this is a plain byte tee, not a diffed snapshot.
 
-    Byte replay is a KNOWN GAP (see the module docstring's "raw byte tee" section above and the
-    build report this shipped with): there is no raw-byte scrollback. `screen_stream()` can always
-    answer a fresh viewer with a full `since=-1` repaint because `Screen` retains the interpreted
-    grid; this route only tees bytes emitted AFTER the connection opens, so a second tab (or a
-    reconnect) opened against a PTY that already has content on screen starts on a BLANK xterm.js
-    buffer until the next write -- there is nothing here to replay.
+    Every subscription starts with a named size event and an atomic serialized screen bootstrap,
+    including up to RAW_BOOT_SCROLLBACK history rows. Subsequent frames contain live bytes.
 
-    NOTICES are the one deliberate exception to that gap: `Pty.notices` (see `_feed_note()`/
+    NOTICES: `Pty.notices` (see `_feed_note()`/
     `Pty.add_notice`) is retained independently of the raw byte tee, so `_raw_stream_body()` below
     also walks that queue on every loop tick and replays any entry a given viewer has not yet
     seen -- including one that fired before this viewer ever attached -- as a named
@@ -6591,6 +6635,14 @@ def raw_stream(handler, parsed):
     if busy:
         return handler._json({"error": "too many open screen streams (max %d)" % MAX_STREAMS}, 429)
     with pt.lock:
+        if pt.screen is not None:
+            q.put_nowait(("size", pt.screen.cols, pt.screen.rows))
+            try:
+                boot = pt.screen.serialize(scrollback=RAW_BOOT_SCROLLBACK)
+            except Exception:
+                boot = b""  # Retain the old live-only behavior if serialization fails.
+            if boot:
+                q.put_nowait(boot)
         pt.raw_queues.append(q)
     try:
         _raw_stream_body(handler, pt, q)
@@ -6607,7 +6659,8 @@ def _raw_stream_body(handler, pt, q):
     """The SSE loop for one `raw_stream()` viewer. Blocks on its own `queue.Queue` (fed by
     `_reader()`'s tee, see `Pty.raw_queues`) rather than polling `Screen` like
     `_screen_stream_body()` does -- there is no shared version counter to diff against here, just
-    bytes arriving in order. Mirrors that function's peer-gone check and 10s ping heartbeat.
+    bytes and named `size` events arriving in order. The first size precedes the bootstrap bytes.
+    Mirrors that function's peer-gone check and 10s ping heartbeat.
 
     Also delivers/replays `Pty.notices` as named `event: notice\\ndata: <json>\\n\\n` frames on
     this SAME connection -- no new route, no second `EventSource` (a second one would double-count
@@ -6658,8 +6711,11 @@ def _raw_stream_body(handler, pt, q):
         except queue.Empty:
             data = None
         if data:
-            b64 = base64.b64encode(data).decode("ascii")
-            if not _write(handler, "data: %s\n\n" % b64):
+            if isinstance(data, tuple) and data[0] == "size":
+                frame = "event: size\ndata: %s\n\n" % json.dumps({"cols": data[1], "rows": data[2]})
+            else:
+                frame = "data: %s\n\n" % base64.b64encode(data).decode("ascii")
+            if not _write(handler, frame):
                 return
             quiet = time.time()
         if pt._notice_seq > since_notice:      # cheap unlocked peek -- see docstring's lock note

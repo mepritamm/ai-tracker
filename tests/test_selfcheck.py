@@ -550,6 +550,7 @@ def _run():
         (2, 1, "step two", 1), al[0]  # s2 is in_progress at index 1, not 0 -- pins the index, not just the label
     assert al[0]["title"] == "List Home Dir", al                       # customTitle wins
     pa = parse_auggie("sess1")
+    assert not any(d.get("kind") == "permission" for d in pa.get("decisions", []))
     with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
         f.write(json.dumps({"type": "user", "isMeta": True,
                             "origin": {"kind": "peer", "handback": True, "senderTaskId": "agent1",
@@ -1657,6 +1658,167 @@ def _run():
 
 
 _ANCH = (("fable", 65, 50.0), ("opus", 59, 20.0), ("sonnet", 55, 15.0), ("haiku", 37, 5.0))
+
+
+class PermissionWaitTests(unittest.TestCase):
+    def setUp(self):
+        from aitracker.providers import claude
+        self.claude = claude
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = self.temp.name
+        self.project = os.path.join(root, 'projects', 'proj')
+        self.sessions = os.path.join(root, 'sessions')
+        os.makedirs(self.project)
+        os.makedirs(self.sessions)
+        self.sid = 'permission-test'
+        self.path = os.path.join(self.project, self.sid + '.jsonl')
+        self.pid = os.getpid()
+        self.pidfile = os.path.join(self.sessions, str(self.pid) + '.json')
+        for name, value in [('PROJECTS', os.path.join(root, 'projects')), ('LIVE_SESSIONS_DIR', self.sessions),
+                            ('JOBS_DIR', os.path.join(root, 'jobs')), ('TASKS_DIR', os.path.join(root, 'tasks'))]:
+            p = mock.patch.object(config, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for name, value in [('_ps_lstart', 'START'), ('_blocked_jobs', {}), ('_live_daemon_shorts', set())]:
+            p = mock.patch.object(claude, name, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.stamp = '2026-12-21T10:00:00Z'
+        self.epoch = 1797847200
+        self.prompt = {'type': 'user', 'timestamp': self.stamp, 'cwd': '/x/proj',
+                       'message': {'role': 'user', 'content': 'go'}}
+        self.call = self.tool('Bash', 'one', {'command': 'echo safe', 'description': 'Run command'})
+        self.write_rows(self.path, [self.prompt, self.call])
+        self.write_pid()
+
+    def write_rows(self, path, rows):
+        with open(path, 'w') as f:
+            for row in rows:
+                f.write(json.dumps(row) + '\n')
+
+    def tool(self, name, ident, inp, stamp=None, typ='assistant'):
+        return {'type': typ, 'timestamp': stamp or self.stamp,
+                'message': {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': ident,
+                                                             'name': name, 'input': inp}]}}
+
+    def write_pid(self, **kw):
+        d = {'pid': self.pid, 'procStart': 'START', 'sessionId': self.sid, 'status': 'waiting',
+             'waitingFor': 'permission prompt', 'statusUpdatedAt': self.epoch * 1000}
+        d.update(kw)
+        with open(self.pidfile, 'w') as f:
+            json.dump(d, f)
+
+    def subagent(self, rows, finished=False):
+        folder = os.path.join(self.project, self.sid, 'subagents')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'agent-abc.jsonl')
+        self.write_rows(path, rows)
+        with open(path[:-6] + '.meta.json', 'w') as f:
+            json.dump({'description': 'Research agent', 'finished': finished}, f)
+
+    def views(self):
+        row = next(x for x in self.claude.list_sessions() if x['id'] == self.sid)
+        detail = self.claude.parse_session(self.path)
+        return row, detail, [x for x in detail['decisions'] if x.get('kind') == 'permission']
+
+    def test_live_permission_list_and_detail(self):
+        row, detail, decisions = self.views()
+        self.assertTrue(row['waiting'] and detail['waiting'])
+        self.assertIn('Run command', row['needs'])
+        self.assertEqual(decisions[0]['tool'], 'Bash')
+        self.assertIn('echo safe', decisions[0]['questions'][0]['q'])
+
+    def test_running_without_marker_is_not_waiting(self):
+        self.write_pid(status='busy')
+        row, detail, decisions = self.views()
+        self.assertFalse(row['waiting'] or detail['waiting'])
+        self.assertEqual(decisions, [])
+
+    def test_parallel_calls_are_generic(self):
+        self.subagent([self.tool('Edit', 'two', {'file_path': '/x'})])
+        row, detail, decisions = self.views()
+        self.assertTrue(row['waiting'] and detail['waiting'])
+        self.assertEqual(decisions[0]['tool'], '')
+        self.assertIn('2 calls are pending', decisions[0]['questions'][0]['q'])
+
+    def test_closed_result_is_generic(self):
+        result = {'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 'one', 'content': 'ok'}]}}
+        self.write_rows(self.path, [self.prompt, self.call, result])
+        row, detail, decisions = self.views()
+        self.assertTrue(row['waiting'] and detail['waiting'])
+        self.assertEqual(decisions[0]['tool'], '')
+        self.write_pid(status='busy')
+        self.assertEqual(self.views()[2], [])
+
+    def test_dead_reused_and_mismatched_pid(self):
+        with mock.patch.object(self.claude, '_pid_alive', return_value=False):
+            self.assertEqual(self.claude.live_waits(), {})
+        self.write_pid(procStart='OTHER')
+        self.assertEqual(self.claude.live_waits(), {})
+        self.write_pid(pid=self.pid + 1)
+        with mock.patch.object(self.claude, '_pid_alive', return_value=True):
+            self.assertEqual(self.claude.live_waits(), {})
+
+    def test_subagent_blob_and_finished(self):
+        blob = self.tool('Edit', 'echo', {'file_path': '/blob'}, typ='api-request-blob')
+        self.write_rows(self.path, [self.prompt, blob])
+        self.subagent([self.call])
+        decision = self.views()[2][0]
+        self.assertEqual((decision['tool'], decision['agent']), ('Bash', 'Research agent'))
+        self.subagent([self.call], finished=True)
+        self.assertEqual(self.views()[2][0]['tool'], '')
+
+    def test_other_wait_is_redacted_and_late_call_is_generic(self):
+        self.write_pid(waitingFor='PRIVATE OTHER')
+        row, detail, decisions = self.views()
+        self.assertTrue(row['waiting'] and detail['waiting'])
+        self.assertEqual(decisions, [])
+        self.assertNotIn('PRIVATE OTHER', json.dumps([row, detail]))
+        self.write_pid()
+        self.write_rows(self.path, [self.prompt, self.tool('Bash', 'late', {'command': 'x'},
+                                                           stamp='2026-12-21T10:00:03Z')])
+        self.assertEqual(self.views()[2][0]['tool'], '')
+
+    def test_mcp_inputs_are_not_copied(self):
+        self.write_rows(self.path, [self.prompt, self.tool('mcp__example', 'm', {'token': 'fixture-secret'})])
+        row, detail, decisions = self.views()
+        self.assertEqual(decisions[0]['tool'], 'mcp__example')
+        self.assertNotIn('fixture-secret', json.dumps([row, detail]))
+
+    def test_main_prompt_excludes_older_subagent_calls(self):
+        newer = dict(self.prompt, timestamp='2026-12-21T10:00:10Z')
+        self.write_pid(statusUpdatedAt=(self.epoch + 15) * 1000)
+        self.write_rows(self.path, [self.prompt, newer])
+        self.subagent([self.call])
+        self.assertEqual(self.views()[2][0]['tool'], '')
+
+    def test_auggie_does_not_get_claude_permission(self):
+        root = os.path.join(self.temp.name, 'augment')
+        folder = os.path.join(root, 'sessions')
+        os.makedirs(folder)
+        with open(os.path.join(folder, 'aug.json'), 'w') as f:
+            json.dump({'sessionId': 'aug', 'chatHistory': []}, f)
+        with mock.patch.object(config, 'AUGMENT_DIR', root), mock.patch.object(config, 'AUGGIE_SESSIONS', folder):
+            detail = parse_auggie('aug')
+        self.assertIsNotNone(detail)
+        self.assertFalse(any(d.get('kind') == 'permission' for d in detail.get('decisions', [])))
+
+    def test_permission_wait_wins_over_other_pid_for_same_session(self):
+        other = os.path.join(self.sessions, str(self.pid + 1) + '.json')
+        with open(other, 'w') as f:
+            json.dump({'pid': self.pid + 1, 'procStart': 'START', 'sessionId': self.sid,
+                       'status': 'waiting', 'waitingFor': 'other'}, f)
+        with mock.patch.object(self.claude, '_pid_alive', return_value=True), \
+             mock.patch.object(self.claude.glob, 'glob', return_value=[self.pidfile, other]):
+            self.assertEqual(self.claude.live_waits()[self.sid]['for'], 'permission prompt')
+
+    def test_nonwaiting_files_skip_ps(self):
+        self.write_pid(status='busy')
+        with mock.patch.object(self.claude, '_ps_lstart') as ps:
+            self.assertEqual(self.claude.live_waits(), {})
+            ps.assert_not_called()
 
 
 class ParserSelfcheckCoverage(unittest.TestCase):

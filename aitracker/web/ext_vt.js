@@ -358,11 +358,32 @@
       body: JSON.stringify(ttyBody(tty, { data: b64utf8(s) }))
     });
   }
-  function postResize(tty, cols, rows) {
+  var _rz = {};
+  function postResize(tty, cols, rows, force) {
+    var s = _rz[tty] || (_rz[tty] = {busy: false, want: null, sent: null, tries: 0});
+    s.want = {cols: cols, rows: rows};
+    if (force) s.sent = null;
+    if (!s.busy) s.tries = 0;
+    return _rzPump(tty, s);
+  }
+  function _rzPump(tty, s) {
+    if (s.busy || !s.want) return Promise.resolve();
+    var w = s.want, key = w.cols + "x" + w.rows;
+    if (key === s.sent) return Promise.resolve();
+    s.busy = true;
     return fetch("/api/term/resize", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(ttyBody(tty, { cols: cols, rows: rows }))
-    }).catch(function () { });
+      body: JSON.stringify(ttyBody(tty, w))
+    }).then(function (r) {
+      s.sent = r && r.ok ? key : null;
+      s.tries = r && r.ok ? 0 : s.tries + 1;
+    }, function () { s.sent = null; s.tries++; }).then(function () {
+      s.busy = false;
+      if (s.tries > 2) return;
+      if (s.tries) return new Promise(function (resolve) { setTimeout(resolve, 400); })
+        .then(function () { return _rzPump(tty, s); });
+      return _rzPump(tty, s);
+    });
   }
   function fetchScrollback(tty, offset, rows) {
     return fetch("/api/term/scrollback?" + ttyQuery(tty) + "&offset=" + offset + "&rows=" + rows)
@@ -1937,6 +1958,7 @@
   // Third constructor arg -- see Terminal's own constructor comment just above: now a named
   // parameter here too, for the same reason (the test helper that used to demand a fixed literal
   // now matches by prefix instead).
+  var _xtermSizeOwners = {};
   function XtermTerminal(container, ttyId, rendererSwitch) {
     rendererSwitch = rendererSwitch || _noopRendererSwitch;
     this.ttyId = ttyId;
@@ -1981,6 +2003,10 @@
     this._disposeThemeBtn = toolbarEl.disposeThemeBtn;   // called from destroy() below
     var pane = document.createElement("div");
     pane.className = "vtpane vtxpane";
+    var host = document.createElement("div");
+    host.className = "vtxhost";
+    pane.appendChild(host);
+    this.host = host;
     container.appendChild(toolbarEl);
     container.appendChild(pane);
     if (typeof addComposeButton === "function") addComposeButton(toolbarEl, container, ttyId);
@@ -1998,12 +2024,36 @@
     this._onThemeChange = function () { if (self.term) self.term.options.theme = _xtermTheme(self.container); };
     document.addEventListener("themechange", this._onThemeChange);
     document.addEventListener("termthemechange", this._onThemeChange);
+    this._claimSize = function () {
+      _xtermSizeOwners[self.ttyId] = self;
+      self._claimSizeDebounced();
+    };
+    this._claimSizeDebounced = debounce(function () {
+      if (self._destroyed || !self.term || _xtermSizeOwners[self.ttyId] !== self ||
+          document.visibilityState === "hidden" ||
+          (typeof document.hasFocus === "function" && !document.hasFocus())) return;
+      self._doResize();
+      postResize(self.ttyId, self.term.cols, self.term.rows, true);
+    }, 150);
+    this._onVisibility = function () {
+      if (document.visibilityState === "visible" && self.pane.isConnected &&
+          self.pane.contains(document.activeElement)) self._claimSize();
+    };
+    pane.addEventListener("focusin", this._claimSize);
+    document.addEventListener("visibilitychange", this._onVisibility);
+  }
+
+  function _termFontReady() {
+    var f = document.fonts;
+    if (!f || !f.load) return Promise.resolve();
+    return Promise.race([f.load("400 12px 'JetBrains Mono'").catch(function () {}),
+      new Promise(function (resolve) { setTimeout(resolve, 1500); })]);
   }
 
   XtermTerminal.prototype.attach = function () {
     var self = this;
     if (self._onStatusChange) self._onStatusChange("loading xterm.js…");
-    _loadXtermAssets().then(function () { self._build(); }, function (err) {
+    _loadXtermAssets().then(_termFontReady).then(function () { self._build(); }, function (err) {
       if (self._onStatusChange) self._onStatusChange("failed to load xterm.js" + (err ? ": " + err.message : ""));
       if (typeof toast === "function") toast("Couldn't load the xterm renderer", String(err && err.message || err));
     });
@@ -2023,14 +2073,27 @@
     });
     var fit = new window.FitAddon.FitAddon();
     term.loadAddon(fit);
-    term.open(this.pane);
+    term.open(this.host);
     this.term = term; this.fitAddon = fit;
     // Wired BEFORE the first fit() below (moved up from its old spot next to onData further down)
     // so that fit()'s OWN initial resize -- and any _correctFitOverflow() correction it triggers --
     // POSTs the corrected size to the server immediately, not just from the next resize onward.
-    term.onResize(function (sz) { postResize(self.ttyId, sz.cols, sz.rows); });
+    term.onResize(function (sz) { if (!self._remoteSize) postResize(self.ttyId, sz.cols, sz.rows); });
     try { fit.fit(); } catch (e) { }
     this._correctFitOverflow();
+    postResize(self.ttyId, term.cols, term.rows, true);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () {
+      if (self._destroyed) return;
+      // Always correct local geometry after a font swap; only the size owner may post it.
+      var previousRemoteSize = self._remoteSize;
+      if ((_xtermSizeOwners[self.ttyId] && _xtermSizeOwners[self.ttyId] !== self) ||
+          document.visibilityState === "hidden" ||
+          (typeof document.hasFocus === "function" && !document.hasFocus())) self._remoteSize = true;
+      try {
+        try { self.fitAddon.fit(); } catch (e) { }
+        self._correctFitOverflow();
+      } finally { self._remoteSize = previousRemoteSize; }
+    });
 
     // Ctrl+C/Cmd+C copies the selection instead of sending SIGINT -- see this class's own header
     // comment ("Selection copy-on-Ctrl+C is reimplemented here") for why xterm.js needs this at
@@ -2084,7 +2147,9 @@
   };
 
   XtermTerminal.prototype._doResize = function () {
-    if (!this.fitAddon) return;
+    if (!this.fitAddon || (_xtermSizeOwners[this.ttyId] && _xtermSizeOwners[this.ttyId] !== this)) return;
+    if (document.visibilityState === "hidden" ||
+        (typeof document.hasFocus === "function" && !document.hasFocus())) return;
     try { this.fitAddon.fit(); } catch (e) { }   // onResize above POSTs /api/term/resize itself
     this._correctFitOverflow();   // fit()'s proposed row count can still render taller than it
                                    // estimated -- see that method's own comment -- so every resize
@@ -2117,7 +2182,7 @@
   // estimate); it's also a public DOM class, not a private `_core` reach-in, so it survives an
   // xterm.js upgrade that only touches internals.
   XtermTerminal.prototype._correctFitOverflow = function () {
-    var term = this.term, pane = this.pane;
+    var term = this.term, pane = this.host;
     if (!term || !pane) return;
     // Bounded to 2 iterations, never an unbounded loop. Each iteration shrinks `.xterm-screen`
     // itself (one fewer row => smaller rows*cellHeight); it does NOT touch `.vtpane`'s own box,
@@ -2126,16 +2191,13 @@
     // the pane sees, cannot re-trigger _doResize through that path, and so cannot oscillate. Two
     // iterations is cushion for a rare multi-pixel accumulated error; one is the expected case.
     for (var i = 0; i < 2; i++) {
-      if (term.rows <= 1) return;   // never resize below 1 row
       var screenEl = pane.querySelector(".xterm-screen");
-      if (!screenEl) return;   // future xterm.js build changed its DOM shape -- fail safe, no-op
-      var cs = getComputedStyle(pane);
-      var paneContentBottom = pane.getBoundingClientRect().bottom - (parseFloat(cs.paddingBottom) || 0);
-      var screenBottom = screenEl.getBoundingClientRect().bottom;
-      if (screenBottom <= paneContentBottom + 0.5) return;   // fits (0.5px slack for subpixel noise)
-      term.resize(term.cols, term.rows - 1);   // onResize (wired in _build, BEFORE the first
-                                                // fit()) POSTs the corrected size to the server --
-                                                // the same sync path any other resize takes.
+      if (!screenEl) return;
+      var bounds = pane.getBoundingClientRect(), screen = screenEl.getBoundingClientRect();
+      var rows = term.rows - (screen.bottom > bounds.bottom + 0.5 && term.rows > 1 ? 1 : 0);
+      var cols = term.cols - (screen.right > bounds.right + 0.5 && term.cols > 1 ? 1 : 0);
+      if (rows === term.rows && cols === term.cols) return;
+      term.resize(cols, rows);
     }
   };
 
@@ -2176,6 +2238,16 @@
       self._onNotice(n);
     };
     self.es.addEventListener("notice", self._onNoticeEvent);
+    self._onSizeEvent = function (ev) {
+      var size;
+      try { size = JSON.parse(ev.data); } catch (e) { return; }
+      if (!self.term || !Number.isInteger(size.cols) || !Number.isInteger(size.rows) ||
+          size.cols < 1 || size.rows < 1) return;
+      if (self.term.cols === size.cols && self.term.rows === size.rows) return;
+      self._remoteSize = true;
+      try { self.term.resize(size.cols, size.rows); } finally { self._remoteSize = false; }
+    };
+    self.es.addEventListener("size", self._onSizeEvent);
     self.es.onerror = function () { if (self._onStatusChange) self._onStatusChange(_streamErrorStatus(self.es)); };
   };
 
@@ -2187,7 +2259,9 @@
   XtermTerminal.prototype._closeStream = function () {
     if (!this.es) { this._onNoticeEvent = null; return; }
     if (this._onNoticeEvent) this.es.removeEventListener("notice", this._onNoticeEvent);
+    if (this._onSizeEvent) this.es.removeEventListener("size", this._onSizeEvent);
     this._onNoticeEvent = null;
+    this._onSizeEvent = null;
     this.es.close();
     this.es = null;
   };
@@ -2212,6 +2286,9 @@
     if (this._disposeThemeBtn) { this._disposeThemeBtn(); this._disposeThemeBtn = null; }
     if (this._onThemeChange) document.removeEventListener("termthemechange", this._onThemeChange);
     if (this._onThemeChange) { document.removeEventListener("themechange", this._onThemeChange); this._onThemeChange = null; }
+    this.pane.removeEventListener("focusin", this._claimSize);
+    document.removeEventListener("visibilitychange", this._onVisibility);
+    if (_xtermSizeOwners[this.ttyId] === this) delete _xtermSizeOwners[this.ttyId];
     // The onBell subscription (see _build's own comment) -- disposed explicitly here rather than
     // left to term.dispose() below, matching every other listener this method tears down by hand.
     if (this._disposeBell) { this._disposeBell.dispose(); this._disposeBell = null; }

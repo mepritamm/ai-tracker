@@ -1456,7 +1456,7 @@ window.Terminal = function (opts) {
   this._onResizeHandlers = [];
 };
 window.Terminal.prototype.loadAddon = function () {};
-window.Terminal.prototype.open = function () {};
+window.Terminal.prototype.open = function (host) { this.openedHost = host; };
 window.Terminal.prototype.attachCustomKeyEventHandler = function () {};
 window.Terminal.prototype.onData = function () {};
 // Real xterm.js: onResize(fn) registers a listener that FIRES synchronously, off resize()'s own
@@ -1564,7 +1564,9 @@ var document = {
         },
         _addCalls: __classAddCalls,
       },
-      appendChild: function () {},
+      appendChild: function (child) { child.parentElement = this; },
+      addEventListener: function (name, fn) { this._listeners = this._listeners || {}; this._listeners[name] = fn; },
+      removeEventListener: function (name) { if (this._listeners) delete this._listeners[name]; },
       setAttribute: function () {},
       querySelector: function (sel) { return sel === '.xterm-screen' ? screenEl : null; },
       getBoundingClientRect: function () { return { top: 0, left: 0, right: 200, bottom: %(pane_bottom)r, width: 200, height: %(pane_bottom)r }; },
@@ -1631,6 +1633,201 @@ function resolveNextAssetLoad() {
         "row_height_px": row_height_px,
         "always_overflow_js": json.dumps(bool(always_overflow)),
     }
+
+
+class TestXtermBootstrapAndSize(unittest.TestCase):
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_host_initial_report_mirror_and_focus(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+var view = new XtermTerminal(makeContainer(), 'tty-size');
+view._build();
+var host = view.term.openedHost.className;
+var parent = view.term.openedHost.parentElement === view.pane;
+var initial = __postResizeCalls.slice();
+view.es.__emit('size', JSON.stringify({cols:120, rows:40}));
+var afterMirror = __postResizeCalls.slice();
+var mirrored = [view.term.cols, view.term.rows];
+view.fitAddon.fit = function () { view.term.resize(80, 24); };
+view.pane._listeners.focusin();
+console.log(JSON.stringify({host:host, parent:parent, initial:initial,
+                            afterMirror:afterMirror, mirrored:mirrored,
+                            claim:__postResizeCalls.slice(-1)}));
+"""
+        result = _run_node(script)
+        self.assertEqual(result["host"], "vtxhost")
+        self.assertTrue(result["parent"])
+        self.assertEqual(result["initial"], [{"ttyId": "tty-size", "cols": 80, "rows": 24}])
+        self.assertEqual(result["afterMirror"], result["initial"])
+        self.assertEqual(result["mirrored"], [120, 40])
+        self.assertEqual(result["claim"], [{"ttyId": "tty-size", "cols": 80, "rows": 24}])
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_column_overflow_is_trimmed_against_host(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+var view = new XtermTerminal(makeContainer(), 'wide'); view._build();
+view.host.querySelector = function () { return {getBoundingClientRect:function () {
+  return {right:view.term.cols === 80 ? 202 : 190, bottom:100};
+}}; };
+view._correctFitOverflow();
+console.log(JSON.stringify({cols:view.term.cols, rows:view.term.rows}));
+"""
+        self.assertEqual(_run_node(script), {"cols": 79, "rows": 24})
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_size_event_mirrors_without_posting(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+var view = new XtermTerminal(makeContainer(), 'mirror'); view._build();
+__postResizeCalls.length = 0;
+view.es.__emit('size', JSON.stringify({cols:120, rows:40}));
+console.log(JSON.stringify({cols:view.term.cols, rows:view.term.rows, posts:__postResizeCalls}));
+"""
+        self.assertEqual(_run_node(script), {"cols": 120, "rows": 40, "posts": []})
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_hidden_viewer_does_not_claim_size(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+var view = new XtermTerminal(makeContainer(), 'hidden'); view._build();
+__postResizeCalls.length = 0;
+document.visibilityState = 'hidden';
+view.pane._listeners.focusin();
+console.log(JSON.stringify({posts:__postResizeCalls}));
+"""
+        self.assertEqual(_run_node(script), {"posts": []})
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_last_focused_viewer_owns_local_resize(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+var a = new XtermTerminal(makeContainer(), 'shared'); a._build();
+var b = new XtermTerminal(makeContainer(), 'shared'); b._build();
+a.pane._listeners.focusin();
+var fits = 0;
+b.fitAddon.fit = function(){ fits++; };
+b._doResize();
+var before = fits;
+b.pane._listeners.focusin();
+console.log(JSON.stringify({before:before, after:fits}));
+"""
+        self.assertEqual(_run_node(script), {"before": 0, "after": 1})
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_font_load_delays_build(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+async function main() {
+  var resolveFont;
+  document.fonts = {load:function () { return new Promise(function(r) { resolveFont = r; }); }};
+  var view = new XtermTerminal(makeContainer(), 'font');
+  view.attach(); resolveNextAssetLoad();
+  await new Promise(function(r){ setTimeout(r, 0); });
+  var before = __xtermBuilt;
+  resolveFont();
+  await new Promise(function(r){ setTimeout(r, 0); });
+  console.log(JSON.stringify({before:before, after:__xtermBuilt}));
+}
+main().catch(function(e){console.error(e);process.exit(1);});
+"""
+        result = _run_node(script)
+        self.assertEqual(result, {"before": 0, "after": 1})
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_font_ready_refits_unfocused_without_claiming_size(self):
+        script = _HARNESS_PRELUDE + _xterm_leak_harness() + _XTERM_LEAK_SRC + """
+async function scenario(name, focused, hidden, otherOwner, destroyed) {
+  var ready;
+  document.visibilityState = hidden ? 'hidden' : 'visible';
+  document.hasFocus = function () { return focused; };
+  document.fonts = {ready: new Promise(function (r) { ready = r; })};
+  __screenOverflowPx = 0;
+  var view = new XtermTerminal(makeContainer(), name);
+  view._build();
+  if (otherOwner) _xtermSizeOwners[name] = {};
+  var term = view.term, fits = 0;
+  view.fitAddon.fit = function () {
+    fits++;
+    term.resize(90, 30);
+    __screenOverflowPx = 2;
+  };
+  __postResizeCalls.length = 0;
+  if (destroyed) view.destroy();
+  ready();
+  await Promise.resolve();
+  var result = {fits: fits, rows: term.rows, posts: __postResizeCalls.slice()};
+  if (!destroyed) view.destroy();
+  delete _xtermSizeOwners[name];
+  return result;
+}
+async function main() {
+  console.log(JSON.stringify({
+    unfocused: await scenario('unfocused', false, false, false, false),
+    hidden: await scenario('hidden-font', true, true, false, false),
+    nonowner: await scenario('nonowner', true, false, true, false),
+    owner: await scenario('owner', true, false, false, false),
+    destroyed: await scenario('destroyed', true, false, false, true)
+  }));
+}
+main().catch(function(e){console.error(e);process.exit(1);});
+"""
+        result = _run_node(script)
+        for name in ("unfocused", "hidden", "nonowner"):
+            self.assertEqual(result[name], {"fits": 1, "rows": 29, "posts": []}, name)
+        self.assertEqual(result["owner"]["fits"], 1)
+        self.assertEqual(result["owner"]["rows"], 29)
+        self.assertEqual(result["owner"]["posts"], [
+            {"ttyId": "owner", "cols": 90, "rows": 30},
+            {"ttyId": "owner", "cols": 90, "rows": 29},
+        ])
+        self.assertEqual(result["destroyed"], {"fits": 0, "rows": 24, "posts": []})
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_failed_resize_retries_latest(self):
+        start = _SRC.index("var _rz = {};")
+        end = _SRC.index("function fetchScrollback", start)
+        script = """
+var requests = [];
+function ttyBody(tty, size) { return Object.assign({tty:tty}, size); }
+function fetch(url, options) {
+  requests.push(JSON.parse(options.body));
+  return requests.length === 1 ? Promise.reject(new Error('offline')) : Promise.resolve({ok:true});
+}
+""" + _SRC[start:end] + """
+async function main() {
+  await postResize('a',80,24);
+  postResize('a',80,24);
+  console.log(JSON.stringify({requests:requests, sent:_rz.a.sent}));
+}
+main().catch(function(e){console.error(e);process.exit(1);});
+"""
+        result = _run_node(script)
+        self.assertEqual(len(result["requests"]), 2)
+        self.assertEqual(result["sent"], "80x24")
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_resize_pump_serializes_and_coalesces(self):
+        start = _SRC.index("var _rz = {};")
+        end = _SRC.index("function fetchScrollback", start)
+        script = """
+var requests = [], complete = [];
+function ttyBody(tty, size) { return Object.assign({tty:tty}, size); }
+function fetch(url, options) {
+  requests.push(JSON.parse(options.body));
+  return new Promise(function(resolve) { complete.push(resolve); });
+}
+""" + _SRC[start:end] + """
+async function main() {
+  postResize('a',80,24); postResize('a',90,25); postResize('a',100,30);
+  var before = requests.slice();
+  complete.shift()({ok:true});
+  await new Promise(function(r){setTimeout(r,0);});
+  var after = requests.slice();
+  complete.shift()({ok:true});
+  await new Promise(function(r){setTimeout(r,0);});
+  console.log(JSON.stringify({before:before, after:after, final:requests}));
+}
+main().catch(function(e){console.error(e);process.exit(1);});
+"""
+        result = _run_node(script)
+        self.assertEqual(result["before"], [{"tty": "a", "cols": 80, "rows": 24}])
+        self.assertEqual(result["after"], result["before"] + [{"tty": "a", "cols": 100, "rows": 30}])
+        self.assertEqual(result["after"], result["final"])
 
 
 class TestXtermSwitchDestroyRace(unittest.TestCase):
@@ -1724,7 +1921,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-normal');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   var afterBuild = {
     termIsSet: term.term !== null,
@@ -1797,7 +1994,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-overflow');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   console.log(JSON.stringify({
     resizeCalls: __termResizeCalls,
@@ -1829,7 +2026,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-post-resize');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   console.log(JSON.stringify({ postResizeCalls: __postResizeCalls }));
 }
@@ -1837,7 +2034,7 @@ main().catch(function (e) { console.error(e.stack || String(e)); process.exit(1)
 """
         result = _run_node(script)
         self.assertEqual(
-            result["postResizeCalls"], [{"ttyId": "tty-post-resize", "cols": 80, "rows": 23}],
+            result["postResizeCalls"], [{"ttyId": "tty-post-resize", "cols": 80, "rows": 23}] * 2,
             "the server must learn the CORRECTED row count (23), not the pre-correction one (24) "
             "-- that mismatch is exactly the client/server desync this fix exists to prevent",
         )
@@ -1854,7 +2051,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-fits');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   console.log(JSON.stringify({
     resizeCalls: __termResizeCalls,
@@ -1866,7 +2063,8 @@ main().catch(function (e) { console.error(e.stack || String(e)); process.exit(1)
 """
         result = _run_node(script)
         self.assertEqual(result["resizeCalls"], [], "a screen that already fits must never be resized")
-        self.assertEqual(result["postResizeCalls"], [], "no correction means no extra resize POST")
+        self.assertEqual(result["postResizeCalls"], [{"ttyId": "tty-fits", "cols": 80, "rows": 24}],
+                         "the unchanged initial dimensions still must be reported")
         self.assertEqual(result["finalRows"], 24)
 
     @unittest.skipUnless(_HAS_NODE, "node not available")
@@ -1884,7 +2082,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-always-overflow');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   console.log(JSON.stringify({
     resizeCalls: __termResizeCalls,
@@ -1914,7 +2112,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-one-row');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   console.log(JSON.stringify({
     resizeCalls: __termResizeCalls,
@@ -1941,7 +2139,7 @@ async function main() {
   var term = new XtermTerminal(container, 'tty-no-screen-el');
   term.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   console.log(JSON.stringify({
     resizeCalls: __termResizeCalls,
@@ -3280,7 +3478,7 @@ async function main() {
   var t = new XtermTerminal(container, 'tty-bell');
   t.attach();               // starts the (controllable) asset load
   resolveNextAssetLoad();   // let the deferred _build() run
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   var beforeFlash = t.pane.classList.contains('vtbell');
   t.term.fireBell();        // the real xterm.js Emitter firing, via the mock's fireBell() helper
@@ -3313,7 +3511,7 @@ async function main() {
   var t = new XtermTerminal(container, 'tty-dispose');
   t.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   var innerTerm = t.term;   // the raw stub xterm.js Terminal -- destroy() will null t.term itself
   var disposeCountBefore = __bellDisposeCount;
@@ -3354,7 +3552,7 @@ async function main() {
   var t = new XtermTerminal(container, 'tty-burst');
   t.attach();
   resolveNextAssetLoad();
-  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  await new Promise(function (resolve) { setTimeout(resolve, 0); });
 
   for (var i = 0; i < 50; i++) t.term.fireBell();   // a burst, well within any 180ms pulse window
 
@@ -3484,6 +3682,8 @@ function __makeNode(tag) {
       return el;
     },
     setAttribute: function () {},
+    addEventListener: function () {},
+    removeEventListener: function () {},
     // Present so XtermTerminal's own pane can be one of these too: `.xterm-screen` never exists
     // here, which _correctFitOverflow treats as a safe no-op (its `if (!screenEl) return` guard).
     querySelector: function () { return null; },

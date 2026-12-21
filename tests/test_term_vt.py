@@ -4012,6 +4012,67 @@ class TestRendererIsServerOwned(unittest.TestCase):
         term_vt.PTYS[obj["tty"]].kill()
 
 
+class TestScreenSerialize(unittest.TestCase):
+    def assert_roundtrip(self, source, replay=1000, suffix=b""):
+        before = (source.v, list(source.row_v))
+        data = source.serialize(replay)
+        self.assertEqual(before, (source.v, list(source.row_v)))
+        copy = Screen(source.cols, source.rows)
+        copy.feed(data)
+        if suffix:
+            source.feed(suffix)
+            copy.feed(suffix)
+        for key in ("primary", "alt_grid", "alt", "cur_r", "cur_c", "pending_wrap",
+                    "scroll_top", "scroll_bot", "origin_mode", "autowrap", "cursor_visible",
+                    "_mouse_1000", "_mouse_1002", "_mouse_1003", "mouse_sgr", "focus_events",
+                    "bracketed_paste", "app_cursor", "app_keypad", "_cur_code", "_saves"):
+            self.assertEqual(getattr(copy, key), getattr(source, key), key)
+        self.assertEqual(list(copy.scrollback), list(source.scrollback)[-replay:] if replay else [])
+
+    def test_primary_history_modes_and_pending_wrap(self):
+        s = Screen(10, 4)
+        s.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n\x1b[31m1234567890")
+        s.feed(b"\x1b[?1;1000;1002;1003;1004;1006;2004h\x1b=")
+        self.assert_roundtrip(s)
+
+    def test_alternate_saves_scroll_region_and_origin(self):
+        s = Screen(16, 5)
+        s.feed(b"primary\x1b[2;4r\x1b[?6h\x1b[2;4H\x1b[31m\x1b[?1049h")
+        s.feed(b"\x1b[1;1Halternate\x1b[32m\x1b7\x1b[?25l")
+        self.assert_roundtrip(s)
+
+    def test_pending_wrap_is_restored_before_future_text(self):
+        s = Screen(5, 3)
+        s.feed(b"12345")
+        self.assertTrue(s.pending_wrap)
+        self.assert_roundtrip(s, suffix=b"X")
+
+    def test_partial_escape_and_utf8_continue(self):
+        for partial, suffix in ((b"\x1b[3", b"1mred"), (b"\xe2\x82", b"\xac!")):
+            with self.subTest(partial=partial):
+                s = Screen(12, 3)
+                s.feed(b"start" + partial)
+                self.assert_roundtrip(s, suffix=suffix)
+
+    def test_replays_only_requested_history(self):
+        s = Screen(8, 3)
+        for n in range(10):
+            s.feed((str(n) + "\r\n").encode())
+        self.assert_roundtrip(s, replay=2)
+
+    def test_real_capture_roundtrips_across_split_feeds(self):
+        for name in ("vt_zsh.bin", "vt_vim.bin", "vt_tput.bin"):
+            data = _capture(name)
+            with self.subTest(capture=name):
+                s = Screen(80, 24)
+                points = (len(data) // 4, len(data) // 2, 3 * len(data) // 4)
+                start = 0
+                for end in (*points, len(data)):
+                    s.feed(data[start:end])
+                    start = end
+                self.assert_roundtrip(s)
+
+
 class TestRawStreamRoute(unittest.TestCase):
     """GET /api/term/raw -- the xterm.js raw-byte counterpart to screen_stream(). Reuses PTYS,
     _LOCK, _STREAMS/MAX_STREAMS and the per-Pty viewers refcount exactly like screen_stream() --
@@ -4031,6 +4092,76 @@ class TestRawStreamRoute(unittest.TestCase):
         term_vt.PTYS.clear()
         term_vt.PTYS.update(self._ptys0)
         term_vt._STREAMS = 0
+
+    def test_bootstrap_and_live_bytes_are_atomic(self):
+        pt = term_vt.Pty(tid="bootstrap", screen=Screen(cols=10, rows=3))
+        term_vt.PTYS[pt.id] = pt
+        pt.screen.feed(b"before")
+        seen = []
+        def capture(handler, current, q):
+            with current.lock:
+                current.screen.feed(b"after")
+                term_vt._tee_raw(current, b"after")
+            seen.extend([q.get_nowait(), q.get_nowait(), q.get_nowait()])
+        with mock.patch.object(term_vt, "_raw_stream_body", side_effect=capture):
+            term_vt.raw_stream(_FakeHandler(), _Q("session=&tty=bootstrap"))
+        self.assertEqual(seen[0], ("size", 10, 3))
+        self.assertEqual(seen[2], b"after")
+        view = Screen(10, 3)
+        view.feed(seen[1] + seen[2])
+        self.assertEqual(view.primary, pt.screen.primary)
+        self.assertEqual(pt.raw_queues, [])
+
+    def test_serialize_failure_still_delivers_size_and_live_bytes(self):
+        pt = term_vt.Pty(tid="fallback", screen=Screen(cols=10, rows=3))
+        term_vt.PTYS[pt.id] = pt
+        seen = []
+        def capture(handler, current, q):
+            with current.lock:
+                term_vt._tee_raw(current, b"live")
+            seen.extend([q.get_nowait(), q.get_nowait()])
+        with mock.patch.object(Screen, "serialize", side_effect=ValueError), \
+             mock.patch.object(term_vt, "_raw_stream_body", side_effect=capture):
+            term_vt.raw_stream(_FakeHandler(), _Q("session=&tty=fallback"))
+        self.assertEqual(seen, [("size", 10, 3), b"live"])
+
+    def test_size_frame_precedes_bootstrap_on_wire(self):
+        pt = term_vt.Pty(tid="wire", screen=Screen(cols=80, rows=24))
+        pt.screen.feed(b"existing")
+        pt.done = True
+        term_vt.PTYS[pt.id] = pt
+        frames = []
+        h = _StreamHandler()
+        try:
+            with mock.patch.object(term_vt, "_reap"), \
+                 mock.patch.object(term_vt, "_write", side_effect=lambda handler, frame: frames.append(frame) or True), \
+                 mock.patch.object(term_vt, "_peer_gone", return_value=False):
+                term_vt.raw_stream(h, _Q("session=&tty=wire"))
+        finally:
+            h.close_peer()
+            h.close()
+        self.assertTrue(frames[0].startswith('event: size\ndata: '))
+        size = json.loads(frames[0].splitlines()[1][6:])
+        self.assertEqual(size, {"cols": 80, "rows": 24})
+        self.assertIn(b"existing", base64.b64decode(frames[1].splitlines()[0][6:]))
+
+    def test_resize_holds_lock_and_emits_only_changed_size(self):
+        pt = term_vt.Pty(tid="resize", screen=Screen(cols=80, rows=24))
+        pt.fd = 42
+        term_vt.PTYS[pt.id] = pt
+        q = queue.Queue()
+        pt.raw_queues.append(q)
+        locked = []
+        try:
+            with mock.patch.object(term_vt, "_reap"), \
+                 mock.patch.object(term_vt, "_set_winsize", side_effect=lambda *a: locked.append(pt.lock.locked())):
+                term_vt.resize_pty(_FakeHandler(), None, {"session": "", "tty": pt.id, "cols": 90, "rows": 30})
+                term_vt.resize_pty(_FakeHandler(), None, {"session": "", "tty": pt.id, "cols": 90, "rows": 30})
+            self.assertEqual(locked, [True, True])
+            self.assertEqual(q.get_nowait(), ("size", 90, 30))
+            self.assertTrue(q.empty())
+        finally:
+            pt.fd = -1
 
     def test_route_is_registered(self):
         from aitracker import server
@@ -4177,13 +4308,14 @@ class TestNoticeReachesRawViewer(unittest.TestCase):
         t.daemon = True
         t.start()
         try:
-            self.assertTrue(_wait_for(lambda: pt.viewers >= 1, 5))
+            self.assertTrue(_wait_for(lambda: len(pt.raw_queues) == 1, 5))
             term_vt._feed_note(pt, "raw viewer note test")
 
             h.peer.settimeout(10)
-            seen = b""
+            seen, decoded = b"", []
             deadline = time.time() + 10
-            while b"raw viewer note test" not in seen and time.time() < deadline:
+            note = b"\r\nraw viewer note test\r\n"
+            while note not in decoded and time.time() < deadline:
                 try:
                     chunk = h.peer.recv(65536)
                 except OSError:
@@ -4191,18 +4323,13 @@ class TestNoticeReachesRawViewer(unittest.TestCase):
                 if not chunk:
                     break
                 seen += chunk
-            frames = [ln[len(b"data: "):] for ln in seen.split(b"\n\n") if ln.startswith(b"data: ")]
-            decoded = b""
-            for f in frames:
-                try:
-                    decoded += base64.b64decode(f, validate=True)
-                except Exception:
-                    pass   # a partial trailing frame cut off mid-recv() -- ignore, not a real one
-            self.assertIn(b"raw viewer note test", decoded,
-                          "the raw/xterm path did not receive the note text")
-            self.assertEqual(decoded, b"\r\nraw viewer note test\r\n",
-                          "the raw viewer must receive EXACTLY the bytes fed to the screen, not "
-                          "a re-derived line")
+                decoded = []
+                for frame in seen.split(b"\n\n")[:-1]:
+                    if frame.startswith(b"data: "):
+                        decoded.append(base64.b64decode(frame[6:], validate=True))
+            self.assertTrue(decoded and decoded[0].startswith(b"\x1bc"),
+                            "the first bytes bootstrap the screen")
+            self.assertIn(note, decoded, "live note bytes must follow the bootstrap unchanged")
         finally:
             h.close_peer()
             t.join(5)

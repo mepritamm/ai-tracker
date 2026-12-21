@@ -5,7 +5,7 @@ from collections import Counter
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
-from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT
+from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, permission_decision
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -1286,6 +1286,136 @@ def _pidfile(path, fields=_PIDFILE_FIELDS):
         return None
 
 
+_WAIT_FIELDS = ("pid", "procStart", "sessionId", "status", "waitingFor", "statusUpdatedAt")
+_NOT_PERMISSION = {"AskUserQuestion", "Agent", "Task"}
+
+
+def live_waits():
+    """Validated pid-file waits, retaining only the known permission marker."""
+    out = {}
+    for fn in glob.glob(os.path.join(config.LIVE_SESSIONS_DIR, "*.json")):
+        try:
+            d = _pidfile(fn, _WAIT_FIELDS)
+            if not d or d["status"] != "waiting":
+                continue
+            pid, sid, start = d["pid"], d["sessionId"], d["procStart"]
+            if (type(pid) is not int or pid <= 0 or os.path.basename(fn) != str(pid) + ".json"
+                    or not isinstance(sid, str) or not safe_path_component(sid)
+                    or not isinstance(start, str) or not start.strip() or not _pid_alive(pid)
+                    or " ".join(start.split()) != _ps_lstart(pid)):
+                continue
+            kind = "permission prompt" if d["waitingFor"] == "permission prompt" else "other"
+            if kind == "other" and out.get(sid, {}).get("for") == "permission prompt":
+                continue
+            updated = d["statusUpdatedAt"]
+            out[sid] = {"for": kind,
+                        "since": updated / 1000 if type(updated) is int and updated > 0 else None,
+                        "pid": pid}
+        except Exception:
+            continue
+    return out
+
+
+def _open_calls_raw(path, nbytes):
+    """Open calls and last real prompt timestamp in one bounded transcript tail."""
+    calls, prompt = {}, None
+    with open(path, "rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - nbytes))
+        raw = fh.read()
+    lines = raw.splitlines()
+    if size > nbytes and lines:
+        lines = lines[1:]
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(row, dict) or row.get("type") not in ("user", "assistant"):
+            continue
+        msg = row.get("message")
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        blocks = content if isinstance(content, list) else []
+        if row["type"] == "user":
+            results = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"]
+            if results:
+                for b in results:
+                    calls.pop(b.get("tool_use_id"), None)
+            elif not row.get("isMeta"):
+                text = content if isinstance(content, str) else "\n".join(
+                    b.get("text", "") for b in blocks if isinstance(b, dict)
+                    and b.get("type") == "text" and isinstance(b.get("text"), str))
+                text = text.strip()
+                if text and (not text.startswith("<") or _slash_prompt(text)):
+                    calls.clear()
+                    prompt = _ts_epoch(row.get("timestamp")) or None
+            continue
+        for b in blocks:
+            if not isinstance(b, dict) or b.get("type") != "tool_use":
+                continue
+            tid, tool = b.get("id"), b.get("name")
+            if not isinstance(tid, str) or not tid or not isinstance(tool, str) or not tool:
+                continue
+            inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+            desc = inp.get("description")
+            cmd = inp.get("command") if tool == "Bash" else None
+            file = inp.get("file_path") if tool in ("Read", "Edit", "Write", "NotebookEdit", "MultiEdit") else None
+            calls[tid] = {"id": tid, "tool": tool, "t": row.get("timestamp") if isinstance(row.get("timestamp"), str) else "",
+                          "desc": desc[:200] if isinstance(desc, str) else "",
+                          "cmd": cmd[:300] if isinstance(cmd, str) else "",
+                          "file": file[:300] if isinstance(file, str) else ""}
+    return {"calls": list(calls.values()), "prompt": prompt}
+
+
+def _open_calls(path, nbytes=96000):
+    try:
+        return file_pass("claude.opencalls.%d" % nbytes, path, lambda p: _open_calls_raw(p, nbytes))
+    except (OSError, ValueError, TypeError):
+        return {"calls": [], "prompt": None}
+
+
+def pending_permission(sid, path, wait):
+    """Attribute only one eligible call across main and unfinished subagents."""
+    try:
+        main = _open_calls(path)
+        candidates = [(c, "", False) for c in main["calls"]]
+        agent_dir = os.path.join(os.path.dirname(path), sid, "subagents")
+        files = sorted(glob.glob(os.path.join(agent_dir, "agent-*.jsonl")), key=_mtime0, reverse=True)[:32]
+        for af in files:
+            try:
+                with open(af[:-6] + ".meta.json", encoding="utf-8") as fh:
+                    meta = json.load(fh)
+                meta = meta if isinstance(meta, dict) else {}
+            except (OSError, ValueError, UnicodeError):
+                meta = {}
+            if meta.get("finished") is True:
+                continue
+            label = meta.get("description")
+            label = label[:80] if isinstance(label, str) else ""
+            candidates.extend((c, label, True) for c in _open_calls(af)["calls"])
+        eligible = []
+        for call, label, sub in candidates:
+            if call["tool"] in _NOT_PERMISSION:
+                continue
+            stamp = _ts_epoch(call["t"])
+            if stamp and wait.get("since") and stamp > wait["since"] + 2:
+                continue
+            if sub and main["prompt"] and stamp and stamp < main["prompt"]:
+                continue
+            # Missing time cannot prove a subagent call followed the main prompt.
+            if sub and main["prompt"] and not stamp:
+                label = None
+            eligible.append((call, label))
+        if len(eligible) == 1 and eligible[0][1] is not None:
+            call, label = eligible[0]
+            return dict(call, agent=label), 1
+        return None, len(eligible)
+    except Exception:
+        return None, 0
+
+
 def live_identities(extra_pids=()):
     """Read pid-file identities and pane ttys against one validated process snapshot."""
     try:
@@ -1648,6 +1778,7 @@ def list_sessions(limit=200):
     fs.sort(key=_mtime0, reverse=True)
     titles = load_titles()
     blocked = _blocked_jobs()
+    waits = live_waits()
     jobs = job_index(_live_daemon_shorts())
     metas = {f: _session_meta(f) for f in fs}   # cached; cheap on repeat
     # candidate orchestrators per project dir, over ALL sessions (not just the top-N shown) so the
@@ -1741,8 +1872,15 @@ def list_sessions(limit=200):
             elif not sm["ended"] and sm.get("last_text"):
                 now_line = now_phrase(sm["last_text"])
         job_waiting = sid in blocked
-        if job_waiting:     # a Claude Code job blocked on the user waits until they answer, live or not
-            now_line = "⧖ " + now_phrase(blocked[sid])
+        wait = waits.get(sid)
+        needs = ""
+        if wait and wait["for"] == "permission prompt":
+            call, _ = pending_permission(sid, f, wait)
+            needs = "permission: " + now_phrase(call["desc"] or call["cmd"] or call["tool"]) if call else "permission prompt"
+            now_line = "⧖ " + needs
+        if job_waiting:     # blocked job's question takes precedence
+            needs = now_phrase(blocked[sid])
+            now_line = "⧖ " + needs
         out.append({
             "id": sid,
             "project": os.path.basename(sm["cwd"]) if sm["cwd"] else os.path.basename(os.path.dirname(f)),
@@ -1759,7 +1897,7 @@ def list_sessions(limit=200):
             "agent_files_n": agent_files_n,
             "agent_sessions_n": len(child_keys.get((os.path.dirname(f), sid), ())),   # distinct SDK child sessions (re-runs collapsed)
             "shells_running": shells_running,        # background shell(s) still going -> same treatment as bg
-            "waiting": sm["waiting"] or job_waiting,  # unanswered AskUserQuestion / blocked job -> ⏳ sidebar highlight
+            "waiting": sm["waiting"] or job_waiting or bool(wait),  # unanswered question or validated live wait
             "ended": sm["ended"],                    # last turn was the assistant finishing -> ✅ completed
             "turn_end": sm.get("turn_end") or (_mtime0(f) if sm["ended"] else None),
             "turn_end_is_mtime": not bool(sm.get("turn_end")),
@@ -1776,7 +1914,7 @@ def list_sessions(limit=200):
             "now_line": now_line,
             # the blocked job's question (same phrase as the "⧖" now_line), "" for any other
             # session -- the awaiting board tile shows it in place of the first prompt.
-            "needs": now_phrase(blocked[sid]) if job_waiting else "",
+            "needs": needs,
             # current model id (e.g. "claude-opus-5") off the same bounded tail read —
             # unconditional, not gated on liveness: "" only when the tail truly has no signal.
             "model": sm.get("model") or "",
@@ -3506,6 +3644,16 @@ def parse_session(path):
     meta["ended"] = _session_meta(path)["ended"]
     st = os.stat(path)
     job_blocked = _blocked_jobs()
+    wait = live_waits().get(sid)
+    decisions = list(asks.values())
+    if wait and wait["for"] == "permission prompt":
+        from datetime import datetime, timezone
+        try:
+            t = datetime.fromtimestamp(wait["since"], timezone.utc).isoformat() if wait["since"] else ""
+        except (OverflowError, OSError, ValueError):
+            t = ""
+        call, n = pending_permission(sid, path, wait)
+        decisions.append(permission_decision(t, call, n))
     result = {
         "meta": meta,
         "todos": todos,
@@ -3526,10 +3674,8 @@ def parse_session(path):
         "agent_sessions": child_agent_sessions(os.path.basename(path)[:-6], os.path.dirname(path)),  # agents this session originated — click to open
         "shells": shells,
         # open decisions first, then most-recent — so a pending question is at the top
-        "decisions": sorted(asks.values(), key=lambda a: (a["open"], a["t"] or ""), reverse=True),
-        # an unanswered AskUserQuestion: the session isn't idle, it's blocked on the user.
-        # Same signal the sidebar's ⏳ uses, off the whole transcript instead of the tail.
-        "waiting": any(a["open"] for a in asks.values()) or sid in job_blocked,
+        "decisions": sorted(decisions, key=lambda a: (a["open"], a["t"] or ""), reverse=True),
+        "waiting": any(a["open"] for a in asks.values()) or sid in job_blocked or bool(wait),
         # board "failing" tile signal (ext_cr_board.js's sessionState()), SAME field name as
         # the list dict (see list_sessions/registry.all_sessions) so board and detail derive
         # "failing" off one field -- off the WHOLE transcript here instead of just the tail,

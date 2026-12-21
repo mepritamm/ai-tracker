@@ -2637,7 +2637,7 @@ function render(d){
       (q.options&&q.options.length?`<div class=decopts>${q.options.map(o=>`<span class=decopt>${esc(o)}</span>`).join("")}</div>`:"")
     ).join("");
     const foot=x.open
-      ? `<div class="decans open">${ico('hourglass')} awaiting your answer — decide in the session</div>`
+      ? `<div class="decans open">${ico('hourglass')} ${x.kind==='permission'?'awaiting your approval — approve or deny in the session’s terminal':'awaiting your answer — decide in the session'}</div>`
       : `<div class=decans><span class=deck>${ico('check')} decided</span> ${md(x.answer||"")}</div>`;
     return `<div class="decitem${x.open?' isopen':''}">${qs}${foot}`+
            `<div class=dectime>${x.t?ago(d.now-Date.parse(x.t)/1000):""}</div></div>`;

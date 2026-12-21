@@ -745,6 +745,27 @@ def now_phrase(s, maxc=60):
     return s
 
 
+def permission_decision(t, call=None, n=0):
+    """Transient open decision; the terminal alone knows the prompt's reason."""
+    if call:
+        q = "Allow **%s**" % call.get("tool", "")
+        if call.get("cmd"):
+            q += ": `%s`" % call["cmd"]
+        elif call.get("file"):
+            q += " `%s`" % call["file"]
+        if call.get("desc"):
+            q += "\n\n" + call["desc"]
+        if call.get("agent"):
+            q += "\n\n_in subagent: %s_" % call["agent"]
+    else:
+        q = "Claude Code is waiting on a permission prompt. The tool and reason are shown only in the session's own terminal."
+        if n > 1:
+            q += " %d calls are pending." % n
+    return {"kind": "permission", "open": True, "t": t, "answer": "",
+            "tool": call.get("tool", "") if call else "", "agent": call.get("agent", "") if call else "",
+            "questions": [{"q": q, "header": "Permission", "options": []}]}
+
+
 def todo_times_approximate(provider_type):
     """Whether this provider's todo start/end times are approximate (name-matched or unavailable)
     rather than exact. Always a bool on the detail dict, even with no todos at all, so the UI
