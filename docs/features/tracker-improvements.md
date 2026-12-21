@@ -30,6 +30,12 @@ See recorded parent, fork and continuation links between sessions. Where a provi
 ## Terminal find bar
 Search the current terminal buffer from the toolbar or the usual find shortcut, then move through matches with the arrows or Enter. The grid renderer searches its available scrollback, up to 5,000 history rows.
 
+## Terminal replay and sizing
+A newly opened terminal view restores the current screen and recent history before live output. Views fit their panes; when several share a terminal, the most recently focused view controls its size and the others mirror it. Replay of wide and line-drawing characters can be imperfect until the application redraws.
+
+## Permission prompts
+A supported live permission prompt appears as an open decision and marks the session as waiting. The tool is named only when it can be identified unambiguously; the entry disappears when the prompt ends.
+
 ## External terminal setting
 Launching or resuming in an external terminal is off by default. Enable it in terminal settings to expose the local external-launch control; read-only or remote visitors cannot use it.
 
