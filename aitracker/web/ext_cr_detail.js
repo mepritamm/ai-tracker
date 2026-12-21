@@ -171,9 +171,15 @@
 
   function uiButtonHtml(label, opts, attrs) {
     opts = opts || {};
+    // Two call conventions, both real: `html: true` means `label` IS the markup
+    // (the terminal model/effort buttons), while `html: "<span …>"` carries the
+    // markup in opts and leaves label empty (the header icon buttons). Resolving
+    // only the first convention emitted empty Search/Flag/Rename buttons, and the
+    // missing .crd-ico then threw in renderHeader, aborting the whole detail pass.
+    var html = typeof opts.html === "string" ? opts.html : (opts.html ? label : null);
     if (uiPrimitiveReady("button")) {
-      var el = window.UI.button(opts.html ? "" : label, opts);
-      if (opts.html) el.innerHTML = label;
+      var el = window.UI.button(html !== null ? "" : label, opts);
+      if (html !== null) el.innerHTML = html;
       else if (typeof el.outerHTML !== "string" && label) {
         el.innerHTML = '<span class="ui-btn__label">' + esc(label) + "</span>";
       }
@@ -184,7 +190,7 @@
     var attrStr = uiAttrsString(attrs);
     return '<button type="button" class="' + cls + '" data-kind="' + (opts.kind || "outline") +
       '" data-size="' + (opts.size || "md") + '"' + (attrStr ? " " + attrStr : "") + ">" +
-      (opts.html ? label : esc(label)) + "</button>";
+      (html !== null ? html : esc(label)) + "</button>";
   }
 
   function uiChipHtml(text, opts, attrs) {
@@ -2173,7 +2179,11 @@
           updateTimelineFilterButtons(timelineWrap, ui);
           // A filter swap replaces the whole visible set (not an incremental
           // arrival at one end), so no top-growth scroll compensation applies.
-          renderTimelineEntries(scrollEl, ui, ui.lastSession, true, ctx, { noTopGrowth: true });
+          // Guarded like renderUpdate's panels: a throw here must paint the
+          // inline notice, not escape the delegated click handler.
+          safeRender("timeline", function () {
+            renderTimelineEntries(scrollEl, ui, ui.lastSession, true, ctx, { noTopGrowth: true });
+          }, timelineWrap);
           break;
         }
         case "timeline-popout":
@@ -2495,6 +2505,37 @@
     }
   };
 
+  // One renderer's throw must not blank every panel after it. Same shape as
+  // renderHeartbeat's old try/catch, applied per panel: log, paint an inline
+  // notice into the panel that failed, and let the rest of the pass continue.
+  // The caller marks the whole view stale through CR.detail.stale, the existing
+  // keep-last-good path, instead of leaving a half-rendered detail on screen.
+  function safeRender(name, fn, wrap) {
+    try {
+      fn();
+      return true;
+    } catch (e) {
+      try { console.error("[CR] " + name + " threw", e); } catch (e2) {}
+      try {
+        var html = errorHtml("Couldn't render " + name,
+          (e && e.message) ? e.message : String(e));
+        var body = wrap && qs(wrap, ".crd-panel-body");
+        if (body) {
+          body.innerHTML = html;
+        } else if (wrap) {
+          var box = qs(wrap, ".crd-render-error");
+          if (!box) {
+            box = document.createElement("div");
+            box.className = "crd-render-error";
+            wrap.appendChild(box);
+          }
+          box.innerHTML = html;
+        }
+      } catch (e3) {}
+      return false;
+    }
+  }
+
   function renderUpdate(root, ctx, state) {
     if (!root || !root._crDetail) return;
     var node = root._crDetail.node;
@@ -2540,37 +2581,50 @@
       });
     }
 
-    renderBackline(node, session, state);
-    renderHeader(node, ctx, session, nowSec);
-    renderStatChips(node, session);
-    renderPhoneHead(node, session);
-    renderPhonePresence(node, session, nowSec);
-    renderPhoneStop(node, session);
-    renderForkBanner(node, ctx, session, ui);
-    if (typeof renderImageGallery === "function") renderImageGallery(node.querySelector(".crd-images"), sid, session.images);
-    renderLiveEntry(node, session, nowSec); // FIX 3 (job 2): the "Now" card, right above the spine
+    var ok = true;
+    function run(name, fn, wrap) {
+      if (!safeRender(name, fn, wrap)) ok = false;
+    }
+    run("backline", function () { renderBackline(node, session, state); }, qs(node, ".crd-backline"));
+    run("header", function () { renderHeader(node, ctx, session, nowSec); }, qs(node, ".crd-header"));
+    run("stat chips", function () { renderStatChips(node, session); }, qs(node, ".crd-statchips"));
+    run("phone head", function () { renderPhoneHead(node, session); });
+    run("phone presence", function () { renderPhonePresence(node, session, nowSec); });
+    run("phone stop", function () { renderPhoneStop(node, session); });
+    run("fork banner", function () { renderForkBanner(node, ctx, session, ui); }, ui.forkCard);
+    run("image gallery", function () {
+      if (typeof renderImageGallery === "function") renderImageGallery(node.querySelector(".crd-images"), sid, session.images);
+    }, qs(node, ".crd-images"));
+    run("now card", function () { renderLiveEntry(node, session, nowSec); }, qs(node, ".crd-now"));
     var pView = progressView();
-    applyProgressView(node, pView);
-    if (pView === "spine") renderSpine(node, ctx, session, nowMs, ui);
+    run("progress view", function () { applyProgressView(node, pView); });
+    if (pView === "spine") {
+      run("progress spine", function () { renderSpine(node, ctx, session, nowMs, ui); }, qs(node, '[data-panel="spine"]'));
+    }
 
-    renderDecisions(ui.panels.decisions, session, ui);
-    renderPhoneAwaiting(node, session, ui);
-    renderPRs(ui.panels.prs, session);
-    renderLinks(ui.panels.links, session, ui);
-    renderSummary(ui.panels.summary, ctx, session);
-    renderPlan(ui.panels.plan, ctx, session);
+    run("decisions", function () { renderDecisions(ui.panels.decisions, session, ui); }, ui.panels.decisions);
+    run("phone awaiting", function () { renderPhoneAwaiting(node, session, ui); });
+    run("pull requests", function () { renderPRs(ui.panels.prs, session); }, ui.panels.prs);
+    run("links", function () { renderLinks(ui.panels.links, session, ui); }, ui.panels.links);
+    run("summary", function () { renderSummary(ui.panels.summary, ctx, session); }, ui.panels.summary);
+    run("plan", function () { renderPlan(ui.panels.plan, ctx, session); }, ui.panels.plan);
 
-    renderFiles(ui.panels.files, session, ui);
-    renderCommands(ui.panels.commands, session);
-    renderAgentsPanel(ui.panels.agents, ctx, ui, session);
-    renderRunPanel(ui.panels.run, session);
-    renderTerminalPanel(ui.panels.terminal, session);
+    run("files", function () { renderFiles(ui.panels.files, session, ui); }, ui.panels.files);
+    run("commands", function () { renderCommands(ui.panels.commands, session); }, ui.panels.commands);
+    run("agents", function () { renderAgentsPanel(ui.panels.agents, ctx, ui, session); }, ui.panels.agents);
+    run("run", function () { renderRunPanel(ui.panels.run, session); }, ui.panels.run);
+    run("terminal", function () { renderTerminalPanel(ui.panels.terminal, session); }, ui.panels.terminal);
 
-    renderTimeline(node, ui, session, ctx);
-    try {
+    run("timeline", function () { renderTimeline(node, ui, session, ctx); }, ui.panels.timeline);
+    run("heartbeat", function () {
       renderHeartbeat(ui.panels.heartbeat, pView, session.heartbeat || null,
         detailIsWorking(session, (nowSec - (session.mtime || 0)) < LIVE_WINDOW));
-    } catch (e) {}
+    }, ui.panels.heartbeat);
+    if (!ok) {
+      // Keep the last good view and label it, rather than leaving a half-painted
+      // detail with no explanation (the pre-existing CR.detail.stale contract).
+      try { window.CR.detail.stale(sid, "render error"); } catch (e) {}
+    }
   }
 
   function renderHeartbeat(wrap, view, hb, live) {
@@ -3297,9 +3351,10 @@
     var buttonHtml = (typeof uiButtonHtml === "function") ? uiButtonHtml : function (label, o, attrs) {
       o = o || {};
       var cls = "ui-btn ui-button" + (o.class ? " " + o.class : "");
+      var html = typeof o.html === "string" ? o.html : (o.html ? label : null);
       return '<button type="button" class="' + cls + '" data-kind="' + (o.kind || "outline") +
         '" data-size="' + (o.size || "md") + '"' + (attrs ? " " + attrs : "") + ">" +
-        (o.html ? label : esc(label)) + "</button>";
+        (html !== null ? html : esc(label)) + "</button>";
     };
     // S5/Q11: the note row itself is the shared noteItem. It is looked up at
     // call time so this file still works when loaded on its own (and in the
@@ -4028,7 +4083,11 @@
         // reader and needed the scrollTop compensation that used to live here)
         // no adjustment is needed; { noTopGrowth: true } tells the render path not
         // to apply its usual "new content landed above" compensation either.
-        renderTimelineEntries(scrollEl, ui, ui.lastSession, true, ctx, { noTopGrowth: true });
+        // Guarded like the filter-swap handler: a paging render that throws
+        // paints the inline notice instead of escaping the promise chain.
+        safeRender("timeline", function () {
+          renderTimelineEntries(scrollEl, ui, ui.lastSession, true, ctx, { noTopGrowth: true });
+        }, qs(node, ".crd-timeline-panel"));
       })
       .catch(function () {
         if (ui.sid !== sid || ui.narrAcc !== acc) return;

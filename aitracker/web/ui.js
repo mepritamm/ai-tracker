@@ -301,17 +301,44 @@
     // classic icon switch rewrites it in place). UI.icon wraps the existing
     // icoChar() renderer, so the emoji/text/SVG choice and its markup stay
     // byte-identical; with no page registry it falls back to the SVG sprite.
+    // Known sprite names, read once from the page's own <symbol id="i-*"> set.
+    // null = not looked yet; false = no sprite in this document (headless
+    // harness), where names stay permissive; object = the real registry.
+    var _iconNames = null;
+    function knownIcon(name){
+      if (!name) return false;
+      if (_iconNames === null) {
+        _iconNames = false;
+        try {
+          var syms = (typeof document !== "undefined" && document.querySelectorAll)
+            ? document.querySelectorAll('symbol') : [];
+          if (syms && syms.length) {
+            for (var i = 0; i < syms.length; i++) {
+              var id = syms[i].getAttribute ? syms[i].getAttribute("id") : syms[i].id;
+              if (id && id.indexOf("i-") === 0) {
+                if (_iconNames === false) _iconNames = {};
+                _iconNames[id.slice(2)] = 1;
+              }
+            }
+          }
+        } catch (e) { _iconNames = false; }
+      }
+      return _iconNames === false || !!_iconNames[name];
+    }
     function iconHTML(name, cls){
       var glyph = null;
+      var nm = (name === null || name === undefined) ? "" : String(name);
+      if (!nm) return "";
       try {
         if (typeof window !== "undefined" && typeof window.icoChar === "function") {
-          glyph = window.icoChar(name);
+          glyph = window.icoChar(nm);
         }
       } catch (e) {}
       var c = cls ? " " + cls : "";
+      if (!glyph && !knownIcon(nm)) return "";
       return glyph
         ? '<span class="ico ico-glyph' + c + '" aria-hidden="true">' + esc(glyph) + '</span>'
-        : '<svg class="ico' + c + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-' + name + '"/></svg>';
+        : '<svg class="ico' + c + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-' + nm + '"/></svg>';
     }
 
     function icon(name, opts){

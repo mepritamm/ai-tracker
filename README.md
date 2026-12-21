@@ -466,6 +466,9 @@ tests/                unit tests + evals — the mandatory gate
 tests/test_page_bundle.py     runs the assembled page's bundled JS under a stub DOM in Node,
                                catching a load-time throw in any web/*.js that would blank the
                                whole dashboard (skips cleanly if node isn't installed)
+tests/test_render_smoke.py    drives the assembled Control Room page through its real render path
+                               in Node, so a render-time throw or a dangling icon reference fails
+                               the gate instead of silently leaving panels empty
 tests/test_page_css.py        assembled-page CSS integrity — unbalanced comments/braces, a stray
                                comment terminator, or a rule that didn't survive assembly
 tests/test_icons.py           icon sprite integrity — unique symbol ids, well-formed SVG, no dangling

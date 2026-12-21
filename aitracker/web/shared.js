@@ -1340,7 +1340,10 @@ function contextSeriesHtml(series){
   const labels=pts.map(p=>esc(new Date(p[0]*1000).toLocaleString())+": "+esc(Number(p[1]).toLocaleString())+" tokens");
   const marks=xy.map((v,i)=>`<g class="ctx-point ui-spark__point" tabindex="0" aria-label="${labels[i]}"><line x1="${v[0]}" x2="${v[0]}" y1="1" y2="29"></line><circle cx="${v[0]}" cy="${v[1]}" r="5"><title>${labels[i]}</title></circle></g>`).join("");
   const rows=pts.map((p,i)=>`<tr><td>${esc(new Date(p[0]*1000).toLocaleString())}</td><td>${esc(Number(p[1]).toLocaleString())}</td></tr>`).join("");
-  return `<div class="ctx-history"><svg class="ctx-series ui-spark" data-kind="line" viewBox="0 0 120 30" role="img" aria-label="Context over time; peak per bucket"><polyline class="ui-spark__line" points="${xy.map(v=>v.join(",")).join(" ")}"></polyline>${marks}</svg><div class="ctx-data"><button class="ctx-toggle ui-btn ui-button" data-kind="ghost" data-size="sm" type="button" aria-expanded="false" onclick="contextSeriesToggle(this)">Context history data</button><div class="ctx-table" hidden><table><thead><tr><th>Time</th><th>Tokens</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
+  // Icon-only toggle: "Context history data" is its accessible name (aria-label),
+  // never visible text; the glyph comes from ico() so it follows the
+  // Config icon style. Both headers (classic and Control Room) share this builder.
+  return `<div class="ctx-history"><svg class="ctx-series ui-spark" data-kind="line" viewBox="0 0 120 30" role="img" aria-label="Context over time; peak per bucket"><polyline class="ui-spark__line" points="${xy.map(v=>v.join(",")).join(" ")}"></polyline>${marks}</svg><div class="ctx-data"><button class="ctx-toggle ui-btn ui-button" data-kind="icon" data-size="sm" type="button" aria-expanded="false" aria-label="Context history data" onclick="contextSeriesToggle(this)">${typeof ico==="function"?ico("diagram"):'<span class="ico ico-glyph" aria-hidden="true">▦</span>'}</button><div class="ctx-table" hidden><table><thead><tr><th>Time</th><th>Tokens</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
 }
 function contextPeakHtml(a){
   if(!a || typeof a.ctx_peak!=="number" || !Number.isFinite(a.ctx_peak) || a.ctx_peak<0) return "";

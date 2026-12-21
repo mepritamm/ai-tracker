@@ -1990,6 +1990,99 @@ console.log(JSON.stringify(out));
 """
 
 
+_STATECOV_JS_TAIL = r"""
+// Drive the real board mount/update for one session and read back its tile's
+// leading glyph markup + state word -- stateIcon()/stateWord() are unexported
+// closure helpers, so this is the only way to pin them without a source hack.
+function renderTileState(session) {
+  var root = makeReal('div');
+  docBody.appendChild(root);
+  window.CR.board.mount(root, {});
+  window.CR.board.update({ sessions: [session], now: NOW });
+  var heads = queryAllReal(root, '.cr-tile-head');
+  if (!heads.length) return null;
+  var head = heads[0];
+  var glyphEl = queryAllReal(head, '.tn-emo')[0] || null;
+  var iconEl = glyphEl ? (queryAllReal(glyphEl, '.ui-icon')[0] || null) : null;
+  var stateEl = queryAllReal(head, '.cr-tile-state')[0] || null;
+  return {
+    glyphClass: glyphEl ? glyphEl.className : null,
+    iconHtml: iconEl ? String(iconEl.innerHTML || '') : '',
+    state: stateEl && stateEl._children[0] ? stateEl._children[0].textContent : null
+  };
+}
+
+var NOW = %(now)d;
+var out = {};
+out.awaiting = renderTileState(%(awaiting)s);
+out.flagged = renderTileState(%(flagged)s);
+out.failing = renderTileState(%(failing)s);
+out.working = renderTileState(%(working)s);
+out.landed = renderTileState(%(landed)s);
+out.idle = renderTileState(%(idle)s);
+
+console.log("===CR_STATECOV_JSON_START===");
+console.log(JSON.stringify(out));
+"""
+
+
+def _statecov_driver_js():
+    bundle_html = _read_page()
+    bundle_js = _extract_script_content(bundle_html)
+    now = NOW
+    sessions = {
+        "awaiting": make_session("sc_wait", now - 5, waiting=True),
+        "flagged": make_session("sc_flag", now - 5, open_flags=2),
+        "failing": make_session("sc_fail", now - 5, ended=False, fail_cmd="pytest -q"),
+        "working": make_session("sc_work", now - 5, ended=False),
+        "landed": make_session("sc_land", now - 5, ended=True),
+        "idle": make_session("sc_idle", now - (LIVE_WINDOW + 120), ended=False),
+    }
+    tail = _STATECOV_JS_TAIL % dict(
+        [("now", now)] + [(k, json.dumps(v)) for k, v in sessions.items()])
+    return "\n".join([_FAILTILE_JS_PREAMBLE, bundle_js, _FAILTILE_JS_MID, tail])
+
+
+def _extract_statecov_json(stdout):
+    marker = "===CR_STATECOV_JSON_START==="
+    idx = stdout.find(marker)
+    if idx < 0:
+        raise ValueError("marker not found in node output:\n" + stdout)
+    return json.loads(stdout[idx + len(marker):].strip())
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestCRStateCoverage(unittest.TestCase):
+    """Every state sessionState() can return must map to a real tile glyph and
+    a capitalised state word. The regression: stateIcon() omitted 'idle', so
+    idle tiles emitted <use href="#i-"> (a dangling symbol) and stateWord()
+    fell through to the raw lowercase "idle"."""
+
+    @classmethod
+    def setUpClass(cls):
+        returncode, stdout, stderr = _run_node(_statecov_driver_js())
+        if returncode != 0:
+            raise AssertionError(
+                "State-coverage driver failed (exit %d)\n--- stdout ---\n%s\n--- stderr ---\n%s"
+                % (returncode, stdout, stderr)
+            )
+        cls.OUT = _extract_statecov_json(stdout)
+
+    def test_every_session_state_renders_a_real_icon(self):
+        self.assertEqual(set(self.OUT), {"awaiting", "flagged", "failing", "working", "landed", "idle"})
+        for state, tile in self.OUT.items():
+            self.assertIsNotNone(tile, state)
+            self.assertTrue(tile["iconHtml"], "%s has no glyph markup" % state)
+            self.assertNotIn('href="#i-"', tile["iconHtml"],
+                             "%s rendered a dangling <use href=\"#i-\">" % state)
+
+    def test_idle_tile_uses_the_clock_glyph(self):
+        self.assertIn('href="#i-clock"', self.OUT["idle"]["iconHtml"])
+
+    def test_idle_word_is_capitalised(self):
+        self.assertEqual(self.OUT["idle"]["state"], "Idle")
+
+
 def _failtile_driver_js():
     bundle_html = _read_page()
     bundle_js = _extract_script_content(bundle_html)

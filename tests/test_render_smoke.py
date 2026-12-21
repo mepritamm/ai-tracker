@@ -1,0 +1,540 @@
+"""OFFLINE render smoke for the ASSEMBLED dashboard page.
+
+Why this file exists
+--------------------
+A render-time JS exception once shipped past the whole gate: opening a session
+in the Control Room showed "Loading session..." and then every detail panel was
+empty.  The Python suite was green because no test ever executed the assembled
+page's render path end to end.
+
+This test builds the page exactly as ``aitracker.page.build_page()`` serves it
+(shared js, app.js, then the sorted ``ext_*.js`` files), runs that real bundle in
+node under a small DOM shim (``tests/fixtures/render_smoke/dom_shim.js``), feeds
+it realistic session-detail payloads produced by the real Claude and Auggie
+parsers, and drives BOTH detail renderers:
+
+* the Control Room (``CR.detail.mount`` + ``CR.detail.update``), and
+* the classic dashboard (``render(d)`` from app.js).
+
+It asserts, for both providers, both views, light and dark:
+
+* the bundle loads with no uncaught exception / console.error and the LAST ext
+  file executed (the ``window.ExtVT`` sentinel);
+* every panel that has fixture data renders real content;
+* Config's "Progress view" shows exactly one of Heartbeat / Progress spine;
+* no raw aria/tooltip label text ("Context history data") is a visible text node;
+* render-time exceptions are caught, so a panel cannot silently blank the view.
+
+The fixtures are synthetic (no real user transcript content).  They are parsed
+by the real producers at test time, so the payload shape cannot drift from what
+the SPA actually receives.
+
+Set ``AITRACKER_RENDER_SMOKE_WEB_DIR`` to A/B the same smoke against another
+web/ directory (used to prove the eval is red on the pre-fix tree).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+_TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_TESTS_DIR)
+_FIX = os.path.join(_TESTS_DIR, "fixtures", "render_smoke")
+_HAS_NODE = shutil.which("node") is not None
+
+sys.path.insert(0, _ROOT)
+from aitracker import config, page  # noqa: E402
+
+_LABEL = "Context history data"
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _static_body(web_dir):
+    """The body markup of the assembled page, minus the app script placeholder.
+
+    Parsed by the DOM shim so the classic renderer sees the real nesting
+    (``card_narr`` contains ``narr``, ``.actcol`` exists, ...), not a flat bag
+    of ids.
+    """
+    idx = _read(os.path.join(web_dir, "index.html"))
+    m = re.search(r"<body[^>]*>(.*)</body>", idx, re.S)
+    body = m.group(1) if m else ""
+    return body.replace("<script>__JS__</script>", "")
+
+
+def _build_page(web_dir):
+    """build_page() against an arbitrary web/ dir (default: the live tree)."""
+    old = page._WEB
+    page._WEB = web_dir
+    try:
+        return page.build_page()
+    finally:
+        page._WEB = old
+
+
+def _bundle_from(html):
+    # Every inline script in document order: the head first-paint script, then
+    # the application bundle (shared.js + app.js + sorted ext_*.js). This is
+    # exactly the order the browser executes them.
+    scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+    if not scripts:
+        raise AssertionError("assembled page has no <script> bundle")
+    return "\n".join(scripts)
+
+
+def _fixture_details():
+    """Run the real providers on the synthetic logs and return detail dicts."""
+    tmp = tempfile.mkdtemp(prefix="render-smoke-")
+    # config is process-global; restore every key we touch.
+    patches = []
+
+    def put(name, value):
+        p = mock.patch.object(config, name, value)
+        p.start()
+        patches.append(p)
+
+    try:
+        for d in ("tasks", "jobs", "projects", "sessions"):
+            os.makedirs(os.path.join(tmp, d), exist_ok=True)
+        for name, sub in (("TASKS_DIR", "tasks"), ("JOBS_DIR", "jobs"),
+                          ("PROJECTS", "projects"), ("LIVE_SESSIONS_DIR", "sessions")):
+            put(name, os.path.join(tmp, sub))
+        put("LIVE_WINDOW", 300)
+        for name in ("CLAUDE_JSON", "DAEMON_ROSTER", "NOTE_QUEUE_FILE", "NOTES_FILE",
+                     "FLAGS_FILE", "PINS_FILE", "HIDDEN_FILE", "TITLES_FILE",
+                     "TITLE_SYNC_FILE", "FORKS_FILE", "MODEL_KEEP_FILE", "SEEN_FILE",
+                     "PROMPTS_FILE", "CONFIG_FILE", "LAST_LOGIN_FILE"):
+            put(name, os.path.join(tmp, name.lower() + ".json"))
+        # One queued note so the Control Room's "Plan on the go" panel has data.
+        with open(os.path.join(tmp, "notes_file.json"), "w", encoding="utf-8") as fh:
+            json.dump({"demo-claude": [{"id": "i0", "text": "Remember the fixture note", "pushed": False}]}, fh)
+        aug = os.path.join(tmp, "augment")
+        shutil.copytree(os.path.join(_FIX, "auggie"), aug)
+        put("AUGMENT_DIR", aug)
+        put("AUGGIE_SESSIONS", os.path.join(aug, "sessions"))
+        claude_dir = os.path.join(tmp, "claude")
+        shutil.copytree(os.path.join(_FIX, "claude"), claude_dir)
+        # agents_bg's "running" is mtime-derived: make the fixture agent live
+        # now, or it silently ages into "finished" (and behind the disclosure).
+        os.utime(os.path.join(claude_dir, "demo-claude", "subagents", "agent-abc123.jsonl"), None)
+
+        from aitracker.providers.claude import parse_session
+        from aitracker.providers.auggie import parse_auggie, _AUGGIE_LIST_CACHE, _AUGGIE_BILL_CACHE
+        _AUGGIE_LIST_CACHE.clear()
+        _AUGGIE_BILL_CACHE.clear()
+
+        claude = parse_session(os.path.join(claude_dir, "demo-claude.jsonl"))
+        auggie = parse_auggie("demo-aug")
+        if not claude or not auggie:
+            raise AssertionError("fixture producers returned no detail")
+        claude["id"] = "demo-claude"
+        auggie["id"] = "auggie:demo-aug"
+        auggie.setdefault("meta", {}).setdefault("sessionId", "demo-aug")
+        # Fixed clock: the fixtures' timestamps are fixed, so "now" must be too.
+        claude["now"] = 1782122600
+        claude["mtime"] = 1782122520
+        auggie["now"] = 1782539300
+        auggie["mtime"] = 1782539290
+        return {"claude": claude, "auggie": auggie}
+    finally:
+        for p in reversed(patches):
+            p.stop()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# The driver. It is defined BEFORE the bundle and scheduled with the REAL
+# node setTimeout (the shim replaces window.setTimeout with a no-op), so it
+# still runs when the bundle throws: a load-time throw must be reported, not
+# silently turn into a missing-marker mystery.
+# ---------------------------------------------------------------------------
+_DRIVER = r"""
+var __rsErrs = {};
+var __rsPhase = "load";
+var __rsLoadThrew = false;
+function __rsPush(phase, msg) { (__rsErrs[phase] = __rsErrs[phase] || []).push(String(msg)); }
+console.error = function () {
+  try {
+    __rsPush(__rsPhase, Array.prototype.map.call(arguments, function (x) {
+      return String(x && x.stack || x);
+    }).join(" "));
+  } catch (e) {}
+};
+process.on("uncaughtException", function (e) {
+  __rsLoadThrew = true;
+  __rsPush(__rsPhase, "UNCAUGHT " + String(e && e.stack || e));
+});
+process.on("unhandledRejection", function (e) {
+  __rsPush(__rsPhase, "REJECTION " + String(e && e.stack || e));
+});
+function __rsPhaseRun(name, fn) {
+  __rsPhase = name;
+  try { fn(); } catch (e) { __rsPush(name, "UNCAUGHT " + String(e && e.stack || e)); }
+}
+function __rsQ(root, sel) { return root && typeof root.querySelector === "function" ? root.querySelector(sel) : null; }
+function __rsAll(root, sel) { return root && typeof root.querySelectorAll === "function" ? root.querySelectorAll(sel) : []; }
+function __rsRaw(n) { return n ? n.textContent : ""; }
+function __rsVisible(n) {
+  if (!n) return "";
+  if (n.nodeType === 3) return n.textContent || "";
+  if (n.hidden) return "";
+  var st = n.style || {};
+  if (st.display === "none" || st.visibility === "hidden") return "";
+  return (n._children || []).map(__rsVisible).join("");
+}
+function __rsMaybeInjectLabel(node) {
+  if (!window.__INJECT_LABEL__ || !node) return;
+  try { node.appendChild(document.createTextNode("Context history data")); } catch (e) {}
+}
+function __rsObsCR(node) {
+  if (!node) return {};
+  var header = __rsQ(node, ".crd-header");
+  __rsMaybeInjectLabel(header);
+  var hb = __rsQ(node, '[data-panel="heartbeat"]');
+  var sp = __rsQ(node, '[data-panel="spine"]');
+  return {
+    timelineRows: __rsAll(node, ".crd-timeline-scroll .crd-entry").length,
+    timeline: __rsRaw(__rsQ(node, ".crd-timeline-scroll")),
+    files: __rsRaw(__rsQ(node, '.crd-panel[data-panel="files"] .crd-panel-body')),
+    commands: __rsRaw(__rsQ(node, '.crd-panel[data-panel="commands"] .crd-panel-body')),
+    agents: __rsRaw(__rsQ(node, '.crd-panel[data-panel="agents"] .crd-panel-body')),
+    summary: __rsRaw(__rsQ(node, '.crd-panel[data-panel="summary"] .crd-panel-body')),
+    decisions: __rsRaw(__rsQ(node, '.crd-panel[data-panel="decisions"] .crd-panel-body')),
+    prs: __rsRaw(__rsQ(node, '.crd-panel[data-panel="prs"] .crd-panel-body')),
+    links: __rsRaw(__rsQ(node, '.crd-panel[data-panel="links"] .crd-panel-body')),
+    plan: __rsRaw(__rsQ(node, '.crd-panel[data-panel="plan"] .crd-panel-body')),
+    hbHidden: hb ? !!hb.hidden : null,
+    spineHidden: sp ? !!sp.hidden : null,
+    hbText: __rsRaw(__rsQ(node, "#crd-hb-body")),
+    spineText: __rsRaw(__rsQ(node, "#crd-spine-body")),
+    spineBar: (function () { var b = __rsQ(node, ".crd-spine-bar"); return b ? b.innerHTML : ""; })(),
+    headerText: __rsVisible(header),
+    labelInHeader: __rsVisible(header).indexOf("Context history data") >= 0,
+    bodyLabel: __rsVisible(node).indexOf("Context history data") >= 0
+  };
+}
+function __rsObsClassic() {
+  var hmeta = document.getElementById("hmeta");
+  __rsMaybeInjectLabel(hmeta);
+  return {
+    htitle: __rsRaw(document.getElementById("htitle")),
+    narr: __rsRaw(document.getElementById("narr")),
+    files: __rsRaw(document.getElementById("files")),
+    cmds: __rsRaw(document.getElementById("cmds")),
+    todos: __rsRaw(document.getElementById("todos")),
+    summary: __rsRaw(document.getElementById("card_summary")),
+    agents: __rsRaw(document.getElementById("bg")),
+    agentsDisplay: (function () { var b = document.getElementById("bgpanel"); return b ? b.style.display : null; })(),
+    decisions: __rsRaw(document.getElementById("dec")),
+    prs: __rsRaw(document.getElementById("prs")),
+    links: __rsRaw(document.getElementById("links")),
+    hmeta: __rsRaw(hmeta),
+    labelInHmeta: __rsVisible(hmeta).indexOf("Context history data") >= 0,
+    bodyLabel: __rsVisible(document.body).indexOf("Context history data") >= 0
+  };
+}
+function __rsDriver() {
+  var OUT = {load: {}, providers: {}, errors: __rsErrs};
+  // The sentinel is appended AFTER the whole assembled bundle (see
+  // _run_smoke): it only runs if every shared/app/ext file evaluated to the
+  // end, so a throw in any ext_* file leaves it false.
+  OUT.load.sentinel = window.__RENDER_SMOKE_BUNDLE_DONE__ === true;
+  OUT.load.extVt = !!(window.ExtVT && window.ExtVT.term);
+  OUT.load.threw = __rsLoadThrew;
+  ["claude", "auggie"].forEach(function (name) {
+    var detail = window.__DETAILS__[name];
+    var p = {cr: {}, classic: {}};
+    OUT.providers[name] = p;
+    var root = null, node = null;
+    __rsPhaseRun("mount:" + name, function () {
+      root = document.createElement("div");
+      document.body.appendChild(root);
+      var ctx = {
+        markdown: function (text) {
+          var d = document.createElement("div");
+          try { d.innerHTML = (typeof md === "function") ? md(String(text == null ? "" : text)) : String(text || ""); }
+          catch (e) { d.textContent = String(text || ""); }
+          return d;
+        },
+        emit: function () {}, on: function () { return function () {}; },
+        dialog: function () {}, go: function () {}, toast: function () {}
+      };
+      window.CR.detail.mount(root, ctx);
+      node = root._crDetail && root._crDetail.node;
+      p.cr.mounted = !!node;
+      p.cr.mountedState = node ? {
+        hbHidden: (function () { var x = __rsQ(node, '[data-panel="heartbeat"]'); return x ? !!x.hidden : null; })(),
+        spineHidden: (function () { var x = __rsQ(node, '[data-panel="spine"]'); return x ? !!x.hidden : null; })()
+      } : null;
+    });
+    __rsPhaseRun("heartbeat:" + name, function () {
+      localStorage.setItem("cr.progressView", JSON.stringify("heartbeat"));
+      window.CR.detail.update({session: detail, sid: detail.id, now: detail.now, refreshing: false});
+      p.cr.heartbeat = __rsObsCR(node);
+    });
+    __rsPhaseRun("spine:" + name, function () {
+      localStorage.setItem("cr.progressView", JSON.stringify("spine"));
+      window.CR.detail.update({session: detail, sid: detail.id, now: detail.now, refreshing: false});
+      p.cr.spine = __rsObsCR(node);
+    });
+    __rsPhaseRun("classic:" + name, function () {
+      cur = detail.id;
+      dSid = detail.id;
+      lastData = detail;
+      if (typeof sessCachePut === "function") sessCachePut(detail.id, detail);
+      render(detail);
+      p.classic = __rsObsClassic();
+    });
+  });
+  __rsPhase = "done";
+  console.log("===RENDER_SMOKE===" + JSON.stringify(OUT));
+}
+__nodeST(function () {
+  try { __rsDriver(); } catch (e) {
+    console.log("===RENDER_SMOKE===" + JSON.stringify({
+      fatal: String(e && e.stack || e), errors: __rsErrs,
+      load: {sentinel: false, threw: __rsLoadThrew}
+    }));
+  }
+}, 0);
+"""
+
+
+def _run_smoke(web_dir, details, dark, mutate=None, inject_label=False, timeout=45):
+    """Run the assembled bundle in node; return the driver's observation dict."""
+    bundle = _bundle_from(_build_page(web_dir))
+    if mutate is not None:
+        bundle = mutate(bundle)
+    # End-of-bundle sentinel: appended after every ext_*.js, so any load-time
+    # throw (including one in the last ext file) leaves it unset.
+    bundle = bundle + "\n;window.__RENDER_SMOKE_BUNDLE_DONE__ = true;\n"
+    shim = _read(os.path.join(_FIX, "dom_shim.js"))
+    pre = (
+        "var __nodeST = globalThis.setTimeout;\n"
+        "globalThis.__DARK__ = %s;\n"
+        "globalThis.__DETAILS__ = %s;\n"
+        "globalThis.__STATIC_BODY__ = %s;\n"
+        "globalThis.__INJECT_LABEL__ = %s;\n"
+    ) % (
+        "true" if dark else "false",
+        json.dumps(details),
+        json.dumps(_static_body(web_dir)),
+        "true" if inject_label else "false",
+    )
+    theme_boot = (
+        "try { document.documentElement.setAttribute('data-theme', %s); "
+        "localStorage.setItem('tracker.theme', %s); } catch (e) {}\n"
+    ) % ("'dark'" if dark else "'light'", "'dark'" if dark else "'light'")
+    script = pre + shim + "\n" + theme_boot + _DRIVER + "\n" + bundle + "\n"
+    with tempfile.TemporaryDirectory(prefix="render-smoke-js-") as d:
+        path = os.path.join(d, "smoke.js")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        proc = subprocess.run(["node", path], capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise AssertionError("node exited %d\nstdout:\n%s\nstderr:\n%s" %
+                             (proc.returncode, proc.stdout[-4000:], proc.stderr[-4000:]))
+    marker = "===RENDER_SMOKE==="
+    idx = proc.stdout.find(marker)
+    if idx < 0:
+        raise AssertionError("driver marker missing\nstdout:\n%s\nstderr:\n%s" %
+                             (proc.stdout[-4000:], proc.stderr[-4000:]))
+    return json.loads(proc.stdout[idx + len(marker):].strip().splitlines()[0])
+
+
+def _mutate_load(bundle):
+    return "throw new Error('render-smoke injected load failure');\n" + bundle
+
+
+def _mutate_render(bundle):
+    target = "renderFiles(ui.panels.files, session, ui);"
+    if target not in bundle:
+        raise AssertionError("mutation target not found: " + target)
+    bundle = bundle.replace(
+        target, "throw new Error('render-smoke injected panel failure'); " + target, 1)
+    target2 = "applyProgressView(node, pView)"
+    if target2 not in bundle:
+        raise AssertionError("mutation target not found: " + target2)
+    bundle = bundle.replace(target2, "(function () {})()", 1)
+    # The fixed tree also calls applyProgressView from renderHeartbeat; the
+    # pre-fix tree has only the direct call above. Mutate whichever exist.
+    target3 = "applyProgressView(wrap.parentNode, view)"
+    if target3 in bundle:
+        bundle = bundle.replace(target3, "(function () {})()", 1)
+    return bundle
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class TestRenderSmoke(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.details = _fixture_details()
+        cls.web_dir = os.environ.get("AITRACKER_RENDER_SMOKE_WEB_DIR") or page._WEB
+        cls.obs = {}
+        for theme in ("light", "dark"):
+            cls.obs[theme] = _run_smoke(cls.web_dir, cls.details, theme == "dark")
+
+    def _phases(self, obs, provider):
+        return ("mount:" + provider, "heartbeat:" + provider,
+                "spine:" + provider, "classic:" + provider)
+
+    def _assert_no_errors(self, obs, phases):
+        for phase in phases:
+            errs = obs.get("errors", {}).get(phase, [])
+            self.assertEqual(errs, [], "%s reported:\n%s" % (phase, "\n".join(errs)))
+
+    def test_load_completes_every_ext_file_without_errors(self):
+        # The sentinel is defined by the LAST ext_*.js file (ext_vt.js). A
+        # load-time throw in any earlier file leaves it undefined.
+        for theme, obs in self.obs.items():
+            self.assertNotIn("fatal", obs, "%s: driver fatal: %s" % (theme, obs.get("fatal")))
+            self.assertTrue(obs["load"]["sentinel"], "%s: the assembled bundle did not finish executing" % theme)
+            self.assertTrue(obs["load"]["extVt"], "%s: ext_vt.js (last ext JS) did not execute" % theme)
+            self.assertFalse(obs["load"]["threw"], "%s: bundle threw at load" % theme)
+            self._assert_no_errors(obs, ("load",))
+
+    def test_control_room_renders_fixture_panels(self):
+        for theme, obs in self.obs.items():
+            for provider in ("claude", "auggie"):
+                self._assert_no_errors(obs, self._phases(obs, provider))
+                cr = obs["providers"][provider]["cr"]
+                for setting in ("heartbeat", "spine"):
+                    self.assertIn(setting, cr, "%s/%s: %s render never completed" % (theme, provider, setting))
+                    view = cr[setting]
+                    self.assertGreater(view["timelineRows"], 0,
+                                       "%s/%s/%s: timeline rendered no rows" % (theme, provider, setting))
+                    self.assertIn("feature.py", view["files"],
+                                  "%s/%s/%s: files panel empty" % (theme, provider, setting))
+                    self.assertIn("pytest", view["commands"],
+                                  "%s/%s/%s: commands panel empty" % (theme, provider, setting))
+                    self.assertTrue(view["agents"].strip(),
+                                    "%s/%s/%s: agents panel empty" % (theme, provider, setting))
+                    self.assertIn("Goal", view["summary"],
+                                  "%s/%s/%s: summary panel empty" % (theme, provider, setting))
+                    self.assertIn("So far", view["summary"])
+                if provider == "claude":
+                    self.assertIn("Remember the fixture note", cr["heartbeat"]["plan"])
+                if provider == "claude":
+                    hb = cr["heartbeat"]
+                    self.assertIn("Explore the repo", hb["agents"])
+                    self.assertIn("Which seam should own this?", hb["decisions"])
+                    self.assertIn("#7", hb["prs"])
+                    self.assertIn("pull/7", hb["links"])
+                else:
+                    self.assertIn("pull/9", cr["heartbeat"]["links"])
+
+    def test_classic_renders_fixture_panels(self):
+        for theme, obs in self.obs.items():
+            for provider in ("claude", "auggie"):
+                self._assert_no_errors(obs, ("classic:" + provider,))
+                c = obs["providers"][provider]["classic"]
+                self.assertTrue(c["htitle"].strip(), "%s/%s: no title" % (theme, provider))
+                self.assertIn("feature.py", c["files"], "%s/%s: files empty" % (theme, provider))
+                self.assertIn("pytest", c["cmds"], "%s/%s: commands empty" % (theme, provider))
+                self.assertIn("Session summary", c["summary"], "%s/%s: summary empty" % (theme, provider))
+                if provider == "claude":
+                    self.assertIn("Done. The feature is implemented", c["narr"])
+                    self.assertIn("Implement feature", c["todos"])
+                    self.assertIn("Explore the repo", c["agents"])
+                    self.assertIn("Which seam should own this?", c["decisions"])
+                    self.assertIn("#7", c["prs"])
+                    self.assertIn("pull/7", c["links"])
+                else:
+                    self.assertIn("Implemented the feature", c["narr"])
+                    self.assertIn("Write feature", c["todos"])
+                    self.assertIn("pull/9", c["prs"])
+                    self.assertIn("pull/9", c["links"])
+
+    def test_progress_view_shows_exactly_one_panel(self):
+        for theme, obs in self.obs.items():
+            for provider in ("claude", "auggie"):
+                cr = obs["providers"][provider]["cr"]
+                self.assertIn("heartbeat", cr,
+                              "%s/%s: Control Room render never completed" % (theme, provider))
+                self.assertIn("spine", cr,
+                              "%s/%s: spine-setting render never completed" % (theme, provider))
+                hb, sp = cr["heartbeat"], cr["spine"]
+                self.assertIs(hb["hbHidden"], False, "%s/%s: heartbeat hidden in heartbeat view" % (theme, provider))
+                self.assertIs(hb["spineHidden"], True, "%s/%s: spine also visible in heartbeat view" % (theme, provider))
+                self.assertIs(sp["hbHidden"], True, "%s/%s: heartbeat also visible in spine view" % (theme, provider))
+                self.assertIs(sp["spineHidden"], False, "%s/%s: spine hidden in spine view" % (theme, provider))
+                self.assertTrue(hb["hbText"].strip(), "%s/%s: heartbeat body empty" % (theme, provider))
+                self.assertTrue(sp["spineText"].strip() or sp["spineBar"].strip(),
+                                "%s/%s: spine body empty" % (theme, provider))
+
+    def test_no_raw_context_label_is_a_visible_text_node(self):
+        for theme, obs in self.obs.items():
+            for provider in ("claude", "auggie"):
+                cr_all = obs["providers"][provider]["cr"]
+                self.assertIn("heartbeat", cr_all,
+                              "%s/%s: Control Room render never completed" % (theme, provider))
+                cr = cr_all["heartbeat"]
+                classic = obs["providers"][provider]["classic"]
+                self.assertFalse(cr["labelInHeader"],
+                                 "%s/%s: %r leaked into the CR header: %r" %
+                                 (theme, provider, _LABEL, cr["headerText"][-400:]))
+                self.assertFalse(cr["bodyLabel"],
+                                 "%s/%s: %r is a visible CR text node" % (theme, provider, _LABEL))
+                self.assertFalse(classic["labelInHmeta"],
+                                 "%s/%s: %r leaked into the classic header: %r" %
+                                 (theme, provider, _LABEL, classic["hmeta"][-400:]))
+                self.assertFalse(classic["bodyLabel"],
+                                 "%s/%s: %r is a visible classic text node" % (theme, provider, _LABEL))
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class TestRenderSmokeIsNonVacuous(unittest.TestCase):
+    """Prove the assertions can fail. A smoke test that cannot go red is theatre."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.details = _fixture_details()
+        cls.web_dir = os.environ.get("AITRACKER_RENDER_SMOKE_WEB_DIR") or page._WEB
+
+    def test_injected_load_throw_is_caught(self):
+        obs = _run_smoke(self.web_dir, self.details, False, mutate=_mutate_load)
+        self.assertFalse(obs["load"]["sentinel"])
+        self.assertTrue(obs["load"]["threw"])
+        self.assertTrue(obs["errors"].get("load"),
+                        "an injected bundle throw was not reported")
+
+    def test_injected_throw_after_last_ext_file_is_caught(self):
+        # The ext_vt sentinel still exists, but the end-of-bundle sentinel must
+        # not: this is the "last ext file threw after its exports" case.
+        obs = _run_smoke(self.web_dir, self.details, False,
+                         mutate=lambda b: b + "\nthrow new Error('render-smoke last-file failure');\n")
+        self.assertTrue(obs["load"]["extVt"])
+        self.assertFalse(obs["load"]["sentinel"])
+        self.assertTrue(obs["errors"].get("load"),
+                        "a throw after the last ext file was not reported")
+
+    def test_injected_panel_throw_and_dead_progress_toggle_are_caught(self):
+        obs = _run_smoke(self.web_dir, self.details, False, mutate=_mutate_render)
+        errs = obs["errors"].get("heartbeat:claude", [])
+        self.assertTrue(errs, "an injected renderFiles throw was not reported")
+        cr_all = obs["providers"]["claude"]["cr"]
+        self.assertIn("heartbeat", cr_all, "Control Room render never completed")
+        cr = cr_all["heartbeat"]
+        self.assertNotIn("feature.py", cr["files"])
+        # applyProgressView was replaced by a no-op: both panels stay visible.
+        self.assertEqual(cr["hbHidden"], cr["spineHidden"])
+
+    def test_injected_visible_label_is_caught(self):
+        obs = _run_smoke(self.web_dir, self.details, False, inject_label=True)
+        cr_all = obs["providers"]["claude"]["cr"]
+        self.assertIn("heartbeat", cr_all, "Control Room render never completed")
+        self.assertTrue(cr_all["heartbeat"]["labelInHeader"])
+        self.assertTrue(obs["providers"]["claude"]["classic"]["labelInHmeta"])
+
+
+if __name__ == "__main__":
+    unittest.main()

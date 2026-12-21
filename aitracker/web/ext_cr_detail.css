@@ -1066,6 +1066,9 @@
 }
 
 .cr .crd-panel-body { padding: 12px 15px; font-size: 13px; }
+/* M2: .crd-images is a bare .ui-card (no .crd-panel-head), so ui-card's
+   display:flex would centre its "Images (N)" toggle. Keep it block. */
+.cr .crd-images { display: block; }
 .cr .crd-empty { color: var(--text-muted); font-size: 12.5px; }
 .cr .crd-panel-footnote {
   margin-top: 8px;

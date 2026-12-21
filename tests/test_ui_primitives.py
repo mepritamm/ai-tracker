@@ -804,6 +804,23 @@ __RESULT = {icon:UI.icon.html('check'), ico:ico('check'),
         self.assertEqual(out["withCls"],
                          ICO_CHECK.replace('class="ico"', 'class="ico x"'))
 
+    def test_icon_html_empty_or_unknown_name_has_no_dangling_use(self):
+        # An empty name (the old stateIcon fallback for an unmapped state) must
+        # not emit <use href="#i-">; once the page's sprite is present an
+        # unknown name is refused the same way.
+        out = _run_ui(r"""
+var sym = document.createElement('symbol');
+sym.id = 'i-check';
+document.body.appendChild(sym);
+__RESULT = {empty: UI.icon.html(''), nil: UI.icon.html(null),
+            known: UI.icon.html('check'), unknown: UI.icon.html('no-such-icon')};
+""")
+        self.assertEqual(out["empty"], "")
+        self.assertEqual(out["nil"], "")
+        self.assertNotIn('href="#i-"', out["empty"])
+        self.assertIn('href="#i-check"', out["known"])
+        self.assertEqual(out["unknown"], "")
+
     def test_ui_js_installs_no_listener_at_load(self):
         out = _run_ui("__RESULT = {doc:window.__docListeners, win:window.__winListeners};")
         self.assertEqual(out["doc"], 0, "ui.js must not add a document listener at load")

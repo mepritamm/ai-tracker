@@ -2938,10 +2938,13 @@ window.CR = window.CR || {};
         return n + ' flag' + (n === 1 ? '' : 's') + ' open';
       }
       if (state === 'failing') return 'fail: ' + (s && s.fail_cmd);
-      return { awaiting: 'Waiting on you', working: 'Working', landed: 'Landed' }[state] || state;
+      return { awaiting: 'Waiting on you', working: 'Working', landed: 'Landed', idle: 'Idle' }[state] || state;
     }
     function stateIcon(state) {
-      return { awaiting: ['hourglass', 'tn-emo-a'], working: ['working', ''], flagged: ['flag', 'tn-emo-f'], failing: ['x', 'tn-emo-f'], landed: ['check', 'tn-emo-d'] }[state] || ['', ''];
+      // Mirror ACTIVENESS_GROUP_ORDER's six states — sessionState() can return
+      // 'idle' too, and an unmapped state used to fall through to ['', ''] which
+      // rendered a dangling <use href="#i-"> on the tile.
+      return { awaiting: ['hourglass', 'tn-emo-a'], working: ['working', ''], flagged: ['flag', 'tn-emo-f'], failing: ['x', 'tn-emo-f'], landed: ['check', 'tn-emo-d'], idle: ['clock', ''] }[state] || ['', ''];
     }
 
     function todoTicks(s) {

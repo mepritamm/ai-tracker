@@ -597,6 +597,12 @@
   background: var(--surface-raised);
   color: var(--text-primary);
 }
+/* `hidden` must outrank a primitive's own `display` (ui-card is flex,
+   ui-btn/ui-seg/ui-chip are inline-flex): without this a decorated element
+   (the Control Room heartbeat/spine panels became .ui-card) ignores `hidden`
+   wherever no `[hidden]{display:none}` scope covers it. Scoped to elements that
+   carry a ui-* class, so non-primitive markup keeps its own rules. */
+:is([class^="ui-"], [class*=" ui-"])[hidden] { display: none !important; }
 .ui-card[data-kind="panel"] { border-radius: var(--radius-lg); }
 .ui-card[data-kind="tile"] { border-radius: var(--radius-md); }
 .ui-card[data-kind="floating"] {
