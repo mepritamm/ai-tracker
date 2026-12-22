@@ -1,7 +1,7 @@
 """Server-owned tier classification and picker/launch contract; the user's existing mapping always stands."""
 from unittest import mock
 
-from aitracker import accounts, config, models
+from aitracker import accounts, config, gateway, models
 from tests.test_models import _Wrappers, MIX_TEXT, YAML_TEXT
 
 PRO = "deepseek/deepseek-v4-pro-0813"          # capability-tiered haiku by OpenRouter's listing
@@ -411,8 +411,56 @@ class TestKeyOnlyCatalog(_KeyOnly):
         config.MIX_ROLES = "implementer=" + TERRA
         self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}))
         models.record_session("old", path, {}, "")
-        argv = models.resume_argv_for("old")
-        self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--resume", "old"])   # resume still uses the wrapper
+        with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"):
+            models.resume_argv_for("old")                                      # the same blank role is now refused
+
+    def test_resume_refuses_blank_role_on_blocked_wrapper_default(self):
+        path, entry = self.mix()                       # MIX_TEXT: Sonnet-tier defaults to or-high -> kimi-k3
+        self.listing(KEY12)                            # kimi-k3 is not on the key
+        models.record_session("old", path, {}, "")
+        for call in (lambda: models.resume_plan("old", choice=path),
+                     lambda: models.resume_argv_for("old")):
+            with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"
+                                                           ".*Resume on… → Models"):
+                call()
+
+    def test_resume_with_picked_role_keeps_argv_shape(self):
+        path, entry = self.mix()
+        models.record_session("old", path, {"implementer": TERRA}, "")
+        argv, info = models.resume_plan("old", choice=path)
+        self.assertEqual(info["path"], path)
+        self.assertEqual(argv, [models.ENV_BIN, "-u", "ANTHROPIC_MODEL", "-u", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                                "-u", "ANTHROPIC_DEFAULT_FABLE_MODEL", "-u", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                                "-u", models.AUTO_MODE_ENV, "-u", "OPENROUTER_API_KEY",
+                                "OR_KEY_CMD=" + gateway.or_key_cmd(),
+                                "ANTHROPIC_DEFAULT_SONNET_MODEL=" + TERRA, path, "--resume", "old",
+                                gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
+
+    def test_repick_save_refuses_blank_blocked_default(self):
+        path, entry = self.mix()
+        self.listing(KEY12)
+        with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"):
+            models.save_session_roles("s", path, {"main": TERRA})
+        self.assertEqual(models.save_session_roles("s", path, {"main": TERRA, "implementer": TERRA})["roles"],
+                         {"main": TERRA, "implementer": TERRA})
+
+    def test_resume_defaults_cold_pending_then_warm_blocked(self):
+        path, entry = self.mix()
+        models.record_session("old", path, {}, "")
+        info = {"path": path, "kind": "mix", "error": "", "silent_gateway": False}
+        self.assertEqual(models.resume_defaults(info, "old"),
+                         {"default_blocked": {}, "defaults_pending": True})
+        argv = models._resume_argv("old", entry, models.mix_record("old"))
+        self.assertEqual(argv[argv.index("--resume"):argv.index("--resume") + 2], ["--resume", "old"])
+        self.assertIn(gateway.ALLOW_BYPASS, argv)
+        self.listing(KEY12)
+        got = models.resume_defaults(info, "old")
+        self.assertEqual(set(got["default_blocked"]), {"implementer"})
+        self.assertIn("wrapper default is not on your OpenRouter key", got["default_blocked"]["implementer"])
+        self.assertIs(got["defaults_pending"], False)
+        for other in ({"path": path, "kind": "or-lib"}, {"path": "claude", "kind": "plain"}):
+            self.assertEqual(models.resume_defaults(other, "old"),
+                             {"default_blocked": {}, "defaults_pending": False})
 
     def test_pending_wrapper_default_still_launches(self):                       # R3 review B1: not loaded = allowed
         path, entry = self.mix()

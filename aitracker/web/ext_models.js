@@ -42,6 +42,37 @@
     scanTimer = setTimeout(function () { if (isOpen()) repaint(); }, 1500);
   }
 
+  // THE OpenRouter-listing warm-up (launch picker, resume dialog, resume pre-check): resolves true once
+  // GET /api/models/openrouter reports state ok; false at once unless d.openrouter is {enabled, !known}; false on
+  // error/rejected/not_set, after 20 reads 1.5 s apart, or when isOpen() turns false. The first read is unconditional.
+  function warmListing(d, isOpen) {
+    var o = (d && d.openrouter) || {};
+    if (!o.enabled || o.known) return Promise.resolve(false);
+    return new Promise(function (resolve) {
+      var warm = function (n) {
+        fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
+          if (j && j.state === "ok") { resolve(true); return; }
+          if (j && (j.state === "loading" || j.refreshing) && n < 20) {
+            setTimeout(function () { if (isOpen()) warm(n + 1); else resolve(false); }, 1500);
+            return;
+          }
+          resolve(false);                               // error / rejected / not_set: the server label explains
+        }).catch(function () { resolve(false); });
+      };
+      warm(1);
+    });
+  }
+
+  // Render the server's listing label into host and start ONE warm chain per st ({warmed:false}); reload() on ok.
+  function listingNote(host, d, st, isOpen, reload) {
+    var o = (d && d.openrouter) || {};
+    if (o.label) host.appendChild(el("div", "mixnote", o.label));
+    if (o.enabled && !o.known && !st.warmed) {
+      st.warmed = true;
+      warmListing(d, isOpen).then(function (ok) { if (ok) reload(); });
+    }
+  }
+
   // POST one fixed action ({action: sync|create|recreate|install_litellm, ...}); cb(httpStatus, body).
   function act(body, cb) {
     fetch("/api/models/wrapper", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -100,7 +131,7 @@
     var inner = el("div", "mixbody", "loading…");
     det.appendChild(inner);
     host.appendChild(det);
-    var data = null, wsel = null, rsel = {}, warmed = false;
+    var data = null, wsel = null, rsel = {}, wst = {warmed: false};
 
     function fillRoles(prefill) {
       var defs = (data.defaults && data.defaults.roles) || {};
@@ -123,20 +154,9 @@
       inner.appendChild(row);
       inner.appendChild(el("div", "mixroles"));
       fillRoles(true);
-      var o = d.openrouter || {};                          // server-owned: enabled/known/label, never re-derived here
-      if (o.label) inner.appendChild(el("div", "mixnote", o.label));
-      if (o.enabled && !o.known && !warmed) {             // no OpenRouter id is offered until the key's listing loads
-        warmed = true;                                    // one poll chain per dialog: every 1.5 s, <= 20 reads, while open
-        var warm = function (n) {
-          fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
-            if (j && j.state === "ok") { load(build, true); return; }
-            if (j && (j.state === "loading" || j.refreshing) && n < 20) {
-              setTimeout(function () { if (det.open && det.isConnected !== false) warm(n + 1); }, 1500);
-            }                                             // error / rejected / not_set: the server label explains
-          }).catch(function () {});
-        };
-        warm(1);
-      }
+      // server-owned: enabled/known/label, never re-derived here
+      listingNote(inner, d, wst, function () { return det.open && det.isConnected !== false; },
+                  function () { load(build, true); });
     }
 
     det.addEventListener("toggle", function () { if (det.open && !data) load(build); });
@@ -544,7 +564,7 @@
     return null;
   }
 
-  function resumeChoice(sid, force) {
+  function resumeChoice(sid, force, rechecked) {
     return fetch('/api/session/wrapper?id=' + encodeURIComponent(sid)).then(function (r) {
       if (!r.ok) return null;
       return r.json();
@@ -558,7 +578,14 @@
       if (data.silent_gateway) return { resume_gateway_path: w.path };
       var shown = chip ? chip.dataset.wrapperPath : '';
       if (shown && shown !== w.path) force = true;
-      if (!force && w.confidence === 'exact' && !w.error) return w.path;
+      var blocked = data.default_blocked && Object.keys(data.default_blocked).length > 0;
+      if (!force && w.confidence === 'exact' && !w.error && !blocked) {
+        if (data.defaults_pending && !rechecked) {
+          return warmListing({openrouter: {enabled: true, known: false}}, function () { return true; })
+            .then(function (ok) { return ok ? resumeChoice(sid, force, true) : w.path; });  // fail-open = launch parity
+        }
+        return w.path;
+      }
       return new Promise(function (resolve) {
         var previous = document.activeElement, backdrop = el('div', 'mixresume-backdrop');
         var dialog = el('div', 'mixresume'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
@@ -580,7 +607,9 @@
         var err = el('p', 'mixresume-error'), saved = el('p', 'mixnote');
         err.hidden = saved.hidden = true;
         dialog.appendChild(err); dialog.appendChild(saved);
-        var mdata = null, rsel = {}, rowShown = false;
+        var mdata = null, rsel = {}, rowShown = false, wst = {warmed: false};
+        function reloadModels() { load(function (d) { mdata = d; paintModels(); }, true); }
+        function modelsOpen() { return sec.open && backdrop.isConnected !== false; }
         function paintModels() {
           mrows.textContent = '';
           rsel = {}; rowShown = false;
@@ -589,6 +618,7 @@
             mrows.appendChild(el('div', 'mixnote', (mdata && mdata.error) || 'loading...'));
             return;
           }
+          listingNote(mrows, mdata, wst, modelsOpen, reloadModels);
           var choice = (data.choices || []).filter(function (c) { return c.path === select.value; })[0];
           if (!choice || !data.models_kind || choice.kind !== data.models_kind) {
             mrows.appendChild(el('div', 'mixnote', data.models_note || "Models can't be changed on this wrapper for this session"));
@@ -597,14 +627,17 @@
           var rec = data.record;
           rsel = roleRows(mrows, mdata, byPath(mdata, select.value),
                           rec && rec.wrapper === select.value ? rec.roles : {});
+          // roleRows repaints its rows; re-append the server listing label after them (the warm already started above)
+          listingNote(mrows, mdata, wst, modelsOpen, reloadModels);
           rowShown = !!byPath(mdata, select.value);
           if (data.models_note) mrows.appendChild(el('div', 'mixnote', data.models_note));
         }
-        sec.addEventListener('toggle', function () {
+        function openModels() {
           if (!sec.open) return;
-          if (mdata && !mdata.scanning) { paintModels(); return; }
           load(function (d) { mdata = d; paintModels(); });
-        });
+        }
+        sec.addEventListener('toggle', openModels);
+        if (blocked && data.models_kind) { sec.open = true; openModels(); }
         var buttons = el('div', 'mixresume-actions');
         if (data.recreate) {
           var recreate = el('button', null, 'Recreate ' + (w.name || 'wrapper')); recreate.type = 'button';

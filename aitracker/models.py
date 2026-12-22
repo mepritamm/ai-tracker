@@ -47,6 +47,7 @@ TIER_UNCLASSIFIED_IN_EVERY_TIER = False
 KEY_LISTING_REQUIRED = True
 REMOVED = "removed from your OpenRouter key"
 DEFAULT_OFF_KEY = "wrapper default is not on your OpenRouter key \u2014 pick a model"
+RESUME_PICK_HINT = " \u2014 choose one in Resume on… \u2192 Models"
 LOADING = "your OpenRouter key's model list isn't loaded yet"
 
 
@@ -349,7 +350,7 @@ def save_session_roles(sid, wrapper, roles):
     """Replace `sid`'s record with the user's resume-time picks (wrapper + roles), keeping its `cwd`/`parent`/`at`
     and stamping `repicked`. Unlike `record_session` (first-write-wins, which `_propagate_mix` relies on), this is the
     deliberate re-pick: the one write a resume makes to an existing record. Validates exactly like a launch pick."""
-    entry, clean = validate(wrapper, roles, check_defaults=False, resume=True)
+    entry, clean = validate(wrapper, roles, resume=True)
     now = int(time.time())
 
     def mut(d):
@@ -422,8 +423,17 @@ def _settings_args(entry):
     return False, settings
 
 
+def _resume_roles(entry, rec):
+    """The record's roles apply only to the wrapper that was recorded; every other resume starts blank."""
+    return _rec_roles(rec) if rec and rec.get("wrapper") == entry["path"] else {}
+
+
 def _resume_argv(sid, entry, rec):
-    roles = _rec_roles(rec) if rec and rec.get("wrapper") == entry["path"] else {}
+    roles = _resume_roles(entry, rec)
+    bad = unpicked_blocked_defaults(entry, roles)
+    if bad:
+        role, label = next(iter(bad.items()))
+        raise ModelError("%s: %s%s" % (role_label(role), label, RESUME_PICK_HINT))
     path, kind = entry["path"], entry["kind"]
     if kind == "plain":
         argv = (env_prefix(roles, "plain", plain=True) if roles else []) + [PLAIN, "--resume", sid]
@@ -447,6 +457,10 @@ def resume_argv_for(sid):
     entry = wrapper_entry(wrapper)
     if entry is None:
         raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
+    bad = unpicked_blocked_defaults(entry, clean)
+    if bad:
+        role, label = next(iter(bad.items()))
+        raise ModelError("%s: %s%s" % (role_label(role), label, RESUME_PICK_HINT))
     argv = env_prefix(clean, entry["kind"], plain=wrapper == PLAIN, auto_model=_auto_model(entry)) + [wrapper, "--resume", sid]
     own, settings = _settings_args(entry)
     return gateway.add_session_flags(argv, entry["kind"] != "plain", own, settings=settings)
@@ -730,9 +744,9 @@ def _servable(entry, cmap):
     return ids + [i for i, c in cmap.items() if i not in ids and i not in bad and _serves(entry["kind"], set(names), i, c)]
 
 
-def blocked_defaults(entry, cmap):
-    """{role: label} of a mix wrapper's pickable roles whose OWN default (used when the role is left blank) routes to an
-    OpenRouter model the key no longer lists. A pending (listing not loaded) default is the current mapping: allowed."""
+def _default_states(entry, cmap):
+    """{role: (state, label)} for every pickable role of a mix wrapper with its own default, state in
+    {"ok", "blocked", "pending"}: a blank role launches on that default. Non-mix -> {}."""
     out = {}
     if entry.get("kind") != "mix":
         return out
@@ -743,13 +757,28 @@ def blocked_defaults(entry, cmap):
             continue
         a, c = aliases.get(own), cmap.get(own)
         if a is not None:
-            off = _alias_state(a, cmap) == "blocked"
+            state = _alias_state(a, cmap)
             up = a.get("upstream") or "an unknown model"
+            label = "%s (%s \u2192 %s)" % (DEFAULT_OFF_KEY, own, up)
         else:
-            off, up = bool(c and c.get("blocked")), own
-        if off:
-            out[role] = "%s (%s \u2192 %s)" % (DEFAULT_OFF_KEY, own, up) if a is not None else "%s (%s)" % (DEFAULT_OFF_KEY, own)
+            state = "blocked" if c and c.get("blocked") else "pending" if c and c.get("pending") else "ok"
+            label = "%s (%s)" % (DEFAULT_OFF_KEY, own)
+        out[role] = (state, label)
     return out
+
+
+def blocked_defaults(entry, cmap):
+    """{role: label} of a mix wrapper's pickable roles whose OWN default (used when the role is left blank) routes to an
+    OpenRouter model the key no longer lists. A pending (listing not loaded) default is the current mapping: allowed."""
+    return {r: label for r, (state, label) in _default_states(entry, cmap).items() if state == "blocked"}
+
+
+def unpicked_blocked_defaults(entry, roles, cmap=None):
+    """THE effective-defaults check (launch, re-pick save, every resume): {role: label} of `entry`'s roles left blank in
+    `roles` whose own wrapper default routes to a model the key no longer lists. Pending (listing cold) is allowed."""
+    if cmap is None:
+        cmap = {c["id"]: c for c in catalog(_cached())}
+    return {r: label for r, label in blocked_defaults(entry, cmap).items() if not (roles or {}).get(r)}
 
 
 def _servable_tiers(entry, cmap, or_tiers):
@@ -837,9 +866,8 @@ def validate(wrapper, roles, check_defaults=True, *, resume=False):
                 raise ModelError("%s is %s" % (mid, reason))
         clean[role] = mid
     if check_defaults:
-        for role, label in blocked_defaults(entry, cat).items():
-            if role not in clean:
-                raise ModelError("%s: %s" % (role_label(role), label))
+        for role, label in unpicked_blocked_defaults(entry, clean, cat).items():
+            raise ModelError("%s: %s" % (role_label(role), label))
     return entry, clean
 
 
@@ -1179,6 +1207,27 @@ def repick_kind(info):
         return "", "This session's wrapper cannot pick models"
     return kind, ("Switching models re-reads the whole conversation uncached on the next turn; "
                   "a smaller-context model may not fit a long session.")
+
+
+def resume_defaults(info, sid):
+    """{"default_blocked": {role: label}, "defaults_pending": bool} for resuming `sid` on the resolved wrapper `info`:
+    the roles the resume would leave on the wrapper's own default (record roles count only when the record names this
+    wrapper) — exactly what _resume_argv refuses on. Mix wrappers only; anything else is empty. Never raises."""
+    out = {"default_blocked": {}, "defaults_pending": False}
+    if not info or info.get("error") or info.get("silent_gateway") or info.get("kind") != "mix":
+        return out
+    entry = wrapper_entry(info.get("path") or "")
+    if entry is None:
+        return out
+    try:
+        roles = _resume_roles(entry, mix_record(sid))
+    except ModelError:
+        return out
+    cmap = {c["id"]: c for c in catalog(_cached())}
+    st = _default_states(entry, cmap)
+    out["default_blocked"] = {r: label for r, (state, label) in st.items() if state == "blocked" and not roles.get(r)}
+    out["defaults_pending"] = any(state == "pending" and not roles.get(r) for r, (state, _l) in st.items())
+    return out
 
 
 def _default_launch():
@@ -2723,7 +2772,7 @@ def api_session_models(body):
     if not kind:
         return 400, {"error": note}
     try:
-        entry, _clean = validate(wrapper, roles, check_defaults=False, resume=True)
+        entry, _clean = validate(wrapper, roles, resume=True)
         if entry["kind"] != kind:
             return 400, {"error": "Models can be saved only on a %s wrapper for this session; pick another wrapper "
                                  "without Models for a one-off switch." % kind}

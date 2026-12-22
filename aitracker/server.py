@@ -841,6 +841,8 @@ class Handler(BaseHTTPRequestHandler):
                             "silent_gateway": bool((w or {}).get("silent_gateway")),
                             "record": models.session_mix(target),
                             "models_kind": mk, "models_note": mn,
+                            **(models.resume_defaults(w, target) if rt.get("action") != "attach"
+                               else {"default_blocked": {}, "defaults_pending": False}),
                             "choices": [{k: e.get(k, "") for k in ("path", "name", "kind", "label")} for e in choices]})
             except Exception as e:
                 traceback.print_exc()

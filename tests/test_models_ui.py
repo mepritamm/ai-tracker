@@ -1034,6 +1034,129 @@ class TestResumeDialogModels(unittest.TestCase):
         self.assertEqual(out["resolved"], "/b/w1")
         self.assertIs(out["disabledDuring"], True)
 
+    def test_resume_dialog_warms_openrouter_listing(self):
+        out = self.run_js(r"""
+(async function () {
+  var warmCalls = 0, modelCalls = 0, release;
+  var gate = new Promise(function (r) { release = r; });
+  var cold = {roles: MODELS.roles, tier_labels: MODELS.tier_labels, labels: MODELS.labels,
+              defaults: MODELS.defaults, openrouter: {enabled: true, known: false, label: 'LOADING-SRV'},
+              wrappers: [{path: '/b/w1', name: 'w1', kind: 'mix', pickable: ['main', 'implementer'],
+                          servable_by_role: {main: ['m-1'], implementer: ['m-2']},
+                          servable_tier: {'m-1': 'sonnet'}, pinned: {}, blocked_by_role: {}, roles: {}}]};
+  var warm = {roles: MODELS.roles, tier_labels: MODELS.tier_labels, labels: MODELS.labels,
+              defaults: MODELS.defaults, openrouter: {enabled: true, known: true, label: ''},
+              wrappers: [{path: '/b/w1', name: 'w1', kind: 'mix', pickable: ['main', 'implementer'],
+                          servable_by_role: {main: ['m-1', 'amazon/ergo-1.0'], implementer: ['m-2']},
+                          servable_tier: {'m-1': 'sonnet', 'amazon/ergo-1.0': 'sonnet'}, pinned: {},
+                          blocked_by_role: {}, roles: {}}]};
+  global.fetch = function (u, o) {
+    if (u === '/api/models') {
+      modelCalls++;
+      var body = modelCalls === 1 ? cold : warm;
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve(body); }});
+    }
+    if (u === '/api/models/openrouter') {
+      warmCalls++;
+      return gate.then(function () { return {ok: true, status: 200,
+        json: function () { return Promise.resolve({state: 'ok'}); }}; });
+    }
+    if (u.indexOf('/api/session/wrapper') === 0) return Promise.resolve({ok: true, status: 200,
+      json: function () { return Promise.resolve(WRAPPER); }});
+    return Promise.resolve({ok: false, status: 404, json: function () { return Promise.resolve({}); }});
+  };
+  EM.resumeChoice('session', true);
+  await flush(); await flush();
+  var sec = all(document.body, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var coldLabel = text(sec).indexOf('LOADING-SRV') >= 0;
+  release();
+  await flush(); await flush(); await flush();
+  var sels = all(sec, function (n) { return n.tag === 'select'; });
+  var opts = all(sels[0], function (n) { return n.tag === 'option'; }).map(function (n) { return n.value; });
+  console.log('OUT:' + JSON.stringify({warmCalls: warmCalls, coldLabel: coldLabel,
+    has: opts.indexOf('amazon/ergo-1.0') >= 0, enabled: !sels[0].disabled}));
+})();
+""")
+        self.assertEqual(out["warmCalls"], 1)
+        self.assertIs(out["coldLabel"], True)
+        self.assertIs(out["has"], True)
+        self.assertIs(out["enabled"], True)
+
+    def test_exact_resume_with_blocked_default_opens_models(self):
+        out = self.run_js(r"""
+(async function () {
+  WRAPPER.default_blocked = {implementer: 'X'};
+  MODELS.wrappers[0].default_blocked = {implementer: 'OFF-KEY-FROM-SERVER'};
+  stubFetch(200, {ok: true, live_pane: false});
+  var resolved = 'pending';
+  EM.resumeChoice('session', false).then(function (v) { resolved = v; });
+  await flush(); await flush(); await flush();
+  var dlg = all(document.body, function (n) { return n.className === 'mixresume'; })[0];
+  var sec = all(dlg, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  var sels = all(sec, function (n) { return n.tag === 'select'; });
+  console.log('OUT:' + JSON.stringify({resolved: resolved, dialog: !!dlg, open: sec.open,
+    first: sels[1] && sels[1].children[0] ? sels[1].children[0].textContent : ''}));
+})();
+""")
+        self.assertEqual(out["resolved"], "pending")
+        self.assertIs(out["dialog"], True)
+        self.assertIs(out["open"], True)
+        self.assertIn("OFF-KEY-FROM-SERVER", out["first"])
+
+    def test_exact_resume_with_pending_defaults_warms_then_rechecks(self):
+        out = self.run_js(r"""
+(async function () {
+  var wrapperCalls = 0, warmCalls = 0;
+  global.fetch = function (u, o) {
+    if (u === '/api/models/openrouter') {
+      warmCalls++;
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve({state: 'ok'}); }});
+    }
+    if (u.indexOf('/api/session/wrapper') === 0) {
+      wrapperCalls++;
+      var body = {wrapper: WRAPPER.wrapper, choices: WRAPPER.choices, models_kind: 'mix', models_note: '',
+                  record: WRAPPER.record, recreate: '', silent_gateway: false,
+                  defaults_pending: wrapperCalls === 1, default_blocked: {}};
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve(body); }});
+    }
+    return Promise.resolve({ok: false, status: 404, json: function () { return Promise.resolve({}); }});
+  };
+  var resolved = 'pending';
+  EM.resumeChoice('session', false).then(function (v) { resolved = v; });
+  await flush(); await flush(); await flush(); await flush();
+  console.log('OUT:' + JSON.stringify({resolved: resolved, warmCalls: warmCalls, wrapperCalls: wrapperCalls}));
+})();
+""")
+        self.assertEqual(out["resolved"], "/b/w1")
+        self.assertEqual(out["warmCalls"], 1)
+        self.assertEqual(out["wrapperCalls"], 2)
+        out = self.run_js(r"""
+(async function () {
+  var warmCalls = 0;
+  global.fetch = function (u, o) {
+    if (u === '/api/models/openrouter') {
+      warmCalls++;
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve({state: 'error'}); }});
+    }
+    if (u.indexOf('/api/session/wrapper') === 0) {
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve({
+        wrapper: WRAPPER.wrapper, choices: WRAPPER.choices, models_kind: 'mix', models_note: '',
+        record: WRAPPER.record, recreate: '', silent_gateway: false,
+        defaults_pending: true, default_blocked: {}}); }});
+    }
+    return Promise.resolve({ok: false, status: 404, json: function () { return Promise.resolve({}); }});
+  };
+  var resolved = 'pending';
+  EM.resumeChoice('session', false).then(function (v) { resolved = v; });
+  await flush(); await flush(); await flush(); await flush();
+  console.log('OUT:' + JSON.stringify({resolved: resolved, warmCalls: warmCalls}));
+})();
+""")
+        self.assertEqual(out["resolved"], "/b/w1")       # fail-open, exactly like a launch
+        self.assertEqual(out["warmCalls"], 1)
+
     def test_resume_dialog_scanning_listing_refetches_on_reopen(self):
         out = self.run_js(r"""
 (async function () {

@@ -143,11 +143,11 @@ class TestWrapperResolver(_Resume):
         with mock.patch.object(models, "_live_pick", return_value=next(w for w in models.discover() if w["path"] == other)):
             self.assertEqual(resume_segment(models.resume_plan(SID)[0]), [self.mix_path, "--resume", SID])
 
-    def test_resume_choice_ignores_blocked_defaults(self):
+    def test_resume_choice_refuses_blocked_defaults(self):
         self.route(SID)
         with mock.patch.object(models, "blocked_defaults", return_value={"reviewer": "blocked"}):
-            self.assertEqual(resume_segment(models.resume_plan(SID, choice=self.mix_path)[0]),
-                             [self.mix_path, "--resume", SID])
+            with self.assertRaisesRegex(models.ModelError, "Fable-tier: blocked.*Resume on"):
+                models.resume_plan(SID, choice=self.mix_path)
             with self.assertRaises(models.ModelError):
                 models.validate(self.mix_path, {})
 
@@ -475,6 +475,34 @@ class TestWrapperResolver(_Resume):
              mock.patch.object(term_vt, "call_route", return_value=(200, {"tty": "resumed"})) as call:
             agent_cli._agent_resume({"items": []}, term_vt, row, False)
         self.assertEqual(call.call_args.args[1]["resume_wrapper"], other)
+
+    def test_upgrade_candidate_with_blocked_default_is_not_stoppable(self):
+        """The proxy_cycle/agent-restart pre-check (term_vt upgrade_candidates -> term_gate.resume_plan -> _resume_argv):
+        a blank role on a wrapper default the key no longer lists must make the pane NOT stoppable, so the cycle never
+        stops a session it could not resume."""
+        from aitracker import accounts, term_vt
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {})
+        pt = term_vt.Pty(tid="fake", pid=1234, fd=9, cwd=self.tmp)
+        pt.session = SID
+        running = [{"id": SID, "pid": 1234, "host": "tui", "procStart": "start"}]
+        provider = mock.Mock()
+        provider.running_sessions.return_value = running
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True)), \
+             mock.patch.dict(term_vt.PTYS, {"fake": pt}, clear=True), \
+             mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_provider", return_value=provider), \
+             mock.patch.object(term_vt, "_foreground_is_claude", return_value=True), \
+             mock.patch.object(term_vt, "_pty_session_ids", return_value=(SID,)), \
+             mock.patch.object(term_vt, "_background_target", return_value=""), \
+             mock.patch.object(term_vt, "_thin_client_short", return_value=""), \
+             mock.patch.object(term_gate, "allowed", return_value=True), \
+             mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), \
+             mock.patch.object(claude, "running_sessions", return_value=running), \
+             mock.patch.object(claude, "_ps_lstart", return_value="start"):
+            row = term_vt.upgrade_candidates()[0]
+        self.assertIs(row["stoppable"], False)
+        self.assertIn("wrapper default is not on your OpenRouter key", row["reason"])
+        self.assertEqual(row["command"], [])
 
     def test_every_resume_seam_uses_the_resolver(self):
         from aitracker import term_vt, term_launch
@@ -857,6 +885,21 @@ class TestWrapperRoute(_ServerCase):
         self.assertEqual(result["wrapper"], self._get_json("/api/session?id=" + SID)[1]["meta"]["wrapper"])
         self.assertNotIn("/api/session/wrapper", server._RO_GET_ALLOW)
         self.assertIsNone(self._get_json("/api/session/wrapper?id=auggie:unknown")[1]["wrapper"])
+
+    def test_session_wrapper_carries_blocked_defaults_and_pending(self):
+        from aitracker import accounts
+        self._mix_session()
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], False)):
+            status, cold = self._get_json("/api/session/wrapper?id=" + SID)
+        self.assertEqual(status, 200)
+        self.assertEqual(cold["default_blocked"], {})
+        self.assertIs(cold["defaults_pending"], True)
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True)):
+            status, warm = self._get_json("/api/session/wrapper?id=" + SID)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(warm["default_blocked"]), {"implementer"})
+        self.assertIn("wrapper default is not on your OpenRouter key", warm["default_blocked"]["implementer"])
+        self.assertIs(warm["defaults_pending"], False)
 
     def test_gateway_guess_signals_no_picker(self):
         import tempfile
