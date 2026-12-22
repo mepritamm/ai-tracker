@@ -82,6 +82,44 @@
 
   function opt(value, label) { var o = el("option", null, label); o.value = value; return o; }
   function byPath(d, p) { return (d.wrappers || []).filter(function (w) { return w.path === p; })[0]; }
+
+  // A warm reload repaints the role rows; keep the user's in-progress pick for each role when the new options still
+  // serve it, falling back to the caller's preset (saved record / server defaults) otherwise. Shared by both pickers.
+  function keepPicks(rsel, preset) {
+    var out = {}, k;
+    for (k in preset || {}) out[k] = preset[k];
+    Object.keys(rsel || {}).forEach(function (role) {
+      var s = rsel[role];
+      var v = s && typeof s === "object" && "value" in s ? s.value : s;
+      if (v) out[role] = v;
+    });
+    return out;
+  }
+
+  // The exact-resume pre-check can wait on the OpenRouter listing before any dialog exists. Show that wait on the
+  // control that started the resume (the element focused when resumeChoice was entered), then restore it.
+  function resumeControl() {
+    var c = typeof document !== "undefined" && document.activeElement;
+    var tag = c && (c.tagName || c.tag || "").toLowerCase();
+    return c && typeof c.disabled === "boolean" && (tag === "button" || tag === "a") ? c : null;
+  }
+  function setBusy(c, on) {
+    if (!c) return;
+    if (on) {
+      if (c._mixBusy) return;
+      c._mixBusy = {disabled: c.disabled, text: c.textContent,
+                    nodes: c.childNodes ? Array.prototype.slice.call(c.childNodes) : null};
+      c.disabled = true;
+      c.textContent = "Checking models…";
+    } else {
+      var b = c._mixBusy;
+      if (!b) return;
+      c._mixBusy = null;
+      if (b.nodes) { c.textContent = ""; b.nodes.forEach(function (n) { c.appendChild(n); }); }
+      else c.textContent = b.text;
+      c.disabled = b.disabled;
+    }
+  }
   function hint(text) {
     var d = el("details", "mixhint"), s = el("summary", null, "ⓘ");
     s.setAttribute("aria-label", "How this is mapped"); s.title = "How this is mapped";
@@ -133,9 +171,10 @@
     host.appendChild(det);
     var data = null, wsel = null, rsel = {}, wst = {warmed: false};
 
-    function fillRoles(prefill) {
+    function fillRoles(prefill, keep) {
       var defs = (data.defaults && data.defaults.roles) || {};
-      rsel = roleRows(inner.querySelector(".mixroles"), data, byPath(data, wsel.value), prefill ? defs : {});
+      var preset = prefill ? defs : {};
+      rsel = roleRows(inner.querySelector(".mixroles"), data, byPath(data, wsel.value), keep ? keepPicks(rsel, preset) : preset);
     }
 
     function build(d) {
@@ -153,7 +192,7 @@
       row.appendChild(wsel);
       inner.appendChild(row);
       inner.appendChild(el("div", "mixroles"));
-      fillRoles(true);
+      fillRoles(true, true);                       // a warm/scan reload keeps the user's picks
       // server-owned: enabled/known/label, never re-derived here
       listingNote(inner, d, wst, function () { return det.open && det.isConnected !== false; },
                   function () { load(build, true); });
@@ -565,6 +604,7 @@
   }
 
   function resumeChoice(sid, force, rechecked) {
+    var ctl = rechecked ? null : resumeControl();   // captured before the first await: the control the user activated
     return fetch('/api/session/wrapper?id=' + encodeURIComponent(sid)).then(function (r) {
       if (!r.ok) return null;
       return r.json();
@@ -581,8 +621,12 @@
       var blocked = data.default_blocked && Object.keys(data.default_blocked).length > 0;
       if (!force && w.confidence === 'exact' && !w.error && !blocked) {
         if (data.defaults_pending && !rechecked) {
+          setBusy(ctl, true);
           return warmListing({openrouter: {enabled: true, known: false}}, function () { return true; })
-            .then(function (ok) { return ok ? resumeChoice(sid, force, true) : w.path; });  // fail-open = launch parity
+            .then(function (ok) {
+              setBusy(ctl, false);                    // restored before it proceeds or opens the dialog
+              return ok ? resumeChoice(sid, force, true) : w.path;   // fail-open = launch parity
+            });
         }
         return w.path;
       }
@@ -611,6 +655,7 @@
         function reloadModels() { load(function (d) { mdata = d; paintModels(); }, true); }
         function modelsOpen() { return sec.open && backdrop.isConnected !== false; }
         function paintModels() {
+          var prev = keepPicks(rsel, {});             // the user's in-progress picks, before the repaint
           mrows.textContent = '';
           rsel = {}; rowShown = false;
           err.hidden = true;
@@ -625,8 +670,8 @@
             return;
           }
           var rec = data.record;
-          rsel = roleRows(mrows, mdata, byPath(mdata, select.value),
-                          rec && rec.wrapper === select.value ? rec.roles : {});
+          var preset = rec && rec.wrapper === select.value ? rec.roles : {};
+          rsel = roleRows(mrows, mdata, byPath(mdata, select.value), keepPicks(prev, preset));
           // roleRows repaints its rows; re-append the server listing label after them (the warm already started above)
           listingNote(mrows, mdata, wst, modelsOpen, reloadModels);
           rowShown = !!byPath(mdata, select.value);

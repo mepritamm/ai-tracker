@@ -776,6 +776,8 @@ def blocked_defaults(entry, cmap):
 def unpicked_blocked_defaults(entry, roles, cmap=None):
     """THE effective-defaults check (launch, re-pick save, every resume): {role: label} of `entry`'s roles left blank in
     `roles` whose own wrapper default routes to a model the key no longer lists. Pending (listing cold) is allowed."""
+    if entry.get("kind") != "mix":
+        return {}
     if cmap is None:
         cmap = {c["id"]: c for c in catalog(_cached())}
     return {r: label for r, label in blocked_defaults(entry, cmap).items() if not (roles or {}).get(r)}

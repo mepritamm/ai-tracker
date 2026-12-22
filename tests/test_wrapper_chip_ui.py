@@ -95,7 +95,8 @@ console.log('OUT:'+JSON.stringify(rows.map(x=>x.wrapper)));
     @unittest.skipUnless(HAS_NODE, 'node required')
     def test_visible_heading_silent_and_changed_path_guards(self):
         source = read('ext_models.js')
-        js = FAKE_DOM + '\n' + extract(source, 'shownHeadChip') + '\n' + extract(source, 'resumeChoice') + r'''
+        js = (FAKE_DOM + '\n' + extract(source, 'shownHeadChip') + '\n' + extract(source, 'resumeControl')
+              + '\n' + extract(source, 'setBusy') + '\n' + extract(source, 'resumeChoice')) + r'''
 let chips=[];document.querySelectorAll=()=>chips;
 let response={wrapper:{path:'/current',confidence:'exact'},silent_gateway:false};
 fetchImpl=()=>Promise.resolve({ok:true,json:()=>Promise.resolve(response)});

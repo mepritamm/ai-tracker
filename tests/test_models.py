@@ -107,6 +107,13 @@ class TestCore(_Base):
         config.MIX_ROLES = "implementer=or-high\nreviewer=\nboss=x\ncheap=a b\nmain=claude-opus-5-5"
         self.assertEqual(models.role_defaults(), {"implementer": "or-high", "reviewer": "", "main": "claude-opus-5-5"})
 
+    def test_unpicked_blocked_defaults_non_mix_never_builds_catalog(self):
+        # A-F1: plain claude / or-lib resumes must not pay a full catalog() just to be told they have no defaults.
+        with mock.patch.object(models, "catalog") as cat:
+            self.assertEqual(models.unpicked_blocked_defaults(models.plain_entry(), {}), {})
+            self.assertEqual(models.unpicked_blocked_defaults(models.plain_entry(), {"main": "claude-opus-5-5"}), {})
+        cat.assert_not_called()
+
     def test_launch_record_roundtrip_keeps_everything_and_first_write_wins(self):
         models.record_session("s1", "/w/claude-mix", {"implementer": "or-high", "boss": "x", "cheap": ""}, "/repo")
         models.record_session("s1", "/other", {"main": "claude-opus-5-5"}, "/elsewhere")      # same id: unchanged
