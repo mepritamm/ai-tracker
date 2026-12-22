@@ -155,6 +155,16 @@ class HealthChecks(unittest.TestCase):
                     self.assertIn('600 of 1,250 documents covered (indexed or scanned directly)', row['detail'])
                     self.assertIn('48%', row['detail'])
 
+    def test_index_taken_by_another_version_is_explained(self):
+        status = {'state': 'unavailable', 'reason': 'IndexTaken'}
+        with mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.tindex, 'status', return_value=status):
+            row = next(x for x in health.checks(100) if x['id'] == 'index')
+        self.assertEqual((False, 'unavailable', None), (row['ok'], row['state'], row['progress']))
+        self.assertIn('another version', row['detail'])
+        self.assertIn('retried within a minute', row['detail'])
+        self.assertNotIn('running', row['detail'])       # that copy may be gone already
+
     def test_usage_row_progress_and_absent_module(self):
         def usage(status):
             return types.SimpleNamespace(status=lambda: dict(status))

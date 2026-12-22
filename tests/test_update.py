@@ -104,6 +104,9 @@ class UpdateTests(unittest.TestCase):
 
     # -- apply
     def test_apply_fast_forwards_to_resolved_target_only(self):
+        index = os.path.join(self.fx.repo, "aitracker", "index.db")     # where config.INDEX_DB lives
+        with open(index, "wb") as f:
+            f.write(b"index and usage history")
         x = self.fx.push_change(text="VALUE = 2\n")
         orig = update._preflight
 
@@ -118,6 +121,8 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(body["to"], x)
         self.assertIn("checkout --detach", body["recover"])
         self.assertEqual(update.update_status()["behind"], 1)         # Y still pending, not merged
+        with open(index, "rb") as f:                                  # the new version upgrades it in place
+            self.assertEqual(f.read(), b"index and usage history")
 
     def test_preflight_failures_leave_head_alone(self):
         fx = self.fx

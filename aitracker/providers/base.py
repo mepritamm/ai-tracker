@@ -31,6 +31,9 @@ class Provider:
         return None
 
     def index_text(self, path, offset, ino, max_bytes, deadline):
+        # -> (new_offset, items, restart). An item is the searchable text, or (text, pos, length)
+        # with the absolute byte range of its source line, newline included. Positions are only for
+        # append-only line logs; they let search re-read those lines instead of the whole file.
         raise NotImplementedError
 
     def usage_docs(self):

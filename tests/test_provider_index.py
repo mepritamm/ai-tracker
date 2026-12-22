@@ -32,13 +32,13 @@ class ProviderIndexTests(unittest.TestCase):
             self.assertEqual([('session', path)], p.index_docs())
             pos, texts, restart = p.index_text(path, 0, os.stat(path).st_ino, len(first + second), time.monotonic() + 10)
             self.assertEqual(len(first), pos)
-            self.assertEqual(['requested quokka'], texts)
+            self.assertEqual([('requested quokka', 0, len(first))], texts)
             self.assertFalse(restart)
             with open(path, 'ab') as f:
                 f.write(b'\n')
             end, texts, restart = p.index_text(path, pos, os.stat(path).st_ino, len(second) + 1, time.monotonic() + 10)
             self.assertEqual(len(first + second) + 1, end)
-            self.assertEqual(['answered lemur'], texts)
+            self.assertEqual([('answered lemur', len(first), len(second) + 1)], texts)
             self.assertFalse(restart)
 
     def test_claude_changed_inode_or_truncated_file_restarts(self):

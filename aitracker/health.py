@@ -109,6 +109,8 @@ def _progress_row(key, title, st, texts):
         state = 'updating'
     elif reason == tindex.NO_FILE_LOCK:
         state = 'unavailable-lock'
+    elif reason == tindex.IndexTaken.__name__ and 'unavailable-taken' in texts:
+        state = 'unavailable-taken'
     elif state not in texts:
         state = 'idle' if state in (None, 'idle') else 'unavailable'
     ok, neutral, detail = texts[state]
@@ -116,7 +118,7 @@ def _progress_row(key, title, st, texts):
     values = {k: (v if v is not None else 0) for k, v in values.items()}
     values['docs_s'] = '' if values['docs'] == 1 else 's'  # "1 document", "2 documents"
     row = _item(key, ok, title, detail.format(**values), None)
-    row['state'] = 'unavailable' if state == 'unavailable-lock' else state
+    row['state'] = 'unavailable' if state.startswith('unavailable') else state
     row['neutral'] = neutral
     row['progress'] = ({k: st.get(k) for k in ('docs', 'total', 'pending', 'built_pct', 'swept_at')}
                        if state in _PROGRESS_STATES else None)
@@ -127,6 +129,8 @@ _DIRECT = 'The index rebuilds in the background when possible; search uses a dir
 _INDEX_TEXTS = {
     'updating': (None, True, 'Updating in the background; search may use a direct scan meanwhile.'),
     'unavailable-lock': (False, False, 'Unavailable on this platform (no file locking); search uses a direct scan.'),
+    'unavailable-taken': (False, False, 'This index was changed by another version of the dashboard. Search is slower '
+                                        'but correct meanwhile; the index is retried within a minute.'),
     'idle': (None, False, 'Not checked yet. ' + _DIRECT),
     'unavailable': (False, False, _DIRECT),
     'building': (None, True, 'Building: {docs:,} of {total:,} documents covered (indexed or scanned directly) '

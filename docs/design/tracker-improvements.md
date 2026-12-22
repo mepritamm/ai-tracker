@@ -3,7 +3,9 @@
 ## Search index
 Provider adapters supply searchable records through the shared registry. A private, rebuildable index supplies candidates; changed, unindexed, oversized and duplicate-identity records are read directly. Matches are verified before the server returns them to the page. This hybrid avoids relying on stale index entries without rescanning the entire corpus for every change.
 
-**Follow-up:** Search is still slow on a large corpus. Start with the search-performance handover and profile metadata and snippet reads on a warm server, comparing results with a full scan.
+For the largest provider the index also keeps the position of each record in its file, never its text. A search reads only those records plus the unindexed tail, and falls back to reading the whole file when the file's identity, size or time no longer fits what was indexed. A format change rebuilds only the search tables in the background; usage history in the same cache is kept, and searches stay correct meanwhile. Two versions sharing one cache take turns instead of rebuilding in a loop.
+
+**Known limits:** queries containing a one- or two-letter word still read candidate files whole. A transcript rewritten in place and then extended can hide a match until the next sweep. A valid but non-record line in a transcript can still drop that provider's results.
 
 ## Background usage sweep
 A separate worker builds a private, rebuildable usage cache in small, time- and byte-capped sweeps on a timer. The server supplies partial results and build status; the page shows progress and limitations instead of waiting for a complete build.

@@ -13,7 +13,7 @@ from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, ma
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
-from .registry import all_sessions, parse_any, search_all, search_session, drill, _attached_pty, provider_for, lineage
+from .registry import all_sessions, parse_any, search_shared, search_session, drill, _attached_pty, provider_for, lineage
 from .providers import claude as claude_provider
 from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
@@ -736,12 +736,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(result)
         elif p.path == "/api/search":
             query = parse_qs(p.query).get("q", [""])[0]
-            index = sys.modules.get('aitracker.tindex')
-            if index is None:
-                self._json(search_all(query), headers={'X-Search-Index': 'scan:unavailable'})
+            hits, report = search_shared(query)
+            if report is None:
+                self._json(hits, headers={'X-Search-Index': 'scan:unavailable'})
             else:
-                with index.search_report() as report:
-                    hits = search_all(query)
                 index_status = ('used:hybrid' if report.get('hybrid') else 'used') if report['used'] and not report['scan'] else 'scan:incomplete'
                 headers = {'X-Search-Index': index_status}
                 if report['truncated']:

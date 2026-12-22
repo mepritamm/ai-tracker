@@ -5,6 +5,7 @@ import functools
 import itertools
 import shlex
 import sys
+import threading
 from . import config
 import time
 
@@ -689,6 +690,43 @@ def search_all(q):
     for r in out:
         r["hidden"] = r.get("id") in hidden
     return out
+
+
+_SEARCH_LOCK = threading.Lock()
+_SEARCH_RUNS = {}   # exact query text -> the run in flight; never a cache of finished runs
+
+
+def search_shared(q):
+    """search_all(q) as (hits, index report or None), run once for identical queries in flight.
+    The first caller runs it; callers that arrive before it finishes get its result, or its
+    error. The query is the whole key: search_all takes nothing else from the request.
+    Callers share the returned objects, so they must not change them."""
+    with _SEARCH_LOCK:
+        run = _SEARCH_RUNS.get(q)
+        leader = run is None
+        if leader:
+            run = _SEARCH_RUNS[q] = {"done": threading.Event(), "result": None, "error": None}
+    if not leader:
+        run["done"].wait()
+        if run["error"] is not None:
+            raise RuntimeError("the shared search failed") from run["error"]
+        return run["result"]
+    try:
+        index = sys.modules.get('aitracker.tindex')
+        if index is None:
+            run["result"] = search_all(q), None
+        else:
+            with index.search_report() as report:   # per-thread, so waiters need the leader's copy
+                hits = search_all(q)
+            run["result"] = hits, report
+        return run["result"]
+    except BaseException as e:
+        run["error"] = e
+        raise
+    finally:
+        with _SEARCH_LOCK:
+            del _SEARCH_RUNS[q]    # before waking anyone: a later request must start a fresh run
+        run["done"].set()
 
 
 # in-session search: scan ONE opened session's own content. Operates on the shared

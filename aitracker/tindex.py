@@ -5,7 +5,7 @@ candidates plus a direct scan of changed, unindexed and ambiguous documents;
 it falls back to a full scan when the index or candidate coverage is unsafe.
 """
 import contextlib
-from collections import Counter
+from collections import Counter, namedtuple
 import os
 import stat
 import threading
@@ -24,7 +24,12 @@ except ImportError:
 from . import config, util
 from .providers.base import DirectScanRequired
 
-SCHEMA = 1
+SCHEMA = 2
+# lines: sorted (pos, length) byte ranges of the indexed source lines that hold a query term;
+# tail_from: read [tail_from, EOF) as well; ino, size, mtime_ns: the file as plan() saw it.
+ReadPlan = namedtuple('ReadPlan', 'lines tail_from ino size mtime_ns')
+# reads: {sid: ReadPlan}; a candidate without an entry must be read whole.
+SearchPlan = namedtuple('SearchPlan', 'candidates reads')
 _DIRECT_SCAN_CAP = 2000  # same bound as providers' indexed candidate scans
 NO_FILE_LOCK = 'no file locking on this platform'
 
@@ -32,6 +37,13 @@ NO_FILE_LOCK = 'no file locking on this platform'
 class NoFileLock(OSError):
     pass
 
+
+class IndexTaken(OSError):
+    """Another version rebuilt this file after we did; that copy may still be running or not."""
+
+
+_RECLAIM_S = 60  # two sweeps: soon enough once the other copy exits, no rebuild every sweep while it runs
+_OURS = None  # (path, time.time()) when this process last saw the index at SCHEMA
 
 _INTERVAL = 30
 _LOCK = threading.Lock()
@@ -88,6 +100,7 @@ def ensure_cache_meta(db):
 
 
 def _writer():
+    global _OURS
     path = config.INDEX_DB
     flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
     fd = os.open(path, flags, 0o600)
@@ -100,6 +113,10 @@ def _writer():
         db.execute('PRAGMA journal_mode=WAL')
         ensure_cache_meta(db)
         version = db.execute('PRAGMA user_version').fetchone()[0]
+        # An old file is rebuilt at once. One that was ours and changed version (0 is a new file) may
+        # have another running copy behind it: taking it back every sweep would leave neither index finished.
+        if version not in (0, SCHEMA) and _OURS and _OURS[0] == path and time.time() - _OURS[1] < _RECLAIM_S:
+            raise IndexTaken('index changed by another version')
         if version != SCHEMA:
             db.execute('DROP TABLE IF EXISTS fts')
             db.execute('DROP TABLE IF EXISTS chunk')
@@ -107,10 +124,11 @@ def _writer():
             # The rebuilt index has never been complete; a cut-short sweep is a first build again.
             db.execute("DELETE FROM cache_meta WHERE key='index_ready_at'")
         db.execute('CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, sid TEXT NOT NULL UNIQUE, path TEXT NOT NULL, ino INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL, complete INTEGER NOT NULL)')
-        db.execute('CREATE TABLE IF NOT EXISTS chunk (rowid INTEGER PRIMARY KEY, doc INTEGER NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS chunk (rowid INTEGER PRIMARY KEY, doc INTEGER NOT NULL, pos INTEGER, len INTEGER)')
         db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(body, content='', contentless_delete=1, tokenize='trigram remove_diacritics 1')")
         db.execute('PRAGMA user_version=%d' % SCHEMA)
         db.commit()
+        _OURS = (path, time.time())
         return db
     except BaseException:
         db.close()
@@ -169,6 +187,16 @@ def _quarantine(lock):
             pass
     os.replace(path, path + '.bad')
     return True
+
+
+def _restart(old, path, st):
+    """True when the indexed prefix can't be trusted as this file's prefix.
+
+    old: an (id, path, ino, size, mtime_ns, offset, complete) docs row, or None.
+    """
+    # Shorter than when last seen, even if still past the indexed prefix, is a rewrite: logs only grow.
+    return bool(old and (old[6] == 2 or old[1] != path or old[2] != st.st_ino or st.st_size < old[3] or
+                         (old[3] == st.st_size and old[4] != st.st_mtime_ns)))
 
 
 def _remove_chunks(db, doc):
@@ -275,8 +303,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                     old = db.execute('SELECT id,path,ino,size,mtime_ns,offset,complete FROM docs WHERE sid=? AND provider=?', (sid, provider.prefix)).fetchone()
                     if old and old[1:5] == (path, st.st_ino, st.st_size, st.st_mtime_ns) and old[6]:
                         continue
-                    restart = bool(old and (old[6] == 2 or old[1] != path or old[2] != st.st_ino or st.st_size < old[5] or
-                                            (old[3] == st.st_size and old[4] != st.st_mtime_ns)))
+                    restart = _restart(old, path, st)
                     offset = 0 if restart or not old else old[5]
                     amount = min(remaining, max(0, st.st_size - offset))
                     if not amount and st.st_size:
@@ -323,10 +350,14 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                         cur = db.execute('INSERT INTO docs(provider,sid,path,ino,size,mtime_ns,offset,complete) VALUES(?,?,?,?,?,?,?,?)',
                                          (provider.prefix, sid, path, st.st_ino, st.st_size, st.st_mtime_ns, new_offset, int(complete)))
                         doc_id = cur.lastrowid
-                    for text in texts:
+                    for item in texts:
+                        text, pos, length = item if isinstance(item, tuple) else (item, None, None)
                         if isinstance(text, str) and text:
-                            row = db.execute('INSERT INTO chunk(doc) VALUES(?)', (doc_id,)).lastrowid
-                            db.execute('INSERT INTO fts(rowid,body) VALUES(?,?)', (row, text.lower()))
+                            # SQLite can't bind a lone surrogate (cut emoji); raising here would drop the
+                            # rest of a document already recorded as complete.
+                            body = text.lower().encode('utf-8', 'replace').decode('utf-8')
+                            row = db.execute('INSERT INTO chunk(doc,pos,len) VALUES(?,?,?)', (doc_id, pos, length)).lastrowid
+                            db.execute('INSERT INTO fts(rowid,body) VALUES(?,?)', (row, body))
                 except (OSError, ValueError, TypeError):
                     continue
         # Count from the docs table, not from what this sweep happened to reach before its
@@ -372,54 +403,119 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
     return status()
 
 
-def shortlist(provider, terms):
-    """Return safe candidate ids, or None when a complete index cannot be proved."""
+def _phrase(term):
+    return '"' + term.replace('"', '""') + '"'
+
+
+def _shortlist_core(db, p, terms):
+    """(candidate ids, {sid: 8-column docs row}, {sid: (path, stat)} without ambiguous ids),
+    or None when a complete index cannot be proved."""
+    paths = p.index_docs()
+    if paths is None:
+        return None
+    paths = list(paths)
+    counts = Counter(sid for sid, _ in paths)
+    rows = {row[1]: row for row in
+            db.execute('SELECT id,sid,path,ino,size,mtime_ns,offset,complete FROM docs WHERE provider=?', (p.prefix,))}
+    skipped = {sid for sid in counts if counts[sid] > 1}
+    stats = {}
+    stale = set()
+    for sid, path in paths:
+        if counts[sid] > 1:
+            continue
+        st = os.stat(path)
+        stats[sid] = (path, st)
+        row = rows.get(sid)
+        if row is None or row[2:6] + row[7:] != (path, st.st_ino, st.st_size, st.st_mtime_ns, 1):
+            # Includes unindexed, partially indexed and always-scan files.
+            stale.add(sid)
+            if len(stale) > _DIRECT_SCAN_CAP:
+                return None
+    skipped.update(stale)
+    result = None
+    for term in terms:
+        ids = {r[0] for r in db.execute('SELECT DISTINCT docs.sid FROM fts JOIN chunk ON chunk.rowid=fts.rowid JOIN docs ON docs.id=chunk.doc WHERE fts MATCH ? AND docs.provider=?', (_phrase(term), p.prefix))}
+        result = ids if result is None else result & ids
+    report = getattr(_SEARCH, 'report', None)
+    if skipped and report is not None:
+        report['hybrid'] = True
+    return ((result or set()) & set(counts)) | skipped, rows, stats
+
+
+def _read_index(provider, terms, query):
+    """Run query(db, provider object, eligible terms) on a short read connection, or return None.
+
+    Trigrams can only look up terms of 3+ ASCII characters. The others are left out, so the
+    candidates are a superset and the caller must still score every term.
+    """
     if fcntl is None or _STATE.get('reason') == NO_FILE_LOCK:
         return None
-    if not available()[0] or not terms or any(len(t) < 3 or not t.isascii() for t in terms):
+    eligible = [t for t in terms if len(t) >= 3 and t.isascii()]
+    if not available()[0] or not eligible:
         return None
     p = next((p for p in _providers() if p.prefix == provider), None)
     if p is None:
         return None
     try:
-        paths = p.index_docs()
-        if paths is None:
-            return None
-        paths = list(paths)
-        counts = Counter(sid for sid, _ in paths)
-        duplicates = {sid for sid in counts if counts[sid] > 1}
         from urllib.parse import quote
         db = sqlite3.connect('file:' + quote(os.path.abspath(config.INDEX_DB)) + '?mode=ro', uri=True, timeout=1)
         try:
+            # One snapshot for the version, docs, chunk and fts: a sweep or rebuild committing in between
+            # would pair one version's docs with another's postings and miss hits or count lines twice.
+            db.execute('BEGIN')
             if db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA:
                 return None
-            indexed = {sid: (path, ino, size, mt, complete) for sid, path, ino, size, mt, complete in
-                       db.execute('SELECT sid,path,ino,size,mtime_ns,complete FROM docs WHERE provider=?', (provider,))}
-            skipped = set(duplicates)
-            stale = set()
-            for sid, path in paths:
-                if sid in duplicates:
-                    continue
-                st = os.stat(path)
-                if indexed.get(sid) != (path, st.st_ino, st.st_size, st.st_mtime_ns, 1):
-                    # Includes unindexed, partially indexed and always-scan files.
-                    stale.add(sid)
-                    if len(stale) > _DIRECT_SCAN_CAP:
-                        return None
-            skipped.update(stale)
-            result = None
-            for term in terms:
-                phrase = '"' + term.replace('"', '""') + '"'
-                ids = {r[0] for r in db.execute('SELECT DISTINCT docs.sid FROM fts JOIN chunk ON chunk.rowid=fts.rowid JOIN docs ON docs.id=chunk.doc WHERE fts MATCH ? AND docs.provider=?', (phrase, provider))}
-                result = ids if result is None else result & ids
-            report = getattr(_SEARCH, 'report', None)
-            if skipped and report is not None:
-                report['hybrid'] = True
-            return ((result or set()) & set(counts)) | skipped
+            return query(db, p, eligible)
         finally:
-            db.close()
+            try:
+                db.rollback()
+            finally:
+                db.close()
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return None
+
+
+def shortlist(provider, terms):
+    """Return safe candidate ids, or None when a complete index cannot be proved."""
+    core = _read_index(provider, terms, _shortlist_core)
+    return core and core[0]
+
+
+def plan(provider, terms):
+    """shortlist() plus, per candidate, which bytes to read to score it: a SearchPlan or None.
+
+    Only for providers whose index_text gives source-line positions.
+    """
+    def query(db, p, eligible):
+        core = _shortlist_core(db, p, eligible)
+        if core is None:
+            return None
+        candidates, rows, stats = core
+        reads = {}
+        # The index can't place an ineligible term's lines; '0' is the kill switch. Both read whole files.
+        if len(eligible) < len(terms) or os.environ.get('TRACKER_SEARCH_LINE_READS') == '0':
+            return SearchPlan(candidates, reads)
+        docs = {}
+        for sid in candidates & set(stats):
+            row = rows.get(sid)
+            # row[:1] + row[2:] is the 7-column shape _restart() shares with the sweep.
+            if row is not None and not _restart(row[:1] + row[2:], *stats[sid]):
+                docs[row[0]] = (sid, row[6], set())
+        # Any term, not all: every line holding one is scored. A line can have several chunks.
+        for doc, pos, length in db.execute('SELECT chunk.doc, chunk.pos, chunk.len FROM fts JOIN chunk ON chunk.rowid=fts.rowid WHERE fts MATCH ?',
+                                           (' OR '.join(_phrase(t) for t in terms),)):
+            if doc not in docs:
+                continue
+            if (isinstance(pos, int) and isinstance(length, int) and pos >= 0 and length > 0
+                    and pos + length <= docs[doc][1]):
+                docs[doc][2].add((pos, length))
+            else:
+                del docs[doc]   # indexed without positions, or a damaged row: read it whole
+        for sid, offset, lines in docs.values():
+            st = stats[sid][1]
+            reads[sid] = ReadPlan(tuple(sorted(lines)), offset, st.st_ino, st.st_size, st.st_mtime_ns)
+        return SearchPlan(candidates, reads)
+    return _read_index(provider, terms, query)
 
 
 def status():
@@ -430,7 +526,11 @@ def status():
 
 def start():
     global _STARTED
-    if _STARTED or fcntl is None or not available()[0]:
+    if _STARTED or fcntl is None:
+        return False
+    ok, reason = available()
+    if not ok:
+        _STATE.update(state='unavailable', reason=reason)  # no worker will report it
         return False
     _STARTED = True
 

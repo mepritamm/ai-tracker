@@ -61,7 +61,7 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > connections) — may create, write and delete the app-owned SQLite file `aitracker/index.db` and its
 > `index.db-wal`, `index.db-shm` and `index.db.bad` siblings (mode 0600, gitignored). It holds only data derived from
 > the session logs the tracker already reads — trigram postings of the text `search()` matches (contentless: the
-> text itself is not stored), per-file byte cursors, and token, cost, tool, command, turn-span and image-metadata
+> text itself is not stored), per-chunk source-line byte offsets and lengths, per-file byte cursors, and token, cost, tool, command, turn-span and image-metadata
 > rollups. It is a cache: deleting it loses nothing; a schema-version mismatch drops and rebuilds it; a corrupt file is
 > renamed to `index.db.bad` (one kept) and rebuilt. Each sweep reads at most 50 MB and runs at most 2 s. It never
 > writes, moves or truncates a session log, opens no socket and starts no process.*

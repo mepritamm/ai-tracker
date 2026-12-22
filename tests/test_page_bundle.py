@@ -443,6 +443,32 @@ class TestBundleAccounts(unittest.TestCase):
         with open(os.path.join(_AITRACKER, "server.py"), encoding="utf-8") as fh:
             self.assertIsNone(re.search(r"(?<![\w.])accounts\.", fh.read()))
 
+    def test_bundle_searches_without_an_index(self):
+        """The single file ships no index module, so replacing it needs no rebuild: search always scans."""
+        import importlib.util
+        import sys
+        import warnings
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location(
+            "bundle_under_test", os.path.join(os.path.dirname(_AITRACKER), "scripts", "bundle.py"))
+        b = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(b)
+        with tempfile.TemporaryDirectory() as root:
+            with mock.patch.object(b, "ROOT", root), mock.patch("builtins.print"), \
+                 warnings.catch_warnings():
+                warnings.simplefilter("ignore", ResourceWarning)   # the script leaves its files to the GC
+                b.main()
+            project = os.path.join(root, ".claude", "projects", "p")
+            os.makedirs(project)
+            with open(os.path.join(project, "one.jsonl"), "w") as fh:
+                fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": "alpha"}}) + "\n")
+            out = subprocess.run(
+                [sys.executable, "-c", "import tracker; hits, report = tracker.search_shared('alpha'); "
+                                       "print([h['id'] for h in hits], report)"],
+                cwd=os.path.join(root, "dist"), env=dict(os.environ, HOME=root), capture_output=True, text=True, timeout=120)
+            self.assertEqual("['one'] None", out.stdout.strip(), out.stderr[-2000:])
+            self.assertFalse([n for n in os.listdir(os.path.join(root, "dist")) if n.startswith("index.db")])
+
 
 if __name__ == "__main__":
     unittest.main()

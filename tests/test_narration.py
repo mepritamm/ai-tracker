@@ -7,10 +7,34 @@ import os
 import tempfile
 import unittest
 
-from aitracker.providers.claude import parse_session, _match_content, _searchable_texts
+from aitracker.providers.claude import (parse_session, _match_content, _match_terms, _searchable_texts,
+                                         _window)
 
 SKILL_TEXT = ("Base directory for this skill: /Users/x/.claude/skills/tracker-push\n\n"
               "# Ship ai-tracker to both remotes — a long injected skill definition.")
+
+
+def _frozen_match_content(data, ql):
+    """The per-needle scorer as it was before _match_terms. Never edit: it is the oracle."""
+    count = 0
+    user_snip = any_snip = None
+    for line in data.splitlines():
+        if ql not in line.lower():
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        for text, is_user in _searchable_texts(o):
+            tl = text.lower()
+            if ql not in tl:
+                continue
+            count += tl.count(ql)
+            if is_user and user_snip is None:
+                user_snip = _window(text, ql)
+            elif any_snip is None:
+                any_snip = _window(text, ql)
+    return count, (user_snip or any_snip or ""), user_snip is not None
 
 
 def _write(lines):
@@ -168,6 +192,44 @@ class TestNarrationExcludesInjectedContent(unittest.TestCase):
     def test_real_prompt_still_a_request(self):
         d = parse_session(self.path)
         self.assertIn("do the tracker-push", [r["text"] for r in d["requests"]])
+
+
+class MatchTermsTest(unittest.TestCase):
+    @staticmethod
+    def user(text):
+        return json.dumps({"type": "user", "message": {"role": "user", "content": text}}, ensure_ascii=False)
+
+    @staticmethod
+    def assistant(*blocks):
+        return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}},
+                          ensure_ascii=False)
+
+    def setUp(self):
+        self.data = "\n".join([
+            self.assistant({"type": "text", "text": "Alpha from the assistant, omega alpha"},
+                           {"type": "tool_use", "input": {"command": "echo alpha", "description": "say \"quoted\""}}),
+            self.user("please run ALPHA omega now"),
+            self.user("alpha again"),
+            self.user("split\u2028alpha omega"),                       # raw U+2028 splits the record
+            json.dumps({"type": "system", "message": {"role": "system", "content": "alpha boilerplate"}}),
+            '{"type": "user", alpha broken json',
+            '["alpha", "omega"]',                                      # valid JSON, not a record
+        ])
+
+    def test_match_terms_equals_match_content(self):
+        needles = ["alpha", "omega", "alpha omega", "omega alpha", "quoted", '"quoted"', '\\"', "echo",
+                   "split", "missing", "a", "boilerplate"]
+        records = "\n".join(self.data.split("\n")[:-1])               # the old scorer raised on a non-record
+        expected = [_frozen_match_content(records, n) for n in needles]
+        self.assertEqual(expected, _match_terms(self.data, needles))
+        self.assertEqual(expected, [_match_content(self.data, n) for n in needles])
+
+    def test_match_terms_goldens(self):
+        alpha, phrase, quoted, missing = _match_terms(self.data, ["alpha", "alpha omega", "quoted", "missing"])
+        self.assertEqual((5, "please run ALPHA omega now", True), alpha)     # user prompt beats the earlier reply
+        self.assertEqual((1, "please run ALPHA omega now", True), phrase)
+        self.assertEqual((1, 'say "quoted"', False), quoted)
+        self.assertEqual((0, "", False), missing)
 
 
 if __name__ == "__main__":

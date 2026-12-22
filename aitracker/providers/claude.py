@@ -1981,28 +1981,89 @@ def _searchable_texts(o):
                         yield (v, False)
 
 
-def _match_content(data, ql):
-    """Count real-content matches for ql in one session; return
-    (count, best_snippet, hit_in_user_query). Boilerplate-only files score 0."""
-    count = 0
-    user_snip = any_snip = None
+def _match_terms(data, needles):
+    """Count real-content matches for each needle in one pass over a session; return
+    [(count, best_snippet, hit_in_user_query)] in needle order. A line counts for a
+    needle only when both its raw text and one of its searchable texts hold it, so
+    boilerplate-only files score 0."""
+    counts = [0] * len(needles)
+    user_snips, any_snips = [None] * len(needles), [None] * len(needles)
     for line in data.splitlines():
-        if ql not in line.lower():
+        ll = line.lower()
+        hit = [i for i, n in enumerate(needles) if n in ll]
+        if not hit:
             continue
         try:
             o = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(o, dict):     # not a transcript record; the index skips it too
+            continue
         for text, is_user in _searchable_texts(o):
             tl = text.lower()
-            if ql not in tl:
-                continue
-            count += tl.count(ql)
-            if is_user and user_snip is None:
-                user_snip = _window(text, ql)
-            elif any_snip is None:
-                any_snip = _window(text, ql)
-    return count, (user_snip or any_snip or ""), user_snip is not None
+            for i in hit:
+                n = needles[i]
+                c = tl.count(n)
+                if not c:
+                    continue
+                counts[i] += c
+                if is_user and user_snips[i] is None:
+                    user_snips[i] = _window(text, n)
+                elif any_snips[i] is None:
+                    any_snips[i] = _window(text, n)
+    return [(c, u or a or "", u is not None) for c, u, a in zip(counts, user_snips, any_snips)]
+
+
+def _match_content(data, ql):
+    """_match_terms for a single needle."""
+    return _match_terms(data, [ql])[0]
+
+
+def _planned_bytes(path, rp):
+    """The bytes of rp's lines plus everything from rp.tail_from to EOF, in file order.
+    ValueError when the file is not the one the plan describes."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        st = os.fstat(fd)               # the open file, not the path: it may have been replaced
+        if (st.st_ino != rp.ino or st.st_size < max(rp.size, rp.tail_from)
+                or (st.st_size == rp.size and st.st_mtime_ns != rp.mtime_ns)):
+            raise ValueError("file replaced, truncated or rewritten")   # larger is an append: read the tail
+        runs, end = [], None            # adjacent lines share one read: (start, [line length, …])
+        for pos, length in rp.lines:
+            if pos != end:
+                runs.append((pos, []))
+            runs[-1][1].append(length)
+            end = pos + length
+        runs.append((rp.tail_from, None))
+        parts = []
+        for start, lengths in runs:
+            size = st.st_size - start if lengths is None else sum(lengths)
+            lead = 1 if start else 0    # also read the byte before: it must end the previous line
+            data = os.pread(fd, size + lead, start - lead)
+            if len(data) != size + lead or (lead and data[:1] != b"\n"):
+                raise ValueError("position off a line boundary")
+            data = data[lead:]
+            at = 0
+            for length in lengths or ():
+                if data.find(b"\n", at) != at + length - 1:
+                    raise ValueError("position off a line boundary")
+                at += length
+            parts.append(data)
+        return b"".join(parts)
+    finally:
+        os.close(fd)
+
+
+def _search_data(path, rp):
+    """The text search scores: the whole file, or with a read plan only the indexed lines
+    that hold a query term plus the unindexed tail. Any doubt about the plan reads it all."""
+    if rp is not None:
+        try:
+            return _planned_bytes(path, rp).decode("utf-8", errors="ignore")
+        except (OSError, ValueError) as exc:
+            print("search: position guard failed sid=%s (%s)" % (os.path.basename(path)[:8], type(exc).__name__), file=sys.stderr)
+    with open(path, encoding="utf-8", errors="ignore") as fh:
+        return fh.read()
 
 
 def search_sessions(q, limit=500):
@@ -2020,7 +2081,8 @@ def search_sessions(q, limit=500):
     def with_duplicates(paths, cap):
         return [f for i, f in enumerate(paths) if i < cap or counts[os.path.basename(f)] > 1]
     ix = sys.modules.get('aitracker.tindex')
-    candidates = ix.shortlist('', terms) if ix else None
+    plan = ix.plan('', terms) if ix else None
+    candidates, reads = plan if plan else (None, {})
     if candidates is None:
         if ix:
             ix.note_search(False)
@@ -2039,13 +2101,12 @@ def search_sessions(q, limit=500):
         fs = with_duplicates(selected, 2000)
     out = []
     for f in fs:
+        sid = os.path.basename(f)[:-6]
         try:
-            with open(f, encoding="utf-8", errors="ignore") as fh:
-                data = fh.read()
+            data = _search_data(f, reads.get(sid))
         except OSError:
             continue
         dl = data.lower()
-        sid = os.path.basename(f)[:-6]
         sm = _session_meta(f)
         title = titles.get(sid) or sm["title"]
         tl = (title or "").lower()
@@ -2053,18 +2114,19 @@ def search_sessions(q, limit=500):
         if not title_match and not all(t in dl for t in terms):  # fast reject
             continue
         # count matches per word in *real* content (excludes boilerplate); require all words
-        per = [_match_content(data, t) for t in terms]
+        phrase = ql in dl                                  # exact phrase present -> nicer snippet
+        scored = _match_terms(data, terms + ([ql] if phrase and len(terms) > 1 else []))
+        per = scored[:len(terms)]
         real_all = all(c > 0 for c, _, _ in per)
         if not real_all and not title_match:
             continue
         count = sum(c for c, _, _ in per)
         in_query = any(iq for _, _, iq in per)
-        if ql in dl:                                       # exact phrase present -> nicer snippet
-            _, ph_snip, ph_iq = _match_content(data, ql)
-            snippet = ph_snip or next((s for _, s, _ in per if s), "")
+        snippet = next((s for _, s, _ in per if s), "")
+        if phrase:
+            _, ph_snip, ph_iq = scored[-1]                 # one word: the phrase is that word
+            snippet = ph_snip or snippet
             in_query = in_query or ph_iq
-        else:
-            snippet = next((s for _, s, _ in per if s), "")
         out.append({
             "id": sid,
             "project": os.path.basename(sm["cwd"]) if sm["cwd"] else os.path.basename(os.path.dirname(f)),
@@ -3957,13 +4019,14 @@ class ClaudeProvider(Provider):
         end = data.rfind(b"\n") + 1
         pos, texts = 0, []
         for line in data[:end].splitlines(keepends=True):
+            start = offset + pos                 # before pos moves on: where this line begins
             if time.monotonic() >= deadline:
                 break
             pos += len(line)
             try:
                 row = json.loads(line.decode("utf-8", errors="ignore"))
                 if isinstance(row, dict):
-                    texts.extend(text for text, _ in _searchable_texts(row))
+                    texts.extend((text, start, len(line)) for text, _ in _searchable_texts(row))
             except (ValueError, UnicodeDecodeError):
                 continue
         return offset + pos, texts, False
