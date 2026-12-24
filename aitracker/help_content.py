@@ -1098,22 +1098,26 @@ def apply_overrides(manifest, overrides):
     return manifest
 
 
-def _builtin_manifest():
+def _builtin_manifest(local=True):
     return {
         "topics": copy.deepcopy(TOPICS),
         "guides": copy.deepcopy(GUIDES),
         "actions": copy.deepcopy(ACTIONS),
         "hints": copy.deepcopy(HINTS),
         "reference": copy.deepcopy(REFERENCE),
-        "agents": {key: {"prompt": prompt, "cwd": "~"}
+        # Prompts render HOOK_PATH/SETTINGS_PATH, which name this machine's home
+        # and checkout. A non-local viewer never gets them (Ask Claude is
+        # local-only anyway); the step/action/check prose stays intact.
+        "agents": {key: {"prompt": prompt if local else "", "cwd": "~"}
                    for key, prompt in RENDERED_PROMPTS.items()},
     }
 
 
-def manifest(overrides=None):
+def manifest(overrides=None, local=True):
     """The whole Setup and Help payload: built-ins, merged prose, edit markers and a
-    content version for the ETag."""
-    merged = apply_overrides(_builtin_manifest(), overrides or {})
+    content version for the ETag. ``local`` false blanks the path-bearing agent
+    prompts for a non-local caller."""
+    merged = apply_overrides(_builtin_manifest(local), overrides or {})
     # The edit UI renders exactly these fields and counters; the server stays
     # the source of the allowlist and the limits it validates.
     merged["editable"] = {kind: list(fields) for kind, fields in EDITABLE_FIELDS.items()}

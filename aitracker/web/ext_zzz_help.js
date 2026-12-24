@@ -1056,8 +1056,13 @@
     // as `expect`, so a change made in another tab is a 409, never an overwrite.
     HELP.conflicts = {};
     HELP.actionErrors = {};
+    HELP.pendingApply = {};
     HELP.undo = null;
     HELP.agentRuns = {};
+    // A launched-Claude marker is browser state; it must not outlive the
+    // session it describes. 30 minutes is a generous upper bound, and the
+    // step's own status clears it sooner when the work is done.
+    HELP.AGENT_RUN_TTL = 30 * 60 * 1000;
 
     HELP.viewer = function () {
       return (HELP.state && HELP.state.viewer) || {};
@@ -1229,7 +1234,11 @@
           'data-action-apply': step.action
         }, [action.risk === 'restart' ? 'Apply and restart later' : 'Apply']);
         apply.addEventListener('click', function () {
-          HELP.runAction(step.action, action.input && inputEl ? inputEl.value : undefined);
+          if (HELP.pendingApply[step.action]) return;
+          apply.disabled = true;
+          Promise.resolve(
+            HELP.runAction(step.action, action.input && inputEl ? inputEl.value : undefined)
+          ).then(function () { apply.disabled = false; });
         });
         var actions = [apply];
         var topic = HELP.topicForSetting(HELP.manifest || {}, action.key);
@@ -1454,6 +1463,7 @@
       var action = HELP.manifest && HELP.manifest.actions
         ? HELP.manifest.actions[actionId] : null;
       if (!action || action.kind !== 'cfg') return Promise.resolve(false);
+      if (HELP.pendingApply[actionId]) return Promise.resolve(false);
       if (!HELP.canWriteKey(action.key)) {
         HELP.actionErrors[actionId] = 'Only from the machine running the tracker.';
         if (HELP.slot) HELP.route();
@@ -1476,8 +1486,22 @@
         try { ok = window.confirm(HELP.confirmText(action, value)); } catch (e2) {}
         if (!ok) return Promise.resolve(false);
       }
-      return HELP.writeCfg(action.key, value, HELP.currentValue(action.key), {
-        actionId: actionId, risk: action.risk
+      HELP.pendingApply[actionId] = true;
+      var write;
+      try {
+        write = HELP.writeCfg(action.key, value, HELP.currentValue(action.key), {
+          actionId: actionId, risk: action.risk
+        });
+      } catch (e) {
+        HELP.pendingApply[actionId] = false;
+        throw e;
+      }
+      return Promise.resolve(write).then(function (ok) {
+        HELP.pendingApply[actionId] = false;
+        return ok;
+      }, function () {
+        HELP.pendingApply[actionId] = false;
+        return false;
       });
     };
 
@@ -1646,7 +1670,8 @@
       }
       return Promise.resolve(result).then(function (res) {
         if (res && res.ok) {
-          var run = { at: Date.now(), tty: res.tty || '' };
+          var run = { at: Date.now(), tty: res.tty || '',
+                      expires: Date.now() + HELP.AGENT_RUN_TTL };
           HELP.agentRuns[agentId] = run;
           try {
             if (window.sessionStorage) {
@@ -1664,17 +1689,35 @@
       });
     };
 
-    HELP.agentRun = function (agentId) {
-      if (HELP.agentRuns[agentId]) return HELP.agentRuns[agentId];
+    HELP.clearAgentRun = function (agentId) {
+      delete HELP.agentRuns[agentId];
       try {
-        var raw = window.sessionStorage
-          ? window.sessionStorage.getItem('cr.help.agent.' + agentId) : null;
-        if (raw) return JSON.parse(raw);
+        if (window.sessionStorage) {
+          window.sessionStorage.removeItem('cr.help.agent.' + agentId);
+        }
       } catch (e) {}
-      return null;
     };
 
-    HELP.askClaudeButton = function (step) {
+    HELP.agentRun = function (agentId) {
+      var run = HELP.agentRuns[agentId] || null;
+      if (!run) {
+        try {
+          var raw = window.sessionStorage
+            ? window.sessionStorage.getItem('cr.help.agent.' + agentId) : null;
+          if (raw) run = JSON.parse(raw);
+        } catch (e) {}
+      }
+      if (!run) return null;
+      var at = Number(run.at) || 0;
+      var expires = Number(run.expires) || (at ? at + HELP.AGENT_RUN_TTL : 0);
+      if (!expires || expires <= Date.now()) {
+        HELP.clearAgentRun(agentId);
+        return null;
+      }
+      return run;
+    };
+
+    HELP.askClaudeButton = function (step, guide) {
       if (!step || !step.agent) return null;
       if (!HELP.canAskClaude()) return null;
       var agent = HELP.manifest && HELP.manifest.agents
@@ -1688,8 +1731,18 @@
       var kids = [btn];
       var run = HELP.agentRun(step.agent);
       if (run) {
+        var sid = guide && step ? guide.id + '.' + step.id : '';
+        var entry = sid && HELP.state && HELP.state.steps
+          ? HELP.state.steps[sid] : null;
+        var status = entry && entry.status;
+        if (status === 'done' || status === 'default') {
+          HELP.clearAgentRun(step.agent);
+          run = null;
+        }
+      }
+      if (run) {
         kids.push(HELP.h('span', { class: 'cr-help-agent-status' }, [
-          'Claude is working on this' + (run.tty ? ' · terminal ' + run.tty : '') + ' · Open'
+          'Claude is working on this' + (run.tty ? ' · terminal ' + run.tty : '')
         ]));
       }
       var err = HELP.actionErrors['agent:' + step.agent];
@@ -1816,7 +1869,7 @@
         wait: st.status !== 'done' && st.status !== 'default'
       });
       if (goCard) main.appendChild(goCard);
-      var ask = HELP.askClaudeButton(step);
+      var ask = HELP.askClaudeButton(step, guide);
       if (ask) main.appendChild(ask);
 
       var foot = HELP.h('div', { class: 'cr-help-prevnext' });
@@ -2216,7 +2269,12 @@
       var edit = editMatch ? (editMatch[1] || '1') : '';
       if (kind === 'search') {
         var qm = /(?:^|&)q=([^&]*)/.exec(query);
-        var q = qm ? decodeURIComponent(qm[1].replace(/\+/g, ' ')) : '';
+        var q = '';
+        if (qm) {
+          // A hand-edited/truncated hash can carry a bad percent escape; treat
+          // it as an empty query instead of letting URIError blank the view.
+          try { q = decodeURIComponent(qm[1].replace(/\+/g, ' ')); } catch (e) { q = ''; }
+        }
         return { kind: 'search', q: q };
       }
       if (kind === 'topic') {
@@ -2273,6 +2331,9 @@
       HELP.manifest = manifest || null;
       HELP.state = state || null;
       if (HELP.slot) HELP.route();
+      if (typeof HELP.onData === 'function') {
+        try { HELP.onData(); } catch (e) {}
+      }
     };
 
     HELP.load = function () {

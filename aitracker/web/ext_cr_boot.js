@@ -220,6 +220,21 @@ window.CR = window.CR || {};
   // els.viewSessions / els.viewDetail refer to: they're now the inner content
   // slots CR.board built inside the persistent shell (see ensureMounted),
   // never the shell itself — so the rail + top bar are never touched here.
+  function slotForView(view) {
+    return view === 'board' ? els.viewBoard
+      : view === 'sessions' ? els.viewSessions
+      : view === 'detail' ? els.viewDetail
+      : view === 'insights' ? els.viewInsights : els.viewHelp;
+  }
+
+  function hintView(view) {
+    if (window.CR && CR.help && typeof CR.help.hint === 'function') {
+      try { CR.help.hint(view, slotForView(view)); } catch (e) {}
+    }
+  }
+
+  function rehintCurrent() { hintView(state.view); }
+
   function showView(view) {
     view = (view === 'detail') ? 'detail'
       : (view === 'sessions') ? 'sessions'
@@ -232,14 +247,12 @@ window.CR = window.CR || {};
     if (els.viewDetail) els.viewDetail.hidden = (view !== 'detail');
     if (els.viewInsights) els.viewInsights.hidden = (view !== 'insights');
     if (els.viewHelp) els.viewHelp.hidden = (view !== 'help');
-    // First-visit hints are P4; the call is wired now so P4 needs no boot edit.
-    var slot = view === 'board' ? els.viewBoard
-      : view === 'sessions' ? els.viewSessions
-      : view === 'detail' ? els.viewDetail
-      : view === 'insights' ? els.viewInsights : els.viewHelp;
-    if (window.CR && CR.help && typeof CR.help.hint === 'function') {
-      try { CR.help.hint(view, slot); } catch (e) {}
-    }
+    // First-visit hints are P4. The manifest may still be loading on the
+    // first showView, so register a one-shot re-hint that HELP.setData runs
+    // when /api/help arrives; the landing view gets its hint without a
+    // second navigation.
+    hintView(view);
+    if (window.CR && CR.help) CR.help.onData = rehintCurrent;
   }
 
   function go(view, sessionId) {
@@ -1053,6 +1066,9 @@ window.CR = window.CR || {};
       if (els.shell) els.shell.appendChild(els.viewHelp);
     }
     safeMount('help', els.viewHelp);
+    // HELP.load() resolves after this synchronous mount; once it does,
+    // setData re-hints the view that was shown while the manifest was loading.
+    if (window.CR && CR.help) CR.help.onData = rehintCurrent;
     if (!els.viewDetail) {
       // CR.board is missing or its own mount() threw before building the view
       // slots — fall back to a bare slot inside the shell so CR.detail still

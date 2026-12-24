@@ -20,7 +20,7 @@ from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, SVC_WAIT, SVC_GRACE
 from .update import update_status, update_fetch, update_apply, start_restart, _APPLY
 from .agent_cli import agent_job_header, agent_status, agent_plan_upgrade, agent_start, agent_job_running, agent_plan_resume_all, agent_start_resume_all, mcp_reload_start
-from .store import set_hidden, load_flags, save_flags, load_titles, load_pins, load_notes, save_notes, save_model_keep, load_title_sync, save_title_sync, _load_json, _save_json, load_last_login, secure_config_file
+from .store import set_hidden, load_flags, save_flags, load_titles, load_pins, load_notes, save_notes, save_model_keep, load_title_sync, save_title_sync, _load_json, _save_json, _update_json, load_last_login, secure_config_file
 # TITLES_FILE/PINS_FILE (below) are referenced live as config.TITLES_FILE/config.PINS_FILE at
 # their write sites, never imported by name -- a copied name freezes the value at import
 # time, so a caller that repoints config.TITLES_FILE (e.g. a test's temp-dir override) would
@@ -681,7 +681,8 @@ class Handler(BaseHTTPRequestHandler):
             help_content = _help_module()
             if help_content is None:
                 return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
-            self._json(help_content.manifest(store.load_help_overrides()), etag=True)
+            self._json(help_content.manifest(store.load_help_overrides(),
+                                            local=_local_caller(self)[0]), etag=True)
         elif p.path == "/api/help/state":
             help_state = _help_state_module()
             if help_state is None:
@@ -1215,19 +1216,38 @@ class Handler(BaseHTTPRequestHandler):
                 ok, err = _local_caller(self)
                 if not ok:
                     return self._json({"error": "safe delete can only be enabled from this machine"}, 403)
-            overrides = _load_json(config.CONFIG_FILE, {})
             if "expect" in body:
                 # Compare-and-set: Setup and Help sends the value it previewed, so an
-                # Undo in one tab cannot overwrite a change made in another tab.
+                # Undo in one tab cannot overwrite a change made in another tab. The
+                # compare and the write share one flock (store._update_json), so two
+                # concurrent tabs cannot both pass the compare.
                 ok_exp, expected = validator(body.get("expect"))
                 if not ok_exp:
                     return self._json({"error": "invalid expected value for %s" % key}, 400)
-                config.apply_overrides(overrides)
-                current = config.get(key, overrides)
-                if current != expected:
+                outcome = {}
+
+                def _cas(overrides):
+                    config.apply_overrides(overrides)
+                    current = config.get(key, overrides)
+                    if current != expected:
+                        outcome["current"] = current
+                        return False
+                    overrides[key] = coerced
+                    outcome["overrides"] = overrides
+                    return True
+
+                _update_json(config.CONFIG_FILE, _cas)
+                if "overrides" not in outcome:
+                    current = outcome.get("current")
                     if key == "NOTIFY_CMD" and (self._readonly() or not _local_caller(self)[0]):
                         current = []
                     return self._json({"error": "changed", "key": key, "current": current}, 409)
+                config.apply_overrides(outcome["overrides"])
+                self._json({"ok": True, "key": key,
+                            "value": config.get(key, outcome["overrides"]),
+                            "restart": key in config.RESTART_REQUIRED})
+                return
+            overrides = _load_json(config.CONFIG_FILE, {})
             overrides[key] = coerced
             _save_json(config.CONFIG_FILE, overrides)
             config.apply_overrides(overrides)

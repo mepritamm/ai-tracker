@@ -159,6 +159,48 @@ class TestConfigCompareAndSet(_ConfigCase):
         self.assertEqual(self._saved()["NOTIFY_CMD"], ["/bin/echo", "private-value"],
                          "a stale CAS must not write")
 
+    def test_concurrent_same_expect_has_exactly_one_winner(self):
+        """Two tabs preview the same value and save together: one 200, one 409.
+
+        The old route did an unlocked read -> compare -> write, so a barrier that
+        makes both requests read the same stored value before either writes is a
+        deterministic repro: both used to pass the compare and return 200.
+        """
+        self._post({"key": "MAX_TERMS", "value": 5})
+        real_load = _server._load_json
+        gate = threading.Barrier(2)
+
+        def both_read_first(path, default):
+            data = real_load(path, default)
+            if path == config.CONFIG_FILE:
+                try:
+                    gate.wait(timeout=5)
+                except threading.BrokenBarrierError:
+                    pass
+            return data
+
+        results = []
+
+        def writer(value):
+            results.append((value,) + self._post(
+                {"key": "MAX_TERMS", "value": value, "expect": 5}))
+
+        with mock.patch.object(_server, "_load_json", side_effect=both_read_first):
+            threads = [threading.Thread(target=writer, args=(v,)) for v in (7, 9)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+        self.assertTrue(all(not t.is_alive() for t in threads))
+        self.assertEqual(sorted(st for _, st, _ in results), [200, 409], results)
+        winners = [v for v, st, _ in results if st == 200]
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(self._saved()["MAX_TERMS"], winners[0])
+        for _, st, body in results:
+            if st == 409:
+                self.assertEqual(body, {"error": "changed", "key": "MAX_TERMS",
+                                        "current": winners[0]})
+
 
 if __name__ == "__main__":
     unittest.main()

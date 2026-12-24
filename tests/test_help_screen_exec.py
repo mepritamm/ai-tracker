@@ -323,6 +323,17 @@ out.searchRowCount = rows.length;
 out.searchFirstKind = rows.length ? rows[0].getAttribute('data-kind') : null;
 out.searchText = allTextIn(root);
 
+// --- a malformed percent escape must not blank the search view ---------------
+window.location.hash = '#help/search?q=%E0%A4%A';
+var malformedThrew = '';
+try { window.CR.help.route(); } catch (e) {
+  malformedThrew = String((e && e.message) || e);
+}
+out.malformedThrew = malformedThrew;
+out.malformedSearch = allTextIn(root).indexOf('Search Setup and Help') >= 0;
+window.location.hash = '#help';
+window.CR.help.route();
+
 // --- first-visit hints -------------------------------------------------------
 localStorage.removeItem('cr.help.hints');
 window.CR.boot.ensureMounted();
@@ -356,6 +367,17 @@ window.CR.help.manifest = null;
 var bare = makeReal('div'); docBody.appendChild(bare);
 window.CR.help.hint('board', bare);
 out.hintBeforeLoad = bare.querySelectorAll('.cr-hint').length;
+window.CR.help.manifest = savedManifest;
+
+// B2: the landing view's first hint appears when the manifest arrives after
+// the initial showView, without another navigation.
+localStorage.removeItem('cr.help.hints');
+window.CR.help.manifest = null;
+var lateSlots = window.CR.board.viewSlots();
+window.CR.boot.showView('board');
+out.hintBeforeData = lateSlots.board.querySelectorAll('.cr-hint').length;
+window.CR.help.setData(manifest, state);
+out.hintAfterData = lateSlots.board.querySelectorAll('.cr-hint').length;
 window.CR.help.manifest = savedManifest;
 
 console.log('===HELP_P4===' + JSON.stringify(out));
@@ -431,6 +453,14 @@ class TestHelpSearchAndHints(unittest.TestCase):
 
     def test_no_hint_before_the_manifest_loads(self):
         self.assertEqual(self.out["hintBeforeLoad"], 0)
+
+    def test_malformed_search_escape_renders_the_search_view(self):
+        self.assertEqual(self.out["malformedThrew"], "")
+        self.assertTrue(self.out["malformedSearch"])
+
+    def test_first_visit_hint_appears_when_the_manifest_arrives(self):
+        self.assertEqual(self.out["hintBeforeData"], 0)
+        self.assertEqual(self.out["hintAfterData"], 1)
 
 
 _TAIL_P5 = r"""
@@ -910,6 +940,43 @@ _TAIL_P6 = r"""
   out.askConfirm = confirmText;
   out.askOpen = opened[0];
 
+  // --- G2. C1/C2/C3: the status line and the in-flight Apply ----------------
+  function tagCount(n, tag) {
+    return (n.tagName === tag ? 1 : 0) + (n._children || []).reduce(function (m, c) {
+      return m + tagCount(c, tag);
+    }, 0);
+  }
+  var askStatus = queryAllReal(root, '.cr-help-agent-status')[0];
+  out.askStatusText = askStatus ? allTextIn(askStatus) : '';
+  out.askStatusActions = askStatus
+    ? tagCount(askStatus, 'BUTTON') + tagCount(askStatus, 'A') : -1;
+
+  var doneState = clone(state);
+  doneState.steps['first-run.logs'] = { status: 'done', detail: '', needs: [] };
+  window.CR.help.setData(manifest, doneState);
+  window.CR.help.route();
+  out.askStatusDone = queryAllReal(root, '.cr-help-agent-status').length;
+  out.askStoredDone = window.sessionStorage.getItem('cr.help.agent.logs');
+
+  window.CR.help.setData(manifest, state);
+  window.CR.help.agentRuns = {};
+  window.sessionStorage.setItem('cr.help.agent.logs', JSON.stringify({
+    at: Date.now() - 60000, tty: 'tty-old', expires: Date.now() - 1
+  }));
+  window.CR.help.route();
+  out.askStatusExpired = queryAllReal(root, '.cr-help-agent-status').length;
+  out.askStoredExpired = window.sessionStorage.getItem('cr.help.agent.logs');
+
+  window.CR.help.setData(manifest, state);
+  window.location.hash = '#help/guide/openrouter/gateway';
+  window.CR.help.route();
+  posts = [];
+  var applyTwice = queryAllReal(root, '.cr-help-apply')[0];
+  applyTwice._listeners.click({});
+  applyTwice._listeners.click({});
+  await tick();
+  out.doubleClickPosts = posts.length;
+
   // --- H. a local-only key is view-only for a non-local viewer -------------
   var tunnel = clone(state);
   tunnel.viewer = { local: false, readonly: false, terminal: false };
@@ -1030,6 +1097,22 @@ class TestHelpDoItHereAndAskClaude(unittest.TestCase):
     def test_blocked_step_has_no_write_but_keeps_its_agent(self):
         self.assertEqual(self.out["blockedApply"], 0)
         self.assertEqual(self.out["blockedAsk"], 1)
+
+    def test_ask_status_has_no_dead_open_action(self):
+        self.assertIn("Claude is working on this", self.out["askStatusText"])
+        self.assertNotIn("Open", self.out["askStatusText"])
+        self.assertEqual(self.out["askStatusActions"], 0)
+
+    def test_agent_marker_clears_when_the_step_is_done(self):
+        self.assertEqual(self.out["askStatusDone"], 0)
+        self.assertIsNone(self.out["askStoredDone"])
+
+    def test_agent_marker_expires(self):
+        self.assertEqual(self.out["askStatusExpired"], 0)
+        self.assertIsNone(self.out["askStoredExpired"])
+
+    def test_double_click_apply_posts_once(self):
+        self.assertEqual(self.out["doubleClickPosts"], 1)
 
 
 class TestHelpSourceContracts(unittest.TestCase):

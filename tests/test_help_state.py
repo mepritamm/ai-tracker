@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 import aitracker.config as config
+from aitracker import help_content
 from aitracker import help_state
 from aitracker import server as _server
 from tests.test_config_cas import _empty_env, _restore, _snap
@@ -164,6 +165,19 @@ class TestHelpRoutes(unittest.TestCase):
         self.assertEqual(body["viewer"]["readonly"], True)
         self.assertEqual(body["steps"]["launch.cli"]["status"], "unknown")
         self.assertNotIn("private-notify-arg", raw.decode())
+
+    def test_non_local_help_manifest_drops_local_paths(self):
+        with mock.patch.object(_server.Handler, "_authok", return_value=True):
+            st, _, raw = self._get("/api/help", {"CF-Connecting-IP": "198.51.100.7"})
+        self.assertEqual(st, 200)
+        text = raw.decode()
+        self.assertNotIn(os.path.expanduser("~"), text)
+        self.assertNotIn(help_content.HOOK_PATH, text)
+        self.assertNotIn(help_content.SETTINGS_PATH, text)
+        st, _, local_raw = self._get("/api/help")
+        self.assertEqual(st, 200)
+        self.assertIn(help_content.HOOK_PATH, local_raw.decode())
+        self.assertIn(help_content.SETTINGS_PATH, local_raw.decode())
 
 
 if __name__ == "__main__":
