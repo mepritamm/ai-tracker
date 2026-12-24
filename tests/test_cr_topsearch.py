@@ -150,7 +150,7 @@ input.value = 'foo'; input._listeners.input({target:input});
         self.assertTrue(self.data['hiddenAfterEscape'])
 
     def test_palette_and_shortcuts_never_steal_terminal_ctrl_k(self):
-        self.assertEqual(self.data['views'], ['Board', 'Sessions', 'Insights', 'Terminals', 'Config'])
+        self.assertEqual(self.data['views'], ['Board', 'Sessions', 'Insights', 'Plans', 'Terminals', 'Config'])
         self.assertFalse(self.data['ctrlInTerminal'])
         self.assertTrue(self.data['metaInTerminal'])
         self.assertTrue(self.data['metaFocused'])

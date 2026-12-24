@@ -587,17 +587,17 @@ class TestTopbarSizingRealRender(unittest.TestCase):
     def test_topbar_renders(self):
         self.assertTrue(self.OUT["topbarFound"], "no .cr-topbar in the rendered shell")
 
-    def test_four_destination_pills_share_one_class(self):
-        """Board / Sessions / Terminals / Insights all carry `.cr-pill` -- the ONE rule
-        the min-width sizing fix landed on, so all four are sized the same
-        way by construction, not by three separate rules that could drift."""
-        self.assertEqual(self.OUT["pillCount"], 4)
+    def test_five_destination_pills_share_one_class(self):
+        """Board / Sessions / Terminals / Insights / Plans all carry `.cr-pill` --
+        the ONE rule the min-width sizing fix landed on, so all five are sized
+        the same way by construction, not by separate rules that could drift."""
+        self.assertEqual(self.OUT["pillCount"], 5)
 
     def test_terminals_and_flags_both_use_the_one_count_slot_class(self):
-        """Two count slots exist (Terminals' live count, Flags' total) and
-        both are `.cr-pill-count` -- Flags reusing the SAME class Terminals
-        already had, not a second count-slot system invented for it."""
-        self.assertEqual(self.OUT["countSlotCount"], 2)
+        """Three count slots exist (Terminals' live count, Flags' total, and the
+        Plans awaiting count) and all are `.cr-pill-count` -- each reuses the
+        SAME class Terminals already had, not a second count-slot system."""
+        self.assertEqual(self.OUT["countSlotCount"], 3)
 
     def test_flags_count_renders_through_the_slot_with_no_stray_space(self):
         """Before this fix Flags appended a literal ' ' + flagTotal text

@@ -746,9 +746,9 @@ window.CR = window.CR || {};
     // 'view:changed' bus event (mount()'s ctx.on below) — never re-derived from
     // DOM visibility, since after this fix the DOM visibility of the persistent
     // rail/topbar no longer changes at all.
-    var currentView = 'board';        // 'board' | 'sessions' | 'detail' — drives the rail's
+    var currentView = 'board';        // 'board' | 'sessions' | 'insights' | 'plans' | 'detail' — drives the rail's
                                        // forced 56px orb mode in detail (doc 03 decision 1)
-    var lastTopLevelView = 'board';   // 'board' | 'sessions' — which destination pill stays
+    var lastTopLevelView = 'board';   // 'board' | 'sessions' | 'insights' | 'plans' — which destination pill stays
                                        // active while drilled into 'detail' (requirement 4)
 
     // -- Sessions destination: pagination + cross-stack search state --------
@@ -915,8 +915,10 @@ window.CR = window.CR || {};
       els.viewInsights = h('div', { class: 'cr-view', id: 'cr-view-insights' });
       // Setup and Help is the fifth view (route/view id stays `help`).
       els.viewHelp = h('div', { class: 'cr-view', id: 'cr-view-help' });
+      els.viewPlans = h('div', { class: 'cr-view', id: 'cr-view-plans' });
       els.viewInsights.hidden = true;
       els.viewHelp.hidden = true;
+      els.viewPlans.hidden = true;
       els.viewSessions.hidden = true;
       els.viewDetail.hidden = true;
 
@@ -969,6 +971,7 @@ window.CR = window.CR || {};
       els.content.appendChild(els.viewDetail);
       els.content.appendChild(els.viewInsights);
       els.content.appendChild(els.viewHelp);
+      els.content.appendChild(els.viewPlans);
 
       els.main.appendChild(els.topbar);
       els.main.appendChild(els.content);
@@ -2308,6 +2311,7 @@ window.CR = window.CR || {};
         {label: 'Board', run: function () { if (ctx && ctx.go) ctx.go('board'); }},
         {label: 'Sessions', run: function () { if (ctx && ctx.go) ctx.go('sessions'); }},
         {label: 'Insights', run: function () { if (ctx && ctx.go) ctx.go('insights'); }},
+        {label: 'Plans', run: function () { if (ctx && ctx.go) ctx.go('plans'); }},
         {label: 'Terminals', run: function () { if (ctx && ctx.emit) ctx.emit('nav:terminals'); }},
         {label: 'Config', run: function () { if (ctx && ctx.emit) ctx.emit('open:config'); }}
       ];
@@ -2420,13 +2424,13 @@ window.CR = window.CR || {};
     // -- top bar --------------------------------------------------------
 
     // Requirement 4 (active-destination state): reflects `lastTopLevelView`
-    // ('board' | 'sessions') rather than `currentView`, so the pill you drilled
+    // ('board' | 'sessions' | 'insights' | 'plans') rather than `currentView`, so the pill you drilled
     // in FROM stays active while a session's detail view is open — decision 1
     // is that the detail view is reachable "from anywhere," so it isn't itself
     // a fourth destination. Terminals isn't a content-swap view (see buildTopBar
     // above) so it's left out of this active-state bookkeeping.
     function updateDestinationActive() {
-      [['board', els.pillBoard], ['sessions', els.pillSessions], ['insights', els.pillInsights]].forEach(function (pair) {
+      [['board', els.pillBoard], ['sessions', els.pillSessions], ['insights', els.pillInsights], ['plans', els.pillPlans]].forEach(function (pair) {
         var key = pair[0], btn = pair[1];
         if (!btn) return;
         var isActive = (lastTopLevelView === key);
@@ -2552,7 +2556,14 @@ window.CR = window.CR || {};
         onclick: function () { ctx && ctx.emit && ctx.emit('nav:terminals'); }
       }, ['Terminals', h('span', { class: 'cr-pill-count' }, [''])]);
       els.pillInsights = h('button', {class: 'cr-pill', type: 'button', onclick: function () { if (ctx && ctx.go) ctx.go('insights'); }}, ['Insights']);
-      var pills = h('div', { class: 'cr-dest-pills' }, [els.pillBoard, els.pillSessions, els.terminalsPill, els.pillInsights]);
+      // Plans: the cross-session plan index. The count is the number of list
+      // rows whose server-computed plan.status is "awaiting" (a count of a
+      // server field, never a status derived here).
+      els.pillPlans = h('button', {
+        class: 'cr-pill', type: 'button',
+        onclick: function () { if (ctx && ctx.go) ctx.go('plans'); }
+      }, ['Plans', h('span', { class: 'cr-pill-count' }, [''])]);
+      var pills = h('div', { class: 'cr-dest-pills' }, [els.pillBoard, els.pillSessions, els.terminalsPill, els.pillInsights, els.pillPlans]);
       els.topbar.appendChild(pills);
       updateDestinationActive();
 
@@ -3491,7 +3502,7 @@ window.CR = window.CR || {};
         ctx.on('view:changed', function (payload) {
           var view = (payload && payload.view) || 'board';
           currentView = view;
-          if (view === 'board' || view === 'sessions' || view === 'insights') lastTopLevelView = view;
+          if (view === 'board' || view === 'sessions' || view === 'insights' || view === 'plans') lastTopLevelView = view;
           updateDestinationActive();
           applyRailMode();   // recomputes the forced 56px orb rail for 'detail'
           if (view === 'sessions') renderSessionsView(lastState);
@@ -3552,6 +3563,15 @@ window.CR = window.CR || {};
       // before the count-slot fix).
       if (els.flagCountBtn) els.flagCountBtn.lastChild.textContent = String(flagTotal);
 
+      // Plans pill: count the rows whose server-computed plan.status is
+      // "awaiting". The status itself is never derived here.
+      if (els.pillPlans) {
+        var planAwaiting = sessions.reduce(function (n, s) {
+          return n + (s && s.plan && s.plan.status === 'awaiting' ? 1 : 0);
+        }, 0);
+        els.pillPlans.lastChild.textContent = String(planAwaiting);
+      }
+
       // ALERTS MUTE PARITY: repaint once per poll so a mute flip made
       // elsewhere (Config's own sound toggle, classic's bell) reaches this
       // button within one tick.
@@ -3577,7 +3597,7 @@ window.CR = window.CR || {};
       // that accessor. Same "expose internals for the bootstrap" pattern as
       // boardTiles/sessionState below, not a new mount contract: mount(root,
       // ctx)/update(state) are unchanged.
-      viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail, insights: els.viewInsights, help: els.viewHelp }; },
+      viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail, insights: els.viewInsights, help: els.viewHelp, plans: els.viewPlans }; },
       // exposed for tests / a bootstrap that wants the pure derivations directly
       boardTiles: boardTiles,
       sessionState: sessionState,

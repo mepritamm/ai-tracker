@@ -239,7 +239,8 @@ window.CR = window.CR || {};
     view = (view === 'detail') ? 'detail'
       : (view === 'sessions') ? 'sessions'
       : (view === 'insights') ? 'insights'
-      : (view === 'help') ? 'help' : 'board';
+      : (view === 'help') ? 'help'
+      : (view === 'plans') ? 'plans' : 'board';
     state.view = view;
     if (view !== 'help') lastNonHelpView = view;
     if (els.viewBoard) els.viewBoard.hidden = (view !== 'board');
@@ -247,6 +248,7 @@ window.CR = window.CR || {};
     if (els.viewDetail) els.viewDetail.hidden = (view !== 'detail');
     if (els.viewInsights) els.viewInsights.hidden = (view !== 'insights');
     if (els.viewHelp) els.viewHelp.hidden = (view !== 'help');
+    if (els.viewPlans) els.viewPlans.hidden = (view !== 'plans');
     // First-visit hints are P4. The manifest may still be loading on the
     // first showView, so register a one-shot re-hint that HELP.setData runs
     // when /api/help arrives; the landing view gets its hint without a
@@ -270,6 +272,7 @@ window.CR = window.CR || {};
       window.scheduleSeen(visibleSid, function () { return getUiMode() === 'next' && state.view === 'detail' && state.sid === visibleSid; });
     }
     if (view === 'insights' && window.CR.insights && typeof window.CR.insights.load === 'function') window.CR.insights.load();
+    if (view === 'plans' && window.CR.plans && typeof window.CR.plans.load === 'function') window.CR.plans.load();
     if (view === 'help') {
       if (window.CR && CR.help && typeof CR.help.load === 'function') CR.help.load();
       if (window.CR && CR.help && typeof CR.help.route === 'function') CR.help.route();
@@ -379,6 +382,9 @@ window.CR = window.CR || {};
             cfgSeen = d.cfg;
           }
         } catch (e) {}
+        // The Plans index refreshes from this same stream (no second
+        // EventSource / poller): ext_plans.js listens for `events:v`.
+        emit('events:v');
         loadSide();
         if (cur) poll();
       });
@@ -931,6 +937,7 @@ window.CR = window.CR || {};
     dialog('config', payload);
   };
   window.CR.openInsights = function () { setView('cr'); go('insights'); };
+  window.CR.openPlans = function () { setView('cr'); go('plans'); };
   window.CR.openSession = function (id) { if (getUiMode() === 'next') go('detail', id); else if (typeof pick === 'function') pick(id); };
 
   // Terminal model/effort controls from the detail view — REQUIRED ADDITION,
@@ -1055,7 +1062,9 @@ window.CR = window.CR || {};
     els.viewDetail = slots && slots.detail;
     els.viewInsights = slots && slots.insights;
     els.viewHelp = slots && slots.help;
+    els.viewPlans = slots && slots.plans;
     if (els.viewInsights && window.CR.insights && typeof window.CR.insights.mount === 'function') window.CR.insights.mount(els.viewInsights, ctx);
+    if (els.viewPlans && window.CR.plans && typeof window.CR.plans.mount === 'function') window.CR.plans.mount(els.viewPlans, ctx);
     if (!els.viewHelp) {
       // Board failed to build its slot: give Help an honest bare slot rather
       // than losing the view entirely.
@@ -1313,6 +1322,9 @@ window.CR = window.CR || {};
     if (!(window.UI && UI.nav && typeof UI.nav.on === 'function')) return;
     UI.nav.on('insights', function () {
       if (typeof window.CR.openInsights === 'function') window.CR.openInsights();
+    });
+    UI.nav.on('plans', function () {
+      if (typeof window.CR.openPlans === 'function') window.CR.openPlans();
     });
     UI.nav.on('first-run', firstRun);
     UI.nav.on('session', function (args) {

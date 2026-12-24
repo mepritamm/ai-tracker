@@ -203,6 +203,7 @@ function setInterval(f,ms){if(f!==poll && f!==sideTick)throw Error('incorrect ti
 function poll(){calls.push('detail');}
 function loadSide(){calls.push('list');}
 function sideTick(){loadSide();}
+function emit(name){calls.push('emit:' + name);}
 function EventSource(url){this.url=url;this.handlers={};globalThis.source=this;}
 EventSource.prototype.addEventListener=function(n,f){this.handlers[n]=f;};
 EventSource.prototype.close=function(){this.closed=true};
@@ -213,7 +214,7 @@ if(intervals.length) throw Error('initial error reset fallback');
 source.onopen();
 if(intervals.slice(-2).join(',')!=='15000,15000') throw Error('open interval');
 calls=[];source.handlers.v({data:'{"list":1,"sessions":["one"]}'});
-if(calls.join(',')!=='list,detail') throw Error('event fetches');
+if(calls.join(',')!=='emit:events:v,list,detail') throw Error('event fetches');
 source.onerror();
 if(intervals.slice(-2).join(',')!=='1000,5000') throw Error('fallback interval');
 var count=intervals.length;

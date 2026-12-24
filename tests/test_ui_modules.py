@@ -39,6 +39,8 @@ MANIFEST = {
     "ext_launch.js": "classic",
     "ext_models.css": "shared",
     "ext_models.js": "shared",
+    "ext_plans.css": "cr",
+    "ext_plans.js": "cr",
     "ext_run.css": "classic",
     "ext_run.js": "classic",
     "ext_vt.css": "shared",
@@ -149,6 +151,7 @@ BASELINE = {
     ("escape", "ext_cr_term.js"): 1,
     ("escape", "ext_launch.js"): 1,
     ("escape", "ext_models.js"): 1,
+    ("escape", "ext_plans.js"): 1,
     ("escape", "ext_vt.js"): 4,
     ("escape", "shared.js"): 3,
     ("escape", "ui.js"): 1,
@@ -164,8 +167,11 @@ CR_CALL_BASELINE = {"app.js": 0, "ext_health.js": 0, "ext_vt.js": 0}
 IDENT_BASELINE = {
     ("classic", "cr"): 82,
     ("classic", "shared"): 10,
-    ("cr", "classic"): 23,
-    ("cr", "shared"): 14,
+    # ext_plans.js adds local state names (active/counts/loading/serial) that also
+    # appear in classic/shared files, plus the shared Resume handler map
+    # (window.ExtLaunch.resumeHandlers) from classic's ext_launch.js.
+    ("cr", "classic"): 25,
+    ("cr", "shared"): 18,
     ("shared", "classic"): 12,
     ("shared", "cr"): 34,
 }
