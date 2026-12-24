@@ -16,7 +16,8 @@ except ImportError:  # run as a bare file
 _BODY = r"""
 const SCEN = JSON.parse(process.argv[3]);
 const realST = setTimeout;
-const gets = [], opens = [], listeners = {}, events = [];
+const gets = [], opens = [], listeners = {}, events = [], confirms = [];
+global.window.confirm = (text) => { confirms.push(text); return SCEN.confirm !== false; };
 global.setTimeout = (f, ms) => ms === 8000 ? 0 : realST(f, 0);   // toast auto-dismiss never fires
 global.window.location = {host: 'x', reload() {}};
 global.addEventListener = (t, f) => { (listeners[t] = listeners[t] || []).push(f); };
@@ -121,6 +122,7 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
     (listeners.focus || []).slice().forEach(f => f()); await tick(10);
     out.reopenGets = gets.length - g1;
   }
+  out.confirms = confirms;
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -171,6 +173,17 @@ class ClaudeLoginBlock(unittest.TestCase):
     def test_click_opens_login_terminal_once(self):
         r = self.go(_auth(True), click=True)
         self.assertEqual(r["opens"], [["~", "new", "/login", {"gateway": "anthropic"}]])
+        self.assertEqual(len(r["confirms"]), 1)
+        self.assertIn("every Claude Code session on this machine", r["confirms"][0])
+
+    def test_cancel_confirm_opens_nothing_and_names_the_effect(self):
+        r = self.go(_auth(True), click=True, confirm=False)
+        self.assertEqual(r["opens"], [])
+        self.assertEqual(len(r["confirms"]), 1)
+        self.assertIn("replaces the current login", r["confirms"][0])
+        r = self.go(_auth(True), click=True, clickIdx=1, confirm=False)
+        self.assertEqual(r["opens"], [])
+        self.assertIn("Console API billing", r["confirms"][0])
 
     def vt(self, **kw):
         return self.go(_auth(False), click=True, vt=True, **kw)

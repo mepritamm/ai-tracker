@@ -420,6 +420,59 @@
       return String(id || '').replace(/^(cfg|block|secret):/, '').replace(/[=:]/g, ' ');
     };
 
+    // --- Go do it in the app / Show me (P8) -----------------------------------
+    // Steps with no inline write hand off to the exact Config section in one
+    // reused named tab. The `show` query is the opt-in Show me: the app tab
+    // rings that one control and never runs it.
+    HELP.BLOCK_GOTO = {
+      service: ['Server', 'blk:service'],
+      update: ['Server', 'blk:update'],
+      tunnel: ['Tunnel', 'blk:tunnel'],
+      wrappers: ['Models', 'blk:wrappers'],
+      litellm: ['Models', 'blk:litellm'],
+      claudeLogin: ['Server', 'blk:claude-login'],
+      openrouterKey: ['Server', 'blk:openrouter-key']
+    };
+    HELP.blockGoto = function (blockId) {
+      return HELP.BLOCK_GOTO[blockId] || null;
+    };
+    HELP.gotoHref = function (goto) {
+      if (!goto || !goto[0]) return '';
+      var href = '#config/' + goto[0];
+      if (goto[1]) href += '?show=' + goto[1];
+      return href;
+    };
+    HELP.goDoIt = function (goto) {
+      var href = HELP.gotoHref(goto);
+      if (!href) return false;
+      try { window.open(href, 'aitracker-app'); } catch (e) {}
+      return true;
+    };
+    HELP.gotoCard = function (goto, opts) {
+      opts = opts || {};
+      var href = HELP.gotoHref(goto);
+      if (!href) return null;
+      var go = HELP.h('button', {
+        type: 'button',
+        class: 'cr-help-btn is-solid cr-help-go',
+        'data-goto-section': goto[0],
+        'data-goto-anchor': goto[1] || ''
+      }, ['Go do it in the app ↗']);
+      go.addEventListener('click', function () { HELP.goDoIt(goto); });
+      var kids = [
+        HELP.h('p', { class: 'cr-help-action-preview' }, [
+          'Opens Config → ' + goto[0] + '. This guide keeps watching the server.'
+        ]),
+        HELP.h('div', { class: 'cr-help-do-actions' }, [go])
+      ];
+      if (opts.wait) {
+        kids.push(HELP.h('div', { class: 'cr-help-wait' }, [
+          'Waiting for the change… checks when you come back to this tab.'
+        ]));
+      }
+      return HELP.h('div', { class: 'cr-help-do cr-help-go-card' }, kids);
+    };
+
     // One index for both search surfaces (the Setup and Help screen and ⌘K).
     // The manifest is server-owned; cfg is /api/help/state's snapshot of every
     // EDITABLE key, so the JS never decides which settings exist or their value.
@@ -998,34 +1051,652 @@
       ]);
     };
 
+    // --- Do it here: the write side (P6) ---------------------------------------
+    // Every write goes through POST /api/config with the value the card previewed
+    // as `expect`, so a change made in another tab is a 409, never an overwrite.
+    HELP.conflicts = {};
+    HELP.actionErrors = {};
+    HELP.undo = null;
+    HELP.agentRuns = {};
+
+    HELP.viewer = function () {
+      return (HELP.state && HELP.state.viewer) || {};
+    };
+
+    HELP.localOnlyKeys = function () {
+      var served = HELP.state && HELP.state.local_only_keys;
+      if (Array.isArray(served)) return served;
+      // Fallback for an older state payload; the server owns this list.
+      return ['NOTIFY_CMD', 'NOTIFY_MIN_TURN', 'BYPASS_PERMISSIONS',
+        'EXTERNAL_TERMINAL', 'OPENROUTER_API_KEY'];
+    };
+
+    HELP.secretKeys = function () {
+      var served = HELP.state && HELP.state.secret_keys;
+      return Array.isArray(served) ? served : ['OPENROUTER_API_KEY'];
+    };
+
+    HELP.localOnly = function (key) {
+      return HELP.localOnlyKeys().indexOf(key) >= 0;
+    };
+
+    HELP.isSecret = function (key) {
+      return HELP.secretKeys().indexOf(key) >= 0;
+    };
+
+    HELP.canWriteKey = function (key) {
+      var v = HELP.viewer();
+      if (!v || v.readonly) return false;
+      if (HELP.localOnly(key) && !v.local) return false;
+      return true;
+    };
+
+    HELP.canAskClaude = function () {
+      var v = HELP.viewer();
+      return !!(v && v.local && v.terminal && !v.readonly);
+    };
+
+    HELP.currentValue = function (key) {
+      var cfg = (HELP.state && HELP.state.cfg) || {};
+      var entry = cfg[key];
+      return entry ? entry.value : undefined;
+    };
+
+    HELP.masked = function (key, value) {
+      return HELP.isSecret(key) ? '••••••••' : HELP.fmt(value);
+    };
+
+    HELP.actionNeedsConfirm = function (action) {
+      return !!action && (action.risk === 'restart' || action.risk === 'policy');
+    };
+
+    HELP.effectText = function (action) {
+      if (action && action.consequence) return action.consequence;
+      if (action && action.risk === 'restart') {
+        return 'Takes effect after the tracker restarts.';
+      }
+      if (action && action.risk === 'policy') {
+        return 'This changes what the tracker does on this machine.';
+      }
+      return 'Reversible.';
+    };
+
+    HELP.confirmText = function (action, value) {
+      var title = (action && action.confirm) ||
+        (action && action.risk === 'restart' ? 'Apply this change?' : 'Change this setting?');
+      return title + '\n\n' + action.key + ': ' + HELP.masked(action.key, HELP.currentValue(action.key)) +
+        ' → ' + HELP.masked(action.key, value) + '\n' + HELP.effectText(action);
+    };
+
+    HELP.rawInputFor = function (action, value) {
+      if (action.input === 'argv') {
+        try { return JSON.stringify(value == null ? [] : value); } catch (e) { return '[]'; }
+      }
+      if (action.input === 'int') return value == null ? '' : String(value);
+      if (value == null) return '';
+      return String(value);
+    };
+
+    HELP.readActionInput = function (action, raw) {
+      if (!action.input) return action.value;
+      if (raw == null) raw = '';
+      if (action.input === 'int') {
+        if (String(raw).trim() === '') throw new Error('Enter a number.');
+        var n = Number(raw);
+        if (!isFinite(n) || Math.floor(n) !== n) throw new Error('Enter a whole number.');
+        return n;
+      }
+      if (action.input === 'argv') {
+        var parsed = JSON.parse(String(raw));
+        if (!Array.isArray(parsed)) throw new Error('Enter a JSON argv list.');
+        return parsed;
+      }
+      if (action.input === 'str' || action.input === 'interval') return String(raw).trim();
+      return String(raw);
+    };
+
+    HELP.inputControl = function (action, current, newSpan, actionId) {
+      var raw = HELP.rawInputFor(action, current);
+      var el;
+      if (action.input === 'argv' || action.input === 'roles' || action.input === 'lines') {
+        el = HELP.h('textarea', {
+          class: 'cr-help-input cr-help-mono', rows: action.input === 'argv' ? 3 : 4,
+          'data-action-input': actionId || '', 'aria-label': action.key
+        });
+        el.value = raw;
+      } else {
+        el = HELP.h('input', {
+          class: 'cr-help-input',
+          type: action.input === 'int' ? 'number' : 'text',
+          value: raw,
+          'data-action-input': actionId || '',
+          'aria-label': action.key
+        });
+      }
+      el.addEventListener('input', function () {
+        var shown;
+        try { shown = HELP.masked(action.key, HELP.readActionInput(action, el.value)); }
+        catch (e) { shown = 'invalid value'; }
+        newSpan.textContent = shown;
+      });
+      return el;
+    };
+
     HELP.actionCard = function (step) {
       var action = step.action && HELP.manifest && HELP.manifest.actions
         ? HELP.manifest.actions[step.action] : null;
       if (!action) return null;
-      var line;
-      if (action.kind === 'cfg') {
-        var cfg = (HELP.state && HELP.state.cfg) || {};
-        var entry = cfg[action.key] || {};
-        line = HELP.h('div', { class: 'cr-help-action-preview' }, [
-          HELP.h('span', { class: 'cr-help-mono' }, [action.key + ': ']),
-          HELP.h('span', { class: 'cr-help-old' }, [HELP.fmt(entry.value)]),
-          ' → ',
-          HELP.h('span', { class: 'cr-help-new' }, [
-            action.input === 'int' ? 'a number you choose' : HELP.fmt(action.value)
-          ])
-        ]);
-      } else {
-        line = HELP.h('div', { class: 'cr-help-action-preview' }, [
-          'Runs the same action as Config.'
-        ]);
-      }
-      return HELP.h('div', { class: 'cr-help-do' }, [
-        HELP.h('div', { class: 'cr-help-do-label' }, ['Do it here']),
-        line,
-        HELP.h('div', { class: 'cr-help-muted' }, [
-          'This screen is read-only in this build; the write side lands next.'
-        ])
+      if (action.kind === 'cfg') return HELP.cfgActionCard(step, action);
+      return HELP.blockActionCard(step, action);
+    };
+
+    HELP.cfgActionCard = function (step, action) {
+      var current = HELP.currentValue(action.key);
+      var can = HELP.canWriteKey(action.key);
+      var v = HELP.viewer();
+      var newSpan = HELP.h('span', { class: 'cr-help-new' }, [
+        action.input ? HELP.masked(action.key, current) : HELP.masked(action.key, action.value)
       ]);
+      var preview = HELP.h('div', { class: 'cr-help-action-preview' }, [
+        HELP.h('span', { class: 'cr-help-mono' }, [action.key + ': ']),
+        HELP.h('span', { class: 'cr-help-old' }, [HELP.masked(action.key, current)]),
+        ' → ',
+        newSpan
+      ]);
+      var badges = [];
+      if (action.risk === 'restart' || (HELP.state && HELP.state.cfg &&
+          HELP.state.cfg[action.key] && HELP.state.cfg[action.key].restart)) {
+        badges.push(HELP.h('span', { class: 'cr-help-badge' }, ['Restart needed']));
+      }
+      if (HELP.localOnly(action.key)) {
+        badges.push(HELP.h('span', { class: 'cr-help-badge' }, ['Only from this machine']));
+      }
+      if (!can) badges.push(HELP.h('span', { class: 'cr-help-badge' }, ['View-only']));
+      var kids = [
+        HELP.h('div', { class: 'cr-help-do-label' }, ['Do it here']),
+        preview,
+        HELP.h('div', { class: 'cr-help-action-effect' }, [HELP.effectText(action)]),
+        badges.length ? HELP.h('div', { class: 'cr-help-badges' }, badges) : null
+      ];
+      var inputEl = null;
+      if (can) {
+        if (action.input) {
+          inputEl = HELP.inputControl(action, current, newSpan, step.action);
+          kids.push(inputEl);
+        }
+        var apply = HELP.h('button', {
+          type: 'button', class: 'cr-help-btn is-solid cr-help-apply',
+          'data-action-apply': step.action
+        }, [action.risk === 'restart' ? 'Apply and restart later' : 'Apply']);
+        apply.addEventListener('click', function () {
+          HELP.runAction(step.action, action.input && inputEl ? inputEl.value : undefined);
+        });
+        var actions = [apply];
+        var topic = HELP.topicForSetting(HELP.manifest || {}, action.key);
+        if (topic && HELP.ctx && typeof HELP.ctx.emit === 'function') {
+          var show = HELP.h('button', {
+            type: 'button', class: 'cr-help-btn cr-help-show-config'
+          }, ['Show in Config ↗']);
+          show.addEventListener('click', function () {
+            HELP.ctx.emit('open:config', { section: topic.title });
+          });
+          actions.push(show);
+        }
+        kids.push(HELP.h('div', { class: 'cr-help-do-actions' }, actions));
+      } else {
+        kids.push(HELP.h('p', { class: 'cr-help-muted cr-help-viewonly' }, [
+          v && v.readonly
+            ? 'View-only: open this on the machine running the tracker.'
+            : 'Only from the machine running the tracker.'
+        ]));
+      }
+      var conflict = HELP.conflicts[step.action];
+      if (conflict) {
+        var refresh = HELP.h('button', {
+          type: 'button', class: 'cr-help-btn cr-help-refresh'
+        }, ['Refresh']);
+        refresh.addEventListener('click', function () {
+          delete HELP.conflicts[step.action];
+          HELP.refreshState(true);
+        });
+        kids.push(HELP.h('div', { class: 'cr-help-conflict', role: 'alert' }, [
+          'Changed in another tab — now ' + HELP.masked(action.key, conflict.current) +
+          '. Nothing was overwritten. ',
+          refresh
+        ]));
+      }
+      var err = HELP.actionErrors[step.action];
+      if (err) {
+        kids.push(HELP.h('div', { class: 'cr-help-action-error', role: 'alert' }, [err]));
+      }
+      kids.push(HELP.h('div', { class: 'cr-help-muted' }, [
+        'Writes the same setting Config writes. Checked against the current value first.'
+      ]));
+      return HELP.h('div', {
+        class: 'cr-help-do', 'data-action-card': step.action
+      }, kids);
+    };
+
+    // P7: the action blocks are Config's own factories, mounted here. The
+    // onChange callback re-reads /api/help/state and signals the other tab,
+    // exactly like a P6 config write.
+    HELP.blockChanged = function (action) {
+      HELP.signal(['block:' + action.block]);
+      HELP.refreshState(true);
+    };
+
+    HELP.mountModelsBlock = function (id, onChange) {
+      var EM = window.ExtModels;
+      if (!EM) return null;
+      var host = HELP.h('div', { class: 'cr-help-extmodels' });
+      var data = null, rescan = false;
+      function paint() {
+        HELP.clear(host);
+        if (!data) {
+          host.appendChild(HELP.h('div', { class: 'cr-help-muted' }, ['Loading…']));
+          EM.load(function (r) { data = r || { error: 'unavailable' }; paint(); }, true, rescan);
+          rescan = false;
+          return;
+        }
+        if (data.error) {
+          host.appendChild(HELP.h('div', { class: 'cr-help-action-error', role: 'alert' }, [data.error]));
+          return;
+        }
+        var scanRepaint = function () { data = null; paint(); };
+        var actionRepaint = function () { onChange(); data = null; paint(); };
+        try {
+          EM.watchScan(data, function () { return host.isConnected !== false; }, scanRepaint);
+          host.appendChild(id === 'wrappers'
+            ? EM.wrappers(data, actionRepaint, function () { rescan = true; scanRepaint(); })
+            : EM.litellm(data, actionRepaint));
+        } catch (e) {
+          host.appendChild(HELP.h('div', { class: 'cr-help-action-error', role: 'alert' }, [
+            'The control could not be shown here. Open it in Config.'
+          ]));
+        }
+      }
+      paint();
+      return host;
+    };
+
+    HELP.mountBlock = function (action) {
+      var id = action.block;
+      var changed = function () { HELP.blockChanged(action); };
+      if (id === 'wrappers' || id === 'litellm') return HELP.mountModelsBlock(id, changed);
+      var blocks = window.CR && window.CR.dialogs && window.CR.dialogs.blocks;
+      if (!blocks || typeof blocks[id] !== 'function') return null;
+      if (id === 'openrouterKey') return blocks.openrouterKey(changed);
+      return blocks[id]({ onChange: changed });
+    };
+
+    HELP.blockActionCard = function (step, action) {
+      var kids = [
+        HELP.h('div', { class: 'cr-help-do-label' }, ['Do it here'])
+      ];
+      var v = HELP.viewer();
+      var can = !v.readonly;
+      if (action.local_only && !v.local) can = false;
+      if (action.needs_terminal && !v.terminal) can = false;
+      if (action.block === 'openrouterKey') {
+        can = can && HELP.canWriteKey('OPENROUTER_API_KEY');
+        var keySet = HELP.stepState('openrouter', 'key').status === 'done';
+        kids.push(HELP.h('div', { class: 'cr-help-action-preview' }, [
+          HELP.h('span', { class: 'cr-help-mono' }, ['OPENROUTER_API_KEY: ']),
+          HELP.h('span', { class: 'cr-help-old' }, [keySet ? '••••••••' : '—']),
+          ' → ',
+          HELP.h('span', { class: 'cr-help-new' }, ['••••••••'])
+        ]));
+      } else {
+        kids.push(HELP.h('div', { class: 'cr-help-action-preview' }, [
+          'Runs the same action as Config.'
+        ]));
+      }
+      var mounted = null;
+      if (can) {
+        try { mounted = HELP.mountBlock(action); } catch (e) { mounted = null; }
+      }
+      if (mounted) {
+        kids.push(HELP.h('div', {
+          class: 'cr-help-block', 'data-block': action.block
+        }, [mounted]));
+      } else {
+        kids.push(HELP.h('p', { class: 'cr-help-muted cr-help-viewonly' }, [
+          can ? 'This control is unavailable in this build.'
+            : v.readonly
+              ? 'View-only: open this on the machine running the tracker.'
+              : action.needs_terminal && !v.terminal
+                ? 'Needs browser terminals on the machine running the tracker.'
+                : 'Only from the machine running the tracker.'
+        ]));
+        var section = {
+          service: 'Server', update: 'Server', tunnel: 'Tunnel',
+          wrappers: 'Models', litellm: 'Models', claudeLogin: 'Agents',
+          openrouterKey: 'Server'
+        }[action.block] || 'Server';
+        if (can) {
+          // Fallback when the block cannot mount: the same control in Config,
+          // with the same opt-in Show me ring.
+          var goto = HELP.blockGoto(action.block) || [section, ''];
+          var go = HELP.h('button', {
+            type: 'button', class: 'cr-help-btn cr-help-go',
+            'data-goto-section': goto[0],
+            'data-goto-anchor': goto[1] || ''
+          }, ['Go do it in the app ↗']);
+          go.addEventListener('click', function () { HELP.goDoIt(goto); });
+          kids.push(HELP.h('div', { class: 'cr-help-do-actions' }, [go]));
+        }
+      }
+      return HELP.h('div', {
+        class: 'cr-help-do', 'data-action-card': step.action
+      }, kids);
+    };
+
+    HELP.writeCfg = function (key, value, expect, opts) {
+      opts = opts || {};
+      var payload = {
+        key: key, value: value,
+        expect: expect === undefined ? null : expect
+      };
+      return fetch('/api/config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(function (r) {
+        return r.json().then(function (d) { return { status: r.status, body: d || {} }; },
+          function () { return { status: r.status, body: {} }; });
+      }).then(function (res) {
+        var id = opts.actionId || key;
+        if (res.status === 409) {
+          HELP.conflicts[id] = { current: res.body.current };
+          delete HELP.actionErrors[id];
+          if (HELP.slot) HELP.route();
+          return false;
+        }
+        if (res.status < 200 || res.status >= 300) {
+          HELP.actionErrors[id] = (res.body && res.body.error) || 'request failed';
+          if (HELP.slot) HELP.route();
+          return false;
+        }
+        var newValue = res.body && Object.prototype.hasOwnProperty.call(res.body, 'value')
+          ? res.body.value : value;
+        delete HELP.conflicts[id];
+        delete HELP.actionErrors[id];
+        if (opts.undo) {
+          HELP.undo = null;
+        } else if (opts.risk === 'reversible') {
+          HELP.undo = {
+            key: key, old: expect, new: newValue, actionId: id,
+            expires: Date.now() + 10000
+          };
+        }
+        HELP.signal([key]);
+        HELP.refreshState(true);
+        HELP.mountUndoBar();
+        return true;
+      }).catch(function (e) {
+        HELP.actionErrors[opts.actionId || key] = String((e && e.message) || e);
+        if (HELP.slot) HELP.route();
+        return false;
+      });
+    };
+
+    HELP.findActionInput = function (actionId) {
+      if (!HELP.slot || !HELP.slot.querySelectorAll) return null;
+      var nodes = HELP.slot.querySelectorAll('.cr-help-input');
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute && nodes[i].getAttribute('data-action-input') === actionId) {
+          return nodes[i];
+        }
+      }
+      return null;
+    };
+
+    HELP.runAction = function (actionId, rawInput) {
+      var action = HELP.manifest && HELP.manifest.actions
+        ? HELP.manifest.actions[actionId] : null;
+      if (!action || action.kind !== 'cfg') return Promise.resolve(false);
+      if (!HELP.canWriteKey(action.key)) {
+        HELP.actionErrors[actionId] = 'Only from the machine running the tracker.';
+        if (HELP.slot) HELP.route();
+        return Promise.resolve(false);
+      }
+      if (action.input && rawInput === undefined) {
+        var node = HELP.findActionInput(actionId);
+        rawInput = node ? node.value : '';
+      }
+      var value;
+      try {
+        value = HELP.readActionInput(action, rawInput);
+      } catch (e) {
+        HELP.actionErrors[actionId] = String((e && e.message) || e);
+        if (HELP.slot) HELP.route();
+        return Promise.resolve(false);
+      }
+      if (HELP.actionNeedsConfirm(action)) {
+        var ok = false;
+        try { ok = window.confirm(HELP.confirmText(action, value)); } catch (e2) {}
+        if (!ok) return Promise.resolve(false);
+      }
+      return HELP.writeCfg(action.key, value, HELP.currentValue(action.key), {
+        actionId: actionId, risk: action.risk
+      });
+    };
+
+    HELP.undoLast = function () {
+      var u = HELP.undo;
+      if (!u) return Promise.resolve(false);
+      HELP.undo = null;
+      HELP.mountUndoBar();
+      return HELP.writeCfg(u.key, u.old, u.new, {
+        actionId: u.actionId, risk: 'none', undo: true
+      });
+    };
+
+    HELP.mountUndoBar = function () {
+      if (!HELP.slot || !HELP.slot.querySelectorAll) return;
+      var old = HELP.slot.querySelectorAll('.cr-help-undo');
+      for (var i = 0; i < old.length; i++) {
+        if (old[i].parentNode) old[i].parentNode.removeChild(old[i]);
+      }
+      var u = HELP.undo;
+      if (!u) return;
+      if (u.expires && Date.now() > u.expires) { HELP.undo = null; return; }
+      var undoBtn = HELP.h('button', {
+        type: 'button', class: 'cr-help-undo-btn'
+      }, ['Undo']);
+      undoBtn.addEventListener('click', function () { HELP.undoLast(); });
+      var close = HELP.h('button', {
+        type: 'button', class: 'cr-help-undo-close', 'aria-label': 'Dismiss'
+      }, ['×']);
+      close.addEventListener('click', function () {
+        HELP.undo = null;
+        HELP.mountUndoBar();
+      });
+      var bar = HELP.h('div', { class: 'cr-help-undo', role: 'status' }, [
+        HELP.h('span', { class: 'cr-help-mono' }, [
+          u.key + ' ' + HELP.masked(u.key, u.old) + ' → ' + HELP.masked(u.key, u.new)
+        ]),
+        ' · ',
+        undoBtn,
+        ' · ',
+        close
+      ]);
+      HELP.slot.appendChild(bar);
+      if (!HELP._undoTimer) {
+        HELP._undoTimer = setTimeout(function () {
+          HELP._undoTimer = null;
+          if (HELP.undo && HELP.undo.expires && Date.now() > HELP.undo.expires) {
+            HELP.undo = null;
+          }
+          HELP.mountUndoBar();
+        }, 10000);
+      }
+    };
+
+    // --- Cross-tab sync -------------------------------------------------------
+    HELP.sync = {
+      started: false,
+      channel: null,
+      channelName: 'aitracker-help',
+      start: function () {
+        if (HELP.sync.started) return;
+        HELP.sync.started = true;
+        try {
+          if (typeof BroadcastChannel === 'function') {
+            var ch = new BroadcastChannel(HELP.sync.channelName);
+            ch.onmessage = function (ev) { HELP.sync.onMessage(ev); };
+            // Node's BroadcastChannel keeps the event loop alive; browsers
+            // have no unref. The test harness must be able to exit.
+            if (typeof ch.unref === 'function') ch.unref();
+            HELP.sync.channel = ch;
+          }
+        } catch (e) {}
+        try {
+          if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('visibilitychange', HELP.sync.onVisibility);
+          }
+        } catch (e2) {}
+        if (HELP.ctx && typeof HELP.ctx.on === 'function') {
+          HELP.ctx.on('config:changed', function () { HELP.sync.onConfig(); });
+        }
+      },
+      onMessage: function (ev) {
+        var d = ev && ev.data !== undefined ? ev.data : ev;
+        if (d === 'state changed' || (d && d.type === 'state changed')) {
+          HELP.refreshState(true);
+        }
+      },
+      onVisibility: function () {
+        try {
+          if (document.visibilityState !== 'hidden') HELP.refreshState(false);
+        } catch (e) {}
+      },
+      onConfig: function () { HELP.refreshState(true); }
+    };
+
+    HELP.signal = function (keys) {
+      HELP.sync.start();
+      var msg = {
+        type: 'state changed',
+        text: 'state changed, re-read',
+        keys: keys || []
+      };
+      try {
+        if (HELP.sync.channel) HELP.sync.channel.postMessage(msg);
+      } catch (e) {}
+    };
+
+    HELP._stateReq = null;
+    HELP._stateQueued = false;
+    HELP._stateAt = 0;
+    HELP.refreshState = function (force) {
+      if (typeof fetch !== 'function') return Promise.resolve(false);
+      if (HELP._stateReq) {
+        HELP._stateQueued = true;
+        return HELP._stateReq;
+      }
+      var now = Date.now();
+      if (!force && HELP._stateAt && now - HELP._stateAt < 1000) {
+        return Promise.resolve(false);
+      }
+      var req = fetch('/api/help/state').then(function (r) {
+        return r.json();
+      }).then(function (state) {
+        if (state && typeof state === 'object') {
+          HELP.state = state;
+          HELP._stateAt = Date.now();
+          if (HELP.slot) HELP.route();
+        }
+        return true;
+      }).catch(function () { return false; });
+      HELP._stateReq = req;
+      req.then(function () {
+        HELP._stateReq = null;
+        if (HELP._stateQueued) {
+          HELP._stateQueued = false;
+          HELP.refreshState(true);
+        }
+      });
+      return req;
+    };
+
+    // --- Ask Claude to set this up -------------------------------------------
+    HELP.askClaude = function (agentId) {
+      if (!HELP.canAskClaude()) return Promise.resolve(false);
+      var agent = HELP.manifest && HELP.manifest.agents
+        ? HELP.manifest.agents[agentId] : null;
+      if (!agent || !agent.prompt) return Promise.resolve(false);
+      var text = 'Ask Claude to set this up?\n\n' +
+        'Opens a new Claude session in a tracker terminal, in your home folder (~).\n' +
+        'Claude asks before every edit and command — normal permissions, never bypass at start.\n\n' +
+        'Prompt:\n' + agent.prompt;
+      var ok = false;
+      try { ok = window.confirm(text); } catch (e) {}
+      if (!ok) return Promise.resolve(false);
+      var L = window.ExtLaunch;
+      if (!L || typeof L.openAt !== 'function') {
+        HELP.actionErrors['agent:' + agentId] = 'Terminals are unavailable in this build.';
+        if (HELP.slot) HELP.route();
+        return Promise.resolve(false);
+      }
+      var result;
+      try {
+        result = L.openAt('~', 'new', agent.prompt, {});
+      } catch (e2) {
+        result = { ok: false, error: String((e2 && e2.message) || e2) };
+      }
+      return Promise.resolve(result).then(function (res) {
+        if (res && res.ok) {
+          var run = { at: Date.now(), tty: res.tty || '' };
+          HELP.agentRuns[agentId] = run;
+          try {
+            if (window.sessionStorage) {
+              window.sessionStorage.setItem('cr.help.agent.' + agentId, JSON.stringify(run));
+            }
+          } catch (e3) {}
+          delete HELP.actionErrors['agent:' + agentId];
+          HELP.refreshState(true);
+        } else {
+          HELP.actionErrors['agent:' + agentId] =
+            (res && res.error) || 'Could not open a terminal.';
+        }
+        if (HELP.slot) HELP.route();
+        return !!(res && res.ok);
+      });
+    };
+
+    HELP.agentRun = function (agentId) {
+      if (HELP.agentRuns[agentId]) return HELP.agentRuns[agentId];
+      try {
+        var raw = window.sessionStorage
+          ? window.sessionStorage.getItem('cr.help.agent.' + agentId) : null;
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return null;
+    };
+
+    HELP.askClaudeButton = function (step) {
+      if (!step || !step.agent) return null;
+      if (!HELP.canAskClaude()) return null;
+      var agent = HELP.manifest && HELP.manifest.agents
+        ? HELP.manifest.agents[step.agent] : null;
+      if (!agent) return null;
+      var btn = HELP.h('button', {
+        type: 'button', class: 'cr-help-btn cr-help-ask',
+        'data-agent': step.agent
+      }, ['Ask Claude to set this up']);
+      btn.addEventListener('click', function () { HELP.askClaude(step.agent); });
+      var kids = [btn];
+      var run = HELP.agentRun(step.agent);
+      if (run) {
+        kids.push(HELP.h('span', { class: 'cr-help-agent-status' }, [
+          'Claude is working on this' + (run.tty ? ' · terminal ' + run.tty : '') + ' · Open'
+        ]));
+      }
+      var err = HELP.actionErrors['agent:' + step.agent];
+      if (err) {
+        kids.push(HELP.h('span', { class: 'cr-help-action-error', role: 'alert' }, [err]));
+      }
+      return HELP.h('div', { class: 'cr-help-ask-row' }, kids);
     };
 
     HELP.renderGuide = function (gid, sid, opts) {
@@ -1136,8 +1807,17 @@
           'Cannot start yet: finish ' + (st.needs || []).join(', ') + ' first.'
         ]));
       }
-      var card = HELP.actionCard(step);
+      // A blocked step has no usable write: its prerequisite must be finished first.
+      // (The rail already renders it as a non-link.)
+      var card = st.status === 'blocked' ? null : HELP.actionCard(step);
       if (card) main.appendChild(card);
+      // A blocked step is never clickable, so it gets no hand-off either.
+      var goCard = st.status === 'blocked' ? null : HELP.gotoCard(step.goto, {
+        wait: st.status !== 'done' && st.status !== 'default'
+      });
+      if (goCard) main.appendChild(goCard);
+      var ask = HELP.askClaudeButton(step);
+      if (ask) main.appendChild(ask);
 
       var foot = HELP.h('div', { class: 'cr-help-prevnext' });
       if (idx > 0) {
@@ -1444,6 +2124,7 @@
       // The help view's own first-visit hint lives above the screen, and a
       // showView('help') call runs before route() replaces the slot content.
       HELP.hint('help', HELP.slot);
+      HELP.mountUndoBar();
     };
 
     HELP.removeHintsIn = function (slot) {
@@ -1609,6 +2290,7 @@
     HELP.mount = function (slot, ctx) {
       HELP.slot = slot;
       HELP.ctx = ctx || null;
+      HELP.sync.start();
       if (!HELP.manifest) HELP.load();
       else HELP.route();
       try { window.addEventListener('hashchange', HELP.route); } catch (e) {}

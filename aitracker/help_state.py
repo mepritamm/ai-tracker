@@ -265,6 +265,12 @@ def state(handler_local, readonly, now=None):
         "viewer": {"local": local, "readonly": bool(readonly),
                    "terminal": bool(config.TERMINAL)},
         "cfg_version": _events_cfg_version(),
+        # The write UI needs the same two sets the POST /api/config route enforces:
+        # local-only keys (LOCAL_ONLY_KEYS plus the secret branch) and the keys whose
+        # value must never be echoed. Both are policy, so they are served, never
+        # re-derived in JS.
+        "local_only_keys": sorted(config.LOCAL_ONLY_KEYS | set(config.SECRET_EDITABLE)),
+        "secret_keys": sorted(config.SECRET_EDITABLE),
         "cfg": cfg,
         "steps": steps,
         "guides": guides,

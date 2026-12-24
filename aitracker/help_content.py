@@ -835,7 +835,10 @@ GUIDES = [
 ]
 
 ACTIONS = {
-    "cfg:TERMINAL=on": {"kind": "cfg", "key": "TERMINAL", "value": True, "risk": "restart"},
+    "cfg:TERMINAL=on": {"kind": "cfg", "key": "TERMINAL", "value": True, "risk": "restart",
+                          "confirm": "Turn on terminals?",
+                          "consequence": "Takes effect after the tracker restarts. Until then, "
+                                         "New session and Resume stay unavailable."},
     "cfg:LIVE_WINDOW": {"kind": "cfg", "key": "LIVE_WINDOW", "input": "int", "risk": "reversible"},
     "cfg:NOTIFY_CMD": {"kind": "cfg", "key": "NOTIFY_CMD", "input": "argv", "risk": "policy"},
     "cfg:NOTIFY_MIN_TURN": {"kind": "cfg", "key": "NOTIFY_MIN_TURN", "input": "int", "risk": "reversible"},

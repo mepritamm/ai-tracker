@@ -488,3 +488,87 @@
   .cr .cr-help-hint-row { display: flex; align-items: center; flex-wrap: wrap; }
   .cr .cr-help-hint-row .cr-help-hint-text { flex: 1 1 auto; }
 }
+
+/* P6 — Do it here: preview, input, badges, conflict, undo, Ask Claude. */
+.cr .cr-help-action-preview { margin: var(--space-2) 0; color: var(--text-secondary); }
+.cr .cr-help-action-effect { color: var(--text-muted); margin-bottom: var(--space-2); }
+.cr .cr-help-badges { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); }
+.cr .cr-help-badge {
+  display: inline-block;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-pill);
+  padding: 1px 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-row-min);
+}
+.cr .cr-help-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: var(--space-2) 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font: inherit;
+}
+.cr .cr-help-do-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.cr .cr-help-viewonly { margin-bottom: var(--space-2); }
+.cr .cr-help-conflict { color: var(--text-awaiting); margin: var(--space-2) 0; }
+.cr .cr-help-action-error { color: var(--text-failed); margin: var(--space-2) 0; }
+.cr .cr-help-block {
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-2);
+  margin: var(--space-2) 0;
+}
+.cr .cr-help-undo {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-4);
+  transform: translateX(-50%);
+  z-index: var(--z-toast);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 90vw;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
+  box-shadow: var(--shadow-overlay);
+}
+.cr .cr-help-undo button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.cr .cr-help-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
+.cr .cr-help-agent-status { color: var(--text-muted); }
+
+/* P8: Go do it in the app. The wait line is a state read, never a click. */
+.cr .cr-help-go-card .cr-help-action-preview { margin-top: 0; }
+.cr .cr-help-wait {
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-row-min);
+}
+.cr .cr-help-wait::before {
+  content: '';
+  display: inline-block;
+  width: 8px; height: 8px;
+  margin-right: 6px;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: cr-help-spin 0.9s linear infinite;
+}
+@keyframes cr-help-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .cr .cr-help-wait::before { animation: none; }
+}

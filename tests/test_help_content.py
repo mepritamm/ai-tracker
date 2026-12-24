@@ -118,6 +118,61 @@ class HelpContentTests(unittest.TestCase):
             else:
                 self.assertIn(action["block"], help_content.BLOCK_IDS, action_id)
 
+    def test_block_ids_exported(self):
+        """Every BLOCK_IDS member is mounted from CR.dialogs.blocks or ExtModels.
+
+        P7's whole point is that Help mounts Config's own factories: a block id
+        with no export would silently fall back to "Open Config" in a step.
+        """
+        dialogs = _read("aitracker", "web", "ext_cr_dialogs.js")
+        m = re.search(r"blocks:\s*\{(.*?)\n\s*\},", dialogs, re.S)
+        self.assertIsNotNone(m, "CR.dialogs.blocks literal not found")
+        exported = set(re.findall(r"(\w+)\s*:", m.group(1)))
+        models = _read("aitracker", "web", "ext_models.js")
+        em = re.search(r"window\.ExtModels\s*=\s*\{(.*?)\};", models, re.S)
+        self.assertIsNotNone(em, "window.ExtModels export not found")
+        exported.update(re.findall(r"(\w+)\s*:", em.group(1)))
+        self.assertEqual(set(help_content.BLOCK_IDS) - exported, set())
+
+    def test_goto_anchors_name_real_config_controls(self):
+        """P8: every Go do it / Show me target resolves to a Config control.
+
+        `cfg:KEY` targets are the rows `serverRow(..., 'KEY', ...)` builds;
+        `blk:*` targets must be a literal `data-help-anchor` in the web source.
+        Renaming either side turns this red.
+        """
+        src = _read("aitracker", "web", "ext_cr_dialogs.js")
+        m = re.search(r"var sections\s*=\s*\[([^\]]*)\]", src)
+        self.assertIsNotNone(m, "Config sections list not found")
+        sections = set(re.findall(r"'([^']+)'", m.group(1)))
+        web_dir = os.path.join(_ROOT, "aitracker", "web")
+        web = {}
+        for name in os.listdir(web_dir):
+            if name.endswith(".js"):
+                web[name] = _read("aitracker", "web", name)
+        seen = set()
+        for guide in help_content.GUIDES:
+            for step in guide["steps"]:
+                goto = step.get("goto")
+                if not goto:
+                    continue
+                where = "%s.%s" % (guide["id"], step["id"])
+                self.assertEqual(len(goto), 2, where)
+                section, anchor = goto
+                self.assertIn(section, sections, "%s opens unknown section %r" % (where, section))
+                seen.add(anchor)
+                if anchor.startswith("cfg:"):
+                    key = anchor[4:]
+                    self.assertRegex(
+                        src, r"serverRow\([^\n]*['\"]%s['\"]" % re.escape(key),
+                        "%s anchor %s has no serverRow" % (where, anchor))
+                else:
+                    hits = [name for name, text in web.items()
+                            if "data-help-anchor" in text
+                            and ("'" + anchor + "'" in text or '"' + anchor + '"' in text)]
+                    self.assertTrue(hits, "%s anchor %s is not a data-help-anchor" % (where, anchor))
+        self.assertTrue(seen, "no guide step uses goto")
+
     def test_needs_and_see_resolve(self):
         """Prerequisites name real guide.steps; see-also links name real topics/guides."""
         steps = _step_ids()

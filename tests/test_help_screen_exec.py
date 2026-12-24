@@ -728,6 +728,310 @@ class TestHelpEditing(unittest.TestCase):
         self.assertTrue(self.out["navClosedBySteps"])
 
 
+
+_TAIL_P6 = r"""
+(async function () {
+  var out = {};
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  var manifest = clone(window.__HELP_MANIFEST__);
+  var state = clone(window.__HELP_STATE__);
+  state.local_only_keys = ['NOTIFY_CMD', 'NOTIFY_MIN_TURN', 'BYPASS_PERMISSIONS',
+    'EXTERNAL_TERMINAL', 'OPENROUTER_API_KEY'];
+  state.secret_keys = ['OPENROUTER_API_KEY'];
+  state.cfg.TERMINAL = { value: false, default: false, overridden: false, restart: true };
+  state.cfg.NOTIFY_CMD = { value: [], default: [], overridden: false, restart: false };
+  state.cfg.BYPASS_PERMISSIONS = { value: true, default: true, overridden: false, restart: false };
+  async function tick() {
+    for (var i = 0; i < 60; i++) await Promise.resolve();
+  }
+
+  // --- fetch stubs: config writes, help state, and the OR key block ----------
+  var posts = [], stateFetches = 0, queue = [];
+  var savedFetch = window.fetch;
+  window.fetch = function (url, opts) {
+    if (url === '/api/help/state') {
+      stateFetches++;
+      var snapshot = clone(state);
+      return Promise.resolve({ status: 200, json: function () { return Promise.resolve(snapshot); } });
+    }
+    if (url === '/api/config' && opts && opts.method === 'POST') {
+      var payload = {};
+      try { payload = JSON.parse(opts.body); } catch (e) {}
+      posts.push(payload);
+      var r = queue.length ? queue.shift()
+        : { status: 200, body: { ok: true, key: payload.key, value: payload.value,
+                                 restart: false } };
+      return Promise.resolve({
+        status: r.status,
+        json: function () { return Promise.resolve(r.body); }
+      });
+    }
+    if (url.indexOf('/api/usage/openrouter') === 0) {
+      return Promise.resolve({ status: 200, ok: true,
+        json: function () { return Promise.resolve({ key_set: false, file: '/tmp/config.json' }); } });
+    }
+    return Promise.resolve({ status: 200, ok: true,
+      json: function () { return Promise.resolve({}); } });
+  };
+
+  var confirmText = null, confirmAnswer = true;
+  window.confirm = function (msg) { confirmText = msg; return confirmAnswer; };
+  var opened = [];
+  window.ExtLaunch = {
+    openAt: function () {
+      opened.push(Array.prototype.slice.call(arguments));
+      return Promise.resolve({ ok: true, tty: 'tty-7' });
+    }
+  };
+  var channels = [];
+  window.BroadcastChannel = function (name) {
+    this.name = name; this.messages = []; channels.push(this);
+  };
+  window.BroadcastChannel.prototype.postMessage = function (m) { this.messages.push(m); };
+  window.BroadcastChannel.prototype.close = function () {};
+
+  var root = makeReal('div'); root.isConnected = true; docBody.appendChild(root);
+  window.CR.help.setData(manifest, state);
+  window.CR.help.mount(root, {});
+
+  // --- A. apply carries expect; Undo posts old with expect = new ------------
+  window.location.hash = '#help/guide/openrouter/gateway';
+  window.CR.help.route();
+  posts = [];
+  queryAllReal(root, '.cr-help-apply')[0]._listeners.click({});
+  await tick();
+  out.applyPost = posts[0];
+  out.undoText = allTextIn(queryAllReal(root, '.cr-help-undo')[0]);
+  posts = [];
+  queryAllReal(root, '.cr-help-undo-btn')[0]._listeners.click({});
+  await tick();
+  out.undoPost = posts[0];
+
+  // --- B. stale expect: one 409, no retry, the conflict is shown ------------
+  window.location.hash = '#help/guide/openrouter/gateway';
+  window.CR.help.route();
+  posts = [];
+  queue.push({ status: 409, body: { error: 'changed', key: 'GATEWAY',
+                                    current: 'openrouter' } });
+  queryAllReal(root, '.cr-help-apply')[0]._listeners.click({});
+  await tick();
+  out.conflictPosts = posts.length;
+  var conflict = queryAllReal(root, '.cr-help-conflict')[0];
+  out.conflictText = conflict ? allTextIn(conflict) : '';
+  out.conflictRefresh = queryAllReal(root, '.cr-help-refresh').length;
+
+  // --- C. read-only: no apply control and no POST ---------------------------
+  var ro = clone(state);
+  ro.viewer = { local: true, readonly: true, terminal: true };
+  window.CR.help.setData(manifest, ro);
+  window.location.hash = '#help/guide/openrouter/gateway';
+  window.CR.help.route();
+  out.readonlyApply = queryAllReal(root, '.cr-help-apply').length;
+  var roNote = queryAllReal(root, '.cr-help-viewonly')[0];
+  out.readonlyNote = roNote ? allTextIn(roNote) : '';
+  posts = [];
+  await window.CR.help.runAction('cfg:GATEWAY=openrouter');
+  out.readonlyPosts = posts.length;
+
+  // --- D. restart action confirms first; cancel sends nothing ---------------
+  window.CR.help.setData(manifest, state);
+  window.location.hash = '#help/guide/launch/terminal';
+  window.CR.help.route();
+  posts = [];
+  confirmAnswer = false;
+  confirmText = null;
+  queryAllReal(root, '.cr-help-apply')[0]._listeners.click({});
+  await tick();
+  out.restartCancelledPosts = posts.length;
+  out.restartConfirmText = confirmText;
+  confirmAnswer = true;
+  queryAllReal(root, '.cr-help-apply')[0]._listeners.click({});
+  await tick();
+  out.restartPost = posts[0];
+
+  // --- E. an input action posts its parsed value ----------------------------
+  window.location.hash = '#help/guide/keep-running/live';
+  window.CR.help.route();
+  var input = queryAllReal(root, '.cr-help-input')[0];
+  input.value = '60';
+  posts = [];
+  queryAllReal(root, '.cr-help-apply')[0]._listeners.click({});
+  await tick();
+  out.intPost = posts[0];
+
+  // --- F. channel message -> one state refetch; signal carries the keys -----
+  var ch = window.CR.help.sync.channel;
+  out.channelName = ch ? ch.name : null;
+  stateFetches = 0;
+  if (ch) ch.onmessage({ data: { type: 'state changed' } });
+  await tick();
+  out.channelStateFetches = stateFetches;
+  window.CR.help.signal(['GATEWAY']);
+  out.signalMessage = ch && ch.messages.length ? ch.messages[ch.messages.length - 1] : null;
+  stateFetches = 0;
+  window.CR.help._stateAt = 0;   // the >=1 s throttle is a separate concern
+  window.CR.help.sync.onVisibility();
+  await tick();
+  out.visibilityStateFetches = stateFetches;
+
+  // --- G. Ask Claude: every agent step, local/terminal only ----------------
+  function askCount() { return queryAllReal(root, '.cr-help-ask').length; }
+  var agentSteps = [];
+  manifest.guides.forEach(function (g) {
+    g.steps.forEach(function (s) { if (s.agent) agentSteps.push([g.id, s.id, s.agent]); });
+  });
+  out.agentStepCount = agentSteps.length;
+  out.agentButtons = [];
+  for (var i = 0; i < agentSteps.length; i++) {
+    window.CR.help.setData(manifest, state);
+    window.location.hash = '#help/guide/' + agentSteps[i][0] + '/' + agentSteps[i][1];
+    window.CR.help.route();
+    out.agentButtons.push(askCount());
+  }
+  var remote = clone(state);
+  remote.viewer = { local: false, readonly: false, terminal: true };
+  window.CR.help.setData(manifest, remote);
+  window.location.hash = '#help/guide/first-run/logs';
+  window.CR.help.route();
+  out.askRemote = askCount();
+  var noTerm = clone(state);
+  noTerm.viewer = { local: true, readonly: false, terminal: false };
+  window.CR.help.setData(manifest, noTerm);
+  window.CR.help.route();
+  out.askNoTerminal = askCount();
+
+  window.CR.help.setData(manifest, state);
+  window.location.hash = '#help/guide/first-run/logs';
+  window.CR.help.route();
+  confirmText = null;
+  opened = [];
+  queryAllReal(root, '.cr-help-ask')[0]._listeners.click({});
+  await tick();
+  out.askConfirm = confirmText;
+  out.askOpen = opened[0];
+
+  // --- H. a local-only key is view-only for a non-local viewer -------------
+  var tunnel = clone(state);
+  tunnel.viewer = { local: false, readonly: false, terminal: false };
+  window.CR.help.setData(manifest, tunnel);
+  window.location.hash = '#help/guide/keep-running/notify';
+  window.CR.help.route();
+  out.tunnelLocalApply = queryAllReal(root, '.cr-help-apply').length;
+  posts = [];
+  await window.CR.help.runAction('cfg:NOTIFY_CMD', '[]');
+  out.tunnelLocalPosts = posts.length;
+
+  // --- I. the OR key step mounts Config's own editor ------------------------
+  window.CR.help.setData(manifest, state);
+  window.location.hash = '#help/guide/openrouter/key';
+  window.CR.help.route();
+  out.orKeyBlocks = queryAllReal(root, '.cr-help-block').length;
+  out.orKeyInputs = queryAllReal(root, '.cr-or-key-input').length +
+    queryAllReal(root, '.cr-or-key-block').length;
+
+  // --- J. a blocked step has no write, but keeps its fixed-prompt helper ----
+  var blocked = clone(state);
+  blocked.steps['keep-running.notify'] = {
+    status: 'blocked', detail: 'Cannot start yet', needs: ['openrouter.key']
+  };
+  window.CR.help.setData(manifest, blocked);
+  window.location.hash = '#help/guide/keep-running/notify';
+  window.CR.help.route();
+  out.blockedApply = queryAllReal(root, '.cr-help-apply').length;
+  out.blockedAsk = queryAllReal(root, '.cr-help-ask').length;
+
+  console.log('===HELP_P6===' + JSON.stringify(out));
+})();
+"""
+
+
+def _run_p6():
+    manifest = help_content.manifest()
+    state = _state_for(manifest)
+    script = "".join([
+        _dom_preamble(),
+        "window.__HELP_MANIFEST__ = ", json.dumps(manifest), ";\n",
+        "window.__HELP_STATE__ = ", json.dumps(state), ";\n",
+        _bundle_js(),
+        _DOM_MID,
+        _TAIL_P6,
+    ])
+    rc, stdout, stderr = _run_node(script)
+    if rc != 0:
+        raise AssertionError("P6 harness failed (exit %d)\n%s\n%s" % (rc, stdout, stderr))
+    return _extract_marker_json(stdout, "===HELP_P6===")
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestHelpDoItHereAndAskClaude(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = _run_p6()
+
+    def test_apply_carries_expect_and_undo_posts_old_with_new_expect(self):
+        self.assertEqual(self.out["applyPost"], {
+            "key": "GATEWAY", "value": "openrouter", "expect": "anthropic"
+        })
+        self.assertIn("GATEWAY anthropic → openrouter", self.out["undoText"])
+        self.assertEqual(self.out["undoPost"], {
+            "key": "GATEWAY", "value": "anthropic", "expect": "openrouter"
+        })
+
+    def test_stale_expect_shows_conflict_and_does_not_retry(self):
+        self.assertEqual(self.out["conflictPosts"], 1)
+        self.assertIn("Changed in another tab", self.out["conflictText"])
+        self.assertIn("openrouter", self.out["conflictText"])
+        self.assertEqual(self.out["conflictRefresh"], 1)
+
+    def test_read_only_has_no_apply_and_no_post(self):
+        self.assertEqual(self.out["readonlyApply"], 0)
+        self.assertIn("View-only", self.out["readonlyNote"])
+        self.assertEqual(self.out["readonlyPosts"], 0)
+
+    def test_restart_action_confirms_first(self):
+        self.assertEqual(self.out["restartCancelledPosts"], 0)
+        self.assertIn("Turn on terminals?", self.out["restartConfirmText"])
+        self.assertIn("Takes effect after the tracker restarts", self.out["restartConfirmText"])
+        self.assertEqual(self.out["restartPost"], {
+            "key": "TERMINAL", "value": True, "expect": False
+        })
+
+    def test_input_action_posts_the_parsed_value(self):
+        self.assertEqual(self.out["intPost"], {
+            "key": "LIVE_WINDOW", "value": 60, "expect": 120
+        })
+
+    def test_channel_message_refetches_once_and_signal_names_the_change(self):
+        self.assertEqual(self.out["channelName"], "aitracker-help")
+        self.assertEqual(self.out["channelStateFetches"], 1)
+        self.assertEqual(self.out["signalMessage"]["type"], "state changed")
+        self.assertEqual(self.out["signalMessage"]["text"], "state changed, re-read")
+        self.assertEqual(self.out["signalMessage"]["keys"], ["GATEWAY"])
+        self.assertEqual(self.out["visibilityStateFetches"], 1)
+
+    def test_every_agent_step_renders_ask_claude_and_local_gates_it(self):
+        self.assertEqual(self.out["agentStepCount"], 7)
+        self.assertEqual(self.out["agentButtons"], [1] * 7)
+        self.assertEqual(self.out["askRemote"], 0)
+        self.assertEqual(self.out["askNoTerminal"], 0)
+        self.assertIn(help_content.RENDERED_PROMPTS["logs"], self.out["askConfirm"])
+        self.assertEqual(self.out["askOpen"], [
+            "~", "new", help_content.RENDERED_PROMPTS["logs"], {}
+        ])
+
+    def test_local_only_key_is_view_only_for_a_tunnel_visitor(self):
+        self.assertEqual(self.out["tunnelLocalApply"], 0)
+        self.assertEqual(self.out["tunnelLocalPosts"], 0)
+
+    def test_openrouter_key_step_mounts_the_config_editor(self):
+        self.assertEqual(self.out["orKeyBlocks"], 1)
+        self.assertGreaterEqual(self.out["orKeyInputs"], 1)
+
+    def test_blocked_step_has_no_write_but_keeps_its_agent(self):
+        self.assertEqual(self.out["blockedApply"], 0)
+        self.assertEqual(self.out["blockedAsk"], 1)
+
+
 class TestHelpSourceContracts(unittest.TestCase):
     """String-level pins that do not need a browser."""
 
@@ -748,6 +1052,152 @@ class TestHelpSourceContracts(unittest.TestCase):
         self.assertNotIn("HELP_TABS", src)
         self.assertNotIn("addHelpShortcuts", src)
         self.assertNotIn("CAPABILITIES", src)
+
+
+_TAIL_P8 = r"""
+(async function () {
+  var out = {};
+  async function tick() {
+    for (var i = 0; i < 80; i++) await Promise.resolve();
+  }
+  function press(key, target) {
+    var ev = { key: key, target: target || { tagName: 'BODY' },
+               preventDefault: function () { this.defaultPrevented = true; } };
+    __keys.forEach(function (fn) { fn(ev); });
+    return ev;
+  }
+  var manifest = window.__HELP_MANIFEST__;
+  var state = window.__HELP_STATE__;
+  var cfg = {
+    NOTIFY_CMD: { value: [], default: [], overridden: false, restart: false },
+    NOTIFY_MIN_TURN: { value: 120, default: 120, overridden: false, restart: false },
+    LIVE_WINDOW: { value: 300, default: 300, overridden: false, restart: false },
+    OPENROUTER_ENABLED: true,
+    OPENROUTER_CONFIGURED: true,
+    OPENROUTER_LAUNCHER: { value: '', default: '', overridden: false, restart: false },
+    OPENROUTER_SLOTS_FILE: { value: '', default: '', overridden: false, restart: false }
+  };
+  window.fetch = function (url, opts) {
+    function json(body, status) {
+      return Promise.resolve({ status: status || 200, ok: (status || 200) < 300,
+        json: function () { return Promise.resolve(body); } });
+    }
+    if (url === '/api/config') return json(cfg);
+    if (url === '/api/help/state') return json(state);
+    if (url === '/api/agents') return json({ agents: [
+      { id: 'claude', label: 'Claude Code', installed: '1.0.0', can_doctor: true,
+        can_upgrade: true, can_resume_all: true },
+      { id: 'auggie', label: 'Auggie', installed: '0.1', can_doctor: false,
+        can_upgrade: true, can_resume_all: false }
+    ] });
+    if (url === '/api/tunnel') return json({ on: false, user_set: true, pass_set: true });
+    if (url.indexOf('/api/usage/openrouter') === 0) {
+      return json({ key_set: false, file: '/tmp/config.json' });
+    }
+    if (url === '/api/prompts') return json({ prompts: [] });
+    return json({});
+  };
+  var opened = [];
+  window.open = function (url, name) { opened.push([url, name]); return null; };
+
+  // The goto step renders one hand-off button, and it targets the named tab.
+  var root = makeReal('div'); root.isConnected = true; docBody.appendChild(root);
+  window.CR.help.setData(manifest, state);
+  window.CR.help.mount(root, {});
+  window.location.hash = '#help/guide/openrouter/catalog';
+  window.CR.help.route();
+  var go = queryAllReal(root, '.cr-help-go')[0];
+  out.goText = go ? allTextIn(go) : null;
+  if (go) go._listeners.click({});
+  out.goOpen = opened.slice();
+
+  // `#config/<Section>?show=<anchor>` parses and opens Config with one ring.
+  opened = [];
+  window.location.hash = '#config/Server?show=cfg:NOTIFY_CMD';
+  out.parsed = window.CR.boot.parseConfigHash(window.location.hash);
+  window.CR.boot.routeFromHash();
+  await tick(); await tick();
+  var panel = window.CR.dialogs.topPanel();
+  out.configOpen = !!panel;
+  var activeNav = panel ? queryAllReal(panel, '.cr-cfg-nav-btn').filter(function (b) {
+    return b.classList.contains('is-active');
+  }) : [];
+  out.activeSection = activeNav.length ? String(activeNav[0].textContent || '') : null;
+  var targets = panel ? queryAllReal(panel, '.cr-showme-target') : [];
+  out.targetCount = targets.length;
+  out.targetAnchor = targets.length ? targets[0].getAttribute('data-help-anchor') : null;
+  var tags = panel ? queryAllReal(panel, '.cr-showme-tag') : [];
+  out.tagText = tags.length ? allTextIn(tags[0]) : null;
+  out.dimmed = !!(panel && panel.classList.contains('cr-showme-active'));
+
+  // Esc clears only the ring; Config stays open.
+  press('Escape');
+  await tick();
+  out.afterEscTargets = panel ? queryAllReal(panel, '.cr-showme-target').length : -1;
+  out.afterEscTags = panel ? queryAllReal(panel, '.cr-showme-tag').length : -1;
+  out.dialogStillOpen = window.CR.dialogs.topName() === 'config';
+
+  // Opening Config without `show` never rings anything.
+  window.CR.dialogs.close();
+  window.CR.dialogs.open('config', { section: 'Server' });
+  await tick();
+  var plain = window.CR.dialogs.topPanel();
+  out.noAuto = plain ? queryAllReal(plain, '.cr-showme-target').length : -1;
+
+  console.log('===HELP_P8===' + JSON.stringify(out));
+})();
+"""
+
+
+def _run_p8():
+    manifest = help_content.manifest()
+    state = _state_for(manifest)
+    script = "".join([
+        _dom_preamble(),
+        "window.__HELP_MANIFEST__ = ", json.dumps(manifest), ";\n",
+        "window.__HELP_STATE__ = ", json.dumps(state), ";\n",
+        _bundle_js(),
+        _DOM_MID,
+        _PRE,
+        _TAIL_P8,
+    ])
+    rc, stdout, stderr = _run_node(script)
+    if rc != 0:
+        raise AssertionError("P8 harness failed (exit %d)\n%s\n%s" % (rc, stdout, stderr))
+    return _extract_marker_json(stdout, "===HELP_P8===")
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestHelpGoDoItAndShowMe(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = _run_p8()
+
+    def test_goto_step_opens_the_named_app_tab(self):
+        self.assertIn("Go do it in the app", self.out["goText"])
+        self.assertEqual(self.out["goOpen"], [
+            ["#config/Models?show=blk:model-sync", "aitracker-app"]
+        ])
+
+    def test_config_hash_parses_and_opens_the_section(self):
+        self.assertEqual(self.out["parsed"], {
+            "section": "Server", "show": "cfg:NOTIFY_CMD"
+        })
+        self.assertTrue(self.out["configOpen"])
+        self.assertEqual(self.out["activeSection"], "Server")
+
+    def test_show_me_rings_exactly_one_control_and_esc_clears_it(self):
+        self.assertEqual(self.out["targetCount"], 1)
+        self.assertEqual(self.out["targetAnchor"], "cfg:NOTIFY_CMD")
+        self.assertIn("Here:", self.out["tagText"])
+        self.assertIn("Notify command", self.out["tagText"])
+        self.assertTrue(self.out["dimmed"])
+        self.assertEqual(self.out["afterEscTargets"], 0)
+        self.assertEqual(self.out["afterEscTags"], 0)
+        self.assertTrue(self.out["dialogStillOpen"])
+
+    def test_no_show_param_never_highlights(self):
+        self.assertEqual(self.out["noAuto"], 0)
 
 
 if __name__ == "__main__":

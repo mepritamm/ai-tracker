@@ -53,6 +53,12 @@ class _StateCase(unittest.TestCase):
 
 
 class TestStepStatus(_StateCase):
+    def test_write_policy_sets_come_from_the_server(self):
+        out = help_state.state(True, False)
+        self.assertIn("NOTIFY_CMD", out["local_only_keys"])
+        self.assertIn("OPENROUTER_API_KEY", out["local_only_keys"])
+        self.assertEqual(out["secret_keys"], ["OPENROUTER_API_KEY"])
+
     def test_default_done_and_todo_are_distinct(self):
         st = help_state.state(True, False)["steps"]
         self.assertEqual(st["launch.terminal"]["status"], "default",

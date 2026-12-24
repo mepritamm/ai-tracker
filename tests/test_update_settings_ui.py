@@ -23,6 +23,8 @@ _BODY = r"""
 const SCEN = JSON.parse(process.argv[3]);
 const realST = setTimeout;
 const posts = [];            // [url, parsedBody]
+const confirms = [];         // shared decision-10 confirms (service/tunnel/login)
+global.window.confirm = (text) => { confirms.push(text); return SCEN.confirm !== false; };
 let reloads = 0;
 let updateGets = 0;
 let sched = SCEN.sched || {supported: true, installed: false, opted_out: false, kind: 'launchd', root: null, root_exists: false, last_exit: null};
@@ -111,7 +113,7 @@ const SRC = require('fs').readFileSync(process.argv[2], 'utf8');
       out['after_' + step] = info('cr-update-block');
     }
   }
-  out.posts = posts; out.reloads = reloads;
+  out.posts = posts; out.reloads = reloads; out.confirms = confirms;
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -197,6 +199,19 @@ class BackgroundServiceBlock(unittest.TestCase):
                     svcSeq=[None, None, _svc(started_at="a"), _svc(started_at="b")])
         self.assertEqual(r["reloads"], 1)
         self.assertIn("Restarting the service", r["after_Reinstall"]["text"])
+        self.assertIn("LaunchAgent", r["confirms"][0])
+        self.assertIn("restarts the background service", r["confirms"][0])
+
+    def test_confirm_names_the_effect_and_cancel_posts_nothing(self):
+        r = self.go(_svc(), ["Install"], confirm=False)
+        self.assertEqual(r["posts"], [])
+        self.assertEqual(len(r["confirms"]), 1)
+        self.assertIn("launchd at login on port 8790", r["confirms"][0])
+        r = self.go(_svc(installed=True, port=8790, loaded=True, pid=1), ["Uninstall"], confirm=False)
+        self.assertEqual(r["posts"], [])
+        self.assertIn("no longer start at login", r["confirms"][0])
+        r = self.go(_svc(), ["Install"], confirm=True)
+        self.assertEqual(r["posts"], [["/api/service", {"action": "install"}]])
 
 
 @unittest.skipUnless(_HAS_NODE, "node not on PATH")

@@ -31,6 +31,7 @@
   var _toastHost = null;
   var _stack = [];        // [{name, el, backdrop, opener, trapCleanup, onClose}]
   var _idSeq = 0;
+  var _cfgChannel = null;
 
   // ---------------------------------------------------------------------------
   // Shared UI adapters (S3/CR4)
@@ -407,6 +408,17 @@
     close();
   }
 
+  // A config write happened in this tab or another one. Re-read the open Config
+  // dialog's live values (not the whole page) so a second tab cannot keep
+  // showing a stale setting. Help's own state route refreshes separately.
+  function configChanged() {
+    _stack.slice().forEach(function (entry) {
+      if (entry && entry.name === 'config' && typeof entry.update === 'function') {
+        try { entry.update({ configChanged: true }); } catch (e) {}
+      }
+    });
+  }
+
   // CR.dialogs.mount(rootEl, ctx)
   function mount(rootEl, ctx) {
     _ctx = ctx;
@@ -427,6 +439,21 @@
       ctx.on('dialog:close', function () { close(); });
     }
     checkTunnelOnBoot();
+    if (ctx && typeof ctx.on === 'function') {
+      ctx.on('config:changed', configChanged);
+    }
+    // Setup and Help posts "state changed, re-read" on this channel after a
+    // config write; an open Config dialog re-reads its own live values.
+    try {
+      if (!_cfgChannel && typeof BroadcastChannel === 'function') {
+        _cfgChannel = new BroadcastChannel('aitracker-help');
+        if (typeof _cfgChannel.unref === 'function') _cfgChannel.unref();
+        _cfgChannel.onmessage = function (ev) {
+          var d = ev && ev.data !== undefined ? ev.data : ev;
+          if (d === 'state changed' || (d && d.type === 'state changed')) configChanged();
+        };
+      }
+    } catch (e) {}
   }
 
   // Boot-time "tunnel restored" popup. A tunnel can survive a server restart
@@ -859,8 +886,15 @@
     fetch('/api/config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: key, value: value }),
-    }).then(function (r) { return r.json().then(function (d) { cb(r.ok, d); }); })
-      .catch(function (e) { cb(false, { error: String((e && e.message) || e) }); });
+    }).then(function (r) {
+      return r.json().then(function (d) {
+        if (r.ok && window.CR && window.CR.help && typeof window.CR.help.signal === 'function') {
+          // Other tabs re-read Setup and Help; this tab's own row already updated.
+          window.CR.help.signal([key]);
+        }
+        cb(r.ok, d);
+      });
+    }).catch(function (e) { cb(false, { error: String((e && e.message) || e) }); });
   }
 
   // Tunnel section (aitracker/config.py's "Tunnel management" -- see its module comment for
@@ -925,6 +959,83 @@
     el.textContent = text;
     el.classList.toggle('is-failed', failed);
     el.classList.toggle('is-info', !failed && !!text);
+  }
+
+  // The Tunnel switch (Config → Tunnel, and Setup and Help's "Start the tunnel"
+  // step): one shared implementation, so the disclosure, the switch and the
+  // decision-10 confirm are the same on both surfaces. Config passes its live
+  // `tunnel` snapshot through get/set and keeps its own poll/reveal; Help lets
+  // the block own a small snapshot and polls it while connecting.
+  function tunnelSwitchBlock(opts) {
+    if (crReadOnly()) return null;
+    opts = opts || {};
+    var externalGet = typeof opts.get === 'function' ? opts.get : null;
+    var set = typeof opts.set === 'function' ? opts.set : null;
+    var onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
+    var onReveal = typeof opts.onReveal === 'function' ? opts.onReveal : null;
+    var own = { t: {} };
+    function get() { return externalGet ? (externalGet() || {}) : own.t; }
+    function put(t) { if (set) set(t || {}); else own.t = t || {}; }
+    var wrap = h('div', {
+      class: 'cr-tunnel-switch-block',
+      'data-help-anchor': 'blk:tunnel',
+      'data-help-label': 'Tunnel'
+    });
+    var statusEl = h('span', { class: 'cr-cfg-status cr-tunnel-status' });
+    var toggle = toggleCtl(!!get().on, function (v) { toggleTunnel(v); });
+    toggle.setAttribute('aria-label', 'Tunnel');
+    function paint() {
+      var t = get();
+      paintTunnelStatus(statusEl, t);
+      toggle.classList.toggle('is-on', !!t.on);
+      toggle.setAttribute('aria-checked', t.on ? 'true' : 'false');
+    }
+    function poll(triesLeft) {
+      if (triesLeft <= 0) return;
+      setTimeout(function () {
+        if (wrap.isConnected === false) return;
+        crCall('/api/tunnel').then(function (r) {
+          if (!r.ok) return;
+          var t = r.body || {};
+          put(t); paint();
+          if (t.on && !t.url && !t.error) poll(triesLeft - 1);
+        });
+      }, 1500);
+    }
+    function toggleTunnel(v) {
+      // Decision 10: the confirm names the effect. Cancel restores the switch
+      // to the server's state and calls no route.
+      var text = v
+        ? 'Start the tunnel?\n\nStarts a Cloudflare quick tunnel from this server (needs `cloudflared`). ' +
+          'Auto-closes after 12 h; every start mints a new address.'
+        : 'Stop the tunnel?\n\nThe public address stops working and anyone using it is disconnected.';
+      var ok = false;
+      try { ok = window.confirm(text); } catch (e) {}
+      if (!ok) { paint(); return; }
+      postTunnelCtl(v ? 'start' : 'stop', function (ok, resp) {
+        if (resp && ('on' in resp)) put(resp);   // only a real status dict replaces state
+        else { var t = get(); t.error = (resp && resp.error) || 'request failed'; put(t); }
+        if (resp && resp.generated && onReveal) {
+          fetchTunnelReveal(function (rev) { if (rev) onReveal(rev); paint(); });
+        }
+        paint();
+        if (onChange) onChange();
+        if (v && get().on && !get().url && !get().error) {
+          if (typeof opts.poll === 'function') opts.poll();
+          else poll(40);
+        }
+      });
+    }
+    wrap.appendChild(h('p', { class: 'cr-help-note cr-tunnel-disclosure' }, [
+      'Stored in plain text on this machine (', h('code', {}, ['config.json']),
+      ', permissions locked to you only) — the share URL below carries it too. Treat both like a password.',
+    ]));
+    wrap.appendChild(cfgRow('Tunnel', null,
+      'Starts a Cloudflare quick tunnel from this server (needs `cloudflared`). Auto-closes after 12 h; every start mints a new address.',
+      [toggle, statusEl]));
+    if (externalGet) paint();
+    else crCall('/api/tunnel').then(function (r) { if (r.ok) { put(r.body); paint(); } });
+    return wrap;
   }
 
   // A visible, honest saved/failed state next to the control it belongs to -- mirrors
@@ -1083,10 +1194,17 @@
     return wrap;
   }
 
-  function updateBlock() {
+  function updateBlock(opts) {
     if (crReadOnly()) return null;
-    var wrap = h('div', { class: 'cr-cfg-row cr-update-block' });
+    opts = opts || {};
+    var onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
+    var wrap = h('div', {
+      class: 'cr-cfg-row cr-update-block',
+      'data-help-anchor': 'blk:update',
+      'data-help-label': 'Update'
+    });
     var st = null, msg = '', confirmText = '', busy = false, restarting = false, recover = '';
+    function fireChange() { if (onChange) onChange(); }
     function age(t) {
       if (!t) return 'never fetched';
       var d = Math.max(0, Math.round(Date.now() / 1000 - t));
@@ -1140,7 +1258,8 @@
       busy = true; msg = ''; paint();
       crCall(url, 'POST', {}).then(function (r) {
         busy = false;
-        if (r.ok && !r.body.error) st = r.body; else msg = (r.body && r.body.error) || 'request failed';
+        if (r.ok && !r.body.error) { st = r.body; fireChange(); }
+        else msg = (r.body && r.body.error) || 'request failed';
         paint();
       });
     }
@@ -1153,7 +1272,7 @@
         busy = false;
         if (r.status === 202 || (r.ok && r.body.restarting)) {
           restarting = true; recover = r.body.recover || '';
-          msg = 'Restarting…'; paint(); waitForRestart(Date.now(), st && st.started_at);
+          msg = 'Restarting…'; fireChange(); paint(); waitForRestart(Date.now(), st && st.started_at);
         } else if (r.status === 409 && r.body.needs_confirm && !confirmed) {
           confirmText = r.body.error || 'Open terminals will close.'; paint();
         } else { msg = (r.body && r.body.error) || 'request failed'; paint(); }
@@ -1176,10 +1295,33 @@
 
   // Background service (macOS LaunchAgent): Install / Reinstall / Uninstall. All wording that depends on
   // server state (port, error, waiting, self) is decided by /api/service; this only renders it.
-  function serviceBlock() {
+  function serviceBlock(opts) {
     if (crReadOnly()) return null;
-    var wrap = h('div', { class: 'cr-cfg-row cr-svc-block' });
+    opts = opts || {};
+    var onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
+    var wrap = h('div', {
+      class: 'cr-cfg-row cr-svc-block',
+      'data-help-anchor': 'blk:service',
+      'data-help-label': 'Background service'
+    });
     var st = null, msg = '', busy = false, waiting = false;
+    function fireChange() { if (onChange) onChange(); }
+    // Decision 10: install/reinstall/uninstall confirm in the shared block, so
+    // Config and Setup and Help both name the effect before launchd is touched.
+    function confirmAction(action) {
+      var port = st ? (st.port || st.install_port) : '';
+      var text = action === 'install'
+        ? 'Install the background service?\n\nInstall runs this dashboard from launchd at login on port ' +
+          port + ', with no shell; it takes over when you stop make serve.'
+        : action === 'reinstall'
+          ? 'Reinstall the background service?\n\nReinstall replaces the LaunchAgent and restarts the background service on port ' +
+            port + '.'
+          : 'Uninstall the background service?\n\nThis dashboard will no longer start at login' +
+            (st && st.self ? ', and this service process will stop.' : '.');
+      var ok = false;
+      try { ok = window.confirm(text); } catch (e) {}
+      return ok;
+    }
     function lines() {
       if (!st) return [msg || 'Loading…'];
       if (st.supported === false) return ['The background service is macOS-only.'];
@@ -1222,10 +1364,12 @@
       wrap.appendChild(ctl);
     }
     function act(action) {
+      if (!confirmAction(action)) return;
       busy = true; msg = ''; paint();
       crCall('/api/service', 'POST', { action: action }).then(function (r) {
         busy = false;
         if (r.status === 202 && r.body && r.body.deferred) {
+          fireChange();
           if (r.body.deferred === 'uninstall') {
             msg = 'Uninstalled. This dashboard was the service and is stopping. Start one with make serve.';
             waiting = true; paint();
@@ -1234,7 +1378,8 @@
           }
           return;
         }
-        if (r.ok) st = r.body; else msg = (r.body && r.body.error) || 'request failed';   // a 200 body carries its own error line
+        if (r.ok) { st = r.body; fireChange(); }
+        else msg = (r.body && r.body.error) || 'request failed';   // a 200 body carries its own error line
         paint();
       });
     }
@@ -1453,13 +1598,22 @@
         if (a.can_resume_all) { ra.lock(running); ctl.appendChild(ra.btn); }
         var sub = [h('div', {}, [a.error ? a.error : a.installed ? a.installed : a.checking ? 'checking…' : ''])];
         if (a.note) sub.push(h('div', {}, [a.note]));
-        wrap.appendChild(h('div', { class: 'cr-cfg-row cr-agent-row' }, [
+        var agentRow = h('div', { class: 'cr-cfg-row cr-agent-row' }, [
           h('div', { class: 'cr-cfg-row-label' }, [
             h('div', { class: 'cr-cfg-row-name' }, [a.label || a.id]),
             h('div', { class: 'cr-cfg-row-sub' }, sub),
           ]),
           ctl,
-        ]));
+        ]);
+        // P8: the Agents guide steps point at the one row for that CLI.
+        if (a.id === 'claude') {
+          agentRow.setAttribute('data-help-anchor', 'blk:agent-claude');
+          agentRow.setAttribute('data-help-label', 'Claude Code');
+        } else if (a.id === 'auggie') {
+          agentRow.setAttribute('data-help-anchor', 'blk:agent-auggie');
+          agentRow.setAttribute('data-help-label', 'Auggie');
+        }
+        wrap.appendChild(agentRow);
       });
       if (msg && st) wrap.appendChild(h('div', { class: 'cr-cfg-row-sub' }, [msg]));
       if (st && (st.agents || []).some(function (a) { return a.can_resume_all; })) wrap.appendChild(ra.panel);
@@ -1501,10 +1655,17 @@
   // Settings > Server "Claude Code login (/login)". Status comes from GET /api/claude/auth (fetched
   // only when this block is built, that is, when the Server tab renders; never polled). The buttons open
   // a terminal in ~ running `claude auth login` (or `--console`) through the normal launch path (ExtLaunch.openAt).
-  function claudeLoginBlock() {
+  function claudeLoginBlock(opts) {
     if (crReadOnly()) return null;
-    var wrap = h('div', { class: 'cr-cfg-row cr-claude-login-block' });
+    opts = opts || {};
+    var onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
+    var wrap = h('div', {
+      class: 'cr-cfg-row cr-claude-login-block',
+      'data-help-anchor': 'blk:claude-login',
+      'data-help-label': 'Claude Code login'
+    });
     var loginSt = null, msg = '', denied = false, busy = false, clickAt = null;
+    function fireChange() { if (onChange) onChange(); }
     function paint() {
       var status = denied ? 'Login status is shown on this machine only' : (msg || (loginSt ? (loginSt.error || loginSt.label || '') : 'Loading…'));
       wrap.innerHTML = '';
@@ -1537,6 +1698,16 @@
       });
     }
     function login(method) {
+      // Decision 10: the shared block confirms the machine-wide effect, in Config
+      // and in Setup and Help, before a login terminal opens.
+      var text = (method === 'console'
+        ? 'Log in with Anthropic Console API billing?\n\n'
+        : 'Log in to Claude Code?\n\n') +
+        'Signs in for every Claude Code session on this machine. Log in uses your Claude subscription; ' +
+        'Console uses Anthropic Console API billing, and switching method replaces the current login.';
+      var ok = false;
+      try { ok = window.confirm(text); } catch (e) {}
+      if (!ok) return;
       var L = window.ExtLaunch;
       if (!L || typeof L.openAt !== 'function') { msg = 'Log in failed: terminals are unavailable in this build'; paint(); return; }
       clickAt = loginSt && loginSt.last_login ? loginSt.last_login.at : 0;
@@ -1547,7 +1718,9 @@
       Promise.resolve(pr).then(function (x) {
         if (x && x.ok && inline && x.tty) {
           try {
-            open('claude-login', { tty: x.tty, renderer: x.renderer, onDone: function (ended) { busy = false; load(true, ended); } });
+            open('claude-login', { tty: x.tty, renderer: x.renderer, onDone: function (ended) {
+              busy = false; load(true, ended); fireChange();
+            } });
           } catch (e) {
             crCall('/api/term/close', 'POST', window.ExtVT.ttyBody(x.tty, {}, ''));
             busy = false; msg = 'Log in failed: ' + e; paint();
@@ -1556,6 +1729,7 @@
         }
         busy = false;
         msg = x && x.ok === false ? 'Log in failed: ' + (x.error || 'unknown error') : '';
+        if (x && x.ok) fireChange();
         paint();
       }, function (e) { busy = false; msg = 'Log in failed: ' + e; paint(); });
     }
@@ -1662,7 +1836,11 @@
   // open a terminal in ~ running `auggie auth login --headless` (server-side constant) via ExtLaunch.openAt.
   function auggieLoginBlock() {
     if (crReadOnly()) return null;
-    var wrap = h('div', { class: 'cr-cfg-row cr-auggie-login-block' });
+    var wrap = h('div', {
+      class: 'cr-cfg-row cr-auggie-login-block',
+      'data-help-anchor': 'blk:auggie-login',
+      'data-help-label': 'Auggie login'
+    });
     var us = null, msg = '', denied = false, busy = false, tries = 0;
     function paint() {
       var status = denied ? 'Login status is shown on this machine only' : (msg || (us ? (us.error || us.label || '') : 'Loading…'));
@@ -1723,7 +1901,11 @@
   // save attempt that is not a 400, and is never filled from any response.
   function openrouterKeyBlock(onSaved) {
     if (crReadOnly()) return null;
-    var wrap = h('div', { class: 'cr-cfg-row cr-or-key-block' });
+    var wrap = h('div', {
+      class: 'cr-cfg-row cr-or-key-block',
+      'data-help-anchor': 'blk:openrouter-key',
+      'data-help-label': 'OpenRouter API key'
+    });
     var peek = null, msg = '', denied = false, editing = false, input = null;
     function paint() {
       wrap.innerHTML = '';
@@ -1968,6 +2150,133 @@
     // renderSection() that follows the POST rebuilds the row with it instead of wiping it.
     var roError = null;
 
+    // --- P8: "Show me" -----------------------------------------------------
+    // A `#config/<Section>?show=<anchor>` link opens Config and, only because
+    // the URL asked, rings the one control named by the anchor. It never runs
+    // the control. Esc or any click dismisses it; the retry covers sections
+    // whose rows arrive from an async read (Agents, Models, Tunnel).
+    var showMeState = null;
+    function findHelpAnchor(root, anchor) {
+      // Walk the tree instead of an attribute selector so the Node DOM shim
+      // and older browsers behave exactly like a real querySelectorAll.
+      var found = null;
+      (function walk(node) {
+        if (found || !node) return;
+        var kids = node.childNodes || node._children || [];
+        for (var i = 0; i < kids.length; i++) {
+          var c = kids[i];
+          if (c && c.getAttribute && c.getAttribute('data-help-anchor') === anchor) {
+            found = c;
+            return;
+          }
+          walk(c);
+          if (found) return;
+        }
+      })(root);
+      return found;
+    }
+    function inConfigPanel(node) {
+      while (node) {
+        if (node === chrome.panel) return true;
+        node = node.parentNode;
+      }
+      return false;
+    }
+    function clearShowMeVisual() {
+      var st = showMeState;
+      if (!st) return;
+      if (st.target && st.target.classList) st.target.classList.remove('cr-showme-target');
+      (st.path || []).forEach(function (n) {
+        if (n && n.classList) n.classList.remove('cr-showme-path');
+      });
+      if (st.tag && st.tag.parentNode) st.tag.parentNode.removeChild(st.tag);
+      chrome.panel.classList.remove('cr-showme-active');
+      st.target = null;
+      st.path = [];
+      st.tag = null;
+    }
+    function positionShowMeTag() {
+      var st = showMeState;
+      if (!st || !st.tag || !st.target) return;
+      var r = null, pr = null;
+      try { r = st.target.getBoundingClientRect ? st.target.getBoundingClientRect() : null; } catch (e) {}
+      try { pr = chrome.panel.getBoundingClientRect ? chrome.panel.getBoundingClientRect() : null; } catch (e2) {}
+      if (r && pr && typeof r.left === 'number' && typeof pr.left === 'number') {
+        st.tag.style.left = Math.max(8, r.left - pr.left) + 'px';
+        st.tag.style.top = Math.max(8, r.top - pr.top - 34) + 'px';
+      }
+    }
+    function dismissShowMe() {
+      var st = showMeState;
+      if (!st) return;
+      clearShowMeVisual();
+      st.anchor = '';
+      if (st.timer) { clearInterval(st.timer); st.timer = null; }
+      if (st.click) {
+        try { document.removeEventListener('click', st.click, true); } catch (e) {}
+        st.click = null;
+      }
+    }
+    function applyShowMe() {
+      var st = showMeState;
+      if (!st || !st.anchor) return;
+      st.tries = (st.tries || 0) + 1;
+      // Async Config sections get a bounded chance to render their anchors.
+      if (st.tries > 60 && !st.target) { dismissShowMe(); return; }
+      var target = findHelpAnchor(chrome.panel, st.anchor);
+      if (!target) return;
+      if (st.target === target && inConfigPanel(target)) { positionShowMeTag(); return; }
+      clearShowMeVisual();
+      st.target = target;
+      target.classList.add('cr-showme-target');
+      var bodyEl = null, n = target;
+      while (n && n !== chrome.panel) {
+        if (n.classList && n.classList.contains('cr-cfg-body')) { bodyEl = n; break; }
+        n = n.parentNode;
+      }
+      if (bodyEl) {
+        var child = target;
+        while (child && child.parentNode !== bodyEl) child = child.parentNode;
+        if (child && child.classList) {
+          child.classList.add('cr-showme-path');
+          st.path.push(child);
+        }
+      }
+      chrome.panel.classList.add('cr-showme-active');
+      var tag = h('div', { class: 'cr-showme-tag' }, [
+        h('span', { class: 'cr-showme-tag-label' }, [
+          'Here: ' + (target.getAttribute('data-help-label') || 'this control')
+        ]),
+        h('kbd', { class: 'cr-showme-tag-key' }, ['Esc'])
+      ]);
+      chrome.panel.appendChild(tag);
+      st.tag = tag;
+      try { target.scrollIntoView({ block: 'center' }); }
+      catch (e3) { try { target.scrollIntoView(); } catch (e4) {} }
+      positionShowMeTag();
+    }
+    function showMe(anchor) {
+      if (!anchor) return false;
+      if (showMeState) dismissShowMe();
+      showMeState = { anchor: String(anchor), target: null, tag: null, path: [], timer: null,
+                      click: null, tries: 0 };
+      applyShowMe();
+      showMeState.timer = setInterval(applyShowMe, 250);
+      // Node's timers keep the event loop alive; browsers have no unref.
+      if (showMeState.timer && typeof showMeState.timer.unref === 'function') {
+        showMeState.timer.unref();
+      }
+      var onClick = function () { dismissShowMe(); };
+      showMeState.click = onClick;
+      // Not the click that opened this route/tab.
+      setTimeout(function () {
+        if (showMeState && showMeState.click === onClick) {
+          try { document.addEventListener('click', onClick, true); } catch (e) {}
+        }
+      }, 0);
+      return true;
+    }
+
     // Polls GET /api/tunnel every 1500ms (cap ~40 tries) while a just-started/rotated
     // tunnel is still connecting (`on` but no `url` yet) -- stops the moment a url lands,
     // an error is reported, or the tunnel is no longer on. Guards every step on
@@ -1984,23 +2293,6 @@
           if (t.on && !t.url && !t.error) pollTunnel(triesLeft - 1);
         });
       }, 1500);
-    }
-
-    // The Tunnel switch's onChange -- POST ctl start/stop, adopt the merged status the
-    // response carries, reveal freshly-generated creds if the server minted them, and
-    // (only when now connecting) start the poll loop above.
-    function onTunnelToggle(v) {
-      postTunnelCtl(v ? 'start' : 'stop', function (ok, resp) {
-        if (resp && ('on' in resp)) tunnel = resp;   // only a real status dict replaces state
-        else tunnel.error = (resp && resp.error) || 'request failed';   // an error body must not wipe on/url
-        function paint() { if (active === 'Tunnel') renderSection(); }
-        if (resp && resp.generated) {
-          fetchTunnelReveal(function (rev) { if (rev) tunnelRevealed = rev; paint(); });
-        } else {
-          paint();
-        }
-        if (v && tunnel.on && !tunnel.url && !tunnel.error) pollTunnel(40);
-      });
     }
 
     // A generic editable row for a server config.json key: renders whatever `ctlFn(value,
@@ -2043,7 +2335,13 @@
           }
         });
       });
-      return cfgRow(label, _ENVCHIP[key] || null, sub, [ctl, status], restart);
+      var row = cfgRow(label, _ENVCHIP[key] || null, sub, [ctl, status], restart);
+      // P8: "Go do it" / "Show me" resolves `cfg:KEY` to this row. The
+      // anchor is set here, once, so every serverRow is reachable and the
+      // drift test can prove each guide anchor names a real row.
+      row.setAttribute('data-help-anchor', 'cfg:' + key);
+      row.setAttribute('data-help-label', label);
+      return row;
     }
 
     // Config -> Models: rows on serverRow for the saved defaults (MIX_WRAPPER / MIX_ROLES / MIX_MODELS), then
@@ -2083,7 +2381,12 @@
       }
       var repaint = function () { mdlData = null; if (active === 'Models') renderSection(); };
       sec('Wrappers', 'Launchers the scan found. Sync models publishes the catalog into a wrapper’s alias block.');
-      body.appendChild(EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); }));
+      var wrapEl = EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); });
+      if (wrapEl && wrapEl.setAttribute) {
+        wrapEl.setAttribute('data-help-anchor', 'blk:wrappers');
+        wrapEl.setAttribute('data-help-label', 'Model wrappers');
+      }
+      body.appendChild(wrapEl);
       sec('Defaults');
       body.appendChild(serverRow('Default wrapper', 'MIX_WRAPPER',
         'Used when New Claude session → Models is left closed (the open picker starts on plain claude). Only wrappers the scan found can be chosen.',
@@ -2130,7 +2433,12 @@
         function (value, onCommit) { return textareaCtl(value || '', function (t) { onCommit(t); }, 'vendor/model'); }));
       body.appendChild(EM.catalog(d));
       sec('LiteLLM');
-      body.appendChild(EM.litellm(d, repaint));
+      var llEl = EM.litellm(d, repaint);
+      if (llEl && llEl.setAttribute) {
+        llEl.setAttribute('data-help-anchor', 'blk:litellm');
+        llEl.setAttribute('data-help-label', 'LiteLLM');
+      }
+      body.appendChild(llEl);
       function saveMix(key, text, cb) {
         postConfigValue(key, text, function (ok, resp) {
           if (ok && srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
@@ -2148,7 +2456,13 @@
       }
       var mcb = h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Model catalog' });
       mcb.addEventListener('click', function () { open('model-catalog', { d: d, ctx: catalogCtx() }); });
-      body.appendChild(cfgRow('Model catalog', null, 'Browse your OpenRouter key\u2019s models with their details, add them to the catalog and set a role for each.', [mcb]));
+      var catRow = cfgRow('Model catalog', null, 'Browse your OpenRouter key\u2019s models with their details, add them to the catalog and set a role for each.', [mcb]);
+      // P8: the guide step points at the Models section's own catalog entry.
+      // The Sync models button lives one dialog deeper, so Show me stops here
+      // rather than opening anything by itself.
+      catRow.setAttribute('data-help-anchor', 'blk:model-sync');
+      catRow.setAttribute('data-help-label', 'Model catalog');
+      body.appendChild(catRow);
       // after a save from the catalog, refresh it in place with the reloaded /api/models body (open() on the topmost
       // same name calls update()); only the catalog's own repaint sets the flag, so the 3 s job repaint never wipes it
       if (mdlCatRefresh) { mdlCatRefresh = false; if (topEntry() && topEntry().name === 'model-catalog') open('model-catalog', { d: d, ctx: catalogCtx() }); }
@@ -2456,24 +2770,16 @@
         var svcEl = serviceBlock();
         if (svcEl) body.appendChild(svcEl);
       } else if (active === 'Tunnel') {
-        // The one-line, always-visible disclosure the security review this feature was
-        // built under calls for: never hidden behind the reveal action, never a lecture.
-        body.appendChild(h('p', { class: 'cr-help-note cr-tunnel-disclosure' }, [
-          'Stored in plain text on this machine (', h('code', {}, ['config.json']),
-          ', permissions locked to you only) — the share URL below carries it too. Treat both like a password.',
-        ]));
-
-        // --- The Tunnel switch: the ONE control that starts/stops it. No separate "off"
-        // button by design -- the toggle is authoritative in both directions. Works
-        // identically from a phone/tablet layout and from a remote host: nothing here
-        // reads location.hostname or otherwise special-cases how this page is reached.
-        var tunnelStatusEl = h('span', { class: 'cr-cfg-status cr-tunnel-status' });
-        paintTunnelStatus(tunnelStatusEl, tunnel);
-        var tunnelToggle = toggleCtl(!!tunnel.on, onTunnelToggle);
-        tunnelToggle.setAttribute('aria-label', 'Tunnel');
-        body.appendChild(cfgRow('Tunnel', null,
-          'Starts a Cloudflare quick tunnel from this server (needs `cloudflared`). Auto-closes after 12 h; every start mints a new address.',
-          [tunnelToggle, tunnelStatusEl]));
+        // The switch + disclosure are the shared block, so Setup and Help mounts
+        // exactly this control (and its decision-10 confirm) rather than a copy.
+        var tunnelCtl = tunnelSwitchBlock({
+          get: function () { return tunnel; },
+          set: function (t) { tunnel = t; },
+          onReveal: function (rev) { tunnelRevealed = rev; if (active === 'Tunnel') renderSection(); },
+          onChange: function () { if (active === 'Tunnel') renderSection(); },
+          poll: function () { pollTunnel(40); },
+        });
+        if (tunnelCtl) body.appendChild(tunnelCtl);
 
         // --- Read-only for remote visitors (server-decided; the server 403s writes, this
         // is only the switch). Locked on when TRACKER_TUNNEL_READONLY is set in the env.
@@ -2493,9 +2799,12 @@
         });
         roToggle.setAttribute('aria-label', 'Read-only for remote visitors');
         if (roLocked) { roToggle.disabled = true; roToggle.classList.add('is-on'); roToggle.setAttribute('aria-checked', 'true'); }
-        body.appendChild(cfgRow('Read-only for remote visitors', null,
+        var roRow = cfgRow('Read-only for remote visitors', null,
           'Remote visitors (tunnel, Tailscale/LAN) can look but not change anything or open terminals. This Mac’s localhost is unaffected. Applies live.',
-          [roToggle, roStatusEl]));
+          [roToggle, roStatusEl]);
+        roRow.setAttribute('data-help-anchor', 'blk:tunnel-start');
+        roRow.setAttribute('data-help-label', 'Read-only for remote visitors');
+        body.appendChild(roRow);
 
         // --- Tunnel URL: a live read-only address (+ Copy/Rotate) while the tunnel is up
         // or coming up; the old editable paste field (the manual `make tunnel` flow still
@@ -2537,11 +2846,12 @@
         }
 
         var shown = !!tunnelRevealed;
-        function maskedRow(label, key, sub) {
+        function maskedRow(label, key, sub, anchor) {
           var setFlag = key === 'user' ? tunnel.user_set : tunnel.pass_set;
+          var row;
           if (!shown) {
-            return cfgRow(label, null, sub, readonlyField(setFlag ? '••••••••' : 'not set'), true);
-          }
+            row = cfgRow(label, null, sub, readonlyField(setFlag ? '••••••••' : 'not set'), true);
+          } else {
           var status = statusBadge();
           var ctl = textFieldCtl(tunnelRevealed[key] || '', function (v) {
             postTunnelValue(key === 'user' ? 'TUNNEL_USER' : 'TUNNEL_PASS', v, function (ok, resp) {
@@ -2561,9 +2871,15 @@
               }
             });
           }, { type: 'text' });
-          return cfgRow(label, null, sub, [ctl, status], true);
+          row = cfgRow(label, null, sub, [ctl, status], true);
+          }
+          if (anchor) {
+            row.setAttribute('data-help-anchor', anchor);
+            row.setAttribute('data-help-label', 'Tunnel ' + label.toLowerCase());
+          }
+          return row;
         }
-        body.appendChild(maskedRow('Username', 'user', 'Applies live to traffic arriving through the tunnel — no restart.'));
+        body.appendChild(maskedRow('Username', 'user', 'Applies live to traffic arriving through the tunnel — no restart.', 'blk:tunnel-cred'));
         body.appendChild(maskedRow('Password', 'pass', 'Applies live to traffic arriving through the tunnel — no restart.'));
 
         var showBtn = h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: shown ? 'Hide' : 'Show' });
@@ -2626,6 +2942,8 @@
             readonlyField(df[k] || (k + '.json'))));
         });
       }
+      // A section re-render replaces the anchored node; re-apply the ring.
+      if (showMeState && showMeState.anchor) applyShowMe();
     }
     // Server-owned flag only (GET /api/config OPENROUTER_ENABLED): never re-derived from the key status here.
     function orEnabled() { return !!(srv.cfg && srv.cfg.OPENROUTER_ENABLED === true); }
@@ -2648,13 +2966,16 @@
     // (offline, a 401 race) leaves `srv.cfg` unset -- serverRow's controls then render with
     // `value` undefined, which every ctlFn above already treats as "use the built-in
     // default", same honest degrade this dialog already used before this feature existed.
-    fetchServerConfig(function (cfg) {
-      if (!cfg) return;
-      srv.cfg = cfg;
-      srv.authSet = !!cfg.AUTH_SET;
-      buildNav();
-      renderSection();
-    });
+    function refreshFromServer() {
+      fetchServerConfig(function (cfg) {
+        if (!cfg) return;
+        srv.cfg = cfg;
+        srv.authSet = !!cfg.AUTH_SET;
+        buildNav();
+        renderSection();
+      });
+    }
+    refreshFromServer();
     // Tunnel section's own live read -- see fetchTunnelPublic's comment for why this is
     // the masked snapshot only, never the raw credential.
     fetchTunnelPublic(function (t) {
@@ -2691,7 +3012,34 @@
         h('button', { class: 'cr-btn cr-btn-solid', type: 'button', text: 'Apply', onclick: close }),
       ]),
     ]));
-    return { backdrop: chrome.backdrop, panel: chrome.panel };
+    // `payload.show` is the opt-in Show me request from `#config/<Section>?show=…`.
+    // Nothing is highlighted without it.
+    if (payload && payload.show) showMe(String(payload.show));
+    return {
+      backdrop: chrome.backdrop,
+      panel: chrome.panel,
+      // Esc first leaves Show me, then a second Esc closes the dialog.
+      onEscape: function () {
+        if (showMeState && showMeState.anchor) { dismissShowMe(); return true; }
+        return false;
+      },
+      onClose: function () { dismissShowMe(); },
+      // A config write in another tab (or the same tab's Help) refreshes this
+      // dialog's live values without closing it. A repeated #config/... route
+      // also reuses the open dialog: change section and re-run Show me.
+      update: function (p) {
+        if (!p) return;
+        if (p.configChanged) refreshFromServer();
+        if (p.section) {
+          active = p.section;
+          wantModels = active === 'Models';
+          buildNav();
+          renderSection();
+        }
+        if (p.show) showMe(String(p.show));
+        else if (p.section) dismissShowMe();
+      }
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -4134,6 +4482,18 @@
     // view uses. The rest of the Help dialog's data and builders moved to
     // help_content.py / ext_zzz_help.js (Setup and Help).
     providerNoteFor: providerNoteFor,
+    // Setup and Help mounts Config's own blocks instead of copying them.
+    // wrappers/litellm are the ExtModels exports (ext_models.js), not this
+    // module's; every BLOCK_IDS member is one or the other.
+    blocks: {
+      openrouterKey: openrouterKeyBlock,
+      service: serviceBlock,
+      update: updateBlock,
+      claudeLogin: claudeLoginBlock,
+      tunnel: tunnelSwitchBlock
+    },
+    // Re-read the open Config dialog after a config write in any tab.
+    configChanged: configChanged,
     amapNowLine: amapNowLine,
     // Exposed so a role="dialog" surface built outside this module's own open()/close()
     // (currently: ext_cr_term.js's terminal overlay) can wire the SAME Tab-cycling focus
@@ -4147,6 +4507,8 @@
     // re-lists; without this it would re-open a dialog the user dismissed during that window,
     // because open()'s same-name dedupe only applies while the dialog is still topmost.
     topName: function () { var t = topEntry(); return t ? t.name : null; },
+    // The topmost dialog's panel, for tests and the P8 Show me harness.
+    topPanel: function () { var t = topEntry(); return t ? t.panel : null; },
     // Exposed so ext_vt.js's own inline model dropdown (ContextBar, a second surface that
     // predates this dialog and is NOT built via open()/REGISTRY) can render the SAME
     // model-update nudge banner instead of forking a second copy — see modelUpdateNotice's

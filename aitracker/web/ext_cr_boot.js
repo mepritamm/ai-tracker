@@ -335,6 +335,7 @@ window.CR = window.CR || {};
     }
   }
   var events = null;
+  var cfgSeen = null;
   function eventVisibility() {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       if (events) { events.close(); events = null; }
@@ -351,8 +352,20 @@ window.CR = window.CR || {};
         loadSide();
         if (cur) poll();
       };
-      source.addEventListener('v', function () {
+      source.addEventListener('v', function (ev) {
         if (events !== source) return;
+        // The event payload carries the config counter; a change means a
+        // setting was written in some tab. Help re-reads its state and an
+        // open Config dialog re-reads /api/config. No polling was added.
+        try {
+          var d = ev && ev.data ? JSON.parse(ev.data) : null;
+          if (d && typeof d.cfg === 'number') {
+            if (cfgSeen !== null && d.cfg !== cfgSeen) {
+              emit('config:changed', { cfg: d.cfg });
+            }
+            cfgSeen = d.cfg;
+          }
+        } catch (e) {}
         loadSide();
         if (cur) poll();
       });
@@ -505,6 +518,7 @@ window.CR = window.CR || {};
   on('open:config', function (p) {
     var payload = { server: { terminalEnabled: termEnabled, maxTerms: termsMax } };
     if (p && p.section) payload.section = p.section;
+    if (p && p.show) payload.show = String(p.show);
     dialog('config', payload);
   });
 
@@ -897,7 +911,12 @@ window.CR = window.CR || {};
     });
   });
 
-  window.CR.openConfigSection = function (section) { setView('cr'); dialog('config', {section: section}); };
+  window.CR.openConfigSection = function (section, opts) {
+    setView('cr');
+    var payload = { section: section };
+    if (opts && opts.show) payload.show = String(opts.show);
+    dialog('config', payload);
+  };
   window.CR.openInsights = function () { setView('cr'); go('insights'); };
   window.CR.openSession = function (id) { if (getUiMode() === 'next') go('detail', id); else if (typeof pick === 'function') pick(id); };
 
@@ -1319,12 +1338,43 @@ window.CR = window.CR || {};
   }
 
   // ----------------------------------------------------------------------
-  // Hash routes for Setup and Help. `#help`, `#help/topic/<id>`,
-  // `#help/guide/<gid>[/<sid>]`, `#help/search?q=…`. Anything else is left
+  // Hash routes for Setup and Help, plus `#config/<Section>?show=<anchor>`
+  // (P8). The Config route opens the dialog on that section and, only when
+  // `show` is present, rings the one matching control. Anything else is left
   // to the app's existing session-hash behaviour.
   // ----------------------------------------------------------------------
+  function parseConfigHash(hash) {
+    var m = /^#config(?:\/([^?]*))?(?:\?(.*))?$/.exec(String(hash || ''));
+    if (!m) return null;
+    var section = m[1] || '';
+    var show = '';
+    try { section = decodeURIComponent(section); } catch (e) {}
+    String(m[2] || '').split('&').forEach(function (pair) {
+      if (!pair) return;
+      var i = pair.indexOf('=');
+      var k = i < 0 ? pair : pair.slice(0, i);
+      if (k !== 'show') return;
+      show = i < 0 ? '' : pair.slice(i + 1);
+      try { show = decodeURIComponent(show); } catch (e2) {}
+    });
+    return { section: section || 'Interface', show: show };
+  }
+
   function routeFromHash() {
     var hash = String((window.location && window.location.hash) || '');
+    var cfgRoute = parseConfigHash(hash);
+    if (cfgRoute) {
+      if (getUiMode() !== 'next') {
+        try { localStorage.setItem('tracker.ui', 'next'); } catch (e) {}
+        setView('cr');
+      } else if (!mounted) {
+        ensureMounted();
+      }
+      if (window.CR && typeof window.CR.openConfigSection === 'function') {
+        window.CR.openConfigSection(cfgRoute.section, { show: cfgRoute.show });
+      }
+      return true;
+    }
     if (/^#help(\/|$)/.test(hash)) {
       if (getUiMode() !== 'next') {
         try { localStorage.setItem('tracker.ui', 'next'); } catch (e) {}
@@ -1351,6 +1401,7 @@ window.CR = window.CR || {};
     go: go,
     ensureMounted: ensureMounted,
     routeFromHash: routeFromHash,
+    parseConfigHash: parseConfigHash,
     applyQueryOverride: applyQueryOverride,
     currentHelpTopic: currentHelpTopic,
     helpOpensInSecondTab: helpOpensInSecondTab
