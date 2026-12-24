@@ -75,6 +75,14 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > `image_node`) per request and returns it as png/jpeg/gif/webp with `nosniff` and `no-store`; nothing is written.*
    > *Data note (unread markers and prompt library, user-approved 2026-12-19: "Add a data note"): two more app-owned, gitignored state files are written through `store._load_json`/`_save_json` (atomic, read live), like `flags.json`/`titles.json`. `aitracker/seen.json` maps a session id to its last-seen time; `store.load_seen` initializes it on a list read and `store.mark_seen`/`mark_unread` (via `_mark_seen`) update it when a local caller opens a session or marks it unread. `aitracker/prompts.json` is the prompt library; only `store.save_prompt`, `delete_prompt` and `use_prompt`, from a local caller's save, delete or use, write it. Neither holds a credential or any transcript text beyond the prompt the user saved, and neither touches session logs.*
    > *Data note (Setup and Help state): `aitracker/help_state.py` reads only what `GET /api/config`, `/api/health`, `/api/usage/openrouter?peek=1`, `/api/tunnel`, `/api/update` and the providers' `available()` already read. It starts no process of its own (Claude auth comes from the 60 s cache only); for a local caller only, it runs the same read-only git queries `GET /api/update` already runs. It opens no socket and writes nothing. Its non-local answer carries no health, auth, agent, service, tunnel or update field, and blanks `NOTIFY_CMD`.*
+   > *Data note (plan view, user-requested 2026-12-23/24): `aitracker/plans.py` may list `~/.claude/plans/` and
+   > read `<sid>-drafts/*.md` and `*-of-<sid>.md` there, and may read `~/.claude/file-history/<sid>/<16 hex>@v<N>`
+   > backups that a transcript's `file-history-snapshot`/`file-history-delta` line names for a `.md` under
+   > `~/.claude/plans/` (regular files only, no symlink followed, each ≤ 256 KiB). It returns their text through
+   > `/api/session`, `/api/plans` and `/api/plan`. From transcripts it keeps only the path, time, tool, author
+   > and written content of Write/Edit/MultiEdit/Bash calls whose target is a `.md` under `~/.claude/plans/`,
+   > and the path, version, backup name and time of those file-history lines. Nothing is written, no process is
+   > started and no socket is opened.*
 7. **Confirm the real log shape** — open an actual `~/.claude/projects/*.jsonl` or `~/.augment/sessions/*.json` — before writing or changing a parser. Guessing a schema is the #1 cause of bad fixes here.
 8. Keep the `BrokenPipeError`/`ConnectionResetError` guards — clients disconnect mid-poll every 2s.
 

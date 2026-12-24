@@ -432,7 +432,7 @@ class TestParseSessionCache(_Env):
         a, b = parse_any("sess"), parse_any("sess2")
         self.assertEqual(a["id"], "sess")
         self.assertEqual(b["id"], "sess2")
-        self.assertTrue({("claude.transcript.v1", self.main), ("claude.transcript.v1", other)} <= set(util._FOLD_CACHE))
+        self.assertTrue({("claude.transcript.v2", self.main), ("claude.transcript.v2", other)} <= set(util._FOLD_CACHE))
 
     def test_shells_pass_cached_and_output_stays_live(self):
         s1 = parse_shells(self.main)

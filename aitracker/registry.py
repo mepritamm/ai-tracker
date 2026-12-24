@@ -20,6 +20,7 @@ from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, r
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component
 from .overview import empty_heartbeat, headline, list_headline
+from . import plans
 
 
 PROVIDERS = [ClaudeProvider(), AuggieProvider(),
@@ -108,6 +109,12 @@ def all_sessions(include_hidden=True):
         parent = fork_parent_of(sid, forks)
         if parent:
             continued_from[sid] = parent
+    # Plan view (plan §3.2): one index scan for the whole listing, then the cheap
+    # per-row status/unread shape. A failure here must not sink the list.
+    try:
+        plan_idx = plans.index()
+    except Exception:
+        plan_idx = {}
     mode = config.HEADER_LINE
     for s in out:
         sid = s.get("id", "")
@@ -119,6 +126,16 @@ def all_sessions(include_hidden=True):
         at = at if isinstance(at, (int, float)) else 0
         end = None if mark and s.get("turn_end_is_mtime") else s["turn_end"]
         s["unread"] = bool(mark.get("manual") or (isinstance(end, (int, float)) and end > at))
+        # Plan view: `plan` is None for every provider with no plan file (Auggie,
+        # Augment ext, Claude without one), set once here at the seam. The awaiting
+        # now_line never overwrites a wait/permission line the row already shows.
+        s["plan"] = plans.row(sid, plan_idx,
+                                   0 if mark.get("manual") else at,
+                                   s.get("last_reply_at"),
+                                   s.get("tail_first_at"), s.get("last_edit_at"))
+        if s["plan"] and s["plan"]["status"] == "awaiting" \
+                and not (s.get("now_line") or "").startswith("⧖"):
+            s["now_line"] = "⧖ plan awaiting your review"
         s["pinned"] = sid in pins
         s["gateway"] = gateway_of(s.get("model"))
         s["model_label"] = model_label(s.get("model"))
@@ -213,6 +230,15 @@ def newest_models():
     _newest_models_cache["at"] = now
     _newest_models_cache["val"] = val
     return val
+
+
+def plan_events(sid):
+    """(events, backups) for the plan revision route, through the provider seam."""
+    p = provider_for(sid)
+    try:
+        return p.plan_events(sid) if p else ([], [])
+    except Exception:
+        return [], []
 
 
 def provider_for(sid):
@@ -442,6 +468,8 @@ def parse_any(sid):
     # with no extra round trip.
     d["continued_as"] = resolve_fork_child(sid)
     d["continued_from"] = fork_parent_of(sid)
+    # Plan view: every provider's detail carries the key; only Claude fills it.
+    d.setdefault("plan", None)
     # Links-panel liveness: mark each `files` entry with `alive` (local path still on
     # disk, or unconditionally True for a remote URL) and de-dupe by normalized path --
     # see util.annotate_liveness for why this lives HERE (the one seam both providers'

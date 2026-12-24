@@ -162,6 +162,48 @@ def _selfcheck():
                 self.assertIsNone(rows["auggie:fixture"]["wrapper"])
                 self.assertIsNone(other["meta"]["wrapper"])
 
+        def test_plan_view_claude_and_auggie(self):
+            import json
+            import tempfile
+            from . import plans as _plans
+            from .providers import claude as _c
+            sid = "11111111-2222-3333-4444-555555555555"
+            with tempfile.TemporaryDirectory(prefix="tracker-plan-selfcheck-") as tmp:
+                pdir = os.path.join(tmp, "plans")
+                draft = os.path.join(pdir, sid + "-drafts")
+                proj = os.path.join(tmp, "projects", "p")
+                auggie_dir = os.path.join(tmp, "augment", "sessions")
+                for d in (draft, proj, auggie_dir, os.path.join(tmp, "file-history")):
+                    os.makedirs(d, exist_ok=True)
+                body = "# Selfcheck plan\n"
+                ppath = os.path.join(draft, "plan-for-review.md")
+                with open(ppath, "w") as fh:
+                    fh.write(body)
+                tpath = os.path.join(proj, sid + ".jsonl")
+                with open(tpath, "w") as fh:
+                    fh.write(json.dumps({"type": "user", "sessionId": sid,
+                                         "message": {"role": "user", "content": "plan it"}}) + "\n")
+                    fh.write(json.dumps({"type": "assistant", "sessionId": sid,
+                        "message": {"role": "assistant", "content": [
+                            {"type": "tool_use", "id": "w1", "name": "Write",
+                             "input": {"file_path": ppath, "content": body}}]}}) + "\n")
+                with open(os.path.join(auggie_dir, "a1.json"), "w") as fh:
+                    json.dump({"sessionId": "a1", "chatHistory": [
+                        {"finishedAt": "2026-06-27T05:47:50Z",
+                         "exchange": {"request_message": "hi", "response_text": "yo"}}]}, fh)
+                with mock.patch.multiple(config, PLANS=pdir, FILE_HISTORY=os.path.join(tmp, "file-history"),
+                                         PROJECTS=os.path.join(tmp, "projects"),
+                                         AUGGIE_SESSIONS=auggie_dir), \
+                     mock.patch.multiple(_c, load_tasks=lambda *a: [], load_titles=lambda: {},
+                                         load_notes=lambda: {}, load_ledger=lambda: [],
+                                         _host_start=lambda *a: 0, _blocked_jobs=lambda: {},
+                                         live_waits=lambda: {}, job_for=lambda *a: None,
+                                         mcp_state=lambda *a: {}, child_agent_sessions=lambda *a: [],
+                                         parse_shells=lambda *a, **k: []):
+                    detail = _c.parse_session(tpath)
+                    self.assertEqual(detail["plan"]["title"], "Selfcheck plan")
+                    self.assertIsNone(registry.parse_any("auggie:a1")["plan"])
+
         def test_fsmonitor_children_are_not_work(self):
             for group in (100, 90):  # plain foreground and a non-exec wrapper's group
                 with self.subTest(group=group):

@@ -4,6 +4,7 @@ import stat
 from collections import Counter
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
+from .. import plans
 from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
 from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, permission_decision
 from ..overview import build_overview, build_heartbeat
@@ -512,6 +513,13 @@ def _tail_scan_raw(path, nbytes=96000):
     shell_launches = {}   # tool_use_id -> True, Bash run_in_background calls seen in this tail
     shell_ids = {}        # tool_use_id -> harness shell id, from that launch's matching tool_result
     shell_done = set()    # harness shell/task ids marked done via <task-notification> in this tail
+    # Plan view (plan §3.2): the newest prompt the user TYPED in this tail, the tail's first
+    # timestamp (so a list row can say "unknown" when the window doesn't reach back to a
+    # reply), and the newest non-plan Write/Edit (the "being built" signal). Tracker notes
+    # and subagent hand-backs are not replies — plans.is_human_reply is the one test.
+    last_reply = None
+    tail_first = None
+    last_edit = None
     cwd = branch = ""     # latest cwd / gitBranch in this tail ("HEAD" = detached = no branch)
     cwd_hist = []         # every cwd seen, oldest first (deduped + reversed below)
     wt, wt_seen = None, False   # latest `worktree-state` worktreeSession; null clears it
@@ -536,6 +544,10 @@ def _tail_scan_raw(path, nbytes=96000):
                 if "api-request-route" in line:
                     route_seen = route_latest_invalid = True
                 continue
+            if tail_first is None:
+                _t0 = o.get("timestamp")
+                if isinstance(_t0, str) and _t0:
+                    tail_first = _ts_epoch(_t0) or None
             if o.get("type") == "system" and o.get("subtype") == "turn_duration":
                 turn_end = _ts_epoch(o.get("timestamp")) or turn_end
             if o.get("type") == "api-request-route":
@@ -557,6 +569,11 @@ def _tail_scan_raw(path, nbytes=96000):
                 wt, wt_seen = (ws if isinstance(ws, dict) else None), True
             if o.get("type") == "system" and o.get("subtype") == "compact_boundary":
                 turn, turn_seen_prompt = "", False
+            q = _queued_prompt(o)
+            if q and not is_tracker_line(q) and _prompt_kept(q) and plans.is_human_reply(q):
+                _ep = _ts_epoch(o.get("timestamp"))
+                if _ep > 0:
+                    last_reply = max(last_reply or 0.0, _ep)
             m = o.get("message")
             if not isinstance(m, dict):
                 continue
@@ -585,6 +602,12 @@ def _tail_scan_raw(path, nbytes=96000):
                                 bash_cmds[b["id"]] = cmdtxt[:60]
                             if inp.get("run_in_background"):
                                 shell_launches[b["id"]] = True
+                        elif b.get("name") in ("Write", "Edit", "MultiEdit"):
+                            fp = (b.get("input") or {}).get("file_path")
+                            if isinstance(fp, str) and not plans.is_plan_path(fp):
+                                _ep = _ts_epoch(o.get("timestamp"))
+                                if _ep > 0:
+                                    last_edit = max(last_edit or 0.0, _ep)
                     elif bt == "text":
                         t = (b.get("text") or "").strip()
                         if t and not t.startswith("<"):     # skip command/system echoes
@@ -619,6 +642,12 @@ def _tail_scan_raw(path, nbytes=96000):
                         b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text").strip() if isinstance(c, list) else ""
                     if s and not s.startswith("<"):
                         last = "user_prompt"                 # user typed; assistant hasn't answered -> working
+                    if s:
+                        disp = _slash_prompt(s) if s.startswith("<") and "<command-name>" in s else s
+                        if disp and _prompt_kept(disp) and plans.is_human_reply(disp):
+                            _ep = _ts_epoch(o.get("timestamp"))
+                            if _ep > 0:
+                                last_reply = max(last_reply or 0.0, _ep)
                     if o.get("type") == "user" and s and (not s.startswith("<") or _slash_prompt(s)):
                         turn_seen_prompt, turn = True, None
     except OSError:
@@ -635,7 +664,8 @@ def _tail_scan_raw(path, nbytes=96000):
             "last_text": last_text, "model": model, "fail_cmd": fail_cmd, "turn_end": turn_end,
             "shells_running": shells_running, "last": last, "turn": turn, "turn_read_failed": turn_read_failed,
             "cwd": cwd, "cwds": cwds[:16], "wt": wt, "wt_seen": wt_seen, "gitBranch": branch,
-            "route": route, "route_seen": route_seen, "route_latest_invalid": route_latest_invalid}
+            "route": route, "route_seen": route_seen, "route_latest_invalid": route_latest_invalid,
+            "last_reply": last_reply, "tail_first": tail_first, "last_edit": last_edit}
 
 
 def _tail_fields(path, nbytes=96000):
@@ -693,7 +723,7 @@ def _session_meta(path):
     except OSError:
         return {"cwd": "", "title": "", "source": "", "prompt": "", "first": 0, "waiting": False, "ended": False, "sessionKind": None,
                 "pr_num": None, "pr_url": None, "pr_repo": None, "pr_state": "", "last_text": "", "model": "", "fail_cmd": None,
-                "shells_running": 0}
+                "shells_running": 0, "last_reply": None, "tail_first": None, "last_edit": None}
     hit = _META_CACHE.get(path)
     if hit and hit[0] == mt:
         return hit[1]
@@ -751,6 +781,11 @@ def _session_meta(path):
         # bounded tail read -- see _tail_scan's `shells_running` docstring section for the
         # launch/task-notification join and its deliberate undercount-on-purpose bias.
         "shells_running": ts["shells_running"],
+        # Plan view (plan §3.2): newest typed prompt, tail-window start, and newest
+        # non-plan write in this SAME bounded tail -- the list row's plan status inputs.
+        "last_reply": ts.get("last_reply"),
+        "tail_first": ts.get("tail_first"),
+        "last_edit": ts.get("last_edit"),
         # PR data is the expensive half — a full-file scan (collect_prs et al, ~1ms median but
         # ~28ms at the p95 file size) that this cheap 40-line/tail-only pass must not eat. Only
         # an ENDED session can ever render as a Landed tile (ext_cr_board.js's sessionState()),
@@ -1924,6 +1959,11 @@ def list_sessions(limit=200):
             "fail_cmd": sm.get("fail_cmd"),
             "job": jobs.get(sid),                    # header job shape or None (seam -> headline, then dropped)
             "last_text": sm.get("last_text") or "",  # newest tail narration (same cached tail read)
+            # Plan view (plan §3.2): the list-row plan status inputs, all off the same
+            # bounded tail read -- newest typed reply, tail start, newest non-plan write.
+            "last_reply_at": sm.get("last_reply"),
+            "tail_first_at": sm.get("tail_first"),
+            "last_edit_at": sm.get("last_edit"),
         })
     return out
 
@@ -2423,6 +2463,7 @@ def _agent_file_pass(af, mt):
     hbl = {"turns": [], "calls": [], "iv": {}, "labels": {}}
     files, prs, pst, spawned = {}, {}, {}, {}
     arts = {}
+    plan_events = []   # plan writes in THIS agent transcript (plan view)
     deliveries, handbacks, successful = [], {}, set()
     segs, seg_start, last_msg_ep = [], None, 0.0
     first_ts = stop_ts = None
@@ -2513,8 +2554,19 @@ def _agent_file_pass(af, mt):
                                         fe["last"] = last_ts
                                     if nm == "Write":
                                         fe["created"] = True
+                                pev = plans.plan_event(
+                                    "Write" if nm == "Write" else
+                                    "MultiEdit" if nm == "MultiEdit" else
+                                    "Edit" if nm == "Edit" else "NotebookEdit",
+                                    finp, last_ts, by="agent", agent=aid)
+                                if pev:
+                                    plan_events.append(pev)
                             elif nm == "Bash":                      # agents open PRs too
                                 ac = (b.get("input") or {}).get("command", "")
+                                pev = plans.plan_event("Bash", {"command": ac}, last_ts,
+                                                       by="agent", agent=aid)
+                                if pev:
+                                    plan_events.append(pev)
                                 if PR_CREATE_RE.search(ac):
                                     pr_ids.add(b.get("id"))
                                 collect_prs(prs, ac, last_ts)
@@ -2564,7 +2616,7 @@ def _agent_file_pass(af, mt):
         "segs": segs, "open_start": seg_start, "last_msg_ep": last_msg_ep,
         "n_stop": n_stop, "stop_after": stop_after, "stop_ts": stop_ts, "last_ts": last_ts,
         "finished": sc.get("finished") is True, "tuid": s_str("toolUseId"),
-        "path": af, "deliveries": deliveries,
+        "path": af, "deliveries": deliveries, "plan_events": plan_events,
         "handbacks": [(handbacks[k], k) for k in handbacks if k in successful],
         "sdepth": sd if isinstance(sd, int) and not isinstance(sd, bool) and sd > 0 else 0,
         "row": {
@@ -2623,7 +2675,8 @@ def _agent_entry(af):
     return st.st_mtime, e
 
 
-def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, reports=None, mix=None):
+def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, reports=None, mix=None,
+                 plan_events=None):
     """Parse background-agent transcripts: what each one is, doing, and whether it's live.
     Also harvests PRs the agents generated (a `gh pr create`/MCP in a subagent) + their state,
     so a PR opened by a background agent is attributed to the session — not lost with the subagent.
@@ -2658,6 +2711,14 @@ def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, rep
         if cost is not None:
             _cost_merge(cost["tok"], e["cost"])
             cost["per"].append((e["aid"], e["row"]["desc"], _acc_usd(e["cost"])))
+        if plan_events is not None:
+            # cached entries are frozen: copy, then label with the agent's short label
+            label = (e.get("hb") or {}).get("labels", {}).get(e["aid"], ("", ""))[0]
+            for pev in e.get("plan_events") or []:
+                pev = dict(pev)
+                pev["by"] = "agent"
+                pev["agent"] = label or e["aid"]
+                plan_events.append(pev)
         if hb is not None:
             h = e["hb"]
             hb["turns"].extend(h["turns"])
@@ -3152,7 +3213,7 @@ _PASS_NAMES = ("agents", "arts", "asks", "cmds", "commits", "cost_state", "cost_
                "hb_desc", "hb_iv", "hb_turns", "meta", "mcp_seen", "mix", "n_search", "narrative", "parse_error", "report_seen",
                "pr_states", "prs", "reads", "requests", "t_first", "t_last", "task_defs",
                "task_order", "task_status", "task_times", "tests", "text_last", "todos", "tok_in",
-               "tok_out", "images")
+               "tok_out", "images", "plan_events", "plan_backups")
 
 
 def _tp_init():
@@ -3176,6 +3237,8 @@ def _tp_init():
     task_defs = {}          # id -> {"content","activeForm","desc"}, resolved from task_creates
     task_status = {}        # id -> latest normalized status, from TaskUpdate ("last update wins")
     files = {}            # path -> {ops, last, created}
+    plan_events = []      # plan writes (Write/Edit/MultiEdit/Bash) for the plan view
+    plan_backups = []     # file-history backups named for a plan path
     reads = {}            # path -> last ts
     cmds = []             # bash commands, each {id, t, cmd, kind}
     commits = []          # {t, msg}
@@ -3282,6 +3345,9 @@ def _tp_step(state, raw, line_no):
                   "entrypoint", "aiTitle", "customTitle"):
             if o.get(k):
                 meta[k] = o[k]  # last value wins
+        if o.get("type") in ("file-history-snapshot", "file-history-delta"):
+            state["plan_backups"].extend(plans.backup_events(o))
+            return
         r_ = o.get("toolUseResult")
         if isinstance(r_, dict) and r_.get("agentId") and r_.get("description"):
             hb_desc[r_["agentId"]] = r_["description"]   # the Agent call's short label (heartbeat by_agent)
@@ -3494,11 +3560,18 @@ def _tp_step(state, raw, line_no):
                     if fp and isinstance(fp, str):
                         e = files.setdefault(fp, {"path": fp, "ops": 0, "created": True})
                         e["ops"] += 1; e["last"] = ts; e["created"] = True
+                    pev = plans.plan_event("Write", inp, ts)
+                    if pev:
+                        state["plan_events"].append(pev)
                 elif name in EDIT_TOOLS:
                     fp = inp.get("file_path") or inp.get("notebook_path")
                     if fp and isinstance(fp, str):
                         e = files.setdefault(fp, {"path": fp, "ops": 0, "created": False})
                         e["ops"] += 1; e["last"] = ts
+                    pev = plans.plan_event(name if name in ("Edit", "MultiEdit") else "Edit",
+                                           inp, ts)
+                    if pev:
+                        state["plan_events"].append(pev)
                 elif name == "Read":
                     fp = inp.get("file_path")
                     if fp and isinstance(fp, str):
@@ -3509,6 +3582,9 @@ def _tp_step(state, raw, line_no):
                     cmds.append({"id": bid, "t": ts, "cmd": c[:200], "kind": k})
                     if c:
                         bash_cmd_text[bid] = c[:60]  # for fail_cmd above, same [:60] as _tail_scan's
+                    pev = plans.plan_event("Bash", inp, ts)
+                    if pev:
+                        state["plan_events"].append(pev)
                     if PR_CREATE_RE.search(c):       # its result URL is a created PR
                         pr_create_ids.add(bid)
                     collect_prs(prs, c, ts)                    # a command's PR ref alone isn't "worked on"
@@ -3562,10 +3638,10 @@ def _transcript_pass(path):
 
 def _profiled_transcript(path):
     if not config.TRACKER_PROFILE_PASS:
-        return file_fold("claude.transcript.v1", path, _TP_FOLD)
+        return file_fold("claude.transcript.v2", path, _TP_FOLD)
     start = time.perf_counter()
     try:
-        return file_fold("claude.transcript.v1", path, _TP_FOLD)
+        return file_fold("claude.transcript.v2", path, _TP_FOLD)
     finally:
         mode = fold_last_event() or 'unknown'
         count = int(mode == 'full')
@@ -3577,8 +3653,11 @@ def parse_session(path):
     _p = _profiled_transcript(path)
     (agents, arts, asks, cmds, commits, cost_state, cost_tok, context_series, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns,
      meta, mcp_seen, mix, n_search, narrative, parse_error, report_seen, pr_states, prs, reads, requests, t_first, t_last,
-     task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out, images) = (
-        _p[k] for k in _PASS_NAMES)
+     task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out, images, \
+        plan_events, plan_backups) = (_p[k] for k in _PASS_NAMES)
+    # The cached pass is shared: never mutate it. The detail owns its own lists.
+    plan_events = list(plan_events)
+    plan_backups = list(plan_backups)
     sid = meta.get("sessionId") or os.path.basename(path)[:-6]
     # Ledger is advisory and live, not part of the cached transcript pass. Avoid
     # assigning a provenance when duplicate text makes a hash match ambiguous.
@@ -3646,7 +3725,12 @@ def parse_session(path):
         if t["running"] and t["agent"]:
             open_by.setdefault(t["agent"], []).append(t["id"])
     agent_reports = []
-    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(path, hb_ag, agent_cost, hs, open_by, arts, agent_reports, mix)
+    agent_plan_events = []
+    agents_bg, newest_agent, agent_files, agent_prs, agent_pr_states = parse_agents(
+        path, hb_ag, agent_cost, hs, open_by, arts, agent_reports, mix,
+        plan_events=agent_plan_events)
+    plan_events.extend(agent_plan_events)
+    plan_events.sort(key=lambda e: _ts_epoch(e.get("t")) or 0)
     # The parent pass is cached: merge into fresh collections and deduplicate by full text.
     narrative = list(narrative)
     seen = set(report_seen)
@@ -3786,9 +3870,14 @@ def parse_session(path):
         # next prompt/resume once it's idle. Which one is the server's call, not the client's.
         "push_when": push_when(True, max(st.st_mtime, newest_agent), time.time()),
     }
+    # Plan view: the file on disk is the body (a plan edited outside the session wins);
+    # the transcript/backups explain its revisions. Built before the overview so the
+    # "Now: plan awaiting your review" line sees the same server-owned status.
+    result["plan"] = plans.build(sid, plan_events, plan_backups, requests, result["files"])
     result["overview"] = build_overview(result, todos, result["files"], cmds, commits,
                                          tests, agents, requests, narrative, agents_bg,
-                                         time.time() - result["mtime"], t_first, t_last)
+                                         time.time() - result["mtime"], t_first, t_last,
+                                         plan=result["plan"])
     if sid in job_blocked:     # the detail banner reads overview.now; show the job's question, not the last narration
         result["overview"]["now"] = "⧖ " + now_phrase(job_blocked[sid])
     result["heartbeat"] = build_heartbeat(hb_turns, hb_calls, hb_iv, hb_ag["labels"])
@@ -3996,6 +4085,23 @@ class ClaudeProvider(Provider):
     def parse(self, sid):
         path = find_session(sid)
         return parse_session(path) if path else None
+
+    def plan_events(self, sid):
+        # plan §3.2: the cached main-transcript pass plus the subagent transcripts.
+        path = find_session(sid)
+        if not path:
+            return [], []
+        p = _profiled_transcript(path)
+        events = list(p.get("plan_events") or [])
+        backups = list(p.get("plan_backups") or [])
+        agent_events = []
+        try:
+            parse_agents(path, plan_events=agent_events)
+        except Exception:
+            agent_events = []
+        events.extend(agent_events)
+        events.sort(key=lambda e: _ts_epoch(e.get("t")) or 0)
+        return events, backups
 
     def image(self, sid, ref):
         path = find_session(sid)

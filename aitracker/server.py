@@ -13,7 +13,7 @@ from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, ma
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
-from .registry import all_sessions, parse_any, search_shared, search_session, drill, _attached_pty, provider_for, lineage
+from .registry import all_sessions, parse_any, search_shared, search_session, drill, _attached_pty, provider_for, lineage, plan_events
 from .providers import claude as claude_provider
 from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
@@ -398,6 +398,7 @@ _RO_GET_ALLOW = frozenset((
     "/", "/api/list", "/api/session", "/api/lineage", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/image", "/api/flags", "/api/tunnel",
     "/api/config", "/api/events", "/api/retention", "/api/help", "/api/help/state",
+    "/api/plans", "/api/plan",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
@@ -1658,3 +1659,8 @@ for _m in _term_modules():
     except ModuleNotFoundError as e:
         if e.name != "%s.%s" % (__package__, _m):
             raise
+
+# Plan view: read-only routes (plan §3.2). Imported here, after EXTRA_GET exists,
+# because registry/providers import plans lazily and plans.register() needs the table.
+from .plans import register as _plans_register
+_plans_register(EXTRA_GET, all_sessions, parse_any, plan_events)

@@ -121,6 +121,16 @@ NARRATION_CAP = 40000
 NARR_PAGE = 60          # narration entries per /api/session page + per /api/narration fetch
 
 
+# Plan view (Claude Code's "plan for review" files). Read-only; late-bound via config
+# so tests can repoint them. See aitracker/plans.py and the conventions data note.
+PLANS = os.path.expanduser("~/.claude/plans")
+FILE_HISTORY = os.path.expanduser("~/.claude/file-history")
+PLAN_MAX_BYTES = 262144          # body cap (256 KiB)
+PLAN_MAX_REVISIONS = 40          # revision strip keeps the newest
+PLAN_DIFF_LINES = 400            # one revision's unified diff
+PLANS_PAGE = 100                 # /api/plans page size
+
+
 AUGGIE_SESSIONS = os.path.join(AUGMENT_DIR, "sessions")
 
 

@@ -1,0 +1,204 @@
+# Plan view — server leg progress (branch `plan-view`)
+
+Scope: SERVER + tests only, per the leg brief. No `aitracker/web/*` file was touched, no server was
+started or stopped (8787/8790 untouched). The primary checkout was never edited.
+
+## Files and functions
+
+### New `aitracker/plans.py`
+- `SID_RE`, `BACKUP_RE`; `is_plan_path(path)` (the one ".md under `config.PLANS`" test).
+- `index()` — one `os.scandir(config.PLANS)`; `<sid>-drafts/*.md` (newest `.md` in the dir) and
+  `*-of-<sid>.md`; skips symlinks/non-regular/over-cap; memoized on the dir tree's mtimes/sizes.
+- `read_body(path, mtime, size)` — `O_NOFOLLOW`, regular, ≤ `PLAN_MAX_BYTES`, memoized `(path,mtime,size)`.
+- `plan_event(tool, inp, ts, by, agent)` — the ONE Write/Edit/MultiEdit/Bash recogniser (Bash heredoc
+  `cat > p <<'EOF' … EOF` / `<<EOF` / `<<-EOF`, `tee p`; `tee` without a heredoc is a body-less write).
+- `backup_events(o)` / `read_backup(sid, name)` — snapshot `trackedFileBackups` and delta
+  `trackingPath`/`backup`; null v1 names skipped; `SID_RE`/`BACKUP_RE` re-checked, `O_NOFOLLOW`,
+  regular, ≤ cap.
+- `is_human_reply(req)` — typed prompts only: not `from_tracker`, not `util.TRACKER_LINE_PREFIX`,
+  not `Another Claude session sent a message…`, not `<…`.
+- `status(plan_at, last_reply_at, work_after)` — pure → `(status, label)`.
+- `build(sid, events, backups, requests, files, idx)` — the detail `plan` dict. File on disk is the
+  body; events+backups merged by time (a backup equal to the previous known body is dropped, repeated
+  snapshot entries deduped); Edit/MultiEdit rebuilt only on a unique `old` match, else `has_body:false`;
+  numbering, +/- counts via `difflib`, cap 40 (newest kept, renumbered).
+- `revision(sid, n, events, backups)` — body + unified diff vs the previous, 400-line cap, `None` when
+  out of range.
+- `row(sid, idx, seen_at, last_reply_at, tail_first, last_edit_at)` — the list-row `plan` shape.
+- `list_plans(status, project, q, from, to, offset, limit)` — paged index.
+- `get_plans(h, p)` / `get_plan(h, p)` / `register(extra_get, all_sessions, parse_any, plan_events)`.
+  Registry functions are passed into `register` (and cached in `_REG`) so the standalone bundle, which
+  has no package for relative imports, can call them. `_all_sessions`/`_parse_any`/`_plan_events` fall
+  back to package imports for direct callers.
+
+### `aitracker/config.py`
+`PLANS`, `FILE_HISTORY`, `PLAN_MAX_BYTES = 262144`, `PLAN_MAX_REVISIONS = 40`,
+`PLAN_DIFF_LINES = 400`, `PLANS_PAGE = 100` (all late-bound via `config.NAME`).
+
+### `aitracker/providers/claude.py`
+- Imports `plans`.
+- `_tail_scan_raw` now also returns `last_reply` (newest typed prompt in the tail; tracker notes,
+  hand-backs and `_prompt_kept` rejects excluded), `tail_first` (first timestamp in the window) and
+  `last_edit` (newest non-plan Write/Edit/MultiEdit). `_session_meta` carries them; `list_sessions`
+  rows carry `last_reply_at` / `tail_first_at` / `last_edit_at`.
+- `_PASS_NAMES` gains `plan_events`, `plan_backups`; `_tp_init` seeds both; `_tp_step`:
+  `file-history-snapshot`/`-delta` lines go to `plans.backup_events` and return; Write/Edit/MultiEdit/Bash
+  tool_uses append `plans.plan_event(...)`. Fold kind bumped `claude.transcript.v1` →
+  `claude.transcript.v2`.
+- `_agent_file_pass` collects `plan_events`; `parse_agents(..., plan_events=None)` merges them
+  (copy, `by="agent"`, the agent's short label). Cached entries are never mutated.
+- `parse_session`: copies the cached lists, merges agent events (sorted), builds `result["plan"]`
+  before `build_overview`, passes `plan=` to it.
+- `ClaudeProvider.plan_events(sid)` → `(events, backups)` from the cached main pass + `parse_agents`.
+
+### `aitracker/providers/base.py`
+`Provider.plan_events(self, sid): return [], []`.
+
+### `aitracker/registry.py`
+- `from . import plans` (top-level; `plans` imports only config/util, so no cycle).
+- `all_sessions()`: `plans.index()` once; each row gets `s["plan"] = plans.row(sid, idx, seen_at, …)`
+  (`seen_at` is `0` for a manual unread mark, so the badge honours it), and an awaiting row's
+  `now_line` becomes `⧖ plan awaiting your review` unless a `⧖` wait/permission line already owns it.
+- `parse_any()`: `d.setdefault("plan", None)` (Auggie/Augment get null at the seam).
+- `plan_events(sid)`: dispatches to `provider_for(sid).plan_events(sid)`.
+
+### `aitracker/overview.py`
+`build_overview(..., plan=None)`: after running agents, before the in-progress todo:
+`now = "⧖ Plan awaiting your review — " + _first_line(title, 120)`, `now_kind = "plan"`.
+
+### `aitracker/server.py`
+`/api/plans`, `/api/plan` added to `_RO_GET_ALLOW`; bottom-of-file
+`_plans_register(EXTRA_GET, all_sessions, parse_any, plan_events)`.
+
+### `scripts/bundle.py`
+`plans.py` added to `ORDER` (before providers/registry/server); `plans.` rewritten to `plans_`.
+`plans.py` exports the matching aliases (`plans_index`, `plans_row`, `plans_build`, `plans_status`,
+`plans_plan_event`, `plans_backup_events`, `plans_is_plan_path`, `plans_is_human_reply`,
+`_plans_index`, `_plans_row`, `_plans_register`). Verified: `make bundle` compiles and the standalone
+`dist/tracker.py` serves `/api/plans`, a Claude detail `plan`, a list row `plan`, and
+`list_plans()` from a temp `HOME`.
+
+### `.claude/rules/conventions.md`
+Data note for `~/.claude/plans` + `~/.claude/file-history`, worded as plan §3.2 (user-approved,
+decisions 16 and 19).
+
+## Shapes as built
+
+Detail `plan` (Claude; `null` for Auggie/Augment and Claude sessions with no plan file):
+```json
+{"path": "…/.claude/plans/<sid>-drafts/plan-for-review.md", "kind": "draft|native",
+ "title": "first '# ' line, else file stem", "body": "file on disk (≤256 KiB)",
+ "truncated": false, "updated_at": 1766524080.0,
+ "status": "awaiting|replied|building", "status_label": "Awaiting your review|You replied|Being built",
+ "revisions": [{"n":1,"t":"…","tool":"Write|Edit|MultiEdit|Bash|backup",
+                "by":"session|agent|outside","agent":null,"added":25,"removed":0,
+                "has_body":true}],
+ "edited_outside": false, "edited_outside_at": null}
+```
+List-row `plan` (all providers, set at the seam): `{"at": <mtime>, "unread": bool,
+"status": "awaiting|replied|building|unknown", "status_label": "…"}` or `null`.
+Awaiting rows also get `now_line = "⧖ plan awaiting your review"` unless the row already has a
+`⧖` wait/permission line.
+
+`GET /api/plans?status=&project=&q=&from=&to=&offset=0&limit=100` →
+```json
+{"plans": [{"sid","title","project","cwd","path","kind","updated_at","status",
+            "status_label","revisions":null,"live","unread"}],
+ "total": N, "offset": o, "next_offset": o+len | null,
+ "counts": {"awaiting","replied","building","unknown","all"},
+ "projects": [...], "now": <epoch>}
+```
+Sorted `updated_at desc, sid`. `limit` clamped 1..100 (default 100), `offset` ≥ 0; bad ints fall
+back like `/api/narration`. `from`/`to` are `YYYY-MM-DD` local days, inclusive, malformed ignored.
+`counts` are computed after project/q/date filters and before the status filter + paging, so the
+chips stay meaningful; `projects` after q/date filters (ignoring project/status) so the picker
+stays usable.
+
+`GET /api/plan?id=<sid>` → `{"plan": <detail plan>}`. When the session's transcript is gone
+but its plan file is still indexed, the plan is built from the file (so an index row never 404s);
+404 only when neither exists.
+`GET /api/plan?id=<sid>&rev=<n>` → `{"n","t","tool","by","body"|null,"diff"|null}`;
+400 for a non-uuid id or non-integer rev; 404 when the revision is out of range.
+
+## Tests
+`tests/test_plans.py` (31 tests, stdlib unittest) covers: index both name shapes + symlink/.txt/
+non-uuid/oversize ignores; `plan_event` Write/Edit/MultiEdit/Bash heredoc+tee/non-plan/malformed;
+backup snapshot/delta/null/bad-name/oversize/symlink; status four cases + tracker-note/hand-back
+exclusion; Claude Write→reply→Edit = 2 revisions awaiting; reply + non-plan write = building;
+reply-only = replied; tracker note + hand-back stays awaiting; backup revision only when new;
+edited-outside flag with the file winning; same-body mtime skew not flagged; subagent heredoc
+revision; ambiguous Edit rebuilds no body; 45-revision cap keeps newest and renumbers; tail-scan
+reply/edit fields; row statuses/unread; overview plan line + agents precedence; Auggie/Augment
+`plan: null` at the seam; row `plan` + unread flips; awaiting now_line + permission line wins;
+routes registered + in `_RO_GET_ALLOW`; bad id 400; rev out of range 404; paging over 250 plans
+(limit 100/500/x, offset 200, counts stable across pages); date/query filters.
+`aitracker/cli.py` `_selfcheck()` gains `test_plan_view_claude_and_auggie`.
+
+### Red proofs (each fix reverted with a scoped Edit, test watched fail, then restored)
+| Fix reverted | Test that went red |
+|---|---|
+| `is_human_reply` tracker/hand-back/`<` exclusions | `StatusTests.test_only_typed_prompts_are_replies`, `PlanBuildTests.test_tracker_note_and_handback_do_not_count_as_reply` |
+| `build` body-vs-newest-revision comparison | `PlanBuildTests.test_edited_outside_flag_and_file_wins` |
+| Write `plan_event` append in `_tp_step` | `PlanBuildTests.test_write_reply_edit_is_awaiting_with_two_revisions` |
+| `all_sessions` `s["plan"] = plans.row(...)` | `SeamTests.test_rows_carry_plan_and_unread_flips` |
+| `build_overview` plan branch | `OverviewTests.test_awaiting_plan_line_and_agents_win` |
+| `_RO_GET_ALLOW` plan paths | `RouteTests.test_registered_and_read_only` |
+| `parse_agents` plan-event merge | `PlanBuildTests.test_subagent_heredoc_revision` |
+| `plans.row` unknown-window branch | `RowTests.test_row_statuses_and_unread` |
+| tail-scan `last_reply`/`tail_first`/`last_edit` | `TailScanTests.test_reply_window_and_last_edit` |
+| revision cap keeps newest | `PlanBuildTests.test_revision_cap_keeps_newest_and_renumbers` |
+| backup equal-to-previous drop | `PlanBuildTests.test_backup_revision_only_when_new` |
+| `parse_session` `result["plan"] = plans.build(...)` | `PlanBuildTests.test_reply_only_is_replied` |
+| index symlink + regular-file guards | `PlanIndexTests.test_symlinked_md_is_skipped` |
+| `_read_capped` size cap | `BackupTests.test_read_backup_guards` |
+| `is_plan_path` root guard | `PlanEventTests.test_non_plan_and_malformed` |
+| `_apply_edits` unique-match rule | `PlanBuildTests.test_ambiguous_edit_has_no_rebuilt_body` |
+| `get_plan` uuid guard | `RouteTests.test_bad_id_and_missing_revision` |
+| `get_plans` limit clamp | `RouteTests.test_paging_over_250_plans` |
+| `q` filter | `RouteTests.test_date_and_query_filters` |
+| `/api/plan` orphan fallback (test written first, watched 404) | `RouteTests.test_plan_without_a_transcript_still_reads` |
+All restored; `python -m unittest tests.test_plans` is green (31 tests).
+
+## Deviations from the plan (deliberate)
+1. **`edited_outside` mtime clause.** The plan says "file body differs from the newest
+   transcript-derived body, **or mtime newer than every revision**". Applied literally, every plan
+   is flagged: a real Write's file mtime is ~1.3 s after its transcript timestamp (measured on
+   849bdd21). As built: when a transcript-derived body exists, only a body difference flags; the
+   mtime clause (with 2 s skew) is used only when no body could be reconstructed. The body-differs
+   case the plan tests is unchanged.
+2. **`/api/plans` counts/projects scope.** The plan says they cover "the filtered set before paging".
+   As built, `projects` is computed after q/date filters (ignoring project/status) so the picker
+   doesn't collapse to the selected project, and `counts` after project/q/date but before the status
+   filter so the status chips keep showing their totals (matching the mockup).
+3. **`revisions` on index rows is `null`** (the shape allows `count|null`); computing counts would
+   require parsing every session's transcript on every page.
+4. **UI tests not added here.** The SPA source checks and the `tests/test_render_smoke.py` plan
+   fixture in §3.4 belong to the UI legs (no `web/` files in this leg's scope).
+5. **`plans.register` takes the registry functions as arguments** rather than importing them, so the
+   standalone bundle can register the routes; the package path is unchanged behaviourally.
+6. **Tail-scan reply parity.** `_tail_scan_raw` applies `_prompt_kept` in addition to
+   `plans.is_human_reply`, so its `last_reply` matches the detail's `requests` filter (`Caveat:` and
+   `[Request interrupted` are not replies either).
+7. **List status for plans whose session is outside the provider's list window** is `unknown` (no
+   cheap reply/tail data), never a fabricated awaiting.
+
+## Other test files touched (not new tests)
+- `tests/test_pass_cache.py`: fold cache key `claude.transcript.v1` → `claude.transcript.v2` (the
+  plan requires the bump so a cached pass can't lack the new keys).
+- `tests/test_tunnel_readonly.py`: the exact `_RO_GET_ALLOW` set gains `/api/plans`, `/api/plan`.
+
+## Gate status
+- `python -m unittest tests.test_plans`: 31 tests OK (after every red proof restored).
+- `python -m unittest tests.test_page_bundle tests.test_integration.TestBundle tests.test_pass_cache
+  tests.test_tunnel_readonly tests.test_plans`: OK (bundle rebuilt first; re-run after the
+  status-rename and orphan-route changes).
+- `make check`: PASS on the final HEAD (`EXIT=0`, the runner prints `selfcheck ok`), including
+  after the orphan-route addition and the bundle/status-rename fixes.
+- `python -m aitracker --selfcheck`: 5467 tests, one failure —
+  `test_suite_never_reads_the_real_config_json` (`tests/test_wrapper_health.py`). This is a
+  pre-existing full-discover ordering effect, not this change: `test_term_vt.py`'s
+  `TestTermRendererConfigDefault` reloads `config`, which resets `config.CONFIG_FILE` to the
+  package dir, and `TestSuiteHermetic` runs later in the same process. Reproduced with just those
+  two classes on this tree (it fails there too); `make check` runs each module in its own
+  subprocess, where `test_wrapper_health` passes. The earlier run's `test_resume_identity`
+  error was a load-sensitive mock flake; it passes alone and did not recur.

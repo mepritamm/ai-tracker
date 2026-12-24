@@ -43,7 +43,7 @@ def list_headline(s, mode):
 
 
 def build_overview(d, todos, files, cmds, commits, tests, agents, requests,
-                   narrative, agents_bg, idle, t_first, t_last):
+                   narrative, agents_bg, idle, t_first, t_last, plan=None):
     """Concrete Goal / Now / So-far that a cold reader can understand at a glance."""
     c = d["counts"]
     m = d["meta"]
@@ -67,6 +67,11 @@ def build_overview(d, todos, files, cmds, commits, tests, agents, requests,
         if lead:
             now += " — " + _first_line(lead, 140)
         kind = "agents"                 # which panel the "now" click should jump to
+    elif plan and plan.get("status") == "awaiting":
+        # A plan written after the user's last typed reply is waiting on them. Sits
+        # below running agents (the session is still working) and above the todo line.
+        now = "⧖ Plan awaiting your review — " + _first_line(plan.get("title") or "", 120)
+        kind = "plan"
     elif ip:
         now = "▶ " + (ip.get("activeForm") or ip["content"])
         kind = "todo"

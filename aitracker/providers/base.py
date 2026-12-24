@@ -20,6 +20,9 @@ class Provider:
     def parse(self, sid):    # full id -> detail dict (or None if not found)
         return None
 
+    def plan_events(self, sid):  # (events, backups) for the plan view; Claude only
+        return [], []
+
     def image(self, sid, ref):
         return None
 
