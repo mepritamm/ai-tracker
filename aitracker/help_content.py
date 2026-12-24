@@ -1065,6 +1065,7 @@ def apply_overrides(manifest, overrides):
         edited_fields = []
         latest = 0
         changed = False
+        changed_builtin = {}
         for field, record in fields.items():
             if field not in EDITABLE_FIELDS.get(kind, ()) or not isinstance(record, dict):
                 continue
@@ -1081,9 +1082,14 @@ def apply_overrides(manifest, overrides):
                 latest = max(latest, record["at"])
             if record.get("base") != base_hash(target, field):
                 changed = True
+                # Compare needs the current built-in text of exactly the fields
+                # that moved under the edit; the merged item only has the edit.
+                changed_builtin[field] = _builtin_field(target, field) or ""
         if edited_fields:
             edits[target] = {"fields": sorted(edited_fields), "at": latest,
                              "builtin_changed": changed}
+            if changed_builtin:
+                edits[target]["builtin"] = changed_builtin
     manifest["edits"] = edits
     manifest["stale_overrides"] = stale
     return manifest
@@ -1105,6 +1111,10 @@ def manifest(overrides=None):
     """The whole Setup and Help payload: built-ins, merged prose, edit markers and a
     content version for the ETag."""
     merged = apply_overrides(_builtin_manifest(), overrides or {})
+    # The edit UI renders exactly these fields and counters; the server stays
+    # the source of the allowlist and the limits it validates.
+    merged["editable"] = {kind: list(fields) for kind, fields in EDITABLE_FIELDS.items()}
+    merged["field_max"] = dict(FIELD_MAX)
     merged["version"] = _digest({k: merged[k] for k in
                                  ("topics", "guides", "actions", "hints", "reference", "agents")})
     return merged

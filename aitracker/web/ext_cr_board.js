@@ -913,7 +913,10 @@ window.CR = window.CR || {};
       els.viewSessions = h('div', { class: 'cr-view cr-sessions-view', id: 'cr-view-sessions' });
       els.viewDetail = h('div', { class: 'cr-view', id: 'cr-view-detail' });
       els.viewInsights = h('div', { class: 'cr-view', id: 'cr-view-insights' });
+      // Setup and Help is the fifth view (route/view id stays `help`).
+      els.viewHelp = h('div', { class: 'cr-view', id: 'cr-view-help' });
       els.viewInsights.hidden = true;
+      els.viewHelp.hidden = true;
       els.viewSessions.hidden = true;
       els.viewDetail.hidden = true;
 
@@ -965,6 +968,7 @@ window.CR = window.CR || {};
       els.content.appendChild(els.viewSessions);
       els.content.appendChild(els.viewDetail);
       els.content.appendChild(els.viewInsights);
+      els.content.appendChild(els.viewHelp);
 
       els.main.appendChild(els.topbar);
       els.main.appendChild(els.content);
@@ -2274,6 +2278,31 @@ window.CR = window.CR || {};
       }
       return wrap;
     }
+    // One search: the Setup and Help index is served by CR.help (built from
+    // GET /api/help + /api/help/state). The palette never re-derives content.
+    function helpSearchRows(q) {
+      if (!(window.CR && CR.help && typeof CR.help.search === 'function')) return [];
+      try { return CR.help.search(q, { limit: 8 }) || []; } catch (e) { return []; }
+    }
+    function helpResultMeta(entry) {
+      if (entry.kind === 'Setting') {
+        return entry.key + ' = ' + entry.valueText +
+          (entry.modified ? ' · Changed from default' : '');
+      }
+      if (entry.kind === 'Shortcut') return entry.value || entry.summary || '';
+      if (entry.kind === 'Capability') return entry.where || entry.summary || '';
+      return entry.summary || '';
+    }
+    function openHelpEntry(entry) {
+      if (!entry) return;
+      if (entry.action && entry.action.kind === 'config' && ctx && typeof ctx.emit === 'function') {
+        ctx.emit('open:config', { section: entry.action.section });
+        return;
+      }
+      if (!entry.href) return;
+      try { window.location.hash = entry.href; } catch (e) {}
+      if (window.CR && CR.help && typeof CR.help.route === 'function') CR.help.route();
+    }
     function paletteRows(query) {
       var views = [
         {label: 'Board', run: function () { if (ctx && ctx.go) ctx.go('board'); }},
@@ -2296,14 +2325,20 @@ window.CR = window.CR || {};
       var pop = els.topSearchPop, q = String(searchQuery || '').trim();
       pop.innerHTML = '';
       topSearchActions = [];
-      var views = paletteRows(q);
+      // `?` limits the palette to help; `>` to settings + actions. Both are
+      // answered by CR.help.search, so sessions and views step aside.
+      var prefix = q.charAt(0);
+      var helpOnly = prefix === '?';
+      var settingsOnly = prefix === '>';
+      var limited = helpOnly || settingsOnly;
+      var views = limited ? [] : paletteRows(q);
       if (views.length) pop.appendChild(h('div', {class: 'cr-topsearch-heading'}, ['Views']));
       views.forEach(function (view) {
         var idx = topSearchActions.push(view.run) - 1;
         pop.appendChild(h('button', {type: 'button', role: 'option', class: 'cr-topsearch-view',
           'aria-selected': String(idx === topSearchActive), onclick: function () { runTopSearchAction(idx); }}, [view.label]));
       });
-      if (q) {
+      if (q && !limited) {
         var matching = sessionsSearchQuery === q;
         var hits = matching && sessionsSearchResults ? decorateSearchHits(sessionsSearchResults, lastState.sessions || []) : [];
         if (!matching || (sessionsSearchLoading && !hits.length)) {
@@ -2325,6 +2360,27 @@ window.CR = window.CR || {};
             'aria-selected': String(allIdx === topSearchActive), onclick: function () { runTopSearchAction(allIdx); }}, ['See all ' + hits.length + ' results →']));
         }
         if (matching && sessionsSearchTruncated) pop.appendChild(h('div', {class: 'cr-topsearch-empty'}, ['More results — refine your search.']));
+      }
+      if (q) {
+        var helpRows = helpSearchRows(q);
+        if (helpRows.length) {
+          pop.appendChild(h('div', {class: 'cr-topsearch-heading'}, ['Setup and Help']));
+          helpRows.forEach(function (entry) {
+            var idx = topSearchActions.push(function () { openHelpEntry(entry); }) - 1;
+            pop.appendChild(h('button', {type: 'button', role: 'option',
+              class: 'cr-topsearch-hit cr-topsearch-help', 'data-kind': entry.kind,
+              'aria-selected': String(idx === topSearchActive),
+              onclick: function () { runTopSearchAction(idx); }}, [
+              h('span', {class: 'cr-topsearch-kind'}, [entry.kind.toUpperCase()]),
+              h('span', {class: 'cr-topsearch-help-title'}, [entry.title]),
+              h('small', {class: 'cr-topsearch-help-meta'}, [helpResultMeta(entry)])
+            ]));
+          });
+        } else if (limited) {
+          pop.appendChild(h('div', {class: 'cr-topsearch-empty'}, [
+            'No help matches “' + q.slice(1) + '”.'
+          ]));
+        }
       }
       if (topSearchActive >= topSearchActions.length) topSearchActive = topSearchActions.length - 1;
       pop.hidden = false;
@@ -2592,10 +2648,12 @@ window.CR = window.CR || {};
         onclick: function () { ctx && ctx.emit && ctx.emit('open:config'); }
       }, [glyph('gear', ''), h('span', { class: 'cr-topbar-label' }, ['Config'])]));
 
+      // Setup and Help (decision 4): the top-bar entry opens the whole screen.
+      // The old Help dialog is retired; `?` opens the same screen in context.
       els.topbar.appendChild(topIconButton({
-        class: 'cr-icon-btn', title: 'Help', ariaLabel: 'Help',
-        onclick: function () { ctx && ctx.emit && ctx.emit('open:help'); }
-      }, [glyph('help', ''), h('span', { class: 'cr-topbar-label' }, ['Help'])]));
+        class: 'cr-icon-btn cr-setup-help', title: 'Setup and Help', ariaLabel: 'Setup and Help',
+        onclick: function () { ctx && ctx.emit && ctx.emit('open:help', {}); }
+      }, [glyph('help', ''), h('span', { class: 'cr-topbar-label' }, ['Setup and Help'])]));
 
       buildThemeControl();
 
@@ -3339,11 +3397,9 @@ window.CR = window.CR || {};
       document.addEventListener('keydown', function (e) {
         if (!root.isConnected || !isBoardActive()) return;
         if (isTypingTarget(e)) return;
-        if (e.key === '?') {
-          e.preventDefault();
-          ctx && ctx.emit && ctx.emit('open:help');
-          return;
-        }
+        // `?` is bound once, globally, in ext_cr_boot.js (it must work on
+        // every view, not just the board). The board's old board-only branch
+        // was removed so one key press cannot open Setup and Help twice.
         if (e.key === 'Escape') {
           if (railOverlayOpen) { closeRailOverlay(); return; }
           if (activeFilter) { setFilter(activeFilter); }
@@ -3516,7 +3572,7 @@ window.CR = window.CR || {};
       // that accessor. Same "expose internals for the bootstrap" pattern as
       // boardTiles/sessionState below, not a new mount contract: mount(root,
       // ctx)/update(state) are unchanged.
-      viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail, insights: els.viewInsights }; },
+      viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail, insights: els.viewInsights, help: els.viewHelp }; },
       // exposed for tests / a bootstrap that wants the pure derivations directly
       boardTiles: boardTiles,
       sessionState: sessionState,

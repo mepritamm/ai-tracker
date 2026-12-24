@@ -4,6 +4,7 @@ import unittest
 
 from tests.test_cr_rail_polish import _HAS_NODE, _read_page, _extract_script_content, _run_node, make_session, NOW
 from tests.test_cr_rail_cap_and_selection import _dom_preamble, _DOM_MID, _extract_marker_json
+from aitracker import help_content
 
 
 class TestTopSearchPage(unittest.TestCase):
@@ -210,3 +211,79 @@ function reply(q,id) { pending[q]({json:function () { return Promise.resolve([{i
         self.assertEqual(data['ids'], ['new-result'])
         self.assertEqual(data['query'], '')
         self.assertNotIn('late-result', data['text'])
+
+
+@unittest.skipUnless(_HAS_NODE, 'node not available')
+class TestTopSearchHelpSection(unittest.TestCase):
+    """The palette answers from the same Setup and Help index, with the same
+    `?`/`>` prefixes as the help screen."""
+
+    @classmethod
+    def setUpClass(cls):
+        manifest = help_content.manifest()
+        state = {"cfg": {
+            "LIVE_WINDOW": {"value": 120, "default": 300},
+            "GATEWAY": {"value": "anthropic", "default": "anthropic"},
+        }}
+        tail = r'''
+var out = {};
+var root = makeReal('div'); root.isConnected = true; docBody.appendChild(root);
+window.CR.help.setData(window.__HELP_MANIFEST__, window.__HELP_STATE__);
+window.setTimeout = function (fn) { fn(); return 1; };
+window.clearTimeout = function () {};
+window.fetch = function (url) {
+  var body = url.indexOf('/api/search') === 0 ? [] : {};
+  return Promise.resolve({headers:{get:function () { return null; }},
+    json:function () { return Promise.resolve(body); }});
+};
+window.CR.board.mount(root, {});
+window.CR.board.update({sessions: [], now: NOW});
+var input = findByAttr(root, 'id', 'cr-topsearch-input');
+function type(q) { input.value = q; input._listeners.input({target: input}); }
+function pop() { return findByAttr(root, 'id', 'cr-topsearch-list'); }
+function headings() {
+  return queryAllReal(pop(), '.cr-topsearch-heading').map(allTextIn);
+}
+type('LIVE_WINDOW');
+var rows = queryAllReal(pop(), '.cr-topsearch-help');
+out.liveHelp = rows.length;
+out.liveFirstKind = rows.length ? rows[0].getAttribute('data-kind') : null;
+out.liveText = allTextIn(pop());
+type('?pin');
+out.questionSessions = headings().filter(function (t) { return t === 'Sessions'; }).length;
+out.questionHelp = queryAllReal(pop(), '.cr-topsearch-help').length;
+type('>');
+var kinds = queryAllReal(pop(), '.cr-topsearch-help').map(function (r) {
+  return r.getAttribute('data-kind');
+});
+out.gtOnly = kinds.length > 0 && kinds.every(function (k) {
+  return k === 'Setting' || k === 'Action';
+});
+console.log('===TOPSEARCH_HELP===' + JSON.stringify(out));
+'''
+        script = "\n".join([
+            _dom_preamble(),
+            "window.__HELP_MANIFEST__ = " + json.dumps(manifest) + ";",
+            "window.__HELP_STATE__ = " + json.dumps(state) + ";",
+            _extract_script_content(_read_page()),
+            _DOM_MID,
+            "var NOW=" + str(NOW) + ";",
+            tail,
+        ])
+        rc, stdout, stderr = _run_node(script)
+        if rc:
+            raise AssertionError(stderr)
+        cls.data = _extract_marker_json(stdout, '===TOPSEARCH_HELP===')
+
+    def test_setting_result_appears_with_live_value(self):
+        self.assertGreater(self.data['liveHelp'], 0)
+        self.assertEqual(self.data['liveFirstKind'], 'Setting')
+        self.assertIn('LIVE_WINDOW = 120', self.data['liveText'])
+        self.assertIn('Changed from default', self.data['liveText'])
+
+    def test_question_prefix_hides_sessions(self):
+        self.assertEqual(self.data['questionSessions'], 0)
+        self.assertGreater(self.data['questionHelp'], 0)
+
+    def test_gt_prefix_only_offers_settings_and_actions(self):
+        self.assertTrue(self.data['gtOnly'])

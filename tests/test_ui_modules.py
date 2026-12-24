@@ -44,6 +44,8 @@ MANIFEST = {
     "ext_vt.css": "shared",
     "ext_vt.js": "shared",
     "ext_z_lineage.css": "cr",
+    "ext_zzz_help.css": "cr",
+    "ext_zzz_help.js": "cr",
     "ext_zz_insights.css": "cr",
     "ext_zz_recovery.css": "shared",
     "ext_compose.css": "shared",

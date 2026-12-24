@@ -131,7 +131,7 @@ function openHost(name, payload) {
 
 var out = {};
 out.config = openHost('config', { section: 'Board' });
-out.help = openHost('help', {});
+out.flags = openHost('flags', { flags: [] });
 out.agentMap = openHost('agent-map', { sessionId: 's', session: { meta: { title: 'T' }, agents_bg: [] } });
 out.login = openHost('claude-login', { tty: 'T1', title: 'Login' });
 out.lineage = openHost('fork-lineage', { sid: 's' });
@@ -148,16 +148,8 @@ out.lineageLanes = lineageRows.map(function (r) {
 });
 window.CR.dialogs.close();
 
-// Capability table: Help's default tab is Coverage, generated from the same
-// CAPABILITIES list the registry exposes.
-window.CR.dialogs.open('help', {});
-out.capabilityCount = window.CR.dialogs.CAPABILITIES.length;
-out.capabilityText = allTextIn(root);
-window.CR.dialogs.close();
-out.capabilityClosed = window.CR.dialogs.topName();
-
 // Escape order: the shared router closes only the front CR layer per press.
-window.CR.dialogs.open('help', {});
+window.CR.dialogs.open('config', { section: 'Board' });
 window.CR.dialogs.open('flags', { flags: [] });
 out.orderTop = window.CR.dialogs.topName();
 window.CR.dialogs.open('flags', { flags: [] });   // same-name update, no second copy
@@ -200,7 +192,7 @@ _LEGACY_TAIL = r'''
 var root = makeReal('div'); root.isConnected = true; docBody.appendChild(root);
 window.CR.dialogs.mount(root, { icon: function () { return ''; }, on: function(){}, emit: function(){} });
 var out = {};
-window.CR.dialogs.open('help', {});
+window.CR.dialogs.open('flags', { flags: [] });
 out.top = window.CR.dialogs.topName();
 out.wraps = root.querySelectorAll('.cr-dialog-wrap').length;
 window.CR.dialogs.toast({ text: 'standalone' });
@@ -326,7 +318,7 @@ class TestCrModalStack(unittest.TestCase):
         cls.out = _marker_json(stdout, "===MODAL_STACK===")
 
     def test_every_host_opens_in_ui_modals_and_escape_closes_it(self):
-        for name in ("config", "help", "agentMap", "login", "lineage"):
+        for name in ("config", "flags", "agentMap", "login", "lineage"):
             rec = self.out[name]
             self.assertTrue(rec["front"], name)
             self.assertEqual(rec["wraps"], 1, name)
@@ -337,16 +329,10 @@ class TestCrModalStack(unittest.TestCase):
             self.assertEqual(rec["wrapsAfter"], 0, name)
             self.assertFalse(rec["frontAfter"], name)
 
-    def test_capability_table_renders_from_the_shared_registry(self):
-        self.assertEqual(self.out["capabilityCount"], 61)
-        self.assertIn("61", self.out["capabilityText"])
-        self.assertIn("capabilities", self.out["capabilityText"])
-        self.assertIsNone(self.out["capabilityClosed"])
-
     def test_escape_closes_only_the_front_layer_in_order(self):
         self.assertEqual(self.out["orderTop"], "flags")
         self.assertEqual(self.out["orderWraps"], 2)
-        self.assertEqual(self.out["orderAfterFirst"], "help")
+        self.assertEqual(self.out["orderAfterFirst"], "config")
         self.assertEqual(self.out["orderWrapsAfterFirst"], 1)
         self.assertIsNone(self.out["orderAfterSecond"])
         self.assertFalse(self.out["orderFrontAfterSecond"])
@@ -418,7 +404,7 @@ class TestCrLegacyHostStillWorksWithoutUi(unittest.TestCase):
         cls.out = _marker_json(stdout, "===LEGACY_STACK===")
 
     def test_legacy_host_opens_and_closes(self):
-        self.assertEqual(self.out["top"], "help")
+        self.assertEqual(self.out["top"], "flags")
         self.assertEqual(self.out["wraps"], 1)
         self.assertEqual(self.out["afterClose"], 0)
 

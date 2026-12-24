@@ -181,7 +181,11 @@ class RefreshBehaviourTest(unittest.TestCase):
         self.assertEqual(keys["afterPlain"], 1, "plain r on a non-editable target must refresh once")
 
     def test_help_lists_r_shortcut(self):
-        self.assertIn("['r', 'Refresh now']", self.page)
+        # Setup and Help's shortcuts are server content now (GET /api/help),
+        # not a literal in the served page.
+        from aitracker import help_content
+        self.assertIn(["r", "Refresh now"], help_content.REFERENCE["shortcuts"])
+        self.assertNotIn("['r', 'Refresh now']", self.page)
 
 
 if __name__ == "__main__":

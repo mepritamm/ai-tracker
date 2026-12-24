@@ -187,6 +187,9 @@ window.CR = window.CR || {};
   // ----------------------------------------------------------------------
   var state = { view: 'board', sid: '' };
   var els = {};
+  // Last non-Help view, so Back from a #help route returns where the user was
+  // (the previous hash is a real history entry — plan §4.3).
+  var lastNonHelpView = 'board';
 
   // STRUCTURAL FIX (app shell disappearing in detail): `els.shell` is the ONE
   // element handed to CR.board.mount() — board now builds the rail + top bar
@@ -218,12 +221,25 @@ window.CR = window.CR || {};
   // slots CR.board built inside the persistent shell (see ensureMounted),
   // never the shell itself — so the rail + top bar are never touched here.
   function showView(view) {
-    view = (view === 'detail') ? 'detail' : (view === 'sessions') ? 'sessions' : (view === 'insights') ? 'insights' : 'board';
+    view = (view === 'detail') ? 'detail'
+      : (view === 'sessions') ? 'sessions'
+      : (view === 'insights') ? 'insights'
+      : (view === 'help') ? 'help' : 'board';
     state.view = view;
+    if (view !== 'help') lastNonHelpView = view;
     if (els.viewBoard) els.viewBoard.hidden = (view !== 'board');
     if (els.viewSessions) els.viewSessions.hidden = (view !== 'sessions');
     if (els.viewDetail) els.viewDetail.hidden = (view !== 'detail');
     if (els.viewInsights) els.viewInsights.hidden = (view !== 'insights');
+    if (els.viewHelp) els.viewHelp.hidden = (view !== 'help');
+    // First-visit hints are P4; the call is wired now so P4 needs no boot edit.
+    var slot = view === 'board' ? els.viewBoard
+      : view === 'sessions' ? els.viewSessions
+      : view === 'detail' ? els.viewDetail
+      : view === 'insights' ? els.viewInsights : els.viewHelp;
+    if (window.CR && CR.help && typeof CR.help.hint === 'function') {
+      try { CR.help.hint(view, slot); } catch (e) {}
+    }
   }
 
   function go(view, sessionId) {
@@ -241,7 +257,10 @@ window.CR = window.CR || {};
       window.scheduleSeen(visibleSid, function () { return getUiMode() === 'next' && state.view === 'detail' && state.sid === visibleSid; });
     }
     if (view === 'insights' && window.CR.insights && typeof window.CR.insights.load === 'function') window.CR.insights.load();
-    if (view === 'board' || view === 'sessions') {
+    if (view === 'help') {
+      if (window.CR && CR.help && typeof CR.help.load === 'function') CR.help.load();
+      if (window.CR && CR.help && typeof CR.help.route === 'function') CR.help.route();
+    } else if (view === 'board' || view === 'sessions') {
       if (typeof loadSide === 'function') loadSide();
     } else if (state.sid && typeof poll === 'function') {
       poll();
@@ -424,14 +443,70 @@ window.CR = window.CR || {};
   // ----------------------------------------------------------------------
   on('ui:backToClassic', function () { setView('classic'); });
 
-  on('open:help', function () { dialog('help', {}); });
+  // Setup and Help (decision 4). The screen lives in ext_zzz_help.js; if that
+  // file failed to load, say so rather than leaving the entry dead.
+  function helpLoadFailed() {
+    var msg = { title: 'Setup and Help failed to load' };
+    try { if (window.UI && UI.toast) { UI.toast(msg); return; } } catch (e) {}
+    try { if (typeof window.toast === 'function') { window.toast(msg); return; } } catch (e) {}
+  }
+  function helpOpen(payload) {
+    if (window.CR && CR.help && typeof CR.help.open === 'function') CR.help.open(payload || {});
+    else helpLoadFailed();
+  }
+  on('open:help', helpOpen);
+
+  // `?` context: the Config section when Config is topmost, the terminal
+  // concept when the terminal overlay is open, else the current view.
+  function configTopmost() {
+    return !!(window.CR && CR.dialogs && typeof CR.dialogs.topName === 'function' &&
+      CR.dialogs.topName() === 'config');
+  }
+  function configHelpTopic() {
+    var panel = document.querySelector ? document.querySelector('.cr-dialog-config') : null;
+    var topic = panel && panel.getAttribute ? panel.getAttribute('data-help-topic') : null;
+    return topic || 'config:interface';
+  }
+  function terminalOverlayOpen() {
+    return !!(document.querySelector && document.querySelector('.cr-term-overlay.is-open'));
+  }
+  function currentHelpTopic() {
+    if (configTopmost()) return configHelpTopic();
+    if (terminalOverlayOpen()) return 'concept:terminal';
+    return 'view:' + (state.view || 'board');
+  }
+  function helpOpensInSecondTab() {
+    return configTopmost() || terminalOverlayOpen();
+  }
+  function helpTypingTarget(e) {
+    var t = e && e.target;
+    if (!t) return false;
+    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable) return true;
+    try { if (t.closest && t.closest('.xterm, #cr-term-root')) return true; } catch (err) {}
+    var root = document.getElementById ? document.getElementById('cr-term-root') : null;
+    return !!(root && root.contains && t !== root && root.contains(t));
+  }
+  // The one global `?` binding (the board's old board-only one is deleted).
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== '?') return;
+    if (helpTypingTarget(e)) return;
+    if (getUiMode() !== 'next') return;
+    e.preventDefault();
+    var payload = { topic: currentHelpTopic() };
+    if (helpOpensInSecondTab()) payload.newTab = true;
+    helpOpen(payload);
+  });
   // Fix 2e: Config's payload contract (cr_dialogs.js's own doc-comment on renderConfig)
   // says the caller supplies `payload.server` from data it already has — this used to
   // pass {} always, so every server-backed row silently fell to its hardcoded fallback.
   // Only pass what this file has genuinely already learned (via fetchTermsMax's single
   // /api/term/list probe); every other field is left undefined on purpose so its row
   // renders its own honest fallback instead of a second guess made here.
-  on('open:config', function () { dialog('config', { server: { terminalEnabled: termEnabled, maxTerms: termsMax } }); });
+  on('open:config', function (p) {
+    var payload = { server: { terminalEnabled: termEnabled, maxTerms: termsMax } };
+    if (p && p.section) payload.section = p.section;
+    dialog('config', payload);
+  });
 
   on('open:flags', function () {
     dialog('flags', buildFlagsPayload());
@@ -947,7 +1022,18 @@ window.CR = window.CR || {};
     els.viewSessions = slots && slots.sessions;
     els.viewDetail = slots && slots.detail;
     els.viewInsights = slots && slots.insights;
+    els.viewHelp = slots && slots.help;
     if (els.viewInsights && window.CR.insights && typeof window.CR.insights.mount === 'function') window.CR.insights.mount(els.viewInsights, ctx);
+    if (!els.viewHelp) {
+      // Board failed to build its slot: give Help an honest bare slot rather
+      // than losing the view entirely.
+      els.viewHelp = document.createElement('div');
+      els.viewHelp.id = 'cr-view-help';
+      els.viewHelp.className = 'cr-view';
+      els.viewHelp.hidden = (state.view !== 'help');
+      if (els.shell) els.shell.appendChild(els.viewHelp);
+    }
+    safeMount('help', els.viewHelp);
     if (!els.viewDetail) {
       // CR.board is missing or its own mount() threw before building the view
       // slots — fall back to a bare slot inside the shell so CR.detail still
@@ -1115,17 +1201,12 @@ window.CR = window.CR || {};
   // ----------------------------------------------------------------------
   // Keyboard.
   //
-  // NOTE: cr_board.js already binds ⌘K/Ctrl+K (focus rail search), j/k (tile
-  // focus), t (open terminal for the focused tile), ? (ctx.emit('open:help')),
-  // and Escape (clear the active triage filter) globally on `document` inside
-  // its own mount() — verified by reading that file, not assumed. Binding the
-  // SAME keys again here would double-fire them (e.g. two stacked Help
-  // dialogs from one `?` press). So this file deliberately does NOT rebind
-  // them; '?' already reaches Help through the 'open:help' bridge above. The
-  // one shortcut genuinely uncovered by any module is Esc-closes-a-dialog,
-  // which cr_dialogs.js's own mount() also already binds on `document`. There
-  // is therefore nothing left for this file to bind without duplicating a
-  // sibling's own listener.
+  // NOTE: cr_board.js binds ⌘K/Ctrl+K (focus rail search), j/k (tile focus),
+  // t (open terminal for the focused tile), and Escape (clear the active
+  // triage filter) globally on `document` inside its own mount(). `?` moved
+  // here, once, because Setup and Help is reachable from every view, not just
+  // the board — see the one global keydown above. Dialog Escape routing stays
+  // with cr_dialogs.js / ui.js.
   // ----------------------------------------------------------------------
 
   // ----------------------------------------------------------------------
@@ -1229,8 +1310,51 @@ window.CR = window.CR || {};
     try {
       var qp = new URLSearchParams(location.search).get('ui');
       if (qp === 'next' || qp === 'classic') localStorage.setItem('tracker.ui', qp);
+      // Decision 7: the classic UI has no Help. A #help link opened while
+      // classic is selected lands in the Control Room's Setup and Help.
+      if (/^#help(\/|$)/.test(String(location.hash || ''))) {
+        localStorage.setItem('tracker.ui', 'next');
+      }
     } catch (e) {}
   }
+
+  // ----------------------------------------------------------------------
+  // Hash routes for Setup and Help. `#help`, `#help/topic/<id>`,
+  // `#help/guide/<gid>[/<sid>]`, `#help/search?q=…`. Anything else is left
+  // to the app's existing session-hash behaviour.
+  // ----------------------------------------------------------------------
+  function routeFromHash() {
+    var hash = String((window.location && window.location.hash) || '');
+    if (/^#help(\/|$)/.test(hash)) {
+      if (getUiMode() !== 'next') {
+        try { localStorage.setItem('tracker.ui', 'next'); } catch (e) {}
+        setView('cr');
+      } else if (!mounted) {
+        ensureMounted();
+      }
+      if (state.view !== 'help') showView('help');
+      if (window.CR && CR.help) {
+        if (typeof CR.help.load === 'function') CR.help.load();
+        if (typeof CR.help.route === 'function') CR.help.route();
+      }
+      return true;
+    }
+    if (state.view === 'help') go(lastNonHelpView || 'board');
+    return false;
+  }
+  try { window.addEventListener('hashchange', routeFromHash); } catch (e) {}
+
+  // Exposed for the Node harness: drive the router/view without a real
+  // browser's hashchange and layout.
+  window.CR.boot = {
+    showView: showView,
+    go: go,
+    ensureMounted: ensureMounted,
+    routeFromHash: routeFromHash,
+    applyQueryOverride: applyQueryOverride,
+    currentHelpTopic: currentHelpTopic,
+    helpOpensInSecondTab: helpOpensInSecondTab
+  };
 
   // ----------------------------------------------------------------------
   // Init — deferred past the end of the whole concatenated <script> (see the
@@ -1241,6 +1365,7 @@ window.CR = window.CR || {};
     registerNav();
     applyQueryOverride();
     if (getUiMode() === 'next') setView('cr'); // mounts, themes, refreshes, shows
+    routeFromHash(); // a #help link opened in classic lands in Setup and Help
   }
   setTimeout(init, 0);
 })();

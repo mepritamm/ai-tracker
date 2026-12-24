@@ -107,12 +107,16 @@ def _extract_json(stdout, marker):
 
 class TestMdLiteForkIsDeleted(unittest.TestCase):
 
-    def test_mdlite_does_not_appear_anywhere_in_the_served_page(self):
-        """Regression guard against the fork coming back under any name --
-        checks the WHOLE assembled page (script + style + markup), not just
-        the extracted bundle, so a stray reference anywhere would be caught."""
+    def test_mdlite_only_appears_in_the_setup_and_help_module(self):
+        """The old dialog fork stays gone. Setup and Help has its own
+        escape-first renderer named mdLite (plan P3); it must be the only
+        place the name appears in the assembled page, so a stray reference
+        anywhere else is caught."""
         html = _read_page()
-        self.assertNotIn("mdLite", html)
+        help_src = _read_web_file("ext_zzz_help.js")
+        self.assertGreater(help_src.count("mdLite"), 0)
+        self.assertEqual(html.count("mdLite"), help_src.count("mdLite"))
+        self.assertNotIn("mdLite", _read_web_file("ext_cr_dialogs.js"))
 
     def test_mdlite_does_not_appear_in_the_source_file_either(self):
         src = _read_web_file("ext_cr_dialogs.js")

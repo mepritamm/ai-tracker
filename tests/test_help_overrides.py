@@ -193,6 +193,20 @@ class TestOverrideMerge(_OverrideCase):
         _, m = self._manifest()
         self.assertTrue(m["edits"][STEP]["builtin_changed"])
 
+    def test_builtin_changed_carries_the_current_builtin_text(self):
+        self._write_file({"version": 1, "entries": {STEP: {
+            "body": {"text": "Mine", "at": 5, "base": "0" * 40}}}})
+        _, m = self._manifest()
+        self.assertEqual(m["edits"][STEP]["builtin"]["body"],
+                         help_content.builtin_item(STEP)["body"])
+
+    def test_manifest_exposes_the_edit_allowlist_and_limits(self):
+        _, m = self._manifest()
+        self.assertEqual(m["editable"]["step"], ["title", "body"])
+        self.assertEqual(m["editable"]["hint"], ["text"])
+        self.assertEqual(m["field_max"]["body"], help_content.FIELD_MAX["body"])
+        self.assertEqual(m["field_max"]["title"], help_content.FIELD_MAX["title"])
+
     def test_built_in_literals_are_unaffected_by_the_file(self):
         before = copy.deepcopy(help_content.GUIDES)
         st, _ = self._post({"target": STEP, "field": "body", "value": "Edited through the route"})

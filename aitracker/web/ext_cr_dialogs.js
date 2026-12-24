@@ -653,79 +653,6 @@
   // Help dialog
   // ---------------------------------------------------------------------------
 
-  // The 60-item capability map (doc 04). This is the data structure Help's Per-tool
-  // tab renders FROM — see the REQUIRED ADDITION in the report: ideally a Python
-  // self-check asserts against this same list so Help can never drift from what
-  // actually shipped; today only this JS copy exists.
-  var CAPABILITIES = [
-    [1, 'Every session, all tools, newest first', 'board'], [2, 'Source badge (7 sources)', 'board'],
-    [3, 'Live dot + 5-minute live window', 'board'], [4, 'Waiting-on-answer end-state', 'board'],
-    [5, 'Just-completed end-state', 'board'], [6, '"N live" filter', 'board'],
-    [7, 'Flag count badge + red edge', 'board'], [8, 'Notes count badge', 'board'],
-    [9, 'Cross-session flag list', 'dialogs'], [10, 'Search sessions, name matches first', 'board'],
-    [11, 'Rename a session', 'detail'], [12, 'Pin above recency', 'board'],
-    [13, 'Agents · repo collapsible group', 'board'], [14, 'In-transcript agents running badge', 'board+detail'],
-    [15, 'New terminal / new Claude session', 'terminal'], [16, 'Manage terminals + live count', 'terminal'],
-    [17, 'Notification bell', 'board'], [18, 'Theme toggle', 'board+dialogs+terminal'],
-    [19, "Idle sessions don't bury live ones", 'board'], [20, 'Progress ring -> progress spine', 'detail'],
-    [21, 'Stat chips (7)', 'detail'], [22, 'State / Activity split', 'detail'],
-    [23, 'Panels collapse to header, persisted', 'detail'], [24, 'Waiting-on-you header state', 'detail'],
-    [25, 'Summary Goal / Now / So far', 'detail'], [26, 'Decisions & open questions', 'detail'],
-    [27, "Narration, its own words", 'detail'], [28, 'Narration prev/next + jump-to-latest', 'detail'],
-    [29, 'Live follow / hold your place', 'detail'], [30, 'Unbounded history, page on scroll', 'detail'],
-    [31, 'Markdown rendering', 'detail'], [32, 'Mermaid -> SVG, 8 families', 'detail'],
-    [33, 'Copy per code block', 'detail'], [34, 'Prompts, incl. slash commands', 'detail'],
-    [35, 'Files + diff per edit', 'detail+dialogs'], [36, 'Up/down context expansion', 'dialogs'],
-    [37, 'Expand all', 'dialogs'], [38, 'Diff <> Rendered markdown', 'dialogs'],
-    [39, 'Open in new tab', 'dialogs'], [40, 'Files written by agents, tagged', 'detail'],
-    [41, 'Commands with pass/fail', 'detail'], [42, 'Pull requests, created only', 'detail'],
-    [43, 'merged/closed badges', 'detail'], [44, 'Agent-opened PRs attributed', 'detail'],
-    [45, 'Links, generated vs worked on (new panel)', 'detail'], [46, 'Plan on the go: add/copy/push/remove', 'detail'],
-    [47, 'Delivery chips (turn-end / on idle / on wake / copy it)', 'detail'], [48, 'Background agents & shells', 'detail'],
-    [49, 'Re-run collapse', 'detail'], [50, 'Show N finished', 'detail'],
-    [51, 'Toast + sound + desktop notification', 'dialogs'], [52, 'Fork lineage banner + back-link', 'detail'],
-    [53, 'Search within the session', 'detail'], [54, 'Command runner + constraint stated', 'detail'],
-    [55, 'Model / effort switchers', 'terminal+detail'], [56, 'Context readout', 'terminal+detail'],
-    [57, 'Open / resume / external terminal', 'detail+terminal'], [58, 'Degraded provider messaging', 'dialogs'],
-    [59, 'Config dialog (new)', 'dialogs'], [60, 'Progress spine (new)', 'detail'], [61, 'Heartbeat panel (new)', 'detail'],
-  ];
-  var OWNER_LABEL = { board: 'Board', detail: 'Detail', terminal: 'Terminal', dialogs: 'Dialogs' };
-
-  var STATE_ROWS = [
-    ['Waiting on you', 'orange', 'Waiting on you · <age>', 'none'],
-    ['Working', 'wheat', 'Working', 'dot pulse, 2.4s'],
-    ['Flagged', 'rust', 'N flags open', 'none'],
-    ['Failing', 'brick', 'fail + command name', 'none'],
-    ['Landed', 'forest', 'Landed', 'none'],
-    ['Idle', 'grey', 'counted, not listed', 'none'],
-  ];
-
-  // Coverage tab's colour legend — round 5's final artboard (`5c`, the authoritative
-  // one per the owner's ruling; the docs were written from round 4 and never caught
-  // up). 5c draws exactly five rows: Waiting on you/orange, Working now/wheat, Your
-  // flags/rust, Evidence/dusk, Failures/brick. This is a COLOUR legend, not a literal
-  // board-state reference — "Evidence" is the detail view's own Evidence column
-  // (ext_cr_detail.js's "Evidence" eyebrow), tinted with --text-dusk, not a session
-  // status word — which is why it's a separate list from STATE_ROWS above (that one
-  // stays a real per-state reference for the States tab: When/Word shown/Motion,
-  // none of which "Evidence" has an honest answer for).
-  //
-  // Judgement call: Landed and Idle are genuine states the board renders (see
-  // ext_cr_board.css's .cr-rail-dot.is-landed / default idle grey, and STATE_ROWS
-  // above) but 5c's five rows don't mention them. Dropping them here would make this
-  // legend incomplete versus what the UI actually shows a viewer, so they're kept as
-  // two extra rows AFTER 5c's five, rather than silently carrying over the previous
-  // (wrong) wording for them.
-  var LEGEND_ROWS = [
-    ['Waiting on you', 'orange', 'Waiting on you · <age>'],
-    ['Working now', 'wheat', 'Working'],
-    ['Your flags', 'rust', 'N flags open'],
-    ['Evidence', 'dusk', 'Evidence'],
-    ['Failures', 'brick', 'fail + command name'],
-    ['Landed', 'forest', 'Landed'],
-    ['Idle', 'grey', 'counted, not listed'],
-  ];
-
   // Providers actually registered in aitracker/registry.py (4, matching "4 tools" in
   // the stat block) and where each is known — from the project README — to degrade.
   //
@@ -756,198 +683,6 @@
     return null;
   }
 
-  var HELP_SHORTCUTS = [
-    ['?', 'Open Help'], ['Esc', 'Close the topmost dialog'], ['⌘K / Ctrl+K', 'Search sessions'],
-    ['r', 'Refresh now'],
-  ];
-  // Sibling modules can add their own rows (e.g. terminal's PTY key bindings, board's
-  // rail shortcuts) without reaching into this file — see CR.dialogs.addHelpShortcuts.
-  function addHelpShortcuts(rows) {
-    (rows || []).forEach(function (r) { HELP_SHORTCUTS.push(r); });
-  }
-
-  var TERMINAL_REFERENCE = [
-    ['Scrollback', 'Mouse wheel; full-screen programs get arrow keys instead.'],
-    ['Copy', 'Cmd+C / Ctrl+Shift+C — plain Ctrl+C always sends SIGINT.'],
-    ['Native selection', 'Hold Shift to force a browser selection even under mouse tracking.'],
-    ['Modified keys', 'Ctrl/Shift/Alt/Meta + arrows, Home/End, Insert/Delete/PgUp/PgDn, F1–F12.'],
-    ['Alt+Enter', 'Sends newline-without-submit, not a submit.'],
-    ['Ctrl+Space', 'Sends NUL.'],
-    ['Mouse reporting', 'Press/drag/release/wheel forwarded to any program that asks for it.'],
-    ['Renderer switch', 'Renderer control — xterm (default) or grid, per terminal. Colours: Config → Terminal → Terminal colours. The toolbar theme button shows in a full-tab terminal (flips that tab until reload) and everywhere with Follow app theme.'],
-    ['Model / effort', '/model <name> and /effort <level> typed into the CLI when it is in the foreground.'],
-  ];
-
-  function helpCoverageTab() {
-    var wrap = h('div', { class: 'cr-help-tab' });
-    wrap.appendChild(h('h3', { class: 'cr-serif-h3' }, ['What this app can see, and what it can’t.']));
-    wrap.appendChild(h('p', { class: 'cr-lede' }, [
-      'It reads the session logs your tools already write. Nothing is sent anywhere, and it never writes into a session.',
-    ]));
-    wrap.appendChild(h('div', { class: 'cr-stat-row' }, [
-      h('div', { class: 'cr-stat cr-stat-forest' }, [h('div', { class: 'cr-stat-num' }, [String(CAPABILITIES.length)]), h('div', { class: 'cr-stat-label' }, ['capabilities'])]),
-      h('div', { class: 'cr-stat cr-stat-neutral' }, [h('div', { class: 'cr-stat-num' }, [String(PROVIDER_NOTES.length)]), h('div', { class: 'cr-stat-label' }, ['tools'])]),
-      h('div', { class: 'cr-stat cr-stat-dusk' }, [h('div', { class: 'cr-stat-num' }, ['0']), h('div', { class: 'cr-stat-label' }, ['bytes leaving'])]),
-    ]));
-    // NOTE (Fix 5, supersedes a prior NOTE here): doc 04's Coverage-tab copy literally
-    // said "58 capabilities" while the capability map below it enumerates 60 rows (2
-    // marked New: the Config dialog and the progress spine, both genuinely shipped —
-    // see docs 03/04) — an audit caught Help disagreeing with what shipped, which is
-    // exactly the drift "Generate the capability table from the same data structure the
-    // tests assert against" (doc 04) exists to prevent. Reconciled by deriving the stat
-    // from CAPABILITIES.length (60) instead of repeating the doc's stale literal;
-    // tests/test_capability_table.py pins this number so the two can't drift again.
-    var table = h('table', { class: 'cr-state-table' });
-    table.appendChild(h('thead', {}, [h('tr', {}, [h('th', {}, ['State']), h('th', {}, ['Colour']), h('th', {}, ['Word shown'])])]));
-    var tbody = h('tbody');
-    LEGEND_ROWS.forEach(function (r) {
-      tbody.appendChild(h('tr', {}, [
-        h('td', {}, [r[0]]),
-        h('td', {}, [h('span', { class: 'cr-swatch cr-swatch-' + r[1] }), ' ' + r[1]]),
-        h('td', { class: 'cr-mono' }, [r[2]]),
-      ]));
-    });
-    table.appendChild(tbody);
-    wrap.appendChild(table);
-
-    wrap.appendChild(h('div', { class: 'cr-seccards' }, [
-      h('div', { class: 'cr-seccard cr-seccard-brick' }, [
-        h('div', { class: 'cr-seccard-title' }, [glyph('alert', 'tn-emo-f'), ' Read this before you expose the server']),
-        h('ul', {}, [
-          h('li', {}, ['The in-browser terminal is an unrestricted shell, reachable wherever the server is — no allowlist applies to it.']),
-          h('li', {}, ['Treat TRACKER_AUTH with the seriousness you’d give a root password, and rotate it if you expose it publicly.']),
-          h('li', {}, ['"Local only" on the external-terminal buttons is best-effort, not a guarantee — a tunnel terminates locally too.']),
-        ]),
-      ]),
-      h('div', { class: 'cr-seccard cr-seccard-forest' }, [
-        h('div', { class: 'cr-seccard-title' }, [glyph('check', 'tn-emo-d'), ' What is actually confined']),
-        h('ul', {}, [
-          h('li', {}, ['cat and ls in the command runner are confined to the session’s own directory — they can’t read your keys.']),
-          h('li', {}, ['The command runner has no shell: argv is shlex.split and execvp’d, so shell metacharacters are never operators.']),
-          h('li', {}, ['git’s known config-driven exec vectors (external diff/textconv, fsmonitor, hooksPath, pager, editor) are neutralised.']),
-        ]),
-      ]),
-    ]));
-    // NOTE (fixes a prior wrong claim here): that prior note said no section titled
-    // "Read this before you expose the server" exists anywhere in the source material —
-    // true of the docs (README/doc 04), but FALSE of the actual prototype: the sentence
-    // is verbatim in the design file's `4e` artboard (the discarded full-page-Help
-    // exploration) as the eyebrow over this exact pair of cards, and the owner's
-    // ruling makes the artboards authoritative over the docs. `5c` (the final, in-scope
-    // Help/Config-as-dialogs artboard) doesn't redraw this heading itself, so `4e` fills
-    // in the detail per the ruling's own allowance for that. Adopted verbatim above as
-    // the brick card's title, replacing the old "If you expose this beyond localhost"
-    // wording. The list content itself still has no verbatim doc/prototype source, so
-    // it stays the README-derived copy ("What these features do and don't guarantee",
-    // README.md:104-108) it always was.
-
-    wrap.appendChild(h('div', { class: 'cr-help-footer' }, [
-      glyph('puzzle', 'tn-emo'),
-      h('span', {}, ['Your tool isn’t listed? A provider is two functions.']),
-      h('a', { class: 'cr-link', href: '#', text: 'Read' }),
-    ]));
-    return wrap;
-  }
-
-  function helpStatesTab() {
-    var wrap = h('div', { class: 'cr-help-tab' });
-    wrap.appendChild(h('h3', { class: 'cr-serif-h3' }, ['Six states, one word each.']));
-    var table = h('table', { class: 'cr-state-table' });
-    table.appendChild(h('thead', {}, [h('tr', {}, [h('th', {}, ['State']), h('th', {}, ['When']), h('th', {}, ['Word shown']), h('th', {}, ['Motion'])])]));
-    var tbody = h('tbody');
-    var WHEN = ['Unanswered AskUserQuestion / ask-user', 'Active within the live window', 'You raised a flag',
-      'A command/test returned non-zero', 'Last turn completed inside the live window', 'Untouched 5+ minutes'];
-    STATE_ROWS.forEach(function (r, i) {
-      tbody.appendChild(h('tr', {}, [
-        h('td', {}, [h('span', { class: 'cr-swatch cr-swatch-' + r[1] }), ' ' + r[0]]),
-        h('td', {}, [WHEN[i]]),
-        h('td', { class: 'cr-mono' }, [r[2]]),
-        h('td', {}, [r[3]]),
-      ]));
-    });
-    table.appendChild(tbody);
-    wrap.appendChild(table);
-    wrap.appendChild(h('p', { class: 'cr-lede' }, ['Waiting outranks everything, including recency.']));
-    return wrap;
-  }
-
-  function helpKeyboardTab() {
-    var wrap = h('div', { class: 'cr-help-tab' });
-    wrap.appendChild(h('h3', { class: 'cr-serif-h3' }, ['Keyboard']));
-    var table = h('table', { class: 'cr-kbd-table' });
-    HELP_SHORTCUTS.forEach(function (r) {
-      table.appendChild(h('tr', {}, [h('td', {}, [h('kbd', { class: 'cr-kbd' }, [r[0]])]), h('td', {}, [r[1]])]));
-    });
-    wrap.appendChild(table);
-    return wrap;
-  }
-
-  function helpTerminalTab() {
-    var wrap = h('div', { class: 'cr-help-tab' });
-    wrap.appendChild(h('h3', { class: 'cr-serif-h3' }, ['Terminal reference']));
-    var table = h('table', { class: 'cr-kbd-table' });
-    TERMINAL_REFERENCE.forEach(function (r) {
-      table.appendChild(h('tr', {}, [h('td', { class: 'cr-mono' }, [r[0]]), h('td', {}, [r[1]])]));
-    });
-    wrap.appendChild(table);
-    return wrap;
-  }
-
-  function helpPerToolTab() {
-    var wrap = h('div', { class: 'cr-help-tab' });
-    wrap.appendChild(h('h3', { class: 'cr-serif-h3' }, ['Per-tool coverage']));
-    PROVIDER_NOTES.forEach(function (p) {
-      var card = h('div', { class: 'cr-provider-card' + (p.degraded ? ' is-degraded' : '') }, [
-        h('div', { class: 'cr-provider-name' }, [p.name]),
-        p.ok ? h('div', { class: 'cr-provider-note' }, [glyph('check', 'tn-emo-d'), ' ' + p.ok]) : null,
-        p.degraded ? h('div', { class: 'cr-provider-note cr-provider-degraded' }, [glyph('hourglass', 'tn-emo-a'), ' ' + p.degraded]) : null,
-      ]);
-      wrap.appendChild(card);
-    });
-    wrap.appendChild(h('p', { class: 'cr-help-note' }, [
-      esc(CAPABILITIES.length) + ' capabilities tracked across ' + PROVIDER_NOTES.length + ' providers — generated from the same list this dialog’s Coverage tab counts from.',
-    ]));
-    return wrap;
-  }
-
-  var HELP_TABS = [
-    ['coverage', 'Coverage', helpCoverageTab],
-    ['states', 'States', helpStatesTab],
-    ['keyboard', 'Keyboard', helpKeyboardTab],
-    ['terminal', 'Terminal', helpTerminalTab],
-    ['per-tool', 'Per-tool', helpPerToolTab],
-  ];
-
-  function renderHelp(payload) {
-    // Header subtitle: 5c gives Help a bare "?" (not "ai-tracker" — that was never
-    // this dialog's real subtitle, just a placeholder left over before the artboard
-    // was consulted).
-    var chrome = buildChrome('help', 'Help', 'help', '?', false);
-    chrome.panel.classList.add('cr-dialog-help');
-    var tabs = h('div', { class: 'cr-tabpills', role: 'tablist' });
-    var pane = h('div', { class: 'cr-tabpane' });
-    var active = (payload && payload.tab) || 'coverage';
-    function renderActive() {
-      pane.innerHTML = '';
-      var entry = HELP_TABS.filter(function (t) { return t[0] === active; })[0] || HELP_TABS[0];
-      pane.appendChild(entry[2]());
-      Array.prototype.forEach.call(tabs.children, function (btn) {
-        var on = btn.getAttribute('data-tab') === active;
-        btn.classList.toggle('is-active', on);
-        btn.setAttribute('aria-selected', on ? 'true' : 'false');
-      });
-    }
-    HELP_TABS.forEach(function (t) {
-      var btn = h('button', { class: 'cr-tabpill', type: 'button', role: 'tab', 'data-tab': t[0], text: t[1] });
-      btn.addEventListener('click', function () { active = t[0]; renderActive(); });
-      tabs.appendChild(btn);
-    });
-    chrome.body.appendChild(tabs);
-    chrome.body.appendChild(pane);
-    renderActive();
-    return { backdrop: chrome.backdrop, panel: chrome.panel };
-  }
-
   // ---------------------------------------------------------------------------
   // Config dialog — real parameters only (aitracker/config.py)
   // ---------------------------------------------------------------------------
@@ -976,6 +711,9 @@
     pollMs: 'cr.pollIntervalMs',
     desktopNotif: 'cr.notif.enabled',
     sound: 'cr.notif.sound',
+    helpSkips: 'cr.help.skips',
+    helpLast: 'cr.help.last',
+    helpHints: 'cr.help.hints',
   };
 
   // Env-var chip text for each server config.json key (config.py's EDITABLE/VALIDATORS
@@ -2422,6 +2160,21 @@
 
     function renderSection() {
       body.innerHTML = '';
+      // Setup and Help context: the panel names the topic for `?`, and each
+      // section header carries its own ? icon (plan §4.1, decision 4/11).
+      var helpSlug = String(active).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      chrome.panel.setAttribute('data-help-topic', 'config:' + helpSlug);
+      body.appendChild(h('div', { class: 'cr-cfg-section-head' }, [
+        h('h3', { class: 'cr-cfg-section-title', text: active }),
+        h('button', {
+          type: 'button', class: 'cr-cfg-help',
+          'aria-label': 'Setup and Help for ' + active,
+          title: 'Setup and Help for ' + active,
+          onclick: function () {
+            if (_ctx && _ctx.emit) _ctx.emit('open:help', { topic: 'config:' + helpSlug, newTab: true });
+          }
+        }, [glyph('help', '')])
+      ]));
       if (active !== 'Models') mdlData = null;     // re-fetch every time the tab is entered
       Array.prototype.forEach.call(nav.children, function (b) { b.classList.toggle('is-active', b.textContent === active); });
       if (active === 'Interface') {
@@ -4344,7 +4097,6 @@
   // ---------------------------------------------------------------------------
 
   var REGISTRY = {
-    help: renderHelp,
     'claude-login': renderClaudeLogin,
     'model-catalog': renderModelCatalog,
     config: renderConfig,
@@ -4378,9 +4130,11 @@
     toast: toast,
     notificationNudge: notificationNudge,
     showNudgeIfNeeded: showNudgeIfNeeded,
+    // providerNoteFor stays: it is the provider-degradation lookup the detail
+    // view uses. The rest of the Help dialog's data and builders moved to
+    // help_content.py / ext_zzz_help.js (Setup and Help).
     providerNoteFor: providerNoteFor,
     amapNowLine: amapNowLine,
-    addHelpShortcuts: addHelpShortcuts,
     // Exposed so a role="dialog" surface built outside this module's own open()/close()
     // (currently: ext_cr_term.js's terminal overlay) can wire the SAME Tab-cycling focus
     // trap every dialog built via open() already gets — instead of forking a second
@@ -4399,7 +4153,6 @@
     // own comment above. Loaded lazily by name (window.CR.dialogs.modelUpdateNotice), never
     // called at ext_vt.js's own load time, per this file's load-order guarantee (ext_cr_dialogs
     // sorts before ext_vt — page.py's read_ext()) but also as a defensive habit.
-    modelUpdateNotice: modelUpdateNotice,
-    CAPABILITIES: CAPABILITIES, // exposed read-only — tests/test_capability_table.py asserts against this directly
+    modelUpdateNotice: modelUpdateNotice
   };
 })();

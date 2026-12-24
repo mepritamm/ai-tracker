@@ -141,7 +141,7 @@
     shell.setAttribute("aria-label", "Terminal");
     overlay.appendChild(shell);
 
-    // ---- head: eyebrow + cwd + resume cmd | Config Help close ----
+    // ---- head: eyebrow + cwd + resume cmd | Config Setup and Help close ----
     var head = document.createElement("div");
     head.className = "cr-term-head";
     head.innerHTML =
@@ -159,7 +159,7 @@
       '</div>';
     var headActions = head.querySelector(".cr-term-head-actions");
     headActions.insertBefore(
-      mkAction("Help", "help", { icon: "help", size: "sm", cls: "cr-term-headpill" }),
+      mkAction("Setup and Help", "help", { icon: "help", size: "sm", cls: "cr-term-headpill" }),
       headActions.firstChild);
     headActions.insertBefore(
       mkAction("Config", "config", { icon: "gear", size: "sm", cls: "cr-term-headpill" }),
@@ -365,7 +365,9 @@
     switch (action) {
       case "close": close(); return;
       case "config": ctx.dialog("config", {}); return;
-      case "help": ctx.dialog("help", {}); return;
+      // The overlay is modal: open Setup and Help in the named second tab so
+      // the terminal stays exactly where it is (decision 11).
+      case "help": ctx.emit("open:help", { topic: "concept:terminal", newTab: true }); return;
       case "new-tab": _openNewTab(); return;
       case "new-terminal": _openDirectoryPicker("cwd"); return;
       case "new-claude": _openDirectoryPicker("new"); return;
