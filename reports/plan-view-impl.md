@@ -280,3 +280,98 @@ control-room `agentplan` panel and the Plans index pill are the next leg.
   | board plan line + modifier + CSS accent | `CrHeadlineRenderTests.test_plan_awaiting_owns_the_structural_line_and_modifier`, `HeadlineCssTests.test_plan_awaiting_uses_the_awaiting_left_accent` |
 
   `test_no_new_resume_api_route_string` is a guard, not a fix: it stays green on the pre-UI tree.
+
+## Control room (branch `plan-view`, this leg)
+
+Scope: the control-room Plan panel, its shared-helper extraction, and the tests/gate. No server file
+was changed. The board awaiting tint and the `"Plan on the go"` → `"Notes"` rename were already landed by
+the classic leg; both were verified here (the board modifier/CSS and all six label sites), not re-done.
+
+### Shared vs new
+- **One shared namespace, not a second renderer.** `app.js` now exposes `window.PlanView` (a `var
+  PlanView` + guarded assignment; named in `tests/test_ui_modules.py`'s `RUNTIME_BRIDGE` so the
+  classic→CR identifier ratchet stays at 82). It wraps the classic card's own `planRenderRevisions`,
+  `openPlanWide`, `closePlanWideFor` and `planResumeFallback`. The panel calls `PlanView.*`; it does not
+  re-implement the revision strip, the Body/Diff dialog, or the resume fallback.
+- **Existing helpers reused as-is:** `mdBlock` (full document markdown), `ExtLaunch.resumeHandlers(sid)`
+  (the shared `{resume, resumeOn, open, external}` map, exactly as the classic card/pane use), `termSplit`
+  + `termSplitSet`/`termSplitOn`/`termSplitSnapshot`/`termSplitRestore`, `termResumable`/`termExtAllowed`/
+  `termExtProbe`, `fmtClock`, `emptyHtml`, `setPanelBody`/`setPanelCount`, and the `.planchip`,
+  `.plan-body`, `.planrevs`, `.planrev`, `.planflag` styles.
+- **New:** `STATE_PANELS` gains `["agentplan", "Plan for review"]` immediately after `decisions`; the
+  per-poll `run("agent plan", …)` call; `agentPlanStatusChip` (server `status_label`, `data-status` from
+  the server `status`), `agentPlanBodyHtml`, and `renderAgentPlan` in `ext_cr_detail.js`; the
+  `.crd-plan-bar`/`.crd-plan-meta`/`.crd-plan-actions`/`.crd-plan-resume`/`.crd-plan-revs` rules and the
+  panel-scoped `.plan-body` measure in `ext_cr_detail.css`. The notes panel keeps id `plan` and its
+  saved layout state.
+- **Classic helpers extended, not forked:** `planRenderRevisions(plan, sid, now, opts)` accepts an
+  `opts.el` host (per-element paint memo) and `opts.onPick`; the classic call is unchanged. `openPlanWide
+  (rev, src)` accepts an explicit `{sid, plan, owner}` so the control room reads the session it is
+  rendering rather than the classic pane's `lastData`; `closePlanWideFor(owner)` closes the dialog only
+  when that owner opened it.
+
+### Behaviour
+- Status chip text is `plan.status_label` verbatim; the only status-derived UI is the awaiting tint
+  (`crd-tint-awaiting`) and the board/rail behavior the classic leg already shipped.
+- The whole plan renders as block markdown in a scrollable `.plan-body` starting at the top. A poll with
+  the same plan does not rebuild the panel; the reader's `scrollTop` is kept. A changed body rebuilds and
+  starts at the top again.
+- The `edited_outside` flag renders the server's `edited_outside_at` as `edited outside the session (HH:MM)
+  — the file on disk wins`.
+- Revisions render through the classic strip. Clicking one opens the classic wide dialog's Body/Diff on
+  `GET /api/plan?id=<sid>&rev=<n>`; "Read wide" opens the current file (rev 0). Both pass the panel's
+  own `{sid, plan, owner: "agentplan"}`. The revision fetch is `raw` for this opener: the classic card's
+  `sessJSON` stale-checks against the classic pane's `cur`, which would return `STALE` for a different
+  control-room session, so the panel's revision read is a plain `fetch` of the id it is showing.
+- Resume is a `termSplit` wired to `ExtLaunch.resumeHandlers(sid)` (fallback `PlanView.resumeFallback`),
+  with the same `termSplitSnapshot("agentplan:")`/`termSplitRestore` poll preservation as the classic
+  card. No new route. "Read wide" is built with the shared `uiButtonHtml` primitive (not a hand-rolled
+  `crd-btn`), so the detail primitive gate stays green.
+- A session with no plan gets an honest empty panel and no Resume control; Auggie/Augment stay `plan:
+  null` at the seam.
+
+### Tests
+- `tests/test_plan_control_room.py` (new, 12 tests): registry order + notes id/label; the per-poll render
+  call; server-field/helper wiring; the server-owned status chip; the `PlanView` namespace; `openPlanWide
+  (rev, src)` and `planRenderRevisions(..., opts)`; no "Plan on the go" left in `web/`; board tint/CSS;
+  panel CSS. Node tests extract the shipped `renderAgentPlan`/`agentPlanStatusChip`/
+  `agentPlanBodyHtml` and drive them: awaiting tint, full body, flag, revision/wide handlers, shared
+  Resume map, scroll memory on an identical poll, reset on a changed body, empty panel, and
+  replied/building labels.
+- `tests/test_render_smoke.py`: the Control-Room observation now records the `agentplan` body, class,
+  status chip and Resume host. Claude asserts the full block body, `Awaiting your review`, the awaiting
+  tint and Resume; Auggie asserts the honest empty panel and no Resume.
+- `tests/test_ui_modules.py`: `PlanView` is added to `RUNTIME_BRIDGE` (the sanctioned shared plan
+  surface), so the classic→CR identifier ratchet stays at its baseline.
+
+### Red proofs (each fix reverted with a scoped Edit, watched fail, then restored)
+| Reverted fix | Test(s) that went red |
+|---|---|
+| `agentplan` registry entry | `test_registry_has_agentplan_after_decisions_and_notes_keeps_its_id`; `test_render_smoke...test_control_room_renders_fixture_panels` |
+| `run("agent plan", …)` call | `test_main_render_pass_paints_the_panel_with_the_live_session`; `test_render_smoke...test_control_room_renders_fixture_panels` |
+| `agentPlanBodyHtml` `mdBlock` | `ControlRoomPlanRenderTests.test_awaiting_panel_renders_body_flag_revisions_and_shared_resume` |
+| `plan.status_label` in `agentPlanStatusChip` | `test_status_chip_is_server_owned`; `test_replied_and_building_chips_use_the_server_label` |
+| `fmtClock(edited_outside_at)` in the flag | `test_awaiting_panel_renders_body_flag_revisions_and_shared_resume` |
+| `window.PlanView = PlanView` | `test_plan_view_namespace_exports_the_shared_helpers` |
+| `openPlanWide(rev, src)` source | `test_wide_dialog_reuses_the_classic_one_with_an_explicit_source` |
+| `planRenderRevisions(..., opts)` onPick | `test_wide_dialog_reuses_the_classic_one_with_an_explicit_source` |
+| `planFetchRevision(..., raw)` for the control-room opener | `test_wide_dialog_reuses_the_classic_one_with_an_explicit_source` |
+| hand-built `crd-btn` Read wide button (pre-fix) | `tests.test_cr_detail_primitives.TestDetailControlsUseSharedPrimitives.test_no_hand_built_legacy_controls_outside_pinned_mounts` |
+| `ExtLaunch.resumeHandlers(sid)` in the panel | `test_awaiting_panel_renders_body_flag_revisions_and_shared_resume` |
+| `.crd-plan-bar` CSS | `test_panel_css_has_the_reading_measure` |
+| `["plan", "Notes"]` label | `test_notes_rename_is_complete_in_web`, `test_registry_has_agentplan_after_decisions_and_notes_keeps_its_id` |
+| board `cr-tile--plan-awaiting` modifier | `test_list_headline_ui.CrHeadlineRenderTests.test_plan_awaiting_owns_the_structural_line_and_modifier` |
+
+### Verification
+- `unset TRACKER_AUTH OR_KEY_CMD; python -m unittest tests.test_plan_control_room` — 12 tests OK.
+- Touched set together (`test_plan_control_room tests.test_render_smoke tests.test_ui_modules
+  tests.test_plan_classic_ui tests.test_list_headline_ui tests.test_cr_detail_agents_pill_and_markdown
+  tests.test_bg_job_rows tests.test_capability_table tests.test_page_bundle tests.test_tsplit_header
+  tests.test_cr_crossview`) — 145 tests OK.
+- `unset TRACKER_AUTH OR_KEY_CMD; make check` — PASS on the final tree (`selfcheck ok`, exit 0; 249 modules).
+  The first run caught one real regression: the hand-built Read wide button failed
+  `tests.test_cr_detail_primitives`; it now goes through `uiButtonHtml` and the re-run is green.
+- Serve-time smoke on `127.0.0.1:8812` (worktree server, stopped by PID afterwards): `/` contains
+  `agentplan`; `/api/plans?limit=2` returns paged rows with `next_offset`; `/api/session?id=849bdd21…`
+  carries `plan` (2 revisions, `edited_outside: false`); `/api/plan?id=…&rev=2` returns the body; a
+  `../etc` id is 400.

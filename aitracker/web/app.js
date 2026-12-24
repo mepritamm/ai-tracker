@@ -1331,6 +1331,19 @@ let planRevPaint={sid:"",sig:""};
 const PLAN_REV_CACHE=new Map();   // sid -> {updatedAt, revs: Map(n -> Promise)}
 let planWide=null;
 
+// One sanctioned cross-module surface for the control-room Plan panel: it
+// reuses the classic card's revision strip and wide reader instead of forking
+// a second renderer. Named in tests/test_ui_modules.py's RUNTIME_BRIDGE.
+var PlanView = {
+  renderRevisions: function (plan, sid, now, opts) { return planRenderRevisions(plan, sid, now, opts); },
+  openWide: function (rev, src) { return openPlanWide(rev, src); },
+  closeWideFor: function (owner) { return closePlanWideFor(owner); },
+  resumeFallback: function (sid) { return planResumeFallback(sid); }
+};
+// Guarded like the classic card exports below: some node harnesses evaluate
+// this region without a browser global.
+if (typeof window !== "undefined") window.PlanView = PlanView;
+
 function planRevWho(r){
   if(r&&r.by==="agent") return "agent"+(r.agent?" ("+r.agent+")":"");
   if(r&&r.by==="outside") return "outside the session";
@@ -1395,14 +1408,23 @@ function planSetPath(plan){
   const a=$("planfile");
   if(a){ a.style.display="none"; a.removeAttribute("href"); }
 }
-function planRenderRevisions(plan,sid,now){
-  const el=$("planrevs"); if(!el)return;
+function planRenderRevisions(plan,sid,now,opts){
+  opts=opts||{};
+  const el=opts.el||$("planrevs"); if(!el)return;
   const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
-  if(!revs.length){ el.textContent=""; el.style.display="none"; planRevPaint={sid:sid,sig:""}; return; }
+  if(!revs.length){
+    el.textContent=""; el.style.display="none";
+    if(opts.el) el._planRevSig="";
+    else planRevPaint={sid:sid,sig:""};
+    return;
+  }
   el.style.display="";
   const sig=sid+"|"+plan.updated_at+"|"+JSON.stringify(revs.map(r=>[r.n,r.t,r.tool,r.by,r.agent,r.added,r.removed,r.has_body]));
-  if(planRevPaint.sid===sid&&planRevPaint.sig===sig) return;
-  planRevPaint={sid:sid,sig:sig};
+  // The classic card keeps its module-level paint memo; a caller-supplied host
+  // (the control-room panel) carries its own memo on the element, so both can
+  // render the same session without invalidating each other.
+  if(opts.el){ if(el._planRevSig===sig) return; el._planRevSig=sig; }
+  else { if(planRevPaint.sid===sid&&planRevPaint.sig===sig) return; planRevPaint={sid:sid,sig:sig}; }
   el.textContent="";
   const lab=document.createElement("span");
   lab.className="revlbl"; lab.textContent="Revisions"; el.appendChild(lab);
@@ -1424,24 +1446,34 @@ function planRenderRevisions(plan,sid,now){
     b.onclick=e=>{
       if(e)e.stopPropagation();
       el.querySelectorAll(".planrev").forEach(x=>x.classList.toggle("sel",x===b));
-      openPlanWide(r.n);
+      if(opts.onPick) opts.onPick(r.n);
+      else openPlanWide(r.n);
     };
     el.appendChild(b);
   });
 }
 // A revision fetch is shared by the inline latest-vs-previous diff and the wide dialog.
 // The cache is keyed by session + the plan's updated_at, so a 2s poll never refetches.
-function planFetchRevision(sid,n,updatedAt){
+function planFetchRevision(sid,n,updatedAt,raw){
   let entry=PLAN_REV_CACHE.get(sid);
   if(!entry||entry.updatedAt!==updatedAt){ entry={updatedAt:updatedAt,revs:new Map()}; PLAN_REV_CACHE.set(sid,entry); }
   const key=String(n);
   if(entry.revs.has(key)) return entry.revs.get(key);
-  const p=sessJSON("/api/plan?id="+encodeURIComponent(sid)+"&rev="+encodeURIComponent(n))
-    .then(j=>{
-      if(j===STALE){ entry.revs.delete(key); return {stale:true}; }
-      return j||{error:"empty response"};
-    })
-    .catch(err=>({error:String((err&&err.message)||err)}));
+  const url="/api/plan?id="+encodeURIComponent(sid)+"&rev="+encodeURIComponent(n);
+  // The classic card's fetch rides sessJSON, which drops the response when the
+  // classic selection moved. The control room renders a different session, so
+  // its revision read must not be stale-checked against `cur`; it is a plain
+  // read of the id the panel is showing.
+  const base=raw
+    ? fetch(url).then(r=>r.json().catch(()=>({})).then(j=>{
+        if(!r.ok&&j&&j.error==null) j.error="http "+r.status;
+        return j||{error:"empty response"};
+      }))
+    : sessJSON(url).then(j=>{
+        if(j===STALE){ entry.revs.delete(key); return {stale:true}; }
+        return j||{error:"empty response"};
+      });
+  const p=base.catch(err=>({error:String((err&&err.message)||err)}));
   entry.revs.set(key,p);
   return p;
 }
@@ -1633,10 +1665,13 @@ function planWideShow(tab){
     upgradeMermaidIn(body);
   }catch(e){ body.textContent=String(planWide.data.body); }
 }
-function openPlanWide(rev){
-  const plan=lastData&&lastData.plan;
+function openPlanWide(rev, src){
+  // The classic card calls this with no `src`; the control-room Plan panel
+  // passes the session it is rendering, so the same dialog reads that plan
+  // without depending on whichever session the classic pane last loaded.
+  const plan=(src&&src.plan)||(lastData&&lastData.plan);
   if(!plan)return;
-  const sid=(lastData&&lastData.id)||cur||"";
+  const sid=(src&&src.sid)||(lastData&&lastData.id)||cur||"";
   if(!sid)return;
   const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
   // Read wide with no revision opens the CURRENT FILE (the same body the card
@@ -1645,7 +1680,8 @@ function openPlanWide(rev){
   if(!isFinite(n)||n<0) n=0;
   const root=ensurePlanWide();
   if(planWide&&planWide.open) _closeModal(root);
-  planWide={open:true,sid:sid,rev:n,updatedAt:plan.updated_at,tab:"body",data:null};
+  planWide={open:true,sid:sid,rev:n,updatedAt:plan.updated_at,tab:"body",data:null,
+    owner:(src&&src.owner)||"classic",raw:!!src};
   const title=$("planwidetitle"), meta=$("planwidemeta");
   if(title)title.textContent=plan.title||"";
   if(meta)meta.textContent=n?"v"+n+" of "+revs.length:"current file";
@@ -1657,7 +1693,7 @@ function openPlanWide(rev){
     planWideShow("body");
     return;
   }
-  planFetchRevision(sid,n,plan.updated_at).then(r=>{
+  planFetchRevision(sid,n,plan.updated_at,planWide.raw).then(r=>{
     if(!planWide||!planWide.open||planWide.sid!==sid||planWide.rev!==n)return;
     if(r&&r.stale)return;
     planWide.data=r||{error:"Could not load this revision."};
@@ -1669,12 +1705,19 @@ function closePlanWide(){
   if(root)_closeModal(root);
   if(planWide)planWide.open=false;
 }
+// A caller that owns a specific opener (the control-room panel) can close the
+// dialog only when it is the one showing, so switching sessions there never
+// dismisses a dialog the classic card opened (and vice versa).
+function closePlanWideFor(owner){
+  if(planWide&&planWide.open&&planWide.owner===owner) closePlanWide();
+}
 // Guarded so a non-browser harness can evaluate this region (tests/test_bg_job_rows
 // slices paintJobGateway..render) without a `window` global.
 if(typeof window!=="undefined"){
   window.renderPlanCard=renderPlanCard;
   window.openPlanWide=openPlanWide;
   window.closePlanWide=closePlanWide;
+  window.closePlanWideFor=closePlanWideFor;
 }
 
 function render(d){

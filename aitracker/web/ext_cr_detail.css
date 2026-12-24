@@ -1099,6 +1099,23 @@
   background: var(--surface-awaiting);
   border-color: var(--line-awaiting);
 }
+/* -- Plan for review (control room) --
+   The body is the whole plan in a scrollable measure, exactly like the classic
+   card; the panel column is narrower, so the reading padding is tightened and
+   the height capped a little shorter. */
+.cr .crd-plan-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.cr .crd-plan-meta { font-size: 11px; color: var(--text-muted); }
+.cr .crd-plan-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.cr .crd-plan-resume { display: inline-flex; }
+.cr .crd-plan-resume:empty { display: none; }
+.cr .crd-plan-bar .planchip { margin-left: 0; }
+.cr .crd-panel[data-panel="agentplan"] .plan-body {
+  max-height: min(62vh, 720px);
+  padding: 12px 14px;
+  font-size: 13px;
+}
+.cr .crd-panel[data-panel="agentplan"] .planflag { margin: 0 0 8px; }
+.cr .crd-plan-revs { padding: 10px 0 0; }
 .cr .crd-decision { padding: 8px 0; border-bottom: 1px solid var(--line-subtle); }
 .cr .crd-decision:last-child { border-bottom: none; }
 .cr .crd-decision-q { font-weight: 600; font-size: 13px; margin-bottom: 6px; }

@@ -275,6 +275,13 @@ function __rsObsCR(node) {
     prs: __rsRaw(__rsQ(node, '.crd-panel[data-panel="prs"] .crd-panel-body')),
     links: __rsRaw(__rsQ(node, '.crd-panel[data-panel="links"] .crd-panel-body')),
     plan: __rsRaw(__rsQ(node, '.crd-panel[data-panel="plan"] .crd-panel-body')),
+    agentplan: __rsRaw(__rsQ(node, '.crd-panel[data-panel="agentplan"] .crd-panel-body')),
+    agentplanCls: (function () {
+      var p = __rsQ(node, '.crd-panel[data-panel="agentplan"]');
+      return p ? p.className : null;
+    })(),
+    agentplanStatus: __rsRaw(__rsQ(node, '.crd-panel[data-panel="agentplan"] .planchip')),
+    agentplanResume: __rsRaw(__rsQ(node, '.crd-panel[data-panel="agentplan"] .crd-plan-resume')),
     hbHidden: hb ? !!hb.hidden : null,
     spineHidden: sp ? !!sp.hidden : null,
     hbText: __rsRaw(__rsQ(node, "#crd-hb-body")),
@@ -529,6 +536,22 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("So far", view["summary"])
                 if provider == "claude":
                     self.assertIn("Remember the fixture note", cr["heartbeat"]["plan"])
+                    # Plan for review panel: the full block body, the
+                    # server-owned status label, the awaiting tint and the
+                    # shared Resume split.
+                    ap = cr["heartbeat"]
+                    self.assertIn("Demo plan", ap["agentplan"])
+                    self.assertIn("read the plan", ap["agentplan"])
+                    self.assertNotIn("# Demo plan", ap["agentplan"])
+                    self.assertNotIn("- read the plan", ap["agentplan"])
+                    self.assertIn(_PLAN_STATUS_LABEL, ap["agentplanStatus"])
+                    self.assertIn("crd-tint-awaiting", ap["agentplanCls"])
+                    self.assertIn("Resume", ap["agentplanResume"])
+                else:
+                    # A provider with no plan gets an honest empty panel, not
+                    # a fabricated status or a Resume control.
+                    self.assertIn("No plan for this session", cr["heartbeat"]["agentplan"])
+                    self.assertEqual(cr["heartbeat"]["agentplanResume"], "")
                 if provider == "claude":
                     hb = cr["heartbeat"]
                     self.assertIn("Explore the repo", hb["agents"])

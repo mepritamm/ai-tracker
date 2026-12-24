@@ -87,7 +87,10 @@ RUNTIME_BRIDGE = frozenset(
      "markSessionUnread modelChipHtml renderImageGallery openDiff closeDiff openText "
      "contextSeriesHtml contextPeakHtml openCostModal esc _openModal _closeModal "
      "_afterLines _anchorIdx _ctxWindow _hunkHeader _mermaidSvgFlow _mmdEncodeSrc "
-     "diffExpBarHTML reconstructAfter renderMdView renderOpDiff").split()
+     "diffExpBarHTML reconstructAfter renderMdView renderOpDiff "
+     # PlanView: app.js's sanctioned plan-card surface (revision strip + wide
+     # reader + resume fallback) reused by the control-room Plan panel.
+     "PlanView").split()
 )
 
 # (metric, file) -> measured ceiling. Metrics: colour literals, var(--x,#hex)

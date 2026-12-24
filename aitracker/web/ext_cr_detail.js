@@ -1745,6 +1745,7 @@
 
   var STATE_PANELS = [
     ["decisions", "Decisions & open questions"],
+    ["agentplan", "Plan for review"],
     ["prs", "Pull requests"],
     ["links", "Links"],
     ["summary", "Session summary"],
@@ -2603,6 +2604,7 @@
     }
 
     run("decisions", function () { renderDecisions(ui.panels.decisions, session, ui); }, ui.panels.decisions);
+    run("agent plan", function () { renderAgentPlan(ui.panels.agentplan, ctx, session, ui, nowSec); }, ui.panels.agentplan);
     run("phone awaiting", function () { renderPhoneAwaiting(node, session, ui); });
     run("pull requests", function () { renderPRs(ui.panels.prs, session); }, ui.panels.prs);
     run("links", function () { renderLinks(ui.panels.links, session, ui); }, ui.panels.links);
@@ -3155,6 +3157,170 @@
   }
 
   // ---- State column panels ----
+
+  // Plan for review (control room). The status TEXT is always the server's
+  // `status_label`; the only status-derived behaviour here is the awaiting
+  // tint, which reads `status` exactly as the board/rail do.
+  function agentPlanStatusChip(plan) {
+    var st = typeof plan.status === "string" ? plan.status : "";
+    var label = plan.status_label == null ? "" : String(plan.status_label);
+    return '<span class="planchip' + (st ? " " + st : "") + '"' +
+      (st ? ' data-status="' + esc(st) + '"' : "") + ">" +
+      '<span class="dot" aria-hidden="true" style="background:currentColor"></span>' +
+      esc(label) + "</span>";
+  }
+  function agentPlanBodyHtml(ctx, text) {
+    // app.js's block renderer, the same one the classic Plan card uses (full
+    // document markdown, not the inline-only md()). Falls back to the shared
+    // control-room markdown helper only if app.js is not present.
+    try { if (typeof mdBlock === "function") return mdBlock(text) || '<div class="empty">(empty plan)</div>'; } catch (e) {}
+    return mdHtml(ctx, text);
+  }
+  function renderAgentPlan(wrap, ctx, session, ui, nowSec) {
+    if (!wrap) return;
+    var plan = session && session.plan ? session.plan : null;
+    var sid = (ui && ui.sid) || (session && session.id) ||
+      (session && session.meta && session.meta.sessionId) || "";
+    if (ui && ui._agentPlanSid !== sid) {
+      ui._agentPlanSid = sid;
+      if (window.PlanView && typeof window.PlanView.closeWideFor === "function") {
+        window.PlanView.closeWideFor("agentplan");
+      }
+    }
+    if (!plan) {
+      wrap.classList.remove("crd-tint-awaiting");
+      setPanelCount(wrap, "");
+      var emptySig = sid + "|no-plan";
+      if (wrap._planSig !== emptySig) {
+        wrap._planSig = emptySig;
+        wrap._planPaint = null;
+        if (window.PlanView && typeof window.PlanView.closeWideFor === "function") {
+          window.PlanView.closeWideFor("agentplan");
+        }
+        setPanelBody(wrap, emptyHtml("No plan for this session",
+          "Claude writes a plan here when it needs your review."));
+      }
+      return;
+    }
+    var revs = Array.isArray(plan.revisions) ? plan.revisions.filter(function (r) {
+      return r && typeof r === "object";
+    }) : [];
+    setPanelCount(wrap, revs.length ? "v" + revs[revs.length - 1].n : "");
+    wrap.classList.toggle("crd-tint-awaiting", plan.status === "awaiting");
+
+    var text = plan.body == null ? "" : String(plan.body);
+    var sig = sid + "|" + plan.updated_at + "|" + plan.status + "|" + plan.status_label +
+      "|" + plan.edited_outside + "|" + plan.edited_outside_at + "|" + plan.title +
+      "|" + JSON.stringify(revs) + "|" + text;
+    if (wrap._planSig === sig) {
+      var live = qs(wrap, ".crd-plan-body");
+      if (live && wrap._planPaint) wrap._planPaint.top = live.scrollTop;
+      return;
+    }
+    wrap._planSig = sig;
+
+    var age = "";
+    try {
+      if (plan.updated_at && typeof ago === "function") {
+        age = ago(Math.max(0, (nowSec || Date.now() / 1000) - Number(plan.updated_at)));
+      }
+    } catch (e) {}
+    var meta = [revs.length ? "v" + revs[revs.length - 1].n : "", age].filter(Boolean).join(" · ");
+    var flag = "";
+    if (plan.edited_outside) {
+      var at = "";
+      try {
+        if (plan.edited_outside_at != null && typeof fmtClock === "function") {
+          at = fmtClock(Number(plan.edited_outside_at) * 1000);
+        }
+      } catch (e2) {}
+      flag = "edited outside the session" + (at ? " (" + at + ")" : "") +
+        " — the file on disk wins";
+    }
+    var prev = wrap._planPaint;
+    var keepTop = prev && prev.sid === sid && prev.updatedAt === plan.updated_at && prev.body === text
+      ? (prev.top || 0) : 0;
+
+    setPanelBody(wrap,
+      '<div class="crd-plan-bar">' +
+        '<span class="crd-plan-status">' + agentPlanStatusChip(plan) + "</span>" +
+        '<span class="crd-plan-meta mono">' + esc(meta) + "</span>" +
+        '<span class="crd-plan-actions">' +
+          '<span class="crd-plan-resume"></span>' +
+          uiButtonHtml("Read wide", {
+            kind: "outline", size: "md",
+            class: "crd-btn crd-btn-bare crd-plan-wide"
+          }) +
+        "</span>" +
+      "</div>" +
+      (flag ? '<div class="planflag">' + esc(flag) + "</div>" : "") +
+      '<div class="plan-body crd-plan-body">' + agentPlanBodyHtml(ctx, text) + "</div>" +
+      '<div class="planrevs crd-plan-revs"></div>'
+    );
+
+    var bodyEl = qs(wrap, ".crd-plan-body");
+    if (bodyEl) {
+      bodyEl.scrollTop = keepTop;
+      bodyEl.onscroll = function () { if (wrap._planPaint) wrap._planPaint.top = bodyEl.scrollTop; };
+    }
+    wrap._planPaint = { sid: sid, updatedAt: plan.updated_at, body: text, top: keepTop };
+
+    var pv = window.PlanView;
+    var revHost = qs(wrap, ".crd-plan-revs");
+    if (revHost && pv && typeof pv.renderRevisions === "function") {
+      pv.renderRevisions(plan, sid, nowSec, {
+        el: revHost,
+        onPick: function (n) {
+          if (pv && typeof pv.openWide === "function") {
+            pv.openWide(n, { sid: sid, plan: plan, owner: "agentplan" });
+          }
+        }
+      });
+    }
+    var wide = qs(wrap, ".crd-plan-wide");
+    if (wide) wide.onclick = function (e) {
+      if (e) e.stopPropagation();
+      if (pv && typeof pv.openWide === "function") {
+        pv.openWide(null, { sid: sid, plan: plan, owner: "agentplan" });
+      }
+    };
+    var host = qs(wrap, ".crd-plan-resume");
+    if (host) {
+      var snap = termSplitSnapshot("agentplan:");
+      host.textContent = "";
+      var resumable = termResumable(sid);
+      var split = termSplit({
+        key: "agentplan:" + sid,
+        primaryCls: "crd-btn crd-btn-solid", caretCls: "crd-btn crd-btn-solid",
+        resumable: resumable,
+        icons: { resume: ico("redo"), open: ico("play") },
+        titles: {
+          resume: "Resume this session in a terminal right here in the browser (claude --resume)",
+          open: "Open a terminal right here in the browser, cd'd to this session's working directory"
+        }
+      });
+      host.appendChild(split);
+      var ext = termExtAllowed();
+      termSplitSet(split, { resumable: resumable, ext: ext === true });
+      var handlers = null;
+      if (window.ExtLaunch && typeof window.ExtLaunch.resumeHandlers === "function") {
+        handlers = window.ExtLaunch.resumeHandlers(sid);
+      } else if (window.PlanView && typeof window.PlanView.resumeFallback === "function") {
+        handlers = window.PlanView.resumeFallback(sid);
+      }
+      if (handlers) termSplitOn(split, handlers);
+      termSplitRestore(snap);
+      if (ext === null && typeof termExtProbe === "function") {
+        termExtProbe().then(function (ok) {
+          var liveSplit = qs(wrap, ".crd-plan-resume .tsplit");
+          if (liveSplit) termSplitSet(liveSplit, {
+            resumable: resumable,
+            ext: ok === true && (typeof trackerIsLocal !== "function" || trackerIsLocal())
+          });
+        });
+      }
+    }
+  }
 
   function renderDecisions(wrap, session, ui) {
     var decisions = session.decisions || [];
@@ -4465,6 +4631,8 @@
     renderHeartbeat: renderHeartbeat,
     setPanelCollapsed: setPanelCollapsed,
     mdHtml: mdHtml,
+    renderAgentPlan: renderAgentPlan,
+    agentPlanStatusChip: agentPlanStatusChip,
     renderDecisions: renderDecisions,
     renderPhoneAwaiting: renderPhoneAwaiting,
     entryHtml: entryHtml,
