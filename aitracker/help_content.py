@@ -251,7 +251,7 @@ CAPABILITIES = [
         ],
         [
             46,
-            "Plan on the go: add/copy/push/remove",
+            "Notes: add/copy/push/remove",
             "detail"
         ],
         [

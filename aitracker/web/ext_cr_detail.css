@@ -1222,7 +1222,7 @@
 .cr .crd-summary-body { font-size: 13px; color: var(--text-secondary); }
 .cr .crd-summary-now { color: var(--text-thinking); font-weight: 600; }
 
-/* -- Plan on the go -- */
+/* -- Notes -- */
 .cr .crd-tint-note {
   background: var(--surface-note);
   border-left: 2px solid var(--line-note);

@@ -417,6 +417,17 @@ function paintWrapperChip(el,w,sid,silent){
   else{delete el.dataset.sessionId;delete el.dataset.wrapperPath;delete el.dataset.silentGateway;}
 }
 window.wrapperChipHtml=wrapperChipHtml; window.wrapperChipEl=wrapperChipEl; window.paintWrapperChip=paintWrapperChip;
+// Rail badge: the server's list-row plan field only. No status label is derived here.
+function planBadge(p){
+  if(!p) return "";
+  const awaiting=p.status==="awaiting";
+  return '<span class="planbadge'+(awaiting?" awaiting":" muted")+'" title="Plan for review">'+
+    '<svg viewBox="0 0 24 24" role="img" aria-label="Plan for review" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+
+      '<rect x="6" y="5" width="12" height="16" rx="2"></rect><path d="M9 5V3h6v2M9 10h6M9 14h6M9 18h4"></path>'+
+    '</svg>'+
+    (p.unread?'<span class="dot" aria-hidden="true"></span>':"")+
+  '</span>';
+}
 function sessionRow(s,now,ex){
   const live=now-s.mtime<LIVE;
   const label=s.title||s.project||s.id.slice(0,8);
@@ -467,7 +478,7 @@ function sessionRow(s,now,ex){
     :status==="done"?`<span class="statusbadge done ui-chip" data-kind="badge" data-tone="state" data-state="done" title="completed its last run">${ico('check')} done</span>`:"";
   return `<div class="sitem ${s.id===cur?'active':''}${s.pinned?' pinned':''}${s.agent?' agentrow':''}${ex?' hasagents':''}${status?' '+status:''}${s.open_flags?' flagged':''}" data-sid="${esc(s.id)}" onclick="${onclick}" title="${esc((s.prompt||s.title||'(no prompt)')+'\n'+(s.cwd||''))}">`+
     `<div class=srow1>${chev}<span class="dot ui-dot ${live?'live':''}" data-state="${live?'working':'idle'}" data-pulse="${live?'true':'false'}"></span><span class=nm>${s.agent?ico('agent')+' ':''}${esc(label)}</span>`+
-    `${s.unread?'<span class="unread-mark" title="Unread" aria-label="Unread"></span>':''}${statusBadge}${failBadge}${flagBadge}${noteBadge}${todoBadge}`+
+    `${s.unread?'<span class="unread-mark" title="Unread" aria-label="Unread"></span>':''}${planBadge(s.plan)}${statusBadge}${failBadge}${flagBadge}${noteBadge}${todoBadge}`+
     (s._runs>1?`<span class="agentbadge runs ui-chip" data-kind="badge" data-tone="agent" title="ran ${s._runs}× — collapsed; opens the latest">×${s._runs}</span>`:"")+
     `<span class="pin ui-btn ui-button${s.pinned?' on':''}" data-kind="icon" data-size="sm" onclick="togglePin(event,'${s.id}')" title="${s.pinned?'Unpin':'Pin to top'}">${ico('pin')}</span>`+
     `<button type="button" class="ren unread-action ui-btn ui-button" data-kind="icon" data-size="sm" onclick="markSessionUnread(event,'${s.id}')" title="Mark unread" aria-label="Mark unread">${ico('note')}</button>`+
@@ -1311,6 +1322,361 @@ function paintJobGateway(slot, job){
   });
 }
 
+// ---- Plan for review (classic detail card) -------------------------------------
+// The server owns the plan's status/status_label/title/revisions; this file only renders
+// them. The card itself is never rebuilt -- it is moved between the full-width slot and
+// the State column, so its listeners and the reader's scroll position survive the 2s poll.
+let planBodyPaint={sid:"",updatedAt:undefined,body:undefined};
+let planRevPaint={sid:"",sig:""};
+const PLAN_REV_CACHE=new Map();   // sid -> {updatedAt, revs: Map(n -> Promise)}
+let planWide=null;
+
+function planRevWho(r){
+  if(r&&r.by==="agent") return "agent"+(r.agent?" ("+r.agent+")":"");
+  if(r&&r.by==="outside") return "outside the session";
+  return "session";
+}
+function planRevText(r){
+  return "v"+(r&&r.n!=null?r.n:"?")+(r&&r.tool?" "+r.tool:"")+" · "+planRevWho(r||{});
+}
+function planClock(sec){
+  if(sec==null||sec==="") return "";
+  let n=Number(sec);
+  if(isFinite(n)){ if(n<=0)return ""; }
+  else{
+    const parsed=Date.parse(sec);
+    if(!isFinite(parsed)) return "";
+    n=parsed/1000;
+  }
+  try{ return new Date(n*1000).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }catch(e){ return ""; }
+}
+function planSetStatus(plan){
+  const el=$("planst"); if(!el)return;
+  const st=typeof plan.status==="string"?plan.status:"";
+  el.classList.add("planchip","plan-status");
+  ["awaiting","replied","building","unknown"].forEach(k=>{
+    el.classList.toggle(k,st===k);
+    el.classList.toggle("plan-status-"+k,st===k);
+  });
+  if(st) el.setAttribute("data-status",st); else el.removeAttribute("data-status");
+  el.dataset.status=st;
+  const label=plan.status_label==null?"":String(plan.status_label);
+  el.textContent="";
+  const dot=document.createElement("span");
+  dot.className="dot"; dot.setAttribute("aria-hidden","true"); dot.style.background="currentColor";
+  el.appendChild(dot);
+  el.appendChild(document.createTextNode(label));
+}
+function planSetFlag(plan){
+  const el=$("planflag"); if(!el)return;
+  const on=!!plan.edited_outside;
+  el.style.display=on?"":"none";
+  if(!on){ el.textContent=""; return; }
+  const t=planClock(plan.edited_outside_at);
+  el.textContent="edited outside the session"+(t?" ("+t+")":"")+" — the file on disk wins";
+}
+function planSetTitle(card,plan){
+  let el=$("plantitle");
+  if(!el){
+    el=document.createElement("div");
+    el.id="plantitle"; el.className="plantitle";
+    const body=$("planbody");
+    if(body&&body.parentNode) body.parentNode.insertBefore(el,body);
+    else card.appendChild(el);
+  }
+  el.textContent=plan.title==null?"":String(plan.title);
+}
+function planSetPath(plan){
+  const p=plan.path==null?"":String(plan.path);
+  const el=$("planpath");
+  if(el){ el.textContent=p; el.title=p; }
+  // No generic safe file-open helper exists for arbitrary paths; show the path as
+  // plain text rather than leave a dead control.
+  const a=$("planfile");
+  if(a){ a.style.display="none"; a.removeAttribute("href"); }
+}
+function planRenderRevisions(plan,sid,now){
+  const el=$("planrevs"); if(!el)return;
+  const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
+  if(!revs.length){ el.textContent=""; el.style.display="none"; planRevPaint={sid:sid,sig:""}; return; }
+  el.style.display="";
+  const sig=sid+"|"+plan.updated_at+"|"+JSON.stringify(revs.map(r=>[r.n,r.t,r.tool,r.by,r.agent,r.added,r.removed,r.has_body]));
+  if(planRevPaint.sid===sid&&planRevPaint.sig===sig) return;
+  planRevPaint={sid:sid,sig:sig};
+  el.textContent="";
+  const lab=document.createElement("span");
+  lab.className="revlbl"; lab.textContent="Revisions"; el.appendChild(lab);
+  revs.forEach((r,i)=>{
+    const b=document.createElement("button");
+    b.type="button";
+    b.className="planrev"+(r.by==="outside"?" outside":"")+(i===revs.length-1?" sel":"");
+    b.setAttribute("role","listitem");
+    b.setAttribute("data-rev",String(r.n));
+    const dot=document.createElement("span");
+    dot.className="dot"; dot.setAttribute("aria-hidden","true");
+    const txt=document.createElement("span");
+    txt.textContent=planRevText(r);
+    b.appendChild(dot); b.appendChild(txt);
+    const stats=(r.added||r.removed)?" +"+(r.added||0)+"/-"+(r.removed||0):"";
+    const ts=r.t?Date.parse(r.t):NaN;
+    const when=isFinite(ts)?ago(Math.max(0,(now||Date.now()/1000)-ts/1000)):"";
+    b.title=[planRevText(r)+stats,when].filter(Boolean).join(" · ");
+    b.onclick=e=>{
+      if(e)e.stopPropagation();
+      el.querySelectorAll(".planrev").forEach(x=>x.classList.toggle("sel",x===b));
+      openPlanWide(r.n);
+    };
+    el.appendChild(b);
+  });
+}
+// A revision fetch is shared by the inline latest-vs-previous diff and the wide dialog.
+// The cache is keyed by session + the plan's updated_at, so a 2s poll never refetches.
+function planFetchRevision(sid,n,updatedAt){
+  let entry=PLAN_REV_CACHE.get(sid);
+  if(!entry||entry.updatedAt!==updatedAt){ entry={updatedAt:updatedAt,revs:new Map()}; PLAN_REV_CACHE.set(sid,entry); }
+  const key=String(n);
+  if(entry.revs.has(key)) return entry.revs.get(key);
+  const p=sessJSON("/api/plan?id="+encodeURIComponent(sid)+"&rev="+encodeURIComponent(n))
+    .then(j=>{
+      if(j===STALE){ entry.revs.delete(key); return {stale:true}; }
+      return j||{error:"empty response"};
+    })
+    .catch(err=>({error:String((err&&err.message)||err)}));
+  entry.revs.set(key,p);
+  return p;
+}
+function planDiffHtml(diff){
+  if(diff==null||diff==="") return '<div class="muted plan-diff-empty">No diff available for this revision.</div>';
+  const lines=String(diff).replace(/\r/g,"").split("\n");
+  return '<div class="plan-diff-lines">'+lines.map(line=>{
+    let cls="dl dctx";
+    if(line.startsWith("+++")||line.startsWith("---")||line.startsWith("@@")||line.startsWith("diff ")||line.startsWith("index ")) cls="dl dh";
+    else if(line.charAt(0)==="+") cls="dl dadd";
+    else if(line.charAt(0)==="-") cls="dl ddel";
+    return '<span class="'+cls+'">'+(esc(line)||"&nbsp;")+'</span>';
+  }).join("")+"</div>";
+}
+function planInlineDiff(plan,sid){
+  const box=$("plandiff"); if(!box)return;
+  const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
+  if(plan.status==="awaiting"||revs.length<2){
+    box.style.display="none"; box.textContent=""; box._planDiffKey=""; return;
+  }
+  const latest=revs[revs.length-1], prev=revs[revs.length-2];
+  const key=sid+"|"+plan.updated_at+"|"+latest.n;
+  if(box._planDiffKey===key) return;
+  box._planDiffKey=key;
+  box.style.display="";
+  box.textContent="";
+  const head=document.createElement("div");
+  head.className="diffhd";
+  head.textContent="Latest changes · v"+prev.n+" → v"+latest.n;
+  const body=document.createElement("div");
+  body.className="empty"; body.textContent="loading diff…";
+  box.appendChild(head); box.appendChild(body);
+  planFetchRevision(sid,latest.n,plan.updated_at).then(r=>{
+    if(box._planDiffKey!==key) return;
+    body.className="";
+    if(!r||r.stale){ body.className="empty"; body.textContent="loading diff…"; return; }
+    if(r.error){ body.className="empty"; body.textContent="Could not load this diff."; return; }
+    body.innerHTML=planDiffHtml(r.diff);
+  });
+}
+function planResumeFallback(sid){
+  return {
+    resume:()=>window.ExtVT?window.ExtVT.open(sid,"resume"):alert("in-browser terminal unavailable"),
+    resumeOn:()=>window.ExtVT?window.ExtVT.open(sid,"resume",true):alert("in-browser terminal unavailable"),
+    open:()=>window.ExtVT?window.ExtVT.open(sid,"cwd"):alert("in-browser terminal unavailable")
+  };
+}
+function renderPlanResume(sid){
+  const host=$("planres"); if(!host)return;
+  const snap=termSplitSnapshot("plan:");
+  host.textContent="";
+  const resumable=termResumable(sid);
+  const split=termSplit({
+    key:"plan:"+sid,
+    primaryCls:"mini", caretCls:"mini",
+    resumable: termResumable(sid),
+    icons:{resume:ico("redo"),open:ico("play")},
+    titles:{
+      resume:"Resume this session in a terminal right here in the browser (claude --resume)",
+      open:"Open a terminal right here in the browser, cd'd to this session's working directory"
+    }
+  });
+  host.appendChild(split);
+  const ext=termExtAllowed();
+  termSplitSet(split,{resumable:resumable,ext:ext===true});
+  if(window.ExtLaunch&&typeof window.ExtLaunch.resumeHandlers==="function"){
+    termSplitOn(split, window.ExtLaunch.resumeHandlers(sid));
+  }else{
+    termSplitOn(split, planResumeFallback(sid));
+  }
+  termSplitRestore(snap);
+  if(ext===null){
+    termExtProbe().then(ok=>{
+      if(cur!==sid) return;
+      const live=TSPLITS["plan:"+sid];
+      if(live&&live.isConnected!==false) termSplitSet(live,{resumable:resumable,ext:ok===true&&trackerIsLocal()});
+    });
+  }
+}
+function renderPlanCard(plan,now){
+  const card=$("card_plan");
+  if(!card) return;
+  if(!plan){
+    card.style.display="none";
+    const res=$("planres"); if(res)res.textContent="";
+    planBodyPaint={sid:"",updatedAt:undefined,body:undefined};
+    planRevPaint={sid:"",sig:""};
+    if(planWide&&planWide.open) closePlanWide();
+    return;
+  }
+  const sid=(lastData&&lastData.id)||cur||"";
+  if(planWide&&planWide.open&&planWide.sid!==sid) closePlanWide();
+  const statecol=document.querySelector(".statecol");
+  const todos=$("card_todos");
+  const bodyEl=$("planbody");
+  const keepTop=bodyEl?bodyEl.scrollTop:0;
+  const awaiting=plan.status==="awaiting";
+  // Awaiting is full-width between #ext_vt and .statecol; every other state lives in
+  // the State column immediately after Progress. Move only when the slot changes.
+  if(awaiting&&statecol&&statecol.parentNode){
+    if(card.parentNode!==statecol.parentNode||card.nextElementSibling!==statecol){
+      statecol.parentNode.insertBefore(card,statecol);
+    }
+    card.classList.add("span2");
+  }else if(statecol&&todos&&todos.parentNode===statecol){
+    if(card.parentNode!==statecol||card.previousElementSibling!==todos){
+      statecol.insertBefore(card,todos.nextSibling);
+    }
+    card.classList.remove("span2");
+  }
+  card.style.display="";
+  planSetTitle(card,plan);
+  planSetStatus(plan);
+  planSetFlag(plan);
+  planSetPath(plan);
+  const wide=$("planwide");
+  if(wide) wide.onclick=e=>{ if(e)e.stopPropagation(); openPlanWide(); };
+  if(bodyEl){
+    const text=plan.body==null?"":String(plan.body);
+    const changed=planBodyPaint.sid!==sid||planBodyPaint.updatedAt!==plan.updated_at||planBodyPaint.body!==text;
+    if(changed){
+      // Full block markdown (headings, lists, tables, fences) -- md() is inline-only
+      // and would leave the plan's "# " / "- " markers as literal text.
+      bodyEl.innerHTML=mdBlock(text);
+      try{ upgradeMermaidIn(bodyEl); }catch(e){}
+      bodyEl.scrollTop=0;
+      planBodyPaint={sid:sid,updatedAt:plan.updated_at,body:text};
+    }else{
+      bodyEl.scrollTop=keepTop;
+    }
+  }
+  planRenderRevisions(plan,sid,now);
+  planInlineDiff(plan,sid);
+  renderPlanResume(sid);
+}
+// Wide reading dialog: Body | Diff for one revision. Own overlay so the shared
+// #msgmodal keeps its normal width for every other reader.
+function ensurePlanWide(){
+  let root=$("planwide-modal");
+  if(root)return root;
+  root=document.createElement("div");
+  root.id="planwide-modal";
+  root.className="overlay";
+  root.setAttribute("data-region","host");
+  root.innerHTML='<div class="modal plan-wide" role="dialog" aria-modal="true" aria-labelledby="planwidetitle">'+
+    '<div class=mh><span class=fn id=planwidetitle></span><span class=pp id=planwidemeta></span>'+
+    '<span class=mnav>'+
+      '<button type=button class=mdbtn data-plan-tab=body aria-selected=true>Body</button>'+
+      '<button type=button class=mdbtn data-plan-tab=diff aria-selected=false>Diff</button>'+
+    '</span>'+
+    '<span class=x id=planwideclose role=button tabindex=0 aria-label=Close>×</span></div>'+
+    '<div class="msgbody mdmode" id=planwidebody></div></div>';
+  document.body.appendChild(root);
+  // The stylesheet also carries .plan-wide; set the width here so it cannot be
+  // lost to a later .modal rule of equal specificity.
+  const wideBox=root.querySelector(".modal");
+  if(wideBox){ wideBox.style.width="min(1100px,92vw)"; wideBox.style.maxWidth="92vw"; }
+  root.addEventListener("click",e=>{ if(e.target===root) closePlanWide(); });
+  const close=$("planwideclose");
+  close.onclick=e=>{ if(e)e.stopPropagation(); closePlanWide(); };
+  close.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); closePlanWide(); } };
+  root.querySelectorAll("[data-plan-tab]").forEach(b=>{
+    b.onclick=()=>planWideShow(b.getAttribute("data-plan-tab"));
+  });
+  return root;
+}
+function planWideShow(tab){
+  if(!planWide||!planWide.open)return;
+  planWide.tab=tab==="diff"?"diff":"body";
+  const root=$("planwide-modal"); if(!root)return;
+  root.querySelectorAll("[data-plan-tab]").forEach(b=>{
+    const on=b.getAttribute("data-plan-tab")===planWide.tab;
+    b.classList.toggle("on",on);
+    b.setAttribute("aria-selected",on?"true":"false");
+  });
+  const body=$("planwidebody"); if(!body)return;
+  body.scrollTop=0;
+  if(!planWide.data){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>loading…</div>'; return; }
+  if(planWide.data.error){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>'+esc(planWide.data.error)+'</div>'; return; }
+  if(planWide.tab==="diff"){
+    body.className="msgbody mdmode plan-wide-diffbody";
+    body.innerHTML=planDiffHtml(planWide.data.diff);
+    return;
+  }
+  body.className="msgbody mdmode";
+  if(planWide.data.body==null){ body.innerHTML='<div class=empty>Body unavailable for this revision.</div>'; return; }
+  try{
+    body.innerHTML=mdBlock(String(planWide.data.body))||'<div class=empty>(empty)</div>';
+    upgradeMermaidIn(body);
+  }catch(e){ body.textContent=String(planWide.data.body); }
+}
+function openPlanWide(rev){
+  const plan=lastData&&lastData.plan;
+  if(!plan)return;
+  const sid=(lastData&&lastData.id)||cur||"";
+  if(!sid)return;
+  const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
+  // Read wide with no revision opens the CURRENT FILE (the same body the card
+  // shows, file-wins); only a revision-strip click asks for a revision.
+  let n=rev==null?0:parseInt(rev,10);
+  if(!isFinite(n)||n<0) n=0;
+  const root=ensurePlanWide();
+  if(planWide&&planWide.open) _closeModal(root);
+  planWide={open:true,sid:sid,rev:n,updatedAt:plan.updated_at,tab:"body",data:null};
+  const title=$("planwidetitle"), meta=$("planwidemeta");
+  if(title)title.textContent=plan.title||"";
+  if(meta)meta.textContent=n?"v"+n+" of "+revs.length:"current file";
+  root.style.display="flex";
+  _openModal(root,"lg");
+  planWideShow("body");
+  if(!n){
+    planWide.data={body:plan.body==null?null:String(plan.body),diff:null};
+    planWideShow("body");
+    return;
+  }
+  planFetchRevision(sid,n,plan.updated_at).then(r=>{
+    if(!planWide||!planWide.open||planWide.sid!==sid||planWide.rev!==n)return;
+    if(r&&r.stale)return;
+    planWide.data=r||{error:"Could not load this revision."};
+    planWideShow(planWide.tab);
+  });
+}
+function closePlanWide(){
+  const root=$("planwide-modal");
+  if(root)_closeModal(root);
+  if(planWide)planWide.open=false;
+}
+// Guarded so a non-browser harness can evaluate this region (tests/test_bg_job_rows
+// slices paintJobGateway..render) without a `window` global.
+if(typeof window!=="undefined"){
+  window.renderPlanCard=renderPlanCard;
+  window.openPlanWide=openPlanWide;
+  window.closePlanWide=closePlanWide;
+}
+
 function render(d){
   if(dSid!==cur){   // switching sessions closes the search card and drops stale results
     clearDetailSearch();
@@ -1326,6 +1692,7 @@ function render(d){
   const title=m.title||m.customTitle||m.aiTitle||cur.slice(0,8);
   const src=srcLabel(m.entrypoint);
   if(title)document.title=title+" · tracker";
+  renderPlanCard(d.plan,d.now);
 
   // progress ring
   const pct=c.todos?Math.round(c.done/c.todos*100):0;
@@ -1846,7 +2213,9 @@ function hlHtml(hl,inline){let t=md(hl.text||"");if(inline)t=t.replace(/<a href=
 // now_kind), flash it so you see WHERE it's happening, AND open that item's live dialog.
 function openNow(){
   const k=curOv.now_kind||"narration";
-  const el=$({agents:"bgpanel", shells:"shpanel", todo:"card_todos", narration:"card_narr"}[k]||"card_narr");
+  if(k==="plan"&&lastData&&lastData.plan) renderPlanCard(lastData.plan,lastData.now);
+  const el=$({agents:"bgpanel", shells:"shpanel", todo:"card_todos", plan:"card_plan", narration:"card_narr"}[k]||"card_narr");
+  if(k==="plan"&&el&&lastData&&lastData.plan) el.style.display="";
   if(el && el.style.display!=="none"){
     el.scrollIntoView({behavior:"smooth", block:"center"});
     el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");   // re-trigger the flash
@@ -1856,6 +2225,7 @@ function openNow(){
   if(k==="agents" && curAgents.length){ const i=curAgents.findIndex(a=>a.running); openAgent(i<0?0:i); }
   else if(k==="shells" && curShells.length){ const i=curShells.findIndex(s=>s.running); openShell(i<0?0:i); }
   else if(k==="todo"){ const i=curTodos.findIndex(t=>t.status==="in_progress"); if(i>=0) openTodo(i); }
+  else if(k==="plan"){ /* the plan card is the target; no per-item dialog */ }
   else if(curNarr && curNarr.length){ openMsg(0); }
 }
 // the last-file chip in the banner → scroll to the Files panel, flash it, open the newest file's diff
@@ -2068,7 +2438,10 @@ function popOut(titleId,bodyId){
   popOutEl(($(titleId)&&$(titleId).textContent)||"Tracker",body);
 }
 function flashTo(id){
-  const el=$(id); if(!el||el.style.display==="none")return;
+  if(id==="card_plan"&&lastData&&lastData.plan) renderPlanCard(lastData.plan,lastData.now);
+  const el=$(id); if(!el)return;
+  if(id==="card_plan"&&lastData&&lastData.plan) el.style.display="";
+  if(el.style.display==="none")return;
   el.scrollIntoView({behavior:"smooth",block:"start"});
   el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
   setTimeout(()=>el.classList.remove("flash"),1400);

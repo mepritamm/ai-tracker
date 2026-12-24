@@ -85,7 +85,7 @@ RUNTIME_BRIDGE = frozenset(
      "md mdSafe mdBlock mermaidSvg renderMermaid upgradeMermaidIn termSplit termSplitSet "
      "termSplitOn termSplitClose termSplitSnapshot termSplitRestore scheduleSeen "
      "markSessionUnread modelChipHtml renderImageGallery openDiff closeDiff openText "
-     "contextSeriesHtml contextPeakHtml openCostModal esc "
+     "contextSeriesHtml contextPeakHtml openCostModal esc _openModal _closeModal "
      "_afterLines _anchorIdx _ctxWindow _hunkHeader _mermaidSvgFlow _mmdEncodeSrc "
      "diffExpBarHTML reconstructAfter renderMdView renderOpDiff").split()
 )
@@ -133,7 +133,7 @@ BASELINE = {
     ("undef", "ext_cr_boot.css"): 0,
     ("undef", "ext_cr_detail.css"): 0,
     ("undef", "ext_models.css"): 0,
-    ("title", "app.js"): 45,
+    ("title", "app.js"): 50,
     ("title", "ext_compose.js"): 2,
     ("title", "ext_cr_detail.js"): 26,
     ("title", "ext_cr_term.js"): 2,

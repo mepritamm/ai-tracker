@@ -29,9 +29,10 @@
   }
 
   let lastD;                            // the latest render(d), so a 403 can redraw without the external item
-  async function openTerm(mode, extra, picked) {
-    if (!cur) return;
-    const sidAtClick = cur;
+  async function openTerm(mode, extra, picked, sid) {
+    const target = sid || cur;
+    if (!target) return;
+    const sidAtClick = target;
     try {
       if (mode === 'resume' && !picked && window.ExtModels) {
         const p = await window.ExtModels.resumeChoice(sidAtClick, false);
@@ -43,7 +44,7 @@
       if (r.status === 409 && j.recreate) {   // E1: removed worktree -- one-click recreate (resolved lazily: ext_vt.js loads last)
         const ev = window.ExtVT;
         if (ev && ev.confirmRecreate) {
-          ev.confirmRecreate(j, (x) => openTerm(mode, Object.assign({}, extra || {}, x), true), () => cur === sidAtClick);
+          ev.confirmRecreate(j, (x) => openTerm(mode, Object.assign({}, extra || {}, x), true, sidAtClick), () => cur === sidAtClick);
           return;
         }
       }
@@ -61,6 +62,21 @@
     } catch (e) {
       alert("failed to open terminal: " + e);
     }
+  }
+
+  // The one handler set for a session Resume split (termSplitOn's {resume, resumeOn, open,
+  // external}). Both the classic detail pane below and the plan card build their split with
+  // this, so the four actions can't drift apart. `cur` is the session this set acts on -- the
+  // local name is kept so the bodies stay byte-identical to the pane's old inline literal.
+  function resumeHandlers(sid) {
+    var cur = sid;
+    var resumable = isClaudeId(cur);
+    return {
+      resume: () => window.ExtVT ? window.ExtVT.open(cur, "resume") : alert("in-browser terminal unavailable"),
+      resumeOn: () => window.ExtVT ? window.ExtVT.open(cur, "resume", true) : alert("in-browser terminal unavailable"),
+      open: () => window.ExtVT ? window.ExtVT.open(cur, "cwd") : alert("in-browser terminal unavailable"),
+      external: () => openTerm(resumable ? "resume" : "cwd", undefined, undefined, cur),
+    };
   }
 
   // ===== sidebar controls: "+ New terminal" / "+ New Claude session" =====================
@@ -402,7 +418,10 @@
 
   // The single Resume path (pending-work modal, both views): open a terminal at a
   // cwd (session-less, or resuming opts.session), optionally with a first prompt. Resolves {ok, error}; never rejects.
-  window.ExtLaunch = { openAt: function (p, m, pr, o) { return pickDirectory(p, m, pr, o); } };
+  window.ExtLaunch = {
+    openAt: function (p, m, pr, o) { return pickDirectory(p, m, pr, o); },
+    resumeHandlers: resumeHandlers,
+  };
 
   buildSideControls();
 
@@ -453,12 +472,7 @@
     const ext = termExtAllowed();
     termSplitSet(split, { resumable, ext: ext === true });
     if (ext === null) termExtProbe().then(() => render(d));
-    termSplitOn(split, {
-      resume: () => window.ExtVT ? window.ExtVT.open(cur, "resume") : alert("in-browser terminal unavailable"),
-      resumeOn: () => window.ExtVT ? window.ExtVT.open(cur, "resume", true) : alert("in-browser terminal unavailable"),
-      open: () => window.ExtVT ? window.ExtVT.open(cur, "cwd") : alert("in-browser terminal unavailable"),
-      external: () => openTerm(resumable ? "resume" : "cwd"),
-    });
+    termSplitOn(split, resumeHandlers(cur));
     termSplitRestore(snap);
   }
 

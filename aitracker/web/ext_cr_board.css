@@ -1532,6 +1532,10 @@
   border-color: var(--line-awaiting);
   border-left: 3px solid var(--state-awaiting);
 }
+/* Plan-awaiting is orthogonal to `state` (a working session can still be
+   waiting on a plan review) — only the amber left accent marks the plan, the
+   tile keeps its state's surface and border. Same token as --awaiting above. */
+.tracker-next .cr-tile--plan-awaiting { border-left: 3px solid var(--state-awaiting); }
 /* Idle — new on the board now that boardTiles() backfills with idle sessions
    instead of excluding them. Must read as strictly LOWER priority than every
    other state, so it borrows the app's existing "recessed" surface

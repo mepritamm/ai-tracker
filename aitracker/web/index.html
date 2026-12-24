@@ -154,6 +154,22 @@
   <div id=ext_launch></div>
   <div id=ext_run></div>
   <div id=ext_vt></div>
+  <div class="card span2 ui-card" data-kind=panel id=card_plan style=display:none>
+    <h2>
+      <span><svg class=ico data-ico=copy viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-copy"/></svg> Plan for review</span>
+      <span class=planchip id=planst></span>
+      <span class=plansplit id=planres></span>
+      <button type=button class="mini planwide-btn" id=planwide title="Read the plan in a wide dialog">Read wide</button>
+    </h2>
+    <div class=cbody>
+      <div class=planflag id=planflag role=status aria-live=polite style=display:none></div>
+      <div class=plantitle id=plantitle></div>
+      <div class=plan-body id=planbody tabindex=0 role=region aria-label="Plan for review"></div>
+      <div class=planrevs id=planrevs role=list aria-label="Plan revisions"></div>
+      <div class=plandiff id=plandiff role=region aria-label="Plan revision diff" style=display:none></div>
+      <div class=planfile><span class=planpath id=planpath></span><a class="link blue" id=planfile href="#" aria-label="Open the plan file" title="Open the plan file">Open file ›</a></div>
+    </div>
+  </div>
   <div class=statecol>
     <div class=band>◐ State</div>
     <div class="card ui-card" data-kind=panel id=card_todos>
@@ -165,7 +181,7 @@
       <div class=cbody style="padding:6px 8px;max-height:230px" id=prs><div class=empty>—</div></div>
     </div>
     <div class="card ui-card" data-kind=panel id=notespanel>
-      <h2><span><svg class=ico data-ico=compass viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-compass"/> Plan on the go</span><span class=cnt id=notec style=color:var(--state-pending)></span></h2>
+      <h2><span><svg class=ico data-ico=compass viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-compass"/> Notes</span><span class=cnt id=notec style=color:var(--state-pending)></span></h2>
       <div class=notesub>Add small notes for this session.</div>
       <div class=cbody style=max-height:320px>
         <div class=flagwrap id=notes_list><div class=empty>no notes yet</div></div>

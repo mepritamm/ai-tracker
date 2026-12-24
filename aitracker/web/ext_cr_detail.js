@@ -1748,7 +1748,7 @@
     ["prs", "Pull requests"],
     ["links", "Links"],
     ["summary", "Session summary"],
-    ["plan", "Plan on the go"]
+    ["plan", "Notes"]
   ];
   var EVIDENCE_PANELS = [
     ["files", "Files"],

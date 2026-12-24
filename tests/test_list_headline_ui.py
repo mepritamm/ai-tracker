@@ -35,6 +35,12 @@ SCEN = {
                            headline=_hl("pick A or B", band="blocked", label="Needs input", covers_needs=True)),
     "null_work": make_session("null_work", NOW - 5, bg=1, now_line="⚙ 1 background agent", headline=None),
     "null_await": make_session("null_await", NOW - 5, waiting=True, needs="login required", headline=None),
+    "plan_await": make_session("plan_await", NOW - 5, waiting=True, needs="provide a username",
+                               now_line="⧖ provide a username", headline=None,
+                               plan={"status": "awaiting", "status_label": "Awaiting your review"}),
+    "plan_hl": make_session("plan_hl", NOW - 5, headline=_hl("Plan written", band="working", label="Working"),
+                            now_line="⚙ 2 background agents",
+                            plan={"status": "awaiting", "status_label": "Awaiting your review"}),
 }
 
 _CR_TAIL = r"""
@@ -49,12 +55,14 @@ function renderOne(s) {
   var thl = queryAllReal(root, '.cr-tile-line--hl');
   var now = queryAllReal(root, '.cr-tile-line--now');
   var plain = queryAllReal(root, '.cr-tile-line').filter(function (e) { return !e._classes.has('cr-tile-line--hl') && !e._classes.has('cr-tile-line--now'); });
+  var tiles = queryAllReal(root, '.cr-tile');
   return {
     railKids: rail ? rail._children.map(function (c) { return Array.from(c._classes)[0]; }) : null,
     railHl: hl.map(function (e) { return e.innerHTML; }),
     tileHl: thl.map(function (e) { return e.innerHTML; }),
     tileNow: now.map(function (e) { return allTextIn(e); }),
-    tilePlain: plain.map(function (e) { return allTextIn(e); })
+    tilePlain: plain.map(function (e) { return allTextIn(e); }),
+    tileCls: tiles.length ? Array.from(tiles[0]._classes) : []
   };
 }
 var out = {};
@@ -123,6 +131,13 @@ class CrHeadlineRenderTests(unittest.TestCase):
         self.assertEqual(len(o["tileHl"]), 1)
         self.assertEqual(o["tileNow"], ["⚙ 2 background agents"])
 
+    def test_plan_awaiting_owns_the_structural_line_and_modifier(self):
+        for key in ("plan_await", "plan_hl"):
+            self.assertIn("cr-tile--plan-awaiting", self.O[key]["tileCls"])
+            self.assertEqual(self.O[key]["tileNow"], ["⧖ plan awaiting your review"])
+        self.assertNotIn("cr-tile--plan-awaiting", self.O["job_await"]["tileCls"])
+        self.assertEqual(self.O["plan_await"]["tilePlain"], [])
+
 
 _CLASSIC_TAIL = r"""
 var out = {};
@@ -180,6 +195,11 @@ def _css():
 
 
 class HeadlineCssTests(unittest.TestCase):
+    def test_plan_awaiting_uses_the_awaiting_left_accent(self):
+        m = re.search(r"\.tracker-next \.cr-tile--plan-awaiting\s*\{([^}]*)\}", _css())
+        self.assertIsNotNone(m)
+        self.assertRegex(m.group(1), r"border-left:\s*3px solid var\(--state-awaiting\)")
+
     def test_now_line_after_hl_does_not_flex(self):
         self.assertRegex(_css(), r"\.tracker-next \.cr-tile-line--hl \+ \.cr-tile-line--now\s*\{[^}]*flex:\s*0 0 auto")
 

@@ -9,7 +9,10 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WEB = os.path.join(ROOT, "aitracker", "web")
+# AITRACKER_WEB_DIR lets the source tests run against a baseline/copy of the
+# web tree (A/B proof that a new assertion is red on the pre-fix files). The
+# default is unchanged: the worktree's own aitracker/web.
+WEB = os.environ.get("AITRACKER_WEB_DIR") or os.path.join(ROOT, "aitracker", "web")
 
 
 def read(name):
@@ -178,7 +181,10 @@ def find_def(symbol):
     """
     name = re.escape(symbol)
     patterns = [
-        re.compile(r"\bfunction\s+" + name + r"\s*\("),
+        # `async function` keeps its prefix, so a caller that evals the
+        # extracted source still has valid syntax (await inside a non-async
+        # function is a SyntaxError).
+        re.compile(r"\b(?:async\s+)?function\s+" + name + r"\s*\("),
         re.compile(r"\b" + name + r"\s*=\s*function\b"),
         re.compile(r"\b(?:const|let|var)\s+" + name + r"\s*="),
     ]

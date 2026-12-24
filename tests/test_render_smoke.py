@@ -51,6 +51,14 @@ sys.path.insert(0, _ROOT)
 from aitracker import config, page  # noqa: E402
 
 _LABEL = "Context history data"
+_PLAN_STATUS_LABEL = "Awaiting your review"
+_PLAN_BODY = (
+    "# Demo plan\n\n"
+    "Ship the **plan card** with the full body.\n\n"
+    "## Steps\n\n"
+    "- read the plan\n"
+    "- resume the session\n"
+)
 
 
 def _read(path):
@@ -114,7 +122,7 @@ def _fixture_details():
                      "TITLE_SYNC_FILE", "FORKS_FILE", "MODEL_KEEP_FILE", "SEEN_FILE",
                      "PROMPTS_FILE", "CONFIG_FILE", "LAST_LOGIN_FILE"):
             put(name, os.path.join(tmp, name.lower() + ".json"))
-        # One queued note so the Control Room's "Plan on the go" panel has data.
+        # One queued note so the Control Room's "Notes" panel has data.
         with open(os.path.join(tmp, "notes_file.json"), "w", encoding="utf-8") as fh:
             json.dump({"demo-claude": [{"id": "i0", "text": "Remember the fixture note", "pushed": False}]}, fh)
         aug = os.path.join(tmp, "augment")
@@ -139,12 +147,41 @@ def _fixture_details():
         claude["id"] = "demo-claude"
         auggie["id"] = "auggie:demo-aug"
         auggie.setdefault("meta", {}).setdefault("sessionId", "demo-aug")
+        # Plan fixture: awaiting, so the classic card renders the full body and
+        # the inline diff stays hidden (no /api/plan fetch from the smoke).
+        claude["plan"] = {
+            "path": "/Users/demo/.claude/plans/demo-claude-drafts/plan-for-review.md",
+            "kind": "draft",
+            "title": "Demo plan",
+            "body": _PLAN_BODY,
+            "truncated": False,
+            "updated_at": 1782122500,
+            "status": "awaiting",
+            "status_label": _PLAN_STATUS_LABEL,
+            "revisions": [
+                {"n": 1, "t": "2026-06-22T09:00:00Z", "tool": "Write", "by": "session",
+                 "agent": None, "added": 6, "removed": 0, "has_body": True},
+            ],
+            "edited_outside": False,
+            "edited_outside_at": None,
+        }
+        # The list-row shape (registry.all_sessions) for the rail badge.
+        plan_row = {
+            "id": "demo-claude",
+            "title": "Demo plan session",
+            "project": "demo",
+            "mtime": 1782122520,
+            "source": "claude",
+            "unread": True,
+            "plan": {"at": 1782122500, "unread": True, "status": "awaiting",
+                     "status_label": _PLAN_STATUS_LABEL},
+        }
         # Fixed clock: the fixtures' timestamps are fixed, so "now" must be too.
         claude["now"] = 1782122600
         claude["mtime"] = 1782122520
         auggie["now"] = 1782539300
         auggie["mtime"] = 1782539290
-        return {"claude": claude, "auggie": auggie}
+        return {"claude": claude, "auggie": auggie, "plan_row": plan_row}
     finally:
         for p in reversed(patches):
             p.stop()
@@ -263,6 +300,19 @@ function __rsObsClassic() {
     decisions: __rsRaw(document.getElementById("dec")),
     prs: __rsRaw(document.getElementById("prs")),
     links: __rsRaw(document.getElementById("links")),
+    planbody: __rsRaw(document.getElementById("planbody")),
+    planst: __rsRaw(document.getElementById("planst")),
+    planres: __rsRaw(document.getElementById("planres")),
+    plancard: (function () {
+      var b = document.getElementById("card_plan");
+      if (!b) return null;
+      return {
+        display: b.style.display,
+        cls: b.className,
+        parent: b.parentNode ? b.parentNode.className : null,
+        prev: b.previousElementSibling ? b.previousElementSibling.id : null
+      };
+    })(),
     hmeta: __rsRaw(hmeta),
     labelInHmeta: __rsVisible(hmeta).indexOf("Context history data") >= 0,
     bodyLabel: __rsVisible(document.body).indexOf("Context history data") >= 0
@@ -341,6 +391,10 @@ function __rsDriver() {
     window.location.hash = "#help";
     window.CR.help.route();
     OUT.help = __rsObsHelp(hroot);
+  });
+  __rsPhaseRun("plan-row", function () {
+    var row = window.__DETAILS__.plan_row;
+    if (row) OUT.planRow = sessionRow(row, row.now || 1782122600);
   });
   __rsPhase = "done";
   console.log("===RENDER_SMOKE===" + JSON.stringify(OUT));
@@ -500,11 +554,34 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("Which seam should own this?", c["decisions"])
                     self.assertIn("#7", c["prs"])
                     self.assertIn("pull/7", c["links"])
+                    # Plan card: full BLOCK markdown (no literal #/- markers),
+                    # server-owned status label, the shared Resume split, and
+                    # full-width placement above the columns while awaiting.
+                    self.assertIn("Demo plan", c["planbody"])
+                    self.assertIn("read the plan", c["planbody"])
+                    self.assertNotIn("# Demo plan", c["planbody"])
+                    self.assertNotIn("- read the plan", c["planbody"])
+                    self.assertEqual(c["planst"], _PLAN_STATUS_LABEL)
+                    self.assertIn("Resume", c["planres"])
+                    self.assertEqual(c["plancard"]["display"], "")
+                    self.assertIn("span2", c["plancard"]["cls"])
+                    self.assertEqual(c["plancard"]["parent"], "body")
+                    self.assertEqual(c["plancard"]["prev"], "ext_vt")
                 else:
                     self.assertIn("Implemented the feature", c["narr"])
                     self.assertIn("Write feature", c["todos"])
                     self.assertIn("pull/9", c["prs"])
                     self.assertIn("pull/9", c["links"])
+                    # A provider with no plan gets no card and no Resume split.
+                    self.assertEqual(c["plancard"]["display"], "none")
+                    self.assertEqual(c["planres"], "")
+
+    def test_plan_row_badge_uses_inline_svg_and_unread_dot(self):
+        for theme, obs in self.obs.items():
+            row = obs.get("planRow") or ""
+            self.assertIn("planbadge awaiting", row, "%s: rail badge missing" % theme)
+            self.assertIn("<svg", row, "%s: badge must be an inline SVG, not an emoji" % theme)
+            self.assertIn('class="dot"', row, "%s: unread dot missing" % theme)
 
     def test_progress_view_shows_exactly_one_panel(self):
         for theme, obs in self.obs.items():
