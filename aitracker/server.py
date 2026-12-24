@@ -329,6 +329,28 @@ def _health_module():
         raise
 
 
+def _help_module():
+    if 'aitracker' not in sys.modules:
+        return None
+    try:
+        return __import__('aitracker.help_content', fromlist=['help_content'])
+    except ModuleNotFoundError as e:
+        if e.name == 'aitracker.help_content':
+            return None
+        raise
+
+
+def _help_state_module():
+    if 'aitracker' not in sys.modules:
+        return None
+    try:
+        return __import__('aitracker.help_state', fromlist=['help_state'])
+    except ModuleNotFoundError as e:
+        if e.name == 'aitracker.help_state':
+            return None
+        raise
+
+
 def _svc_body(this_port, rc=None):
     """svc_status() plus what only the server knows; the client renders these strings and flags verbatim."""
     st = svc_status()
@@ -375,9 +397,10 @@ def _load_config_strict():
 _RO_GET_ALLOW = frozenset((
     "/", "/api/list", "/api/session", "/api/lineage", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/image", "/api/flags", "/api/tunnel",
-    "/api/config", "/api/events", "/api/retention",
+    "/api/config", "/api/events", "/api/retention", "/api/help", "/api/help/state",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
+HELP_OVERRIDE_BODY_MAX = 262144     # one field (body <= 20000 chars) even fully escaped
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
 _IMAGE_READS = threading.BoundedSemaphore(2)
 
@@ -442,6 +465,47 @@ class Handler(BaseHTTPRequestHandler):
         if urlparse(self.path).path == "/api/image":
             return self.do_GET()
         self.send_error(405)
+
+    def _help_override(self, body):
+        """POST /api/help/override: set or reset one prose field of a Setup and Help item.
+        The caller is already checked local (do_POST, before the body was read)."""
+        hc = _help_module()
+        if hc is None:
+            return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
+        if not isinstance(body, dict):
+            return self._json({"error": "bad body"}, 400)
+        target, field = body.get("target"), body.get("field")
+        if not isinstance(target, str) or hc.builtin_item(target) is None:
+            return self._json({"error": "unknown help item"}, 404)
+        kind = target.partition(":")[0]
+        reset = body.get("reset") is True
+        try:
+            if field is None and reset:
+                store.reset_help_override(target)
+            else:
+                if not isinstance(field, str) or field not in hc.EDITABLE_FIELDS.get(kind, ()):
+                    return self._json({"error": "that field is not editable"}, 400)
+                if reset:
+                    store.reset_help_override(target, field)
+                else:
+                    if "value" not in body:
+                        return self._json({"error": "value required"}, 400)
+                    ok, err, coerced = hc.validate_override(target, field, body["value"])
+                    if not ok:
+                        return self._json({"error": err}, 400)
+                    if coerced == "":       # an empty edit is a reset
+                        store.reset_help_override(target, field)
+                    else:
+                        store.set_help_override(target, field, coerced, hc.base_hash(target, field),
+                                                int(time.time()))
+        except store.HelpOverridesFull as e:
+            return self._json({"error": str(e)}, 413)
+        except (ValueError, OSError):
+            return self._json({"error": "help edits could not be saved"}, 503)
+        merged = hc.manifest(store.load_help_overrides())
+        return self._json({"ok": True, "version": merged["version"],
+                           "item": hc.merged_item(merged, target),
+                           "edits": merged["edits"].get(target)})
 
     def _readonly(self):
         """Is THIS request subject to tunnel read-only mode? Never for a local caller; for any
@@ -613,6 +677,16 @@ class Handler(BaseHTTPRequestHandler):
             if health is None:
                 return self._json({"error": "health checks are unavailable in this build"}, 404)
             self._json(health.checks())
+        elif p.path == "/api/help":
+            help_content = _help_module()
+            if help_content is None:
+                return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
+            self._json(help_content.manifest(store.load_help_overrides()), etag=True)
+        elif p.path == "/api/help/state":
+            help_state = _help_state_module()
+            if help_state is None:
+                return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
+            self._json(help_state.state(_local_caller(self)[0], self._readonly()))
         elif p.path == "/api/flags":
             self._json(load_flags(), etag=True)
         elif p.path in ("/api/pending", "/api/pending/item"):
@@ -920,6 +994,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "auth required"}, 401)
         if self._readonly():            # deny-all, before the body is even parsed
             return self._json(_RO_BODY, 403)
+        if p.path == "/api/help/override":
+            # Setup and Help prose edits: this machine only, refused before the body is read.
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                n = -1
+            if n < 0 or n > HELP_OVERRIDE_BODY_MAX:
+                return self._json({"error": "help edit is too large"}, 413)
         try:
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or "{}")
@@ -935,6 +1020,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 store.mark_unread(sid)
             return self._json({"ok": True})
+        if p.path == "/api/help/override":
+            return self._help_override(body)
         if p.path == "/api/title":
             sid, t = body.get("session", ""), _sanitize_rename_text(body.get("title") or "")  # stored == what Claude gets
             titles = load_titles()
@@ -1096,8 +1183,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(key, str) or key not in config.EDITABLE:
                 self._json({"error": "unknown config key", "key": key}, 400)
                 return
-            if key in ("NOTIFY_CMD", "NOTIFY_MIN_TURN") and not _local_caller(self)[0]:
-                return self._json({"error": "notify settings can only be changed from this machine"}, 403)
+            if key in config.LOCAL_ONLY_KEYS and not _local_caller(self)[0]:
+                if key in config.LOCAL_ONLY_KEYS - {"BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL"}:
+                    msg = "notify settings can only be changed from this machine"
+                else:
+                    label = "bypass permissions" if key == "BYPASS_PERMISSIONS" else "external terminal launch"
+                    msg = label + " can only be changed from this machine"
+                return self._json({"error": msg}, 403)
             if "value" not in body:
                 self._json({"error": "value required"}, 400)
                 return
@@ -1123,12 +1215,19 @@ class Handler(BaseHTTPRequestHandler):
                 ok, err = _local_caller(self)
                 if not ok:
                     return self._json({"error": "safe delete can only be enabled from this machine"}, 403)
-            if key in ("BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL"):  # local-only in both directions
-                ok, err = _local_caller(self)
-                if not ok:
-                    label = "bypass permissions" if key == "BYPASS_PERMISSIONS" else "external terminal launch"
-                    return self._json({"error": label + " can only be changed from this machine"}, 403)
             overrides = _load_json(config.CONFIG_FILE, {})
+            if "expect" in body:
+                # Compare-and-set: Setup and Help sends the value it previewed, so an
+                # Undo in one tab cannot overwrite a change made in another tab.
+                ok_exp, expected = validator(body.get("expect"))
+                if not ok_exp:
+                    return self._json({"error": "invalid expected value for %s" % key}, 400)
+                config.apply_overrides(overrides)
+                current = config.get(key, overrides)
+                if current != expected:
+                    if key == "NOTIFY_CMD" and (self._readonly() or not _local_caller(self)[0]):
+                        current = []
+                    return self._json({"error": "changed", "key": key, "current": current}, 409)
             overrides[key] = coerced
             _save_json(config.CONFIG_FILE, overrides)
             config.apply_overrides(overrides)

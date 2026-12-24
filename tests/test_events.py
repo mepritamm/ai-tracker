@@ -28,7 +28,8 @@ class EventStreamTests(unittest.TestCase):
                             'NOTES_FILE': os.path.join(self.tmp.name, 'notes.json'),
                             'TITLES_FILE': os.path.join(self.tmp.name, 'titles.json'),
                             'PINS_FILE': os.path.join(self.tmp.name, 'pins.json'),
-                            'HIDDEN_FILE': os.path.join(self.tmp.name, 'hidden.json')}.items():
+                            'HIDDEN_FILE': os.path.join(self.tmp.name, 'hidden.json'),
+                            'CONFIG_FILE': os.path.join(self.tmp.name, 'config.json')}.items():
             patch = mock.patch.object(config, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -38,6 +39,8 @@ class EventStreamTests(unittest.TestCase):
         with events._lock:
             events._previous = None
             events._version = 0
+            events._cfg_version = 0
+            events._cfg_stamp = None
             events._tracked.clear()
             events._session_versions.clear()
         self.srv = server.Server(('127.0.0.1', 0), server.Handler)
@@ -92,7 +95,7 @@ class EventStreamTests(unittest.TestCase):
                 data = json.loads(response.readline().decode()[6:])
                 self.assertEqual(response.readline(), b'\n')
                 self.assertLess(time.monotonic() - started, 3, 'stream notification exceeded 3 s')
-                self.assertEqual(set(data), {'list', 'sessions'})
+                self.assertEqual(set(data), {'list', 'sessions', 'cfg'})
                 if sid is not None:
                     self.assertIn(sid, data['sessions'])
         finally:
@@ -169,6 +172,20 @@ class EventStreamTests(unittest.TestCase):
             Path(config.FLAGS_FILE).write_text('[]')
             events.sweep()
             self.assertEqual(events._version, 2)
+
+    def test_config_touch_bumps_cfg_and_list_but_not_sessions(self):
+        with tempfile.TemporaryDirectory() as live, mock.patch.object(config, 'LIVE_SESSIONS_DIR', live):
+            Path(config.CONFIG_FILE).write_text('{}')
+            events.remember([])
+            events.sweep()
+            self.assertEqual(events.cfg_version(), 0)
+            self.assertEqual(events._version, 0)
+            Path(config.CONFIG_FILE).write_text('{"MAX_TERMS": 7}')
+            os.utime(config.CONFIG_FILE, ns=(time.time_ns(), time.time_ns() + 10000000))
+            events.sweep()
+            self.assertEqual(events.cfg_version(), 1)
+            self.assertEqual(events._version, 1, 'config.json is part of the list fingerprint')
+            self.assertEqual(events._session_versions, {}, 'a config change must not bump any session')
 
 
 @unittest.skipUnless(shutil.which('node'), 'node is required for the client test')

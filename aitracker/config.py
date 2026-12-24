@@ -43,6 +43,9 @@ HIDDEN_FILE = os.path.join(_HERE, "hidden.json")   # {session_id: hidden_at_epoc
 NOTES_FILE = os.path.join(_HERE, "notes.json")
 NOTE_QUEUE_FILE = os.path.join(_HERE, "note_queue.json")
 PROMPTS_FILE = os.path.join(_HERE, "prompts.json")
+# Setup and Help's local prose edits (gitignored): only POST /api/help/override writes it,
+# through store._update_json; GET /api/help layers it over help_content.py at read time.
+HELP_OVERRIDES_FILE = os.path.join(_HERE, "help_overrides.json")
 SEEN_FILE = os.path.join(_HERE, "seen.json")
 
 
@@ -276,6 +279,10 @@ EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
 # GET /api/config and never in EDITABLE (see the exception beside AUTH).
 SECRET_EDITABLE = ("OPENROUTER_API_KEY",)
+# Settings that only this machine may change (POST /api/config), and that Setup and Help
+# treats as local-only. One shared list so the route and the help state cannot drift.
+LOCAL_ONLY_KEYS = frozenset({"NOTIFY_CMD", "NOTIFY_MIN_TURN", "BYPASS_PERMISSIONS",
+                             "EXTERNAL_TERMINAL"})
 _OR_KEY_RE = re.compile(r"[A-Za-z0-9_.\-]{16,256}")
 
 
@@ -815,6 +822,16 @@ def get(key, overrides):
     if key in _PLAIN_ATTR_KEYS:
         return globals()[key]
     return _RESOLVERS[key](overrides)
+
+
+def default_of(key):
+    """The built-in/environment default of an EDITABLE key, with no config.json override.
+
+    Setup and Help compares the live value against this to say "already the default" rather
+    than pretending an untouched setting is an achievement. Only call for keys in
+    EDITABLE (every one has a resolver -- the drift test pins that).
+    """
+    return _RESOLVERS[key]({})
 
 
 def snapshot(overrides):

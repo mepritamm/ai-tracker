@@ -1320,3 +1320,62 @@ def fork_parent_of(child_sid, forks=None):
         if isinstance(rec, dict) and rec.get("child") == child_sid:
             return parent_sid
     return ""
+
+
+# --- Setup and Help prose overrides -----------------------------------------
+# App-owned, gitignored state: only the prose a local caller edited in Setup and Help,
+# keyed by target -> field -> {text, at, base}. Checks, actions, prerequisites, setting
+# keys and agent prompts never live here (help_content.EDITABLE_FIELDS is the allowlist
+# both the route and the merge enforce). Read live; a malformed file reads as no edits.
+
+class HelpOverridesFull(ValueError):
+    """The override file hit its entry/byte cap; the route maps this to 413."""
+
+
+def load_help_overrides():
+    data = _load_json(config.HELP_OVERRIDES_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def set_help_override(target, field, value, base_hash, now):
+    """Set one prose field under the file lock, enforcing the entry/byte caps."""
+    help_content = __import__('aitracker.help_content', fromlist=['help_content'])
+
+    def mutate(data):
+        entries = data.get("entries")
+        if not isinstance(entries, dict):
+            entries = {}
+            data["entries"] = entries
+        item = entries.get(target)
+        if item is None:
+            if len(entries) >= help_content.OVERRIDES_MAX_ENTRIES:
+                raise HelpOverridesFull("help edits are full (256 KiB)")
+            item = {}
+            entries[target] = item
+        if not isinstance(item, dict):
+            raise ValueError("invalid help override entry")
+        item[field] = {"text": value, "at": now, "base": base_hash}
+        data["version"] = 1
+        if len(entries) > help_content.OVERRIDES_MAX_ENTRIES or \
+                len(json.dumps(data, indent=2).encode("utf-8")) > help_content.OVERRIDES_MAX_BYTES:
+            raise HelpOverridesFull("help edits are full (256 KiB)")
+    _update_json(config.HELP_OVERRIDES_FILE, mutate, strict=True)
+
+
+def reset_help_override(target, field=None):
+    """Remove one field, or every field of one target ("Reset to built-in")."""
+    def mutate(data):
+        entries = data.get("entries")
+        if not isinstance(entries, dict) or target not in entries:
+            return False
+        if field is None:
+            del entries[target]
+            return True
+        item = entries.get(target)
+        if not isinstance(item, dict) or field not in item:
+            return False
+        del item[field]
+        if not item:
+            del entries[target]
+        return True
+    _update_json(config.HELP_OVERRIDES_FILE, mutate, strict=True)

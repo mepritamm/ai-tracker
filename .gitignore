@@ -12,6 +12,8 @@ note_queue.json
 note_queue.json.lock
 prompts.json
 prompts.json.lock
+help_overrides.json
+help_overrides.json.lock
 seen.json
 seen.json.lock
 model_keep.json

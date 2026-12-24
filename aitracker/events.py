@@ -18,6 +18,8 @@ _lock = threading.Condition()
 _streams = 0
 _started = False
 _version = 0
+_cfg_version = 0
+_cfg_stamp = None
 _session_versions = {}
 _tracked = {}
 _previous = None
@@ -67,7 +69,7 @@ def _fingerprint():
     except OSError:
         pass
     files = [getattr(config, n, None) for n in ('FLAGS_FILE', 'NOTES_FILE', 'TITLES_FILE',
-             'PINS_FILE', 'HIDDEN_FILE', 'SEEN_FILE', 'NOTE_QUEUE_FILE')]
+             'PINS_FILE', 'HIDDEN_FILE', 'SEEN_FILE', 'NOTE_QUEUE_FILE', 'CONFIG_FILE')]
     static = tuple((p, _stat(p)) for p in sorted(dirs + [p for p in files if p]))
     # Pid-file directory and file timestamps only; no process or transcript reads.
     pidfiles = glob.glob(os.path.join(config.LIVE_SESSIONS_DIR, '*.json'))
@@ -77,11 +79,15 @@ def _fingerprint():
 
 def sweep():
     """Take one watcher sample; publish a version only when it changes."""
-    global _previous, _version
+    global _previous, _version, _cfg_version, _cfg_stamp
     current = _fingerprint()
+    cfg = _stat(config.CONFIG_FILE)
     with _lock:
         old = _previous
         _previous = current
+        if _cfg_stamp is not None and cfg != _cfg_stamp:
+            _cfg_version += 1
+        _cfg_stamp = cfg
         if old is None or current == old:
             return
         _version += 1
@@ -93,6 +99,10 @@ def sweep():
             if sid not in current[1]:
                 del _session_versions[sid]
         _lock.notify_all()
+
+
+def cfg_version():
+    return _cfg_version
 
 
 def _watch(stop=None):
@@ -156,11 +166,12 @@ def stream(handler, parsed):
                 if seen == _version:
                     _lock.wait(timeout=min(WATCH_SECONDS, max(0, ping_at - time.monotonic())))
                 version = _version
+                cfg = _cfg_version
                 changed = [sid for sid, v in _session_versions.items() if v > seen]
             if _disconnected(handler.connection):
                 break
             if version != seen:
-                payload = json.dumps({'list': version, 'sessions': sorted(changed)}, separators=(',', ':'))
+                payload = json.dumps({'list': version, 'sessions': sorted(changed), 'cfg': cfg}, separators=(',', ':'))
                 handler.wfile.write(('event: v\ndata: ' + payload + '\n\n').encode())
                 handler.wfile.flush()
                 seen = version

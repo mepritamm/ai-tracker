@@ -29,8 +29,9 @@ class ReadonlyAllowlistTests(unittest.TestCase):
             '/', '/api/list', '/api/session', '/api/lineage', '/api/narration',
             '/api/search', '/api/session_search', '/api/insights', '/api/diff',
             '/api/output', '/api/shell', '/api/agent', '/api/image', '/api/flags',
-            '/api/tunnel', '/api/config', '/api/retention', '/api/events', '/vendor/xterm.js',
-            '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/mermaid.min.js',
+            '/api/tunnel', '/api/config', '/api/retention', '/api/events', '/api/help',
+            '/api/help/state', '/vendor/xterm.js', '/vendor/xterm.css',
+            '/vendor/addon-fit.js', '/vendor/mermaid.min.js',
         )))
 
 _STATE = ("TITLES_FILE", "PINS_FILE", "FLAGS_FILE", "NOTES_FILE", "TITLE_SYNC_FILE", "MODEL_KEEP_FILE", "HIDDEN_FILE")
