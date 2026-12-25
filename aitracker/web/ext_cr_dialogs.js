@@ -2576,9 +2576,9 @@
         // first touch, leaving no way back to the default.
         body.appendChild(cfgRow('Session rail', null, 'Auto collapses it inside a session and on narrow screens; Open and Collapsed override that.',
           segmented([['auto', 'Auto'], ['open', 'Open'], ['collapsed', 'Collapsed']], readRailPref(), function (v) { writeRailPref(v); })));
-        body.appendChild(cfgRow('Cards start folded', null, 'Every detail-view panel starts collapsed except Conversation and the progress panel.',
+        body.appendChild(cfgRow('Cards start folded', null, 'Every detail-view panel starts collapsed except the Conversation timeline.',
           toggleCtl(readPref(CFG_PREF_KEYS.cardsFolded, true), function (v) { writePref(CFG_PREF_KEYS.cardsFolded, v); })));
-        body.appendChild(cfgRow('Progress view', null, 'Which panel sits at the top of the side rail: Heartbeat (where tokens and tool time went) or Progress spine (the task plan over time).',
+        body.appendChild(cfgRow('Progress view', null, 'Which progress panel the full-width band shows: Heartbeat (where tokens and tool time went) or Progress spine (the task plan over time).',
           segmented([['heartbeat', 'Heartbeat'], ['spine', 'Progress spine']], readPref(CFG_PREF_KEYS.progressView, 'heartbeat'), function (v) { writePref(CFG_PREF_KEYS.progressView, v); })));
         // Fix (drift 4): 5c draws this as ONE row — "Desktop notifications + sound" —
         // not two separate toggles. Combined here, but both underlying preferences

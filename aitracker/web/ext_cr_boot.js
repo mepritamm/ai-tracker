@@ -134,8 +134,9 @@ window.CR = window.CR || {};
   // ----------------------------------------------------------------------
   // UI-mode switch (02-shell-and-board.md "Mode switching")
   // UI.view (ui.js) owns the document-level work: html[data-view], the
-  // data-region toggles, persistence ('tracker.ui' = 'classic' | 'next') and
-  // the 'ui:view' event. CR only reacts to that event to mount/refresh itself.
+  // data-region toggles and the 'ui:view' event. The choice itself is
+  // server-owned (config.UI_VIEW); CR only reacts to that event to
+  // mount/refresh itself.
   // No reload: both roots stay in the DOM, `hidden` toggles which is shown —
   // a reload would drop the terminal's open PTY streams.
   // ----------------------------------------------------------------------
@@ -1364,10 +1365,10 @@ window.CR = window.CR || {};
   }
 
   // ----------------------------------------------------------------------
-  // One-shot ?ui=next / ?ui=classic query override. The view is server-owned
-  // (config.UI_VIEW) now, so the query param no longer persists to
-  // localStorage['tracker.ui']; a #help link still opens the Control Room for
-  // that page load only (classic has no Help).
+  // Page-load-only routes: a #config or #help link opens the Control Room for
+  // that page load only (classic has no Help). The old `?ui=` query override is
+  // gone -- the view is server-owned (config.UI_VIEW) and picked in
+  // Config -> Interface -> View.
   // ----------------------------------------------------------------------
   function applyQueryOverride() {
     try {

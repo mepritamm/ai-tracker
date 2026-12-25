@@ -1791,7 +1791,6 @@
 
     var ui = {
       sid: null,
-      node: node,   // the .crd root, for rail-tab selection from render passes
       panels: {}, // key -> wrap element
       timelineSeen: 0,
       timelineOpenAsks: -1,
@@ -2634,7 +2633,7 @@
       if (sc0) sc0.scrollLeft = 0;
       Object.keys(ui.panels).forEach(function (key) {
         var wrap = ui.panels[key];
-        var def = panelDefaultCollapsed(key); // FIX 8: cr.cardsFolded pref (timeline/heartbeat/spine open)
+        var def = panelDefaultCollapsed(key); // FIX 8: cr.cardsFolded pref (only the timeline opens; every other panel follows the pref)
         var collapsed = getCollapsed(sid, key, def);
         setPanelCollapsed(ctx, wrap, sid, collapsed);
       });
@@ -2647,9 +2646,9 @@
     run("backline", function () { renderBackline(node, session, state); }, qs(node, ".crd-backline"));
     run("header", function () { renderHeader(node, ctx, session, nowSec); }, qs(node, ".crd-header"));
     run("stat chips", function () { renderStatChips(node, session); }, qs(node, ".crd-statchips"));
-    // P2: .crd-goalline leads the conversation column now, so the narration
+    // P2: .crd-goalline now leads the full-width band, so the narration
     // paragraph gets its own step (a render error paints the error box on the
-    // conversation column, not the header).
+    // band, not the header).
     run("narration", function () { paintGoalLine(node, session); }, qs(node, ".crd-goalline"));
     run("phone head", function () { renderPhoneHead(node, session); });
     run("phone presence", function () { renderPhonePresence(node, session, nowSec); });
@@ -2933,8 +2932,8 @@
     // this header.
     qs(node, ".crd-goal").textContent = sessionName;
     // paintGoalLine moved to its own run("narration", …) step: .crd-goalline now
-    // leads the conversation column (not .crd-header), so a render error must
-    // paint the error box on that column, not the header.
+    // leads the full-width band (not .crd-header), so a render error must
+    // paint the error box on that band, not the header.
     paintTitleNote(node, session);
     paintJobGateway(qs(node, ".crd-job-gateway"), meta.job_gateway);
     qs(node, ".crd-rename .crd-ico").innerHTML = svgIcon(ctx, "edit");

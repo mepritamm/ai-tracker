@@ -92,6 +92,13 @@ class TestViewPickerRemovals(unittest.TestCase):
         self.assertIn("segmented([['cr', 'Control Room'], ['classic', 'Classic']]", self.dialogs)
         self.assertIn("UI_VIEW: null", self.dialogs)
 
+    def test_config_help_copy_matches_the_band_layout(self):
+        """m3: the Config copy drifted from the layout. The progress view sits in
+        the full-width band, not "the top of the side rail", and only Conversation
+        is exempt from cards-folding -- heartbeat and spine follow the pref."""
+        self.assertNotIn("top of the side rail", self.dialogs)
+        self.assertNotIn("and the progress panel", self.dialogs)
+
     # --- M5: the migration is tested BEHAVIOURALLY, not by grepping source ---
     # The old source-grep test stayed green whatever the code did; the cases
     # below boot the real bundle and assert what the migration actually does.

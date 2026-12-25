@@ -547,8 +547,8 @@
 /* FIX (design-audit drift 3): 5b renders fork lineage as a small card at the BOTTOM
    of the Evidence column, not a full-width banner between the header and the spine
    — `.crd-forkcard` sits alongside the other Evidence panels (ext_cr_detail.js
-   appends it to `.crd-col-evidence .crd-col-body`), not the page-width strip the old
-   `.crd-forkbanner` was. */
+   appends it to the Evidence group body, `.crd-rail-group`), not the page-width
+   strip the old `.crd-forkbanner` was. */
 .cr .crd-forkcard {
   margin-top: 4px;
   padding: 11px 14px;
