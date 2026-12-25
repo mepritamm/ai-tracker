@@ -473,3 +473,34 @@ Touched modules (one process each, `unset TRACKER_AUTH OR_KEY_CMD`), all OK:
 - Clauses discharged: tracker-gap's Setup and Help section, Step 4 item 8, Rules
   bullet and description; tracker-push 1c written for primary-checkout application;
   built-in-only help.
+
+## Layout fixes ship prep (2026-12-25)
+
+- Branch `help-layout-fixes`, HEAD b87a56f ("Add layout rules to tracker-gap"),
+  base `personal/main` 09352bd (branch already rebased onto it; no further sync
+  needed). The layout push-blocker text for `tracker-push` step 1d is in
+  `reports/tracker-push-1c.md` (shared-checkout edit still refused by worktree
+  isolation) and names `test_help_screen_exec`, `test_models_ui` and
+  `test_help_blocks_exec`.
+- Gate on b87a56f (base 09352bd), `node` present (v26.15.0):
+  - UI contract modules, one process each — all OK: `test_ui_modules` 26,
+    `test_ui_theme` 27, `test_ui_primitives` 22, `test_ui_widgets` 11,
+    `test_ui_nav` 9, `test_uistate` 19, `test_render_smoke` 14,
+    `test_cr_detail_regression` 9, `test_ui_control_classes` 2.
+  - Screenshot gate (step 1b, every changed surface seen in both palettes): server
+    on :8796; Playwright (chromium, headless) loaded the page with
+    `waitUntil: 'domcontentloaded'` (the page polls every 2s so `networkidle`
+    never settles — load state used as the skill allows). Captured Setup and Help
+    (light + dark) and Config → Interface (light + dark); all controls are the
+    shared primitives (UI.segmented, slider, toggle, buttons) and read correctly
+    in both palettes. Scroll check at 1280/900/600px: `.cr-help-main` and
+    `.cr-help-nav` each scroll independently and reach their last item; the
+    Config dialog is `overflow-y: auto` (783 > 750). No control unlooked at.
+  - Help modules, one process each — all OK: `test_help_screen_exec` 53,
+    `test_help_blocks_exec` 9, `test_help_content` 14, `test_help_state` 9,
+    `test_models_ui` 63.
+  - `make check`: first run flagged `tests.test_agent_map` (1/256 modules);
+    that module passes alone on this HEAD (54 OK) and on clean `personal/main`
+    09352bd in a scratch worktree (54 OK) — load-sensitive flake, not a real
+    failure. Immediate re-run printed `selfcheck ok`.
+- Pushed `personal/help-layout-fixes`. Not pushed to `main`.
