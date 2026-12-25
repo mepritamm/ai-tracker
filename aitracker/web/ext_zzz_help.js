@@ -102,248 +102,6 @@
       });
     };
 
-    // --- Edit this topic (P5) -------------------------------------------------
-    // The server owns the allowlist and the limits; this UI only renders them.
-    HELP.editHint = null;
-
-    HELP.viewerCanEdit = function () {
-      var v = HELP.state && HELP.state.viewer;
-      return !!(v && v.local && !v.readonly);
-    };
-
-    HELP.editRecord = function (target) {
-      var edits = (HELP.manifest && HELP.manifest.edits) || {};
-      return edits[target] || null;
-    };
-
-    HELP.editableFields = function (kind) {
-      var table = (HELP.manifest && HELP.manifest.editable) || {};
-      var fallback = {
-        topic: ['title', 'summary', 'body'], guide: ['title', 'summary'],
-        step: ['title', 'body'], hint: ['text']
-      };
-      return (table[kind] || fallback[kind] || []).slice();
-    };
-
-    HELP.fieldMax = function (field) {
-      var table = (HELP.manifest && HELP.manifest.field_max) || {};
-      var fallback = { title: 120, summary: 400, body: 20000, text: 160 };
-      return table[field] || fallback[field] || 20000;
-    };
-
-    HELP.editedChip = function (target) {
-      var rec = HELP.editRecord(target);
-      if (!rec) return null;
-      var chip = UI.chip(rec.builtin_changed ? 'Edited · built-in text changed since' : 'Edited', {
-        kind: 'badge',
-        tone: 'unread',
-        class: 'cr-help-chip--edited'
-      });
-      chip.setAttribute('data-edited', target);
-      return chip;
-    };
-
-    HELP.compareBlock = function (target) {
-      var rec = HELP.editRecord(target);
-      if (!rec || !rec.builtin_changed) return null;
-      var builtin = rec.builtin || {};
-      var fields = Object.keys(builtin);
-      if (!fields.length) return null;
-      return HELP.h('details', { class: 'cr-help-compare' }, [
-        HELP.h('summary', {}, ['Compare']),
-        HELP.h('div', { class: 'cr-help-compare-body' }, fields.map(function (field) {
-          return HELP.h('div', { class: 'cr-help-compare-field', 'data-field': field }, [
-            HELP.h('div', { class: 'cr-help-compare-label' }, [field]),
-            HELP.h('pre', { class: 'cr-help-compare-text' }, [String(builtin[field])])
-          ]);
-        }))
-      ]);
-    };
-
-    HELP.editButton = function (target, onClick) {
-      if (!HELP.viewerCanEdit()) return null;
-      var btn = UI.button('Edit', {
-        kind: 'outline', size: 'sm', class: 'cr-help-edit', onClick: onClick
-      });
-      btn.setAttribute('data-edit-target', target);
-      return btn;
-    };
-
-    HELP.showFormError = function (node, message) {
-      HELP.clear(node);
-      node.appendChild(document.createTextNode(String(message)));
-      node.hidden = false;
-    };
-
-    HELP.editInput = function (field, value) {
-      var max = HELP.fieldMax(field);
-      var isBody = field === 'body';
-      var input = HELP.h(isBody ? 'textarea' : 'input', {
-        class: 'cr-help-edit-input',
-        'data-field': field,
-        'aria-label': field,
-        maxlength: max,
-        rows: isBody ? 14 : null
-      });
-      input.value = value == null ? '' : String(value);
-      var counter = HELP.h('span', { class: 'cr-help-edit-count' }, [
-        input.value.length + ' / ' + max
-      ]);
-      input.addEventListener('input', function () {
-        if (input.value.length > max) input.value = input.value.slice(0, max);
-        HELP.clear(counter);
-        counter.appendChild(document.createTextNode(input.value.length + ' / ' + max));
-      });
-      return HELP.h('label', { class: 'cr-help-edit-field' }, [
-        HELP.h('span', { class: 'cr-help-edit-label' }, [field]),
-        input,
-        counter
-      ]);
-    };
-
-    HELP.postOverride = function (payload) {
-      return window.fetch('/api/help/override', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      }).then(function (r) {
-        return r.json().then(function (body) {
-          return { status: r.status, body: body };
-        });
-      });
-    };
-
-    HELP.applyOverrideResponse = function (target, body) {
-      var manifest = HELP.manifest;
-      if (!manifest || !body || !body.item) return;
-      var kind = target.split(':')[0];
-      var ident = target.slice(kind.length + 1);
-      var item = body.item;
-      if (kind === 'topic') {
-        manifest.topics = (manifest.topics || []).map(function (t) {
-          return t.id === ident ? item : t;
-        });
-      } else if (kind === 'guide') {
-        manifest.guides = (manifest.guides || []).map(function (g) {
-          return g.id === ident ? item : g;
-        });
-      } else if (kind === 'step') {
-        var dot = ident.indexOf('.');
-        var gid = ident.slice(0, dot);
-        var sid = ident.slice(dot + 1);
-        (manifest.guides || []).forEach(function (g) {
-          if (g.id !== gid) return;
-          g.steps = (g.steps || []).map(function (s) {
-            return s.id === sid ? item : s;
-          });
-        });
-      } else if (kind === 'hint') {
-        manifest.hints = manifest.hints || {};
-        manifest.hints[ident] = item.text;
-      }
-      manifest.edits = manifest.edits || {};
-      if (body.edits) manifest.edits[target] = body.edits;
-      else delete manifest.edits[target];
-      if (body.version) manifest.version = body.version;
-    };
-
-    HELP.saveFields = function (target, values, original, done) {
-      var fields = HELP.editableFields(target.split(':')[0]);
-      var changed = fields.filter(function (field) {
-        var before = original[field] == null ? '' : String(original[field]);
-        var after = values[field] == null ? '' : String(values[field]);
-        return before !== after;
-      });
-      if (!changed.length) { done(null); return; }
-      var failure = null;
-      var chain = Promise.resolve();
-      changed.forEach(function (field) {
-        chain = chain.then(function () {
-          if (failure) return null;
-          return HELP.postOverride({
-            target: target, field: field, value: values[field]
-          }).then(function (res) {
-            if (res.status !== 200 || !res.body || !res.body.ok || res.body.error) {
-              failure = (res.body && res.body.error) || 'Save failed';
-              return;
-            }
-            HELP.applyOverrideResponse(target, res.body);
-          }, function () { failure = 'Save failed'; });
-        });
-      });
-      chain.then(function () { done(failure); });
-    };
-
-    HELP.resetTarget = function (target, done) {
-      HELP.postOverride({ target: target, reset: true }).then(function (res) {
-        if (res.status !== 200 || !res.body || !res.body.ok || res.body.error) {
-          done((res.body && res.body.error) || 'Reset failed');
-          return;
-        }
-        HELP.applyOverrideResponse(target, res.body);
-        done(null);
-      }, function () { done('Reset failed'); });
-    };
-
-    HELP.editForm = function (target, kind, item, opts) {
-      opts = opts || {};
-      var fields = HELP.editableFields(kind);
-      var original = {};
-      fields.forEach(function (field) { original[field] = item[field]; });
-      var form = HELP.h('form', { class: 'cr-help-editform', 'data-target': target });
-      var error = HELP.h('div', {
-        class: 'cr-help-edit-error', role: 'alert', hidden: true
-      });
-      var inputs = {};
-      fields.forEach(function (field) {
-        var row = HELP.editInput(field, item[field]);
-        inputs[field] = row.querySelectorAll('.cr-help-edit-input')[0];
-        form.appendChild(row);
-      });
-      var actions = HELP.h('div', { class: 'cr-help-edit-actions' }, [
-        UI.button('Save', { kind: 'solid', size: 'sm', class: 'cr-help-save' }),
-        UI.button('Cancel', { kind: 'outline', size: 'sm', class: 'cr-help-cancel' })
-      ]);
-      if (HELP.editRecord(target)) {
-        actions.appendChild(UI.button('Reset to built-in', {
-          kind: 'outline', size: 'sm', class: 'cr-help-reset'
-        }));
-      }
-      form.appendChild(error);
-      form.appendChild(actions);
-      function doSave() {
-        var values = {};
-        fields.forEach(function (field) { values[field] = inputs[field].value; });
-        HELP.saveFields(target, values, original, function (failure) {
-          if (failure) { HELP.showFormError(error, failure); return; }
-          if (opts.onDone) opts.onDone();
-        });
-      }
-      form.addEventListener('submit', function (e) {
-        if (e && e.preventDefault) e.preventDefault();
-        doSave();
-      });
-      var save = actions.querySelectorAll('.cr-help-save')[0];
-      save.addEventListener('click', doSave);
-      var cancel = actions.querySelectorAll('.cr-help-cancel')[0];
-      cancel.addEventListener('click', function () {
-        if (opts.onCancel) opts.onCancel();
-      });
-      var reset = actions.querySelectorAll('.cr-help-reset')[0];
-      if (reset) {
-        reset.addEventListener('click', function () {
-          if (!window.confirm(
-            'Replace your text with the built-in text? Your edit is removed.'
-          )) return;
-          HELP.resetTarget(target, function (failure) {
-            if (failure) { HELP.showFormError(error, failure); return; }
-            if (opts.onDone) opts.onDone();
-          });
-        });
-      }
-      return form;
-    };
-
     HELP.topic = function (id) {
       var topics = (HELP.manifest && HELP.manifest.topics) || [];
       for (var i = 0; i < topics.length; i++) if (topics[i].id === id) return topics[i];
@@ -493,16 +251,10 @@
     // One index for both search surfaces (the Setup and Help screen and ⌘K).
     // The manifest is server-owned; cfg is /api/help/state's snapshot of every
     // EDITABLE key, so the JS never decides which settings exist or their value.
-    HELP.buildIndex = function (manifest, cfg, extra) {
+    HELP.buildIndex = function (manifest, cfg) {
       manifest = manifest && typeof manifest === 'object' ? manifest : {};
       cfg = cfg && typeof cfg === 'object' ? cfg : {};
-      extra = extra || {};
-      var edits = extra.edits || manifest.edits || {};
       var entries = [];
-      function isEdited(target) {
-        var e = edits[target];
-        return !!(e && e.fields && e.fields.length);
-      }
       function add(entry) {
         if (entry.text == null) {
           entry.text = [entry.title, entry.summary, entry.body, entry.key, entry.valueText]
@@ -516,8 +268,7 @@
           kind: 'Topic', id: t.id, title: t.title || t.id,
           summary: t.summary || '',
           body: [t.body || '', (t.settings || []).join(' '), (t.see || []).join(' ')].join(' '),
-          href: '#help/topic/' + t.id,
-          edited: isEdited('topic:' + t.id)
+          href: '#help/topic/' + t.id
         });
       });
       (manifest.guides || []).forEach(function (g) {
@@ -525,8 +276,7 @@
           kind: 'Guide', id: g.id, title: g.title || g.id,
           summary: g.summary || '',
           body: (g.steps || []).map(function (s) { return s.title; }).join(' '),
-          href: '#help/guide/' + g.id,
-          edited: isEdited('guide:' + g.id)
+          href: '#help/guide/' + g.id
         });
         (g.steps || []).forEach(function (s, idx) {
           add({
@@ -535,8 +285,7 @@
             summary: g.title + ' · Step ' + (idx + 1) + ' of ' + g.steps.length,
             body: [s.body || '', s.summary || '', g.summary || ''].join(' '),
             href: '#help/guide/' + g.id + '/' + s.id,
-            guide: g.id, step: s.id,
-            edited: isEdited('step:' + g.id + '.' + s.id)
+            guide: g.id, step: s.id
           });
         });
       });
@@ -580,8 +329,7 @@
                  uses.map(function (u) { return u.step.title; }).join(' ')].join(' '),
           value: action.value, key: action.key || '',
           href: first ? '#help/guide/' + first.guide.id + '/' + first.step.id : '#help',
-          action: first ? { kind: 'step', guide: first.guide.id, step: first.step.id } : null,
-          edited: first ? isEdited('step:' + first.guide.id + '.' + first.step.id) : false
+          action: first ? { kind: 'step', guide: first.guide.id, step: first.step.id } : null
         });
       });
       var ref = manifest.reference || {};
@@ -609,8 +357,7 @@
           kind: 'Hint', id: 'hint:' + key,
           title: 'Page hint: ' + key,
           summary: 'First-visit hint', body: String(hints[key] || ''),
-          href: '#help/topic/view:' + key,
-          edited: isEdited('hint:' + key)
+          href: '#help/topic/view:' + key
         });
       });
       return entries;
@@ -618,7 +365,7 @@
 
     // Pure search over buildIndex entries. `opts.kinds` restricts kinds; the
     // `?`/`>` prefixes are parsed here so the help screen and ⌘K agree. AND
-    // matching: every token must appear. `@modified` / `@edited` are filters.
+    // matching: every token must appear. `@modified` is a filter.
     HELP.search = function (entries, q, opts) {
       if (typeof entries === 'string') {
         if (q && typeof q === 'object') opts = q;
@@ -634,10 +381,9 @@
       if (raw.charAt(0) === '?') { mode = 'help'; raw = raw.slice(1).trim(); }
       else if (raw.charAt(0) === '>') { mode = 'settings'; raw = raw.slice(1).trim(); }
       var tokens = raw ? raw.split(/\s+/) : [];
-      var wantModified = false, wantEdited = false;
+      var wantModified = false;
       tokens = tokens.filter(function (t) {
         if (t === '@modified') { wantModified = true; return false; }
-        if (t === '@edited') { wantEdited = true; return false; }
         return true;
       });
       var allowed = opts.kinds || null;
@@ -649,7 +395,6 @@
       entries.forEach(function (entry, idx) {
         if (allowed && allowed.indexOf(entry.kind) < 0) return;
         if (wantModified && !(entry.kind === 'Setting' && entry.modified)) return;
-        if (wantEdited && !entry.edited) return;
         var title = String(entry.title || '').toLowerCase();
         var key = String(entry.key || '').toLowerCase();
         var summary = String(entry.summary || '').toLowerCase();
@@ -686,14 +431,11 @@
     HELP.query = function (q, opts) {
       var manifest = HELP.manifest || {};
       var cfg = (HELP.state && HELP.state.cfg) || {};
-      return HELP.search(
-        HELP.buildIndex(manifest, cfg, { edits: manifest.edits || {}, state: HELP.state }),
-        q, opts
-      );
+      return HELP.search(HELP.buildIndex(manifest, cfg), q, opts);
     };
 
     // Escape-first markdown-lite: every character is a text node unless it is
-    // one of the three constructs below. No innerHTML, so an edited topic
+    // one of the three constructs below. No innerHTML, so help prose
     // cannot inject markup; links are limited to the app's own hash routes.
     HELP.mdLite = function (text) {
       var root = HELP.h('div', { class: 'cr-help-md' });
@@ -713,7 +455,7 @@
             if (/^#help(\/|$)/.test(href) || /^#config(\/|$)/.test(href)) {
               span.appendChild(HELP.h('a', { class: 'cr-help-link', href: href }, [label]));
             } else {
-              // External link in edited prose: keep the words, drop the link.
+              // External link in help prose: keep the words, drop the link.
               span.appendChild(document.createTextNode(label));
             }
           }
@@ -969,12 +711,9 @@
       return HELP.h('div', { class: 'cr-help-see-row' }, chips);
     };
 
-    HELP.renderTopic = function (id, opts) {
-      opts = opts || {};
+    HELP.renderTopic = function (id) {
       var topic = HELP.topic(id);
       if (!topic) { HELP.renderHome(); return; }
-      var target = 'topic:' + id;
-      var editing = !!opts.edit && HELP.viewerCanEdit();
       var main = HELP.h('div', { class: 'cr-help-main' }, [
         HELP.h('div', { class: 'cr-help-crumbs' }, [
           HELP.h('a', { href: '#help', class: 'cr-help-link' }, ['Help']),
@@ -984,31 +723,9 @@
       var head = HELP.h('div', { class: 'cr-help-head' }, [
         HELP.h('h1', { class: 'cr-help-title' }, [topic.title])
       ]);
-      var chip = HELP.editedChip(target);
-      if (chip) head.appendChild(chip);
-      var edit = HELP.editButton(target, function () {
-        try { window.location.hash = '#help/topic/' + id + '?edit=1'; } catch (e) {}
-        HELP.route();
-      });
-      if (edit && !editing) head.appendChild(edit);
       main.appendChild(head);
-      if (editing) {
-        main.appendChild(HELP.editForm(target, 'topic', topic, {
-          onDone: function () {
-            try { window.location.hash = '#help/topic/' + id; } catch (e) {}
-            HELP.route();
-          },
-          onCancel: function () {
-            try { window.location.hash = '#help/topic/' + id; } catch (e) {}
-            HELP.route();
-          }
-        }));
-      } else {
-        main.appendChild(HELP.h('p', { class: 'cr-help-summary' }, [topic.summary || '']));
-        main.appendChild(HELP.mdLite(topic.body || ''));
-      }
-      var compare = HELP.compareBlock(target);
-      if (compare) main.appendChild(compare);
+      main.appendChild(HELP.h('p', { class: 'cr-help-summary' }, [topic.summary || '']));
+      main.appendChild(HELP.mdLite(topic.body || ''));
       if (topic.render) HELP.renderReference(topic.render, main);
       var settings = HELP.settingsTable(topic);
       if (settings) {
@@ -1782,8 +1499,7 @@
       return HELP.h('div', { class: 'cr-help-ask-row' }, kids);
     };
 
-    HELP.renderGuide = function (gid, sid, opts) {
-      opts = opts || {};
+    HELP.renderGuide = function (gid, sid) {
       var guide = HELP.guide(gid);
       if (!guide) { HELP.renderHome(); return; }
       var currentSid = HELP.stepById(guide, sid) ? sid : HELP.firstOpenStep(guide);
@@ -1792,10 +1508,6 @@
       var steps = guide.steps || [];
       var idx = steps.indexOf(step);
       var st = HELP.stepState(guide.id, step.id);
-      var guideTarget = 'guide:' + guide.id;
-      var stepTarget = 'step:' + guide.id + '.' + step.id;
-      var editGuide = (opts.edit === '1' || opts.edit === true) && HELP.viewerCanEdit();
-      var editStep = opts.edit === 'step' && HELP.viewerCanEdit();
       var stepHash = '#help/guide/' + guide.id + '/' + step.id;
 
       var stepbar = UI.button(
@@ -1823,27 +1535,11 @@
       var guideHead = HELP.h('div', { class: 'cr-help-head' }, [
         HELP.h('h1', { class: 'cr-help-title' }, [guide.title])
       ]);
-      var guideChip = HELP.editedChip(guideTarget);
-      if (guideChip) guideHead.appendChild(guideChip);
-      var guideEdit = HELP.editButton(guideTarget, function () {
-        try { window.location.hash = stepHash + '?edit=1'; } catch (e) {}
-        HELP.route();
-      });
-      if (guideEdit && !editGuide) guideHead.appendChild(guideEdit);
-
       var stepHead = HELP.h('div', { class: 'cr-help-head cr-help-step-head' }, [
         HELP.h('h2', { class: 'cr-help-h2 cr-help-step-heading' }, [
           'Step ' + (idx + 1) + ' of ' + steps.length + ' — ' + step.title
         ])
       ]);
-      var stepChip = HELP.editedChip(stepTarget);
-      if (stepChip) stepHead.appendChild(stepChip);
-      var stepEdit = HELP.editButton(stepTarget, function () {
-        try { window.location.hash = stepHash + '?edit=step'; } catch (e) {}
-        HELP.route();
-      });
-      if (stepEdit && !editStep) stepHead.appendChild(stepEdit);
-
       var main = HELP.h('div', { class: 'cr-help-main' }, [
         stepbar,
         HELP.h('div', { class: 'cr-help-eyebrow' }, [
@@ -1851,42 +1547,12 @@
         ]),
         guideHead
       ]);
-      if (editGuide) {
-        main.appendChild(HELP.editForm(guideTarget, 'guide', guide, {
-          onDone: function () {
-            try { window.location.hash = stepHash; } catch (e) {}
-            HELP.route();
-          },
-          onCancel: function () {
-            try { window.location.hash = stepHash; } catch (e) {}
-            HELP.route();
-          }
-        }));
-      } else {
-        main.appendChild(HELP.h('p', { class: 'cr-help-summary' }, [guide.summary || '']));
-        var guideCompare = HELP.compareBlock(guideTarget);
-        if (guideCompare) main.appendChild(guideCompare);
-      }
+      main.appendChild(HELP.h('p', { class: 'cr-help-summary' }, [guide.summary || '']));
       main.appendChild(stepHead);
       main.appendChild(HELP.h('div', { class: 'cr-help-step-status' }, [
         HELP.statusChip(st.status)
       ]));
-      if (editStep) {
-        main.appendChild(HELP.editForm(stepTarget, 'step', step, {
-          onDone: function () {
-            try { window.location.hash = stepHash; } catch (e) {}
-            HELP.route();
-          },
-          onCancel: function () {
-            try { window.location.hash = stepHash; } catch (e) {}
-            HELP.route();
-          }
-        }));
-      } else {
-        main.appendChild(HELP.mdLite(step.body || step.summary || ''));
-        var stepCompare = HELP.compareBlock(stepTarget);
-        if (stepCompare) main.appendChild(stepCompare);
-      }
+      main.appendChild(HELP.mdLite(step.body || step.summary || ''));
       if (st.status === 'blocked') {
         main.appendChild(HELP.h('p', { class: 'cr-help-blocked-note' }, [
           'Cannot start yet: finish ' + (st.needs || []).join(', ') + ' first.'
@@ -1964,8 +1630,7 @@
     HELP.renderSearch = function (q) {
       q = q == null ? '' : String(q);
       var entries = HELP.buildIndex(
-        HELP.manifest || {}, (HELP.state && HELP.state.cfg) || {},
-        { edits: (HELP.manifest && HELP.manifest.edits) || {}, state: HELP.state }
+        HELP.manifest || {}, (HELP.state && HELP.state.cfg) || {}
       );
       var results = HELP.search(entries, q, {});
       var list = HELP.h('div', { class: 'cr-help-results' });
@@ -2009,7 +1674,7 @@
           HELP.h('div', { class: 'cr-help-aside-label' }, ['Search tips']),
           HELP.h('div', { class: 'cr-help-aside-note' }, [
             'Prefix with ? for help only, > for settings and actions. ' +
-            '@modified shows changed settings; @edited shows edited help text.'
+            '@modified shows changed settings.'
           ])
         ]));
     };
@@ -2043,28 +1708,12 @@
         HELP.renderHome();
       });
       var rows = keys.map(function (key) {
-        var target = 'hint:' + key;
-        var editing = HELP.editHint === key && HELP.viewerCanEdit();
-        var kids = [HELP.h('span', { class: 'cr-help-hint-view' }, [key])];
-        if (editing) {
-          kids.push(HELP.editForm(target, 'hint', { id: key, text: hints[key] }, {
-            onDone: function () { HELP.editHint = null; HELP.renderHome(); },
-            onCancel: function () { HELP.editHint = null; HELP.renderHome(); }
-          }));
-        } else {
-          kids.push(HELP.h('span', { class: 'cr-help-hint-text' }, [String(hints[key])]));
-          var chip = HELP.editedChip(target);
-          if (chip) kids.push(chip);
-          var edit = HELP.editButton(target, function () {
-            HELP.editHint = key;
-            HELP.renderHome();
-          });
-          if (edit) kids.push(edit);
-          var compare = HELP.compareBlock(target);
-          if (compare) kids.push(compare);
-        }
+        var kids = [
+          HELP.h('span', { class: 'cr-help-hint-view' }, [key]),
+          HELP.h('span', { class: 'cr-help-hint-text' }, [String(hints[key])])
+        ];
         return HELP.h('div', {
-          class: 'cr-help-hint-row' + (editing ? ' is-editing' : ''),
+          class: 'cr-help-hint-row',
           'data-hint': key
         }, kids);
       });
@@ -2266,7 +1915,7 @@
     };
 
     // One first-visit strip per view. Text comes from the server's merged
-    // manifest (edits included); only the dismissal is browser state.
+    // manifest; only the dismissal is browser state.
     HELP.hint = function (view, slot) {
       HELP.removeHintsIn(slot);
       if (!slot || !HELP.manifest || !HELP.manifest.hints) return;
@@ -2302,8 +1951,6 @@
       var kind = m[1];
       var rest = m[2] || '';
       var query = m[3] || '';
-      var editMatch = /(?:^|&)edit(?:=([^&]*))?(?:&|$)/.exec(query);
-      var edit = editMatch ? (editMatch[1] || '1') : '';
       if (kind === 'search') {
         var qm = /(?:^|&)q=([^&]*)/.exec(query);
         var q = '';
@@ -2316,14 +1963,14 @@
       }
       if (kind === 'topic') {
         if (!/^[a-z0-9:.-]+$/.test(rest)) return null;
-        return { kind: 'topic', id: rest, edit: edit };
+        return { kind: 'topic', id: rest };
       }
       if (kind === 'guide') {
         var parts = rest.split('/');
         if (!parts[0] || parts.length > 2) return null;
         if (!/^[a-z0-9:.-]+$/.test(parts[0])) return null;
         if (parts.length === 2 && !/^[a-z0-9:.-]+$/.test(parts[1])) return null;
-        return { kind: 'guide', id: parts[0], step: parts[1] || '', edit: edit };
+        return { kind: 'guide', id: parts[0], step: parts[1] || '' };
       }
       return null;
     };
@@ -2353,10 +2000,10 @@
       if (!r) { HELP.renderHome(); return true; }
       if (r.kind === 'home') HELP.renderHome();
       else if (r.kind === 'topic') {
-        if (HELP.topic(r.id)) HELP.renderTopic(r.id, { edit: r.edit });
+        if (HELP.topic(r.id)) HELP.renderTopic(r.id);
         else HELP.renderHome();
       } else if (r.kind === 'guide') {
-        if (HELP.guide(r.id)) HELP.renderGuide(r.id, r.step, { edit: r.edit });
+        if (HELP.guide(r.id)) HELP.renderGuide(r.id, r.step);
         else HELP.renderHome();
       } else if (r.kind === 'search') {
         HELP.renderSearch(r.q);

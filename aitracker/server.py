@@ -400,7 +400,6 @@ _RO_GET_ALLOW = frozenset((
     "/api/config", "/api/events", "/api/retention", "/api/help", "/api/help/state",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
-HELP_OVERRIDE_BODY_MAX = 262144     # one field (body <= 20000 chars) even fully escaped
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
 _IMAGE_READS = threading.BoundedSemaphore(2)
 
@@ -465,47 +464,6 @@ class Handler(BaseHTTPRequestHandler):
         if urlparse(self.path).path == "/api/image":
             return self.do_GET()
         self.send_error(405)
-
-    def _help_override(self, body):
-        """POST /api/help/override: set or reset one prose field of a Setup and Help item.
-        The caller is already checked local (do_POST, before the body was read)."""
-        hc = _help_module()
-        if hc is None:
-            return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
-        if not isinstance(body, dict):
-            return self._json({"error": "bad body"}, 400)
-        target, field = body.get("target"), body.get("field")
-        if not isinstance(target, str) or hc.builtin_item(target) is None:
-            return self._json({"error": "unknown help item"}, 404)
-        kind = target.partition(":")[0]
-        reset = body.get("reset") is True
-        try:
-            if field is None and reset:
-                store.reset_help_override(target)
-            else:
-                if not isinstance(field, str) or field not in hc.EDITABLE_FIELDS.get(kind, ()):
-                    return self._json({"error": "that field is not editable"}, 400)
-                if reset:
-                    store.reset_help_override(target, field)
-                else:
-                    if "value" not in body:
-                        return self._json({"error": "value required"}, 400)
-                    ok, err, coerced = hc.validate_override(target, field, body["value"])
-                    if not ok:
-                        return self._json({"error": err}, 400)
-                    if coerced == "":       # an empty edit is a reset
-                        store.reset_help_override(target, field)
-                    else:
-                        store.set_help_override(target, field, coerced, hc.base_hash(target, field),
-                                                int(time.time()))
-        except store.HelpOverridesFull as e:
-            return self._json({"error": str(e)}, 413)
-        except (ValueError, OSError):
-            return self._json({"error": "help edits could not be saved"}, 503)
-        merged = hc.manifest(store.load_help_overrides())
-        return self._json({"ok": True, "version": merged["version"],
-                           "item": hc.merged_item(merged, target),
-                           "edits": merged["edits"].get(target)})
 
     def _readonly(self):
         """Is THIS request subject to tunnel read-only mode? Never for a local caller; for any
@@ -681,8 +639,7 @@ class Handler(BaseHTTPRequestHandler):
             help_content = _help_module()
             if help_content is None:
                 return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
-            self._json(help_content.manifest(store.load_help_overrides(),
-                                            local=_local_caller(self)[0]), etag=True)
+            self._json(help_content.manifest(local=_local_caller(self)[0]), etag=True)
         elif p.path == "/api/help/state":
             help_state = _help_state_module()
             if help_state is None:
@@ -995,17 +952,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "auth required"}, 401)
         if self._readonly():            # deny-all, before the body is even parsed
             return self._json(_RO_BODY, 403)
-        if p.path == "/api/help/override":
-            # Setup and Help prose edits: this machine only, refused before the body is read.
-            ok, err = _local_caller(self)
-            if not ok:
-                return self._json({"error": err}, 403)
-            try:
-                n = int(self.headers.get("Content-Length", 0))
-            except ValueError:
-                n = -1
-            if n < 0 or n > HELP_OVERRIDE_BODY_MAX:
-                return self._json({"error": "help edit is too large"}, 413)
         try:
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or "{}")
@@ -1021,8 +967,6 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 store.mark_unread(sid)
             return self._json({"ok": True})
-        if p.path == "/api/help/override":
-            return self._help_override(body)
         if p.path == "/api/title":
             sid, t = body.get("session", ""), _sanitize_rename_text(body.get("title") or "")  # stored == what Claude gets
             titles = load_titles()

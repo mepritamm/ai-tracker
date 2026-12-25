@@ -10,17 +10,14 @@ Control Room has a **Setup and Help** screen in place of the old Help button and
 - **Go do it** opens the exact Config section in one reused tab; **Show me** rings the control without running it.
 - The top-bar ⌘K/Ctrl+K search also searches help. `? help` limits it to help, `> settings` to settings and actions.
 - Each view shows a one-line hint on first visit. Dismiss it, turn hints off, or show them again from Setup and Help.
-- Local users can edit a topic, guide, step or hint, compare it with the built-in text, and reset it to built-in. Edits are saved in an app-owned, gitignored override file and layered over the built-in text; the built-in text stays the source of truth.
 
 ## Settings
 
 - **First-visit hints** — on/off, plus **Show hints again**. Stored in the browser.
-- **Help text edits** — local callers only. Each edit records when it was made and which built-in text it replaced; **Reset to built-in** removes it.
 
 ## Limits
 
 - Control Room only. The classic UI has no Help surface.
 - Writes, action buttons and **Ask Claude** are local-only: read-only, proxied and tunnel visitors see the prose but not the controls.
 - Hints are browser-local, not synced across browsers or machines.
-- Editing changes the app's own override file, never the built-in content; a reset restores the built-in wording.
 - Setup and Help adds no outbound network calls.

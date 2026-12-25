@@ -283,7 +283,7 @@ var manifest = window.__HELP_MANIFEST__;
 var state = window.__HELP_STATE__;
 
 // --- one index, shared by the help screen and ⌘K ----------------------------
-var entries = window.CR.help.buildIndex(manifest, state.cfg, {edits: manifest.edits});
+var entries = window.CR.help.buildIndex(manifest, state.cfg);
 function kinds(rows) { return rows.map(function (r) { return r.kind; }); }
 var live = window.CR.help.search(entries, 'LIVE_WINDOW', {});
 out.liveFirstKind = live.length ? live[0].kind : null;
@@ -306,12 +306,6 @@ var mod = window.CR.help.search(entries, '@modified', {});
 out.modifiedAll = mod.length > 0 && mod.every(function (r) {
   return r.kind === 'Setting' && r.modified;
 });
-var editedEntries = window.CR.help.buildIndex(manifest, state.cfg, {
-  edits: {'topic:view:board': {fields: ['title']}}
-});
-var edited = window.CR.help.search(editedEntries, '@edited', {});
-out.editedIds = edited.map(function (r) { return r.id; });
-
 // --- the search route renders tagged results ---------------------------------
 var root = makeReal('div'); root.isConnected = true; docBody.appendChild(root);
 window.CR.help.setData(manifest, state);
@@ -432,9 +426,6 @@ class TestHelpSearchAndHints(unittest.TestCase):
     def test_modified_filter_only_returns_changed_settings(self):
         self.assertTrue(self.out["modifiedAll"])
 
-    def test_edited_filter_uses_override_targets(self):
-        self.assertEqual(self.out["editedIds"], ["view:board"])
-
     def test_search_route_renders_tagged_results(self):
         self.assertGreater(self.out["searchRowCount"], 0)
         self.assertEqual(self.out["searchFirstKind"], "Setting")
@@ -468,205 +459,38 @@ _TAIL_P5 = r"""
   var out = {};
   var manifest = window.__HELP_MANIFEST__;
   var state = window.__HELP_STATE__;
-  async function tick() {
-    for (var i = 0; i < 40; i++) await Promise.resolve();
-  }
-  function clone(o) { return JSON.parse(JSON.stringify(o)); }
-  function itemFor(target) {
-    var kind = target.split(':')[0];
-    var ident = target.slice(kind.length + 1);
-    if (kind === 'topic') {
-      return clone(manifest.topics.filter(function (t) { return t.id === ident; })[0]);
-    }
-    if (kind === 'guide') {
-      return clone(manifest.guides.filter(function (g) { return g.id === ident; })[0]);
-    }
-    if (kind === 'step') {
-      var dot = ident.indexOf('.');
-      var gid = ident.slice(0, dot), sid = ident.slice(dot + 1);
-      var g = manifest.guides.filter(function (x) { return x.id === gid; })[0];
-      return clone(g.steps.filter(function (s) { return s.id === sid; })[0]);
-    }
-    return { id: ident, text: manifest.hints[ident] };
-  }
-  function responseFor(target, field, value) {
-    var item = itemFor(target);
-    if (target.indexOf('hint:') === 0) item.text = value;
-    else item[field] = value;
-    return {
-      status: 200,
-      body: {
-        ok: true, version: 'v2', item: item,
-        edits: { fields: [field], at: 2, builtin_changed: false }
-      }
-    };
-  }
-  var posts = [];
-  var queue = [];
-  var savedFetch = window.fetch;
-  window.fetch = function (url, opts) {
-    var payload = {};
-    try { payload = JSON.parse(opts.body); } catch (e) {}
-    posts.push({ url: url, payload: payload });
-    var r = queue.length ? queue.shift() : (function () {
-      var item = itemFor(payload.target);
-      if (payload.field) {
-        if (payload.target.indexOf('hint:') === 0) item.text = payload.value;
-        else item[payload.field] = payload.value;
-      }
-      return {
-        status: 200,
-        body: {
-          ok: true, version: 'v2', item: item,
-          edits: payload.reset ? null : { fields: [payload.field], at: 2, builtin_changed: false }
-        }
-      };
-    })();
-    return Promise.resolve({
-      status: r.status,
-      json: function () { return Promise.resolve(r.body); }
-    });
-  };
-  window.confirm = function () { return false; };
 
   var root = makeReal('div'); root.isConnected = true; docBody.appendChild(root);
   window.CR.help.setData(manifest, state);
   window.CR.help.mount(root, {});
 
-  // --- Save posts only changed fields ---------------------------------------
+  // --- ?edit=1 is not an editor: the normal topic renders -------------------
   window.location.hash = '#help/topic/view:board?edit=1';
   window.CR.help.route();
-  out.editFormCount = queryAllReal(root, '.cr-help-editform').length;
-  var inputs = queryAllReal(root, '.cr-help-edit-input');
-  out.editFields = inputs.map(function (n) {
-    return n.getAttribute('data-field');
-  }).sort();
-  var titleInput = inputs.filter(function (n) {
-    return n.getAttribute('data-field') === 'title';
-  })[0];
-  titleInput.value = 'My board title';
-  queue.push(responseFor('topic:view:board', 'title', 'My board title'));
-  posts = [];
-  queryAllReal(root, '.cr-help-save')[0]._listeners.click({});
-  await tick();
-  out.savePosts = posts.map(function (p) { return p.payload; });
-  out.afterSaveHash = window.location.hash;
-  out.afterSaveChip = queryAllReal(root, '.cr-help-chip--edited').map(function (n) {
-    return allTextIn(n);
-  });
-  out.afterSaveTitle = allTextIn(queryAllReal(root, '.cr-help-title')[0]);
+  out.editRouteForms = queryAllReal(root, 'form').length;
+  out.editRouteTextareas = queryAllReal(root, 'textarea').length;
+  out.editRouteSave = queryAllReal(root, '.cr-help-save').length;
+  out.editRouteMd = queryAllReal(root, '.cr-help-md').length;
+  out.editRouteTitle = allTextIn(queryAllReal(root, '.cr-help-title')[0]);
+  out.expectedTopicTitle = manifest.topics.filter(function (t) {
+    return t.id === 'view:board';
+  })[0].title;
 
-  // --- Guide and step edit forms expose only their editable fields ----------
-  window.location.hash = '#help/guide/launch/login?edit=1';
-  window.CR.help.route();
-  out.guideEditFields = queryAllReal(root, '.cr-help-edit-input').map(function (n) {
-    return n.getAttribute('data-field');
-  }).sort();
-  window.location.hash = '#help/guide/launch/login?edit=step';
-  window.CR.help.route();
-  out.stepEditFields = queryAllReal(root, '.cr-help-edit-input').map(function (n) {
-    return n.getAttribute('data-field');
-  }).sort();
-
-  // --- Reset asks first, then posts one reset -------------------------------
-  manifest.edits['topic:view:board'] = {
-    fields: ['title'], at: 1, builtin_changed: false
-  };
-  window.location.hash = '#help/topic/view:board?edit=1';
-  window.CR.help.route();
-  posts = [];
-  window.confirm = function () { return false; };
-  queryAllReal(root, '.cr-help-reset')[0]._listeners.click({});
-  await tick();
-  out.resetCancelledPosts = posts.length;
-  manifest.edits['topic:view:board'] = {
-    fields: ['title'], at: 1, builtin_changed: false
-  };
-  window.location.hash = '#help/topic/view:board?edit=1';
-  window.CR.help.route();
-  window.confirm = function () { return true; };
-  queue.push({
-    status: 200,
-    body: { ok: true, version: 'v3', item: itemFor('topic:view:board'), edits: null }
-  });
-  queryAllReal(root, '.cr-help-reset')[0]._listeners.click({});
-  await tick();
-  out.resetPosts = posts.map(function (p) { return p.payload; });
-  out.afterResetChip = queryAllReal(root, '.cr-help-chip--edited').length;
-
-  // --- Non-local viewers get no Edit button ---------------------------------
-  var remote = clone(state);
-  remote.viewer = { local: false, readonly: false, terminal: true };
-  window.CR.help.setData(manifest, remote);
-  window.location.hash = '#help/topic/view:board';
-  window.CR.help.route();
-  out.remoteEditButtons = queryAllReal(root, '.cr-help-edit').length;
-
-  // --- A refused save shows the server's message ----------------------------
-  window.CR.help.setData(manifest, state);
-  window.location.hash = '#help/topic/view:board?edit=1';
-  window.CR.help.route();
-  function titleField() {
-    return queryAllReal(root, '.cr-help-edit-input').filter(function (n) {
-      return n.getAttribute('data-field') === 'title';
-    })[0];
+  // --- No Edit control anywhere in the help screen --------------------------
+  function editControls() {
+    var n = queryAllReal(root, '.cr-help-edit').length;
+    queryAllReal(root, 'button').forEach(function (b) {
+      if (String(allTextIn(b)).trim() === 'Edit') n++;
+    });
+    return n;
   }
-  titleField().value = 'Another title';
-  queue.push({ status: 403, body: { error: 'Only from the machine running the tracker' } });
-  queryAllReal(root, '.cr-help-save')[0]._listeners.click({});
-  await tick();
-  var err = queryAllReal(root, '.cr-help-edit-error')[0];
-  out.errorText = err ? allTextIn(err) : null;
-  out.errorVisible = err ? !err.hidden : null;
-  titleField().value = 'A third title';
-  queue.push({ status: 413, body: { error: 'help edits are full (256 KiB)' } });
-  queryAllReal(root, '.cr-help-save')[0]._listeners.click({});
-  await tick();
-  out.errorText413 = allTextIn(queryAllReal(root, '.cr-help-edit-error')[0]);
-
-  // --- Built-in drift shows the chip and Compare ----------------------------
-  manifest.edits['topic:view:board'] = {
-    fields: ['body'], at: 1, builtin_changed: true,
-    builtin: { body: 'CURRENT BUILT-IN BODY' }
-  };
-  window.CR.help.setData(manifest, state);
-  window.location.hash = '#help/topic/view:board';
-  window.CR.help.route();
-  out.compareChip = queryAllReal(root, '.cr-help-chip--edited').map(function (n) {
-    return allTextIn(n);
+  out.editControls = 0;
+  ['#help', '#help/topic/view:board', '#help/guide/launch/login',
+   '#help/search?q=help'].forEach(function (hash) {
+    window.location.hash = hash;
+    window.CR.help.route();
+    out.editControls += editControls();
   });
-  out.compareText = queryAllReal(root, '.cr-help-compare-text').map(function (n) {
-    return allTextIn(n);
-  });
-  delete manifest.edits['topic:view:board'];
-
-  // --- An edited hint appears on the next showView --------------------------
-  window.CR.help.setData(manifest, state);
-  window.location.hash = '#help';
-  window.CR.help.route();
-  function hintRow() {
-    return queryAllReal(root, '.cr-help-hint-row').filter(function (n) {
-      return n.getAttribute('data-hint') === 'board';
-    })[0];
-  }
-  hintRow().querySelectorAll('.cr-help-edit')[0]._listeners.click({});
-  var row = hintRow();
-  out.hintEditFields = row.querySelectorAll('.cr-help-edit-input').map(function (n) {
-    return n.getAttribute('data-field');
-  });
-  var hintInput = row.querySelectorAll('.cr-help-edit-input')[0];
-  hintInput.value = 'Edited first-visit hint';
-  queue.push(responseFor('hint:board', 'text', 'Edited first-visit hint'));
-  posts = [];
-  row.querySelectorAll('.cr-help-save')[0]._listeners.click({});
-  await tick();
-  out.hintSavePosts = posts.map(function (p) { return p.payload; });
-  window.fetch = savedFetch;
-  window.CR.boot.ensureMounted();
-  var slots = window.CR.board.viewSlots();
-  window.CR.boot.showView('board');
-  var hintText = slots.board.querySelectorAll('.cr-hint-text')[0];
-  out.editedHint = hintText ? allTextIn(hintText) : null;
 
   // --- Phone drawers --------------------------------------------------------
   window.CR.help.mount(root, {});
@@ -707,49 +531,20 @@ def _run_p5():
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
-class TestHelpEditing(unittest.TestCase):
+class TestHelpEditingRemoved(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = _run_p5()
 
-    def test_save_posts_only_changed_fields(self):
-        self.assertEqual(self.out["editFormCount"], 1)
-        self.assertEqual(self.out["editFields"], ["body", "summary", "title"])
-        self.assertEqual(self.out["savePosts"], [{
-            "target": "topic:view:board", "field": "title", "value": "My board title"
-        }])
-        self.assertEqual(self.out["afterSaveHash"], "#help/topic/view:board")
-        self.assertEqual(self.out["afterSaveChip"], ["Edited"])
-        self.assertEqual(self.out["afterSaveTitle"], "My board title")
+    def test_edit_query_renders_the_normal_topic_without_an_editor(self):
+        self.assertEqual(self.out["editRouteForms"], 0)
+        self.assertEqual(self.out["editRouteTextareas"], 0)
+        self.assertEqual(self.out["editRouteSave"], 0)
+        self.assertGreaterEqual(self.out["editRouteMd"], 1)
+        self.assertEqual(self.out["editRouteTitle"], self.out["expectedTopicTitle"])
 
-    def test_guide_and_step_edit_fields_follow_the_server_allowlist(self):
-        self.assertEqual(self.out["guideEditFields"], ["summary", "title"])
-        self.assertEqual(self.out["stepEditFields"], ["body", "title"])
-
-    def test_reset_requires_confirm_and_posts_target_reset(self):
-        self.assertEqual(self.out["resetCancelledPosts"], 0)
-        self.assertEqual(self.out["resetPosts"], [{"target": "topic:view:board", "reset": True}])
-        self.assertEqual(self.out["afterResetChip"], 0)
-
-    def test_non_local_viewer_has_no_edit_button(self):
-        self.assertEqual(self.out["remoteEditButtons"], 0)
-
-    def test_refused_save_shows_the_server_message(self):
-        self.assertIn("Only from the machine running the tracker", self.out["errorText"])
-        self.assertTrue(self.out["errorVisible"])
-        self.assertIn("help edits are full", self.out["errorText413"])
-
-    def test_builtin_drift_shows_chip_and_compare(self):
-        self.assertEqual(self.out["compareChip"],
-                         ["Edited · built-in text changed since"])
-        self.assertEqual(self.out["compareText"], ["CURRENT BUILT-IN BODY"])
-
-    def test_edited_hint_shows_on_the_next_view(self):
-        self.assertEqual(self.out["hintEditFields"], ["text"])
-        self.assertEqual(self.out["hintSavePosts"], [{
-            "target": "hint:board", "field": "text", "value": "Edited first-visit hint"
-        }])
-        self.assertIn("Edited first-visit hint", self.out["editedHint"])
+    def test_no_edit_control_exists_anywhere(self):
+        self.assertEqual(self.out["editControls"], 0)
 
     def test_phone_nav_and_step_drawers_toggle(self):
         self.assertEqual(self.out["navToggleText"], "Help")
@@ -758,7 +553,6 @@ class TestHelpEditing(unittest.TestCase):
         self.assertIn("Step ", self.out["stepbarText"])
         self.assertTrue(self.out["stepsOpen"])
         self.assertTrue(self.out["navClosedBySteps"])
-
 
 
 _TAIL_P6 = r"""

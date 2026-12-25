@@ -141,11 +141,26 @@ class TestHelpRoutes(unittest.TestCase):
         c.close()
         return r.status, dict(r.getheaders()), raw
 
+    def _post(self, path, payload):
+        raw = json.dumps(payload).encode()
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", path, body=raw, headers={
+            "Content-Type": "application/json", "Content-Length": str(len(raw))})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        return r.status
+
+    def test_help_override_route_is_gone(self):
+        st = self._post("/api/help/override", {
+            "target": "topic:view:board", "field": "title", "value": "x"})
+        self.assertIn(st, (404, 405))
+
     def test_help_manifest_has_etag_and_304(self):
         st, hdr, raw = self._get("/api/help")
         self.assertEqual(st, 200)
         body = json.loads(raw)
-        for key in ("topics", "guides", "actions", "hints", "reference", "agents", "edits", "version"):
+        for key in ("topics", "guides", "actions", "hints", "reference", "agents", "version"):
             self.assertIn(key, body)
         tag = hdr.get("ETag")
         self.assertTrue(tag)

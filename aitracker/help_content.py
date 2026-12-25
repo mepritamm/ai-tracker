@@ -1,32 +1,20 @@
 """Setup and Help content: topics, guides, the fixed action table, fixed agent
 prompts, first-visit hints and the reference tables the old Help dialog rendered.
 
-Pure data plus small pure helpers. This module is the BUILT-IN source of truth: the
-drift tests import these literals directly, never the merged manifest, so a user's
-``help_overrides.json`` can never weaken a check. Checks, actions, prerequisites,
-setting keys and agent prompts are deliberately NOT editable (see EDITABLE_FIELDS).
+Pure data plus small pure helpers. This module is the only source of help text: the
+drift tests import these literals directly, never a merged manifest. Help prose is
+not editable in the app; checks, actions, prerequisites, setting keys and agent
+prompts are fixed data too.
 """
 import copy
 import hashlib
 import json
 import os
-import re
 
-TARGET_RE = re.compile(r"^[a-z0-9:.-]+$")
 CHECK_KINDS = frozenset({
     "always", "providers_any", "cfg_eq", "cfg_set", "cfg_any", "health",
     "or_key", "tunnel_on", "tunnel_cred", "update_ok",
 })
-EDITABLE_FIELDS = {
-    "topic": ("title", "summary", "body"),
-    "guide": ("title", "summary"),
-    "step": ("title", "body"),
-    "hint": ("text",),
-}
-FIELD_MAX = {"title": 120, "summary": 400, "body": 20000, "text": 160}
-OVERRIDES_MAX_BYTES = 262144
-OVERRIDES_MAX_ENTRIES = 400
-LOCAL_ONLY_HINT = "Only from the machine running the tracker"
 HELP_EXEMPT = frozenset()
 BLOCK_IDS = frozenset({"openrouterKey", "service", "update", "claudeLogin",
                        "tunnel", "wrappers", "litellm"})
@@ -924,10 +912,6 @@ def _digest(obj):
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
-def field_hash(text):
-    return hashlib.sha1(str(text).encode("utf-8")).hexdigest()
-
-
 def _indexes():
     topics = {t["id"]: t for t in TOPICS}
     guides = {g["id"]: g for g in GUIDES}
@@ -942,7 +926,7 @@ _TOPICS, _GUIDES, _STEPS = _indexes()
 
 
 def target_of(kind, ident):
-    """Canonical override target: "topic:view:board", "guide:launch",
+    """Canonical item id: "topic:view:board", "guide:launch",
     "step:launch.login" or "hint:board"."""
     return "%s:%s" % (kind, ident)
 
@@ -970,134 +954,6 @@ def builtin_item(target):
     return copy.deepcopy(item) if item is not None else None
 
 
-def _builtin_field(target, field):
-    _kind, item = _raw_item(target)
-    if item is None or field not in item:
-        return None
-    value = item[field]
-    return value if isinstance(value, str) else None
-
-
-def base_hash(target, field):
-    """Hash of the built-in text an override replaces; stored as its ``base`` so the
-    UI can say the built-in text changed since the user edited it."""
-    return field_hash(_builtin_field(target, field) or "")
-
-
-def merged_item(manifest, target):
-    """The item ``target`` names inside an already-merged manifest, or None."""
-    kind, _sep, ident = str(target).partition(":")
-    if kind == "topic":
-        return next((t for t in manifest.get("topics", []) if t.get("id") == ident), None)
-    if kind == "guide":
-        return next((g for g in manifest.get("guides", []) if g.get("id") == ident), None)
-    if kind == "step":
-        gid, _dot, sid = ident.partition(".")
-        guide = next((g for g in manifest.get("guides", []) if g.get("id") == gid), None)
-        return next((s for s in (guide or {}).get("steps", []) if s.get("id") == sid), None)
-    if kind == "hint":
-        text = manifest.get("hints", {}).get(ident)
-        return {"id": ident, "text": text} if text is not None else None
-    return None
-
-
-def validate_override(target, field, value):
-    """(ok, error, coerced). An empty value is valid: the route treats it as a reset."""
-    kind, item = _raw_item(target)
-    if item is None:
-        return False, "unknown help item", None
-    if field not in EDITABLE_FIELDS.get(kind, ()):
-        return False, "that field is not editable", None
-    if not isinstance(value, str):
-        return False, "text required", None
-    if len(value) > FIELD_MAX[field]:
-        return False, "too long (max %d characters)" % FIELD_MAX[field], None
-    single_line = field in ("title", "summary", "text")
-    for ch in value:
-        code = ord(ch)
-        if single_line:
-            if code < 32 or code == 127:
-                return False, "must be one line", None
-        elif code < 32 and ch not in ("\n", "\t"):
-            return False, "control characters are not allowed", None
-        elif code == 127:
-            return False, "control characters are not allowed", None
-    return True, "", value.strip()
-
-
-def _override_entries(overrides):
-    if not isinstance(overrides, dict):
-        return {}
-    entries = overrides.get("entries")
-    if isinstance(entries, dict):
-        return entries
-    # Accept an entries mapping directly as well (tests and callers use both).
-    return overrides if "version" not in overrides else {}
-
-
-def apply_overrides(manifest, overrides):
-    """Pure merge of the local user's prose over a built manifest. Only
-    EDITABLE_FIELDS are ever copied; checks, actions, needs, agents and any
-    hand-written extra key are ignored."""
-    entries = _override_entries(overrides)
-    topics = {t["id"]: t for t in manifest.get("topics", [])}
-    guides = {g["id"]: g for g in manifest.get("guides", [])}
-    steps = {}
-    for g in manifest.get("guides", []):
-        for s in g.get("steps", []):
-            steps["%s.%s" % (g["id"], s["id"])] = s
-    hints = manifest.get("hints", {})
-    edits = {}
-    stale = 0
-    for target, fields in entries.items():
-        kind, item = _raw_item(target)
-        if item is None or not isinstance(fields, dict):
-            stale += 1
-            continue
-        if kind == "topic":
-            live = topics.get(item["id"])
-        elif kind == "guide":
-            live = guides.get(item["id"])
-        elif kind == "step":
-            live = steps.get(target.split(":", 1)[1])
-        else:
-            live = hints.get(item["id"])
-        if live is None:
-            stale += 1
-            continue
-        edited_fields = []
-        latest = 0
-        changed = False
-        changed_builtin = {}
-        for field, record in fields.items():
-            if field not in EDITABLE_FIELDS.get(kind, ()) or not isinstance(record, dict):
-                continue
-            text = record.get("text")
-            ok, _err, coerced = validate_override(target, field, text)
-            if not ok or coerced == "":
-                continue
-            if kind == "hint":
-                hints[item["id"]] = coerced
-            else:
-                live[field] = coerced
-            edited_fields.append(field)
-            if isinstance(record.get("at"), (int, float)):
-                latest = max(latest, record["at"])
-            if record.get("base") != base_hash(target, field):
-                changed = True
-                # Compare needs the current built-in text of exactly the fields
-                # that moved under the edit; the merged item only has the edit.
-                changed_builtin[field] = _builtin_field(target, field) or ""
-        if edited_fields:
-            edits[target] = {"fields": sorted(edited_fields), "at": latest,
-                             "builtin_changed": changed}
-            if changed_builtin:
-                edits[target]["builtin"] = changed_builtin
-    manifest["edits"] = edits
-    manifest["stale_overrides"] = stale
-    return manifest
-
-
 def _builtin_manifest(local=True):
     return {
         "topics": copy.deepcopy(TOPICS),
@@ -1113,15 +969,11 @@ def _builtin_manifest(local=True):
     }
 
 
-def manifest(overrides=None, local=True):
-    """The whole Setup and Help payload: built-ins, merged prose, edit markers and a
-    content version for the ETag. ``local`` false blanks the path-bearing agent
-    prompts for a non-local caller."""
-    merged = apply_overrides(_builtin_manifest(local), overrides or {})
-    # The edit UI renders exactly these fields and counters; the server stays
-    # the source of the allowlist and the limits it validates.
-    merged["editable"] = {kind: list(fields) for kind, fields in EDITABLE_FIELDS.items()}
-    merged["field_max"] = dict(FIELD_MAX)
+def manifest(local=True):
+    """The whole Setup and Help payload: built-in text only, plus a content version
+    for the ETag. ``local`` false blanks the path-bearing agent prompts for a
+    non-local caller."""
+    merged = _builtin_manifest(local)
     merged["version"] = _digest({k: merged[k] for k in
                                  ("topics", "guides", "actions", "hints", "reference", "agents")})
     return merged

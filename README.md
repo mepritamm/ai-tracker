@@ -283,7 +283,6 @@ The Control Room's **Setup and Help** screen replaces the old Help button and di
 - **Go do it / Show me.** A step that needs a control that isn't mounted inline opens the exact Config section in one reused named tab — `#config/<Section>?show=<anchor>` — and the guide keeps watching the server. **Show me** only rings the control; it never runs it.
 - **One search.** The top-bar ⌘K/Ctrl+K search also searches help topics, guide steps, reference rows and page hints; `? help` limits it to help and `> settings` to settings and actions. The help screen's own search box opens the full result list at `#help/search?q=…`.
 - **First-visit hints.** Each view shows a one-line hint on the first visit; dismiss it, turn hints off, or show them again from Setup and Help. The state is browser-local.
-- **Edit the help.** Local callers can edit a topic, guide, step or hint in place, compare it with the built-in text, and reset it to built-in. Edits go to the gitignored, app-owned `aitracker/help_overrides.json` through `POST /api/help/override` and are layered over the built-in text at read time; the built-in text stays the source of truth. Read-only, proxied and tunnel callers can't write it.
 
 ---
 
@@ -330,7 +329,7 @@ All providers emit the **same result shape**, so the browser renders them identi
 | Push a note into the session | ✅ verified idle tracker terminal, or hook delivery at turn-end / next prompt / resume | ➖ queues fine, but Auggie has no hooks to deliver it — use copy | ➖ same — no hook, use copy |
 | Degraded-transcript notice ("Couldn't read this session — a line failed to parse, everything before it is shown") | ✅ reports the failing line **number** (1-based JSONL line) | 🟡 reports the same notice, but with **no line number** — Auggie's task-storage is a family of separate files, not one file with lines. A session file that's corrupt *outright* (fails to parse at all) now degrades the same honest way when you open it directly — "couldn't read this session," not missing; it still won't turn up in the sidebar **list** itself, which silently skips a file it can't parse | ➖ n/a |
 
-**Data files** — `flags.json` (your flags), `titles.json` (your renames), `pins.json` (pinned sessions), `hidden.json` (sessions you removed), `notes.json` (your notes), `note_queue.json` (queue controls), `prompts.json` (quick prompts), `seen.json` (unread state), `model_keep.json` (model versions you chose to keep), `mix.json` (the wrapper and role ids each terminal launched with, so a resume re-applies them; git-ignored), `title_sync.json` (renames that reached the Claude session), `config.json` (Control Room's editable settings, tunnel on/off state, tunnel URL, and tunnel credentials), and `help_overrides.json` (your Setup and Help prose edits, layered over the built-ins) are read **live** (no restart). Everything else is baked into the page at startup, so **editing `aitracker/` or `web/` needs a server restart** to show.
+**Data files** — `flags.json` (your flags), `titles.json` (your renames), `pins.json` (pinned sessions), `hidden.json` (sessions you removed), `notes.json` (your notes), `note_queue.json` (queue controls), `prompts.json` (quick prompts), `seen.json` (unread state), `model_keep.json` (model versions you chose to keep), `mix.json` (the wrapper and role ids each terminal launched with, so a resume re-applies them; git-ignored), `title_sync.json` (renames that reached the Claude session), and `config.json` (Control Room's editable settings, tunnel on/off state, tunnel URL, and tunnel credentials) are read **live** (no restart). Everything else is baked into the page at startup, so **editing `aitracker/` or `web/` needs a server restart** to show.
 
 ---
 
@@ -437,7 +436,7 @@ The maintainer also runs `/tracker-push` locally — it's a `.gitignore`d, local
 
 ## Good to know
 
-- **Restart to see UI/parse changes.** The page and parsers are loaded at startup; app-owned state such as `flags.json`, `titles.json`, `pins.json`, `notes.json`, `prompts.json`, `seen.json`, `config.json` and `help_overrides.json` is read live. After editing `aitracker/` or `web/`, run `make serve` (or restart the process).
+- **Restart to see UI/parse changes.** The page and parsers are loaded at startup; app-owned state such as `flags.json`, `titles.json`, `pins.json`, `notes.json`, `prompts.json`, `seen.json` and `config.json` is read live. After editing `aitracker/` or `web/`, run `make serve` (or restart the process).
 - **Auggie CLI** reads the full local transcript (`~/.augment/sessions/`) — summary, tokens, narration, files, commands, reads, working folder, and git branch — at near-Claude parity. The only gaps are background agents/shells (Auggie has no such model), command exit status (Auggie doesn't record it, so its commands render as ✓), and push delivery (Auggie has no hooks — the note still queues, you deliver it with copy).
 - **Augment VS Code / Cursor extensions** are read from per-workspace IDE storage (`workspaceStorage/**/Augment.vscode-augment/`) — **todos + files-touched only**, honestly degraded. The chat transcript lives in an `augment-kv-store` LevelDB that stdlib can't decode, so the narration panel says exactly that instead of pretending it's empty. Everything the SPA does render (todos, files, source badge, live filter, search, notes, flags, rename, pin) works for these sessions the same way it does for the other two.
 - **"Live" is a 5-minute window** since the last activity. Background-agent completion is inferred from that window, so an agent-finished notification can lag a few minutes; background shells with real process state notify promptly.
@@ -479,7 +478,7 @@ aitracker/web/ext_models.*      the model picker UI (ext_models.js/.css), mounte
                                dialogs and Config → Models
 aitracker/web/ext_cr_*          Control Room (opt-in alternate UI): boot/board/detail/dialogs/term
                                modules + ext_cr.css — auto-inlined like the rest
-aitracker/web/ext_zzz_help.*     the Setup and Help screen (topics, guides, search, hints, editing)
+aitracker/web/ext_zzz_help.*     the Setup and Help screen (topics, guides, search, hints)
 tests/                unit tests + evals — the mandatory gate
 tests/test_page_bundle.py     runs the assembled page's bundled JS under a stub DOM in Node,
                                catching a load-time throw in any web/*.js that would blank the
@@ -505,7 +504,6 @@ tests/test_capability_table.py  Setup and Help's capability count stays derived 
                                same list the test asserts against, never a stale hand-typed number
 tests/test_help_content.py      the built-in help content: its shape, drift and read-only allowlist
 tests/test_help_state.py        the live per-step state behind /api/help/state, local and non-local
-tests/test_help_overrides.py    the local-only override route: guards, size caps, merge and reset
 tests/test_help_screen_exec.py   the assembled Setup and Help screen under a stub DOM in Node
 tests/test_help_blocks_exec.py   the Config action blocks mounted in a guide step, shared confirms included
 tests/test_config_cas.py         the compare-and-set on POST /api/config — one save, one conflict
@@ -531,8 +529,6 @@ CLAUDE.md / AGENTS.md          context for AI agents working in this repo
                                local-only, not part of this tree — see Skills above)
 flags.json / titles.json / pins.json / hidden.json / notes.json / note_queue.json / prompts.json /
 seen.json / forks.json / model_keep.json / mix.json   app-owned local state (git-ignored)
-help_overrides.json            your Setup and Help prose edits, layered over the built-ins,
-                               read live — git-ignored
 index.db + SQLite sidecars      rebuildable local search and usage cache (git-ignored)
 config.json                    Control Room's editable settings + staged tunnel credentials
                                (mode 0600), read live — see Config/Tunnel above, git-ignored

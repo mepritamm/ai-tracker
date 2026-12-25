@@ -357,7 +357,7 @@ Commit: 0e5ae75 (Fix Setup and Help review findings). Full gate: green
 
 | Clause | Status |
 |---|---|
-| Remove help-content editing entirely: the Edit this topic UI, the `?edit=` route, `POST /api/help/override`, `help_overrides.json` and its data note, plus the tests, README and docs that mention them. This reverses decisions 1 and 5. | not discharged |
+| Remove help-content editing entirely: the Edit this topic UI, the `?edit=` route, `POST /api/help/override`, `help_overrides.json` and its data note, plus the tests, README and docs that mention them. This reverses decisions 1 and 5. | discharged — removed in this change; decisions file records the withdrawal |
 | tracker-gap: any change to behaviour must update Setup and Help (help_content.py plus its drift tests) in the same change | not discharged |
 | tracker-push: a preflight blocker that checks Setup and Help is in step with the change | not discharged |
 | Build the skill edits on top of the tracker-refinements-ui session's skills-ui-contract branch (coordinated by message) | not discharged |
@@ -427,3 +427,31 @@ Touched modules (one process each, `unset TRACKER_AUTH OR_KEY_CMD`):
 `test_render_smoke` 10 OK, `test_ui_modules` 26 OK, `test_ui_theme` 27 OK,
 `test_ui_primitives` 22 OK, `test_ui_widgets` 11 OK,
 `test_cr_detail_regression` 9 OK, `test_page_bundle` 15 OK.
+
+## Help-content editing removed (2026-12-25)
+
+The user withdrew decisions 1 (editing half) and 5: help text is never editable in
+the app. Removed the Edit this topic / guide / step / page-hint UI, the `?edit=`
+route mode, the edited/compare markers and their CSS, `POST /api/help/override`
+with its guards and body cap, `help_overrides.json` (`HELP_OVERRIDES_FILE`, the
+store helpers, the `.gitignore` entries and the conventions data note), the
+`apply_overrides` merge in `help_content.manifest()` (built-in text only now),
+`tests/test_help_overrides.py`, the edit cases in `test_help_screen_exec.py`, and
+the README/feature/design mentions. Decisions file records the withdrawal as
+item 12; the removal clause above is discharged.
+
+New tests: `?edit=1` renders the normal topic with no form/textarea/Save
+(`test_edit_query_renders_the_normal_topic_without_an_editor`), no Edit control
+exists on home/topic/guide/search (`test_no_edit_control_exists_anywhere`), and
+`POST /api/help/override` is 404/405 (`test_help_override_route_is_gone`).
+Red-proofs: a scoped temporary editor made the first fail (`1 != 0` on the Save
+count); a temporary Edit button made the second fail (`1 != 0`); a temporary
+200 route made the third fail (`200 not found in (404, 405)`). All three
+removals restored.
+
+Touched modules (one process each, `unset TRACKER_AUTH OR_KEY_CMD`), all OK:
+`test_help_screen_exec` 51, `test_help_content` 14, `test_help_state` 9,
+`test_help_blocks_exec` 8, `test_render_smoke` 10, `test_ui_modules` 26,
+`test_page_bundle` 15, `test_tunnel_readonly` 40, `test_cr_routes` 41,
+`test_config_cas` 6 (plus manifest consumers `test_capability_table` +
+`test_cr_topsearch` 15). Full gate deferred to the push, per the contract.

@@ -43,9 +43,6 @@ HIDDEN_FILE = os.path.join(_HERE, "hidden.json")   # {session_id: hidden_at_epoc
 NOTES_FILE = os.path.join(_HERE, "notes.json")
 NOTE_QUEUE_FILE = os.path.join(_HERE, "note_queue.json")
 PROMPTS_FILE = os.path.join(_HERE, "prompts.json")
-# Setup and Help's local prose edits (gitignored): only POST /api/help/override writes it,
-# through store._update_json; GET /api/help layers it over help_content.py at read time.
-HELP_OVERRIDES_FILE = os.path.join(_HERE, "help_overrides.json")
 SEEN_FILE = os.path.join(_HERE, "seen.json")
 
 

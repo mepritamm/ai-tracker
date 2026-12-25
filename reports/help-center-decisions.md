@@ -31,3 +31,4 @@ These answers settle the open choices in `help-center-plan.md`. Where they confl
    - Between checkpoints, run only the modules a phase touches.
 10. **Service install, Tunnel start and Claude login gain a confirm, in Config and in Help.** The confirm names the effect. It lives in the shared block, so both surfaces get it.
 11. **`?` while a Config dialog or the terminal overlay is open** opens Setup and Help on the matching topic in a named second tab, and the dialog or terminal stays where it is. On a normal view, `?` opens Setup and Help in place.
+12. (2026-12-25) Help text is not editable in the app; decisions 1 (editing half) and 5 are withdrawn.

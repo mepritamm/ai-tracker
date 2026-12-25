@@ -307,7 +307,7 @@
 .tracker-next .cr-topsearch-hit > .cr-topsearch-help-title { display: inline; }
 .tracker-next .cr-topsearch-hit > .cr-topsearch-help-meta { display: block; }
 
-/* P5 — Edit this topic, Compare, and the responsive drawers. */
+/* P5 — help head layout and the responsive drawers. */
 .cr .cr-help-head {
   display: flex;
   align-items: center;
@@ -317,55 +317,6 @@
 }
 .cr .cr-help-head .cr-help-title { flex: 1 1 auto; margin: 0; }
 .cr .cr-help-head .cr-help-h2 { margin: 0; }
-.cr .cr-help-editform {
-  display: grid;
-  gap: var(--space-3);
-  margin: var(--space-3) 0;
-}
-.cr .cr-help-edit-field { display: grid; gap: var(--space-1); }
-.cr .cr-help-edit-label {
-  color: var(--text-muted);
-  font-size: var(--fs-row-min);
-  text-transform: capitalize;
-}
-.cr .cr-help-edit-input {
-  box-sizing: border-box;
-  width: 100%;
-  background: var(--surface-sunken);
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-sm);
-  color: var(--text-primary);
-  font: inherit;
-  padding: 8px;
-}
-.cr textarea.cr-help-edit-input {
-  font-family: var(--font-mono);
-  resize: vertical;
-}
-.cr .cr-help-edit-count {
-  color: var(--text-faint);
-  font-size: var(--fs-row-min);
-  justify-self: end;
-}
-.cr .cr-help-edit-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.cr .cr-help-edit-error { color: var(--text-failed); }
-.cr .cr-help-compare { margin: var(--space-2) 0; }
-.cr .cr-help-compare summary { color: var(--text-link); cursor: pointer; }
-.cr .cr-help-compare-field { margin-top: var(--space-2); }
-.cr .cr-help-compare-label {
-  color: var(--text-muted);
-  font-size: var(--fs-row-min);
-  text-transform: capitalize;
-}
-.cr .cr-help-compare-text {
-  white-space: pre-wrap;
-  background: var(--surface-sunken);
-  border: 1px solid var(--line-subtle);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
-  padding: var(--space-3);
-}
 
 /* Desktop: the phone-only affordances stay out of the way. */
 .cr .cr-help-navtoggle,

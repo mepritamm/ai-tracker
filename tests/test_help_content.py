@@ -1,7 +1,6 @@
 """Drift tests for aitracker/help_content.py (Setup and Help, checkpoint A / P1).
 
-These import the BUILT-IN content literals directly, never the merged manifest, so a
-user's help_overrides.json can never weaken a check. They pin the content against the
+These import the BUILT-IN content literals directly. They pin the content against the
 real surfaces it documents: the Control Room views, the Config section list, the
 writable config keys, the health checks and the terminal launch guard.
 """

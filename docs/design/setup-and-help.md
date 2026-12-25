@@ -15,7 +15,3 @@ A setting changed from a guide step carries the value the caller last saw. The w
 ## Hand-off and cross-tab sync
 
 Steps that cannot act inline hand off to the exact Config section through a deep link in one reused named tab. The link can name a control to highlight: the app tab rings it and never runs it. A state-change broadcast makes other tabs re-read the live state, so a step ticks off in the guide while the change is made in the app tab. `?` is one global binding: it opens in place on a normal view, and in a second tab when a Config dialog or the terminal overlay is open, so the modal keeps its place.
-
-## Overrides are layered, not forked
-
-Edited help prose goes to an app-owned, gitignored override file, written only by a local caller and capped in size. Reads layer it over the built-in content; each entry records its edit time and a hash of the built-in text it replaced, and reset removes the entry. The built-in content stays the source of truth, and the drift tests still guard it. Hints are separate: their on/off and dismissed state is browser-local.
