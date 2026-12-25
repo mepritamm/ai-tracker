@@ -57,6 +57,79 @@ three existing ones amended). Review outcome (§11): 12 findings — 9 applied (
 to §9), 2 decisions moved to §9 whole, 1 rejected; the three-module split is kept. None of §9 is resolved: the
 questions are discussed after the whole piece has been modified.
 
+## Recommendations (fable + opus adversarial reviews, 2026-12-25)
+
+Two independent adversarial reviews of this design and its implementation plan, as landed
+(`reports/ui-plan-review-fable.md`, `reports/ui-plan-review-opus.md`; both read the
+`fix-cr-detail-empty` worktree at `f21c895`). This section folds them into one list. Every claim kept
+below was re-checked against that tree with grep and line ranges on 2026-12-25; where a review was
+wrong, the line says so. The decision ids refer to §9 (Q*) and the implementation plan's
+`P*`/`PP*` decisions (`reports/ui-normalisation-impl-plan.md`).
+
+### Where the reviews agree
+
+| # | Finding | Evidence (re-checked) |
+|---|---|---|
+| A1 | The shape is right: manifest + prefix modules, mode vs palette as two switches, the `UI.view`/`UI.nav` seam. Keep it. | Classic → `CR.*` calls are zero; nav targets registered at `ext_cr_boot.js:1196-1223`; `streams:recover` answered at `ext_vt.js:4307`. |
+| A2 | The failure was process, not design: no behavioural render test was in the barrier set, so a render-time throw shipped green. | Barrier set (impl plan §1.3) is all source-text / load-only tests; `tests/test_render_smoke.py` and `tests/test_cr_detail_regression.py` arrived with the fix, not the plan. |
+| A3 | Render smoke must be a standing gate item (every barrier, every fix leg, `make check`), not a one-off regression test. | Same; P1 "gate once" put the only full run after the defect was baked in. |
+| A4 | The empty CR detail came from the `opts.html` string-vs-boolean convention in a view-local adapter; the boundary belongs in the primitive layer, not at each call site. | `ext_cr_detail.js:172-194` (`uiButtonHtml`, two conventions, fixed at `:179`); `ui.js:404-418` `button()` has no `html` option at all. |
+| A5 | Dead primitives: `UI.card` and `UI.copy` have no consumer outside `ui.js` (opus adds `loader`, `variants`). Adopt or delete. | grep: `card`, `copy`, `loader`, `variants` → 0 consumers. fable's `meter` is **wrong**: `ext_cr_detail.js` uses it. |
+| A6 | Legacy `crd-*`/`cr-*` naming survives beside `ui-*`; the migration is far less complete than the reports say. | `ext_cr_detail.js`: 286 `class="crd-` templates vs 11 `ui*Html(` adapter calls + 5 direct `UI.*(` calls; CSS selectors `.cr-` 905, `.crd-` 634, `.ui-` 189. |
+| A7 | P1 must change; keep Q1, Q2, Q3, Q4, Q5 (the seam), Q6–Q12, Q14–Q18, P2, P4, PP1–PP4. | Both verdict tables. |
+
+### Where they differ
+
+| # | Topic | fable | opus | Call | Why |
+|---|---|---|---|---|---|
+| D1 | Primitive rendering boundary | Normalise `opts.html` (string-or-null) inside `ui.js` `button`/`chip`. | Add string forms (`UI.button.html`, `UI.chip.html`) built from the same `variants()` map, delete the view serializer/adapters (`ext_cr_detail.js:103-207`); strings-first primitives as the ideal. | **opus, in two steps**: string forms now, strings-first later. | `ui.js` `button()` has no `html` option to normalise, and the adapter's fallback already drifted (`:189-194` emits `esc(label)` with no `.ui-btn__label` span). One string API removes both. |
+| D2 | Classic palette | Retire it as a second full palette; make it a thin alias/override set over the tracker palette. | Keep CSS blocks, but declare the families a palette must override and test the resolved set. | **Both, merged**: declare the required families now (test), shrink classic to those overrides later. | Classic light defines 93 properties vs 180 in the tracker light block; the rest inherit silently. A family list makes "thin" structural. |
+| D3 | Q2-tints | Keep (says `color-mix` tints landed). | Change → (c) explicit tint tokens. | **opus**. | `color-mix` appears 8× (`tokens.css:386,417,565,594,819-821`, `ui.css:545`); none derives a state surface tint. fable's premise is false. |
+| D4 | Q13 bundle | Keep. | Change → (b): `bundle.py` imports the tuples from `page.py`. | **opus**. | `scripts/bundle.py:21-22` hand-copies `SHARED_CSS`/`SHARED_JS`; a two-line import removes the drift class the parity test exists for. |
+| D5 | P3 `UI.nav.open` returns the handler's value | Keep (`app.js:1726` relies on `=== undefined`). | Change: return a boolean "handled"; move the model-update-notice builder into `shared.js`. | **opus**. | `ui.js:1103-1113` turns nav into RPC; `ext_cr_boot.js:1216` fetches a builder through it. `app.js:1726` becomes `if (!UI.nav.open(...)) pick(id)`. |
+| D6 | P1 replacement | Commit per wave now. | Not necessarily per-wave commits; the barrier set must include the render tests. | **opus now, fable later**: render tests in every barrier now; per-wave commits are the user's call (each commit runs the 3–6 min hook). | The render tests fix the defect class; commits are about revertability. |
+| D7 | Light palette | Flag it: it is derived, not measured. | Not raised. | **fable**: say so in the picker/design now; measured source when it exists. | `tokens.css:102-116` says so in the file itself. |
+| D8 | `--text-on-action` on `--accent-strong` (solid-button hover) | Unverified pair; add it. | Not raised. | **fable, downgraded**: add the pair, no bug. | Computed now: tracker light 10.06, tracker dark **4.54** (just over 4.5), classic light 4.69, classic dark 5.99. `_contrast_pairs` (`tests/test_ui_modules.py:746-766`) does not check it, so a small token change could break it unseen. |
+| D9 | Classic `--term-ansi-*` | Parity hole: add the ramp or document it. | Folded into F11 (inherited tokens). | **Document as intended**, and exclude the terminal ramp from D2's required families. | 0 `--term-ansi-*` in the classic blocks (`tokens.css:620-714`, `:719-…`); the terminal reads one ramp in both palettes, which is a choice, not drift. |
+
+### Recommended now (minimal, ordered)
+
+| # | Change | Reason | Effort | Risk | From |
+|---|---|---|---|---|---|
+| R1 | Put `test_render_smoke` + `test_cr_detail_regression` in every barrier, every fix leg and `make check`; fail (or print a red line) when node is missing instead of skipping. | The only guard that sees "a view renders nothing". All render tests are `skipUnless(node)` (`test_render_smoke.py:376,494`, `test_cr_detail_regression.py:175-271`), so a node-less machine is green with zero render coverage. | S | low | both (node: opus) |
+| R2 | String forms in `ui.js` (`UI.button.html`, `UI.chip.html`, from the same variant map, `icon:` + explicit `contentHtml`); delete the CR detail serializer and `ui*Html` adapters. Test: string form equals `outerHTML` of the DOM form for every variant. | Removes the seam that broke and the two-convention option. | M | medium (markup must stay byte-compatible; R1 covers it) | opus (fable's normalisation folds in) |
+| R3 | Delete the `uiPrimitiveReady` / `window.UI &&` fallbacks (counted: app.js 14, ext_cr_board 9, shared 8, ext_cr_dialogs 7, ext_cr_boot 7, ext_cr_detail 6, ext_vt 4, ext_health 3, ext_insights/launch/models 2 each); let a missing `UI` throw; route `ext_cr_boot.js:1031`'s `console.error` catch through `safeRender`. Ratchet the guard count to 0. | Load order is test-pinned in both assembly paths; the fallbacks have drifted and turn a load failure into a silent blank. | S–M | low | opus |
+| R4 | Emit `ui-card` in the detail templates instead of `decoratePanel` (`ext_cr_detail.js:1448-1456`) adding it after render; keep the `[hidden]` rule (`ui.css:605`). This also gives `UI.card` its consumer. | Post-hoc decoration beat `[hidden]` once already. | S | low | opus (fable: adopt `UI.card`) |
+| R5 | Delete the zero-consumer exports (`copy`, `loader`, `variants`, and `card` if R4 doesn't call it); add "every `UI.*` export has a consumer outside `ui.js`". | Dead surface; the test is red today. | S | low | both |
+| R6 | `UI.nav.open` returns a boolean; move the model-update-notice builder into `shared.js`; update `app.js:1726`. | Keeps nav fire-and-forget (D5). | S | low | opus |
+| R7 | `scripts/bundle.py` imports `SHARED_CSS`/`SHARED_JS` from `page.py`. | D4. | S | none | opus |
+| R8 | Truth-telling ratchets: per-file `class="crd-|cr-"` template counts; `var(--x, fallback)` count (127 today in CSS, 93 of them in `ext_cr_dialogs.css`; opus's 229 is overstated); add `--text-on-action`/`--accent-strong` to `_contrast_pairs`. | Migration and contrast progress become measured, not claimed. | S | low | opus, fable (contrast pair) |
+| R9 | Decide in writing: Q2-tints → (c) explicit tints; palette required families (excluding the terminal ramp) with a resolved-palette test; mark the light palette "derived, unverified" in the picker. | D2, D3, D7, D9. | S | low | opus, fable |
+| R10 | Correct the reports: reconcile #8 (CR detail onto primitives) is partial; the probe JSON and wave patches the plan relied on do not exist on disk. | The barrier evidence is unverifiable. | S | none | opus |
+
+### Best optimal (the ideal from what exists, ordered)
+
+| # | Change | Reason | Effort | Risk | From |
+|---|---|---|---|---|---|
+| O1 | Behavioural gate as the primary gate: render matrix of 2 views × 2 modes × 2 providers × {empty, full, mid-turn}, asserting no captured errors, every panel non-empty or an explicit empty state, one progress panel, every icon slot filled. Grep ratchets become secondary. | Tests what users see. | M | low (dom_shim upkeep) | both |
+| O2 | Strings-first primitives: one markup implementation per primitive; DOM builders become thin `template` wrappers. | The app renders strings end to end. | M | medium | opus |
+| O3 | Single render pass per panel: each renderer builds its whole string and assigns once, inside `safeRender`; no skeleton + `querySelector` fill. | One throw costs one panel, never the pass. | M | low–medium | opus |
+| O4 | Finish the migration under a ratchet: detail, board and dialogs build every button/chip/card/seg/toggle through primitives; view CSS holds layout only (tested); drive `crd-`/`cr-` visual selectors to zero. | One naming and one styling system. | L | medium | both |
+| O5 | Palette system: a measured light source replacing the derived block; tokens trimmed to families (component typography such as `--fs-triage-count-*` moves out of the semantic `:root`, `tokens.css:1-94`); classic shrinks to an override set of the required families; explicit tints. | Parity becomes structural, not test-enforced. | M–L | medium (measured source is blocked until the stylesheet surfaces) | both |
+| O6 | One assembly seam: `page.py` owns the file list for server and bundle; decide whether the bundle ships the CR (Q13 c) — today it never exercises the path that regressed. | Removes the second assembly path. | S–M | low | both |
+| O7 | Lift the runtime bridge (Q6 b) into `shared.js` so the CR stops reading `app.js` globals. | Makes the dependency rule literally true. | M–L | medium (~900 references) | opus |
+| O8 | Commit per wave on the feature branch; barrier = render matrix + module tests; fix legs above a size threshold get the render matrix instead of a second review. | Revertable history, a real gate at each barrier. | S | hook cost 3–6 min per wave — the user's call | both |
+
+### Decisions either review wants changed
+
+| Id | Current | Proposed | By | Call |
+|---|---|---|---|---|
+| P1 | No commits until `/tracker-push`; gate runs once. | Render tests in every barrier and fix leg (both); commit per wave (fable now, opus optimal). | both | **Change**: render tests now (R1); per-wave commits are the user's call (O8). |
+| P3 | `UI.nav.open` returns the handler's value. | Return a boolean; builders move to `shared.js`. | opus | **Change** (R6). |
+| Q2-tints | (a) flat `--surface-page` + `-tex` split; from S7 state tints mixed from `--state-*` with `color-mix`. | (c) same split, explicit per-state tint tokens. | opus | **Change to (c)** (R9): the split landed (`tokens.css:118-119`), the derive step never did. |
+| Q13 | (a) `bundle.py` hand-copies the Shared tuples, parity test guards them. | (b) import from `page.py` now; (c) bundle-ships-CR later. | opus | **Change to (b)** (R7); (c) stays open (O6). |
+| Q1-palette | Free-form `[data-palette]` blocks. | Keep, but declare required override families (opus); classic as a thin alias set (fable). | both | **Keep, tighten** (R9, O5). |
+
 ## 1. Problem: why new features drift off-theme
 
 The page is one global stylesheet and one global script (`page.py` concatenates `app.css` + every

@@ -1,6 +1,6 @@
 ---
 name: tracker-gap
-description: Close a capability GAP in the ai-tracker app (tracker.py — a single stdlib http.server backend + an embedded vanilla-JS SPA) with ONE change landed at the SHARED SEAM so every path inherits it — never two forked implementations. The tracker's paths/asymmetries: (1) the SESSION-LIST shape produced by BOTH list_sessions() (Claude) and list_auggie() (Auggie), merged in /api/list — a per-session capability (title, source badge, live-ness, filter, search) must hold for both; (2) the SESSION-DETAIL result dict produced by BOTH parse_session() (Claude) and parse_auggie() (Auggie) — same keys (meta/todos/files/commands/narration/agents_bg/shells/overview/counts/note/mtime/now), so a detail capability lands on the shared shape + both producers; (3) the SERVER→CLIENT contract — a capability spans the parse/endpoint AND render()/renderSide() in the embedded PAGE, never hardcoded in one; (4) background AGENTS vs background SHELLS (parallel panels that usually move together); (5) LOCALHOST vs REMOTE (tunnel/phone/tablet) — a control the user merely records must work from a remote host, never be gated to localhost. MANDATORY on every capability: ships BOTH a behavioral eval (an assertion in the self-check / tests/test_selfcheck.py) AND unit tests in the tests/ suite for its distinct code paths + edge cases — covering both providers when it spans them — and keeps `make check` (selfcheck + unit tests) 100% green. Then RESTARTS the server and curls the endpoint to prove it end-to-end (the page is baked at startup — a UI change is invisible until restart). For ADDING or uplifting a capability in THIS repo — not fixing an issue the user 🚩-flagged in the app (that's /fix-flags). Done in a separate worktree, then `/branch-sync`, and shipped via `/tracker-push` from the worktree (push the branch, then fast-forward `personal/main`; no PR).
+description: Close a capability GAP in ai-tracker (stdlib `http.server` backend + embedded vanilla-JS SPA) with ONE change at the SHARED SEAM so every path inherits it — never two forked implementations. The paths — the SESSION-LIST shape and SESSION-DETAIL dict produced by BOTH the Claude and Auggie producers (merged in `/api/list`, dispatched by `/api/session`); the SERVER→CLIENT contract (parse/endpoint AND `render()`/`renderSide()`); background AGENTS vs background SHELLS; LOCALHOST vs REMOTE (tunnel/phone/tablet) — a control that records user data must work from a remote host, never gated to localhost. MANDATORY — a behavioral eval (self-check / `tests/test_selfcheck.py`) AND unit tests in `tests/` for its distinct paths + edge cases (both providers when it spans them), `make check` green; then RESTART the server and curl the endpoint to prove it end-to-end (the page is baked at startup). For ADDING or uplifting a capability in THIS repo — not a 🚩-flagged defect (that's /fix-flags). Worktree → `/branch-sync` → `/tracker-push`. UI-touching changes follow the UI contract — module placement + manifest, semantic tokens only, `UI.*` primitives, both views/modes/palettes, render-smoke proof.
 ---
 
 # Close a Capability Gap in the tracker — universally, across every path
@@ -124,6 +124,41 @@ JS — **no new dependencies**, no build step, no framework. Keep it one file.
 - **Server ↔ client:** the JSON key the server adds is the key the client reads — same name, no
   re-derivation.
 
+## UI contract — every change that touches `aitracker/web/**` (mandatory)
+
+The page is three modules — **Shared** (`tokens.css`, `ui.*`, `shared.*`, the shared `ext_*` widgets),
+**Control Room** (`ext_cr*`, insights, lineage) and **Classic** (`app.*`, `ext_launch`, `ext_run`, the
+classic terminal chrome). `tests/test_ui_modules.py` holds the manifest and the ratchets; this contract is
+part of "done" for every UI change.
+
+- **Place it in exactly one module.** It goes to **Shared** when both views render it from one
+  implementation, one view calls the other's builder, the same concept is styled twice (chip vs pip,
+  `.modal` vs `cr-dialog-*`, `toast()` vs `cr-toast`), or it is a design-system fact (colour, space, radius,
+  type, layer, focus ring, icon). Otherwise it stays in the one view that renders it, built from Shared.
+  Views depend on Shared and **never on each other**: no calling, reading, binding or toggling the other
+  view's code or `index.html` region. Cross-view navigation goes through `UI.nav.open(...)` / `UI.view`
+  (`ui:navigate`), never a `CR.*` or classic global. **Every new `web/*` file — and every new top-level
+  `index.html` region — is added to `MANIFEST` / `REGION_MAP` in `tests/test_ui_modules.py` in the same
+  change.**
+- **Semantic tokens only.** Colours, radius, z-index, motion and shadows come from `tokens.css`. No
+  hex/`rgb()`/`hsl()`/named colour, no `var(--x, #hex)` fallback, no `z-index` literal, and no colour
+  declared on a `[data-view]`/`[data-region]` selector. A new token gets a light **and** dark value in `tokens.css`; it must pass the contrast floors in **both
+  palettes** (`tracker` and `classic` — `ContrastTests`), resolve identically across the two views per mode
+  (`PaletteParityTest`), and put no colour on a `[data-view]`/`[data-region]` selector (`test_no_view_scoped_colour`).
+- **Build with `UI.*` primitives** — `UI.button`, `UI.chip`, `UI.seg`, `UI.card`, `UI.modals`, `UI.toast`,
+  `UI.tooltip`, `UI.icon`, … — never a hand-built equivalent. Variation is a variant-map key
+  (`data-kind`/`data-state`/`data-size`/`data-density`), not a new class. Respect `hidden` (the global
+  `ui-*[hidden]` rule must keep winning); icon-only controls carry an accessible name (`aria-label`, no
+  `title=`); every interactive element uses the one shared focus ring; dialogs go through `UI.modals` (one
+  Escape router), never a new Escape listener; hover help is `UI.tooltip`.
+- **Prove it in both views, both modes, both palettes, and both providers** (Claude + Auggie) where the
+  capability spans them. Rendering reads semantic tokens; never branch on the theme in JS.
+- **Tests ship with it.** Baselines move **down only** — a new file, colour literal, fallback, z-index
+  literal or cross-view read may not raise one. When the change adds or alters a rendered panel, add a
+  `tests/test_render_smoke.py` fixture/assertion: the render path executes, the panel is non-empty, no
+  console error is captured, and no internal label leaks into visible text. **Prove each new test red** —
+  revert the fix or inject the fault — before trusting it.
+
 ## Step 4 — MANDATORY: ship evals AND unit tests, then prove it end-to-end
 **Every capability lands with BOTH an eval and unit tests — this is not optional.** A capability without
 them is unfinished, no matter how well it runs by hand. Land them in the same change:
@@ -149,6 +184,8 @@ them is unfinished, no matter how well it runs by hand. Land them in the same ch
    capability spans them. For a pure UI change, `curl /` and grep the served page for the new markup/JS.
 6. **Report** per path: the capability, the seam it landed on, and the proof — the **new eval + test
    names** plus the curl/browser output.
+7. **UI changes:** the **UI contract** above is part of done — module placement + manifest, semantic
+   tokens, `UI.*` primitives, both views/modes/palettes, and the render-smoke assertion proved red.
 
 ## Step 5 — Sync and push (always, the last step)
 In the worktree, after Step 4 is green: commit, run the **`/branch-sync`** skill so the branch has the
@@ -164,6 +201,8 @@ latest `personal/main` (rebase a solo branch, merge a shared one), re-run `make 
   pinning it (self-check for parser/data, integration test for server/UI) **and** (b) unit tests for its
   distinct paths and edge cases — covering both providers when it spans them. `make check` stays 100%
   green. Code without both is incomplete work — do not report a capability as done until they exist and pass.
+- **UI-touching changes follow the UI contract** (module placement + manifest, semantic tokens, `UI.*`
+  primitives, both views/modes/palettes, render-smoke proof). The ratchets only go down.
 - **No host gating for recorded user-data.** Flags/rename/pin/notes (anything landing in the app's JSON)
   must work from a remote host on every viewport — never gate a control by `location.hostname`.
 - **Restart to see UI/parse changes.** Only the JSON data files (`flags.json`/`titles.json`/`pins.json`/
