@@ -398,6 +398,12 @@ class TestPageCSS(unittest.TestCase):
         narrow = m.group(1)
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-convo\s*\{[^}]*grid-column\s*:\s*auto")
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-column\s*:\s*auto")
+        # B1: resetting grid-column alone is not enough -- both columns are
+        # locked to grid-row 2 by the wide rule, and two row-2 items with an
+        # auto column in a one-column grid are placed SIDE BY SIDE (an implicit
+        # 33px second column) instead of stacked. grid-row must go auto too.
+        self.assertRegex(narrow, r"\.cr\s+\.crd-col-convo\s*\{[^}]*grid-row\s*:\s*auto")
+        self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-row\s*:\s*auto")
 
     def test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side(self):
         """The left column's top must never be clipped.

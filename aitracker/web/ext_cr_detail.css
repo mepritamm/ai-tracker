@@ -1957,8 +1957,8 @@
   /* The band flows as the first block in the single column (order 0), ahead of
      the conversation (order 1) and the side column (order 2). */
   .cr .crd-band { grid-column: auto; grid-row: auto; }
-  .cr .crd-col-convo { grid-column: auto; order: 1; max-height: none; overflow-y: visible; }
-  .cr .crd-col-side { grid-column: auto; order: 2; position: static; max-height: none; overflow-y: visible; }
+  .cr .crd-col-convo { grid-column: auto; grid-row: auto; order: 1; max-height: none; overflow-y: visible; }
+  .cr .crd-col-side { grid-column: auto; grid-row: auto; order: 2; position: static; max-height: none; overflow-y: visible; }
   .cr .crd-header { flex-direction: column; }
   .cr .crd-row1-actions { width: 100%; margin-left: 0; }
 }
