@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-tracker Help widget: plan</title>
+<meta name="claude:search" content="A feature plan for extending ai-tracker's Control Room Help dialog into a manifest-driven, two-pane, searchable and deep-linkable guide. Includes a comparison of the local orchestration app and ai-tracker, a static mockup of the planned Help dialog, four delivery phases with files and tests, key decisions, and the risks with fallbacks.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;450;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Plan: cool ink neutrals + one teal accent; IBM Plex Sans body with Plex Mono for code.
+   Layout idea: a single reading column (~70ch) with full-width tables and a framed dialog mockup. */
+:root{
+  --bg:#f4f6f8;
+  --surface:#ffffff;
+  --ink:#17242e;
+  --muted:#566571;
+  --line:#d8dfe5;
+  --accent:#0c6b62;
+  --accent-soft:#e2f0ed;
+  --warn-bg:#fdf3e3;
+  --warn-line:#e7c88d;
+  --code-bg:#eef2f5;
+  --shadow:0 1px 2px rgba(23,36,46,.06),0 8px 24px rgba(23,36,46,.06);
+  color-scheme:light;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#10161b;
+    --surface:#161f26;
+    --ink:#e3e9ed;
+    --muted:#9aa8b3;
+    --line:#2a3741;
+    --accent:#5fd3c3;
+    --accent-soft:#17332f;
+    --warn-bg:#2b2317;
+    --warn-line:#5c4a26;
+    --code-bg:#1d2831;
+    --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 28px rgba(0,0,0,.3);
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#10161b;
+  --surface:#161f26;
+  --ink:#e3e9ed;
+  --muted:#9aa8b3;
+  --line:#2a3741;
+  --accent:#5fd3c3;
+  --accent-soft:#17332f;
+  --warn-bg:#2b2317;
+  --warn-line:#5c4a26;
+  --code-bg:#1d2831;
+  --shadow:0 1px 2px rgba(0,0,0,.3),0 10px 28px rgba(0,0,0,.3);
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font-family:"IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-size:16px;
+  line-height:1.55;
+}
+.wrap{max-width:1060px;margin:0 auto;padding:40px 24px 80px}
+header.page{border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:28px}
+.eyebrow{font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin:0 0 8px}
+h1{font-size:30px;line-height:1.2;margin:0 0 8px;font-weight:650;text-wrap:balance}
+.sub{color:var(--muted);margin:0;max-width:70ch}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.pill{font-family:"IBM Plex Mono",monospace;font-size:12px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted);background:var(--surface)}
+h2{font-size:21px;margin:40px 0 12px;font-weight:650;text-wrap:balance}
+h3{font-size:16px;margin:0 0 6px;font-weight:600;text-wrap:balance}
+p{margin:0 0 12px;max-width:72ch}
+code,.mono{font-family:"IBM Plex Mono",monospace;font-size:.9em;background:var(--code-bg);border-radius:4px;padding:1px 5px}
+section.block{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px 22px;box-shadow:var(--shadow)}
+.summary{font-size:17px;line-height:1.6}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;font-size:14.5px;min-width:760px}
+th,td{text-align:left;vertical-align:top;padding:12px 14px;border-bottom:1px solid var(--line)}
+thead th{font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);background:var(--code-bg)}
+tbody tr:last-child td{border-bottom:none}
+td.rowhead{font-weight:600;white-space:nowrap;color:var(--ink)}
+td.planned{background:var(--accent-soft)}
+.caption{font-size:13px;color:var(--muted);margin:8px 2px 0}
+.mock-label{display:inline-flex;align-items:center;gap:8px;font-family:"IBM Plex Mono",monospace;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
+.mock-label::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.dialog{border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.dialog-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--code-bg)}
+.dialog-title{font-weight:650;font-size:15px}
+.dialog-actions{display:flex;gap:8px;align-items:center}
+.btn{font-family:"IBM Plex Sans",sans-serif;font-size:13px;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:7px;padding:5px 11px;cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme="dark"] .btn.primary{color:#06231f}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .btn.primary{color:#06231f}}
+.dialog-body{display:grid;grid-template-columns:250px 1fr;min-height:340px}
+.nav{border-right:1px solid var(--line);padding:14px 12px;background:var(--surface)}
+.search{width:100%;font-family:"IBM Plex Sans",sans-serif;font-size:13px;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);margin-bottom:12px}
+.nav-group{font-family:"IBM Plex Mono",monospace;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted);margin:12px 6px 4px}
+.nav-item{padding:5px 9px;border-radius:6px;font-size:14px;color:var(--muted)}
+.nav-item.active{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.pane{padding:20px 24px}
+.pane h3{font-size:20px;margin-bottom:4px}
+.pane .lead{color:var(--muted);font-size:14.5px;margin-bottom:16px}
+.pane h4{font-size:13px;font-family:"IBM Plex Mono",monospace;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:18px 0 8px}
+kbd{font-family:"IBM Plex Mono",monospace;font-size:12px;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:2px 7px;background:var(--code-bg);white-space:nowrap}
+table.keys{min-width:0;font-size:14px}
+table.keys td{padding:7px 10px;border-bottom:1px dashed var(--line)}
+table.keys td:first-child{width:130px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12.5px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--muted);background:var(--bg)}
+.see{display:flex;flex-wrap:wrap;gap:8px}
+.see span{font-size:13px;color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.phases{display:grid;gap:16px}
+.phase{border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:18px 20px;box-shadow:var(--shadow)}
+.phase-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;margin-bottom:8px}
+.phase-num{font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--accent);border:1px solid var(--accent);border-radius:6px;padding:2px 8px}
+.phase h3{margin:0}
+.green{margin-left:auto;font-family:"IBM Plex Mono",monospace;font-size:12px;color:var(--accent)}
+.phase dl{display:grid;grid-template-columns:120px 1fr;gap:6px 14px;margin:10px 0 0;font-size:14.5px}
+.phase dt{font-weight:600;color:var(--muted)}
+.phase dd{margin:0}
+.phase ul{margin:6px 0 0;padding-left:18px}
+.phase li{margin:3px 0}
+.callout{border:1px solid var(--warn-line);background:var(--warn-bg);border-radius:12px;padding:18px 20px;margin-top:18px}
+.callout h3{margin-bottom:10px}
+.callout ol{margin:0;padding-left:20px}
+.callout li{margin:8px 0}
+table.decisions{min-width:720px}
+table.decisions td:first-child{font-family:"IBM Plex Mono",monospace;font-size:12.5px;white-space:nowrap;color:var(--accent);font-weight:600}
+.notbuilt{columns:2;gap:28px;padding-left:18px;margin:0}
+.notbuilt li{margin:0 0 9px;break-inside:avoid}
+.risk{border-left:3px solid var(--accent);padding:2px 0 2px 16px;margin:0 0 16px}
+.risk h3{margin-bottom:4px}
+.foot{margin-top:44px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+a{color:var(--accent)}
+@media (max-width:760px){
+  .dialog-body{grid-template-columns:1fr}
+  .nav{border-right:none;border-bottom:1px solid var(--line)}
+  .notbuilt{columns:1}
+  .phase dl{grid-template-columns:1fr}
+  .phase dt{margin-top:6px}
+  .green{margin-left:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="page">
+  <p class="eyebrow">Feature plan · ai-tracker</p>
+  <h1>Help widget: plan</h1>
+  <p class="sub">Extend the existing Control Room Help dialog into a manifest-driven, two-pane guide that opens in context, links by URL, and is searchable. Plan only; no code is written.</p>
+  <div class="meta">
+    <span class="pill">4 phases, each ships green</span>
+    <span class="pill">1 new JS file</span>
+    <span class="pill">0 new dependencies</span>
+    <span class="pill">0 outbound requests</span>
+  </div>
+</header>
+
+<section aria-labelledby="summary">
+  <h2 id="summary">Summary</h2>
+  <div class="block summary">
+    <p>Do not build a second help system. ai-tracker already has a Control Room Help dialog (<code>renderHelp</code>, <code>ext_cr_dialogs.js</code>) with five hard-wired tabs; this plan turns it into the local orchestration app's two-pane guide — topic nav on the left, content on the right — driven by one JS manifest (<code>HELP_TOPICS</code>, new file <code>ext_cr_help.js</code>) with one topic per view and per Config section, plus the five existing reference tabs.</p>
+    <p>It then becomes contextual (top-bar Help button, a global <code>?</code> key, and a small <code>?</code> per Config section all open the topic for where you are), deep-linkable (<code>#help/&lt;topic&gt;</code> with a Copy link button), and searchable (client-side over topics, shortcuts and capability rows). An optional last phase adds local-orchestration-app-style first-visit page hints with a Config → Interface block to turn them off or show them again.</p>
+    <p>Everything lands at the shared seam: one manifest, one dialog, one key handler. The manifest is drift-tested against the real <code>showView</code> views, Config <code>sections</code> and bound keys by a Python-only test, so <code>make check</code> fails before help can silently fall behind the product. What we deliberately do not copy from the local orchestration app: its hand-kept duplicate nav, 108 runtime-fetched markdown files, the intro tour, and state-only (non-linkable) open.</p>
+  </div>
+</section>
+
+<section aria-labelledby="compare">
+  <h2 id="compare">Where the two apps stand</h2>
+  <div class="scroll" role="region" aria-label="Comparison table" tabindex="0">
+    <table>
+      <thead>
+        <tr><th scope="col">Concern</th><th scope="col">The local orchestration app today</th><th scope="col">ai-tracker today</th><th scope="col">Planned</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="rowhead">Entry points</td>
+          <td>Rail “Help &amp; Guide” icon; hint-band “Learn more”; intro tour. No <code>?</code> key.</td>
+          <td>Top-bar Help button; <code>?</code> only on the board; terminal overlay pill. Nothing in the classic UI.</td>
+          <td class="planned">Top-bar Help, a global guarded <code>?</code>, and a <code>?</code> on each Config section header.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Content source</td>
+          <td>108 hand-written <code>.md</code> files fetched at runtime, plus a 529-line hand-kept <code>HELP_NAV</code> manifest.</td>
+          <td>Five hard-wired tabs over inline JS arrays: <code>CAPABILITIES</code> (61 rows), <code>STATE_ROWS</code>, <code>PROVIDER_NOTES</code>, <code>HELP_SHORTCUTS</code>, <code>TERMINAL_REFERENCE</code>.</td>
+          <td class="planned">One <code>HELP_TOPICS</code> manifest of inline JS strings, rendered markdown-lite by <code>mdSafe</code>; reuses the existing arrays by id, never re-types them. No route, no files, no fetch.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Contextual open</td>
+          <td>Yes: hints, tour and toolbar pass the current page's slug.</td>
+          <td>No: the top-bar button emits <code>open:help</code> with an empty payload, so Help always opens on the same tab.</td>
+          <td class="planned"><code>data-help-topic</code> on view slots and Config panels; one <code>currentHelpTopic()</code> resolution rule.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Deep link</td>
+          <td>None. Open state and slug are React state only; a guide page can't be bookmarked.</td>
+          <td>None. No hash routing exists in the Control Room.</td>
+          <td class="planned"><code>#help</code> / <code>#help/&lt;topic&gt;</code>, written with <code>replaceState</code>, cleared on close, opened on boot and <code>hashchange</code>; Copy link button.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Search</td>
+          <td>None in the guide (a “later” comment only).</td>
+          <td>None.</td>
+          <td class="planned"><code>searchHelp(q)</code>, pure and client-side, over topic text, shortcut rows, capability labels and terminal reference.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Hints / tour</td>
+          <td>Intro tour dialog plus first-visit page hints, both fed from the same manifest.</td>
+          <td>A one-shot first-run panel (<code>buildFirstRun</code>). No tour, no per-page hints.</td>
+          <td class="planned">Optional Phase 4 page hints from each topic's <code>summary</code>. No intro tour — first-run already covers it.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Settings</td>
+          <td>Hideable Help nav item; “Show the intro tour” / “Show page hints again” resets; inline per-setting help.</td>
+          <td>Client prefs live in <code>CFG_PREF_KEYS</code>; “Reset to defaults” clears them. No Help block.</td>
+          <td class="planned">Config → Interface “Help” block: Page hints on/off, Show hints again, Open Help. Per-browser <code>localStorage</code> key <code>cr.help.hints</code>; no server config key.</td>
+        </tr>
+        <tr>
+          <td class="rowhead">Drift protection / tests</td>
+          <td><code>introTour.test.ts</code> checks tour slugs and routes. Nothing checks every page has help: <code>settings-augment</code> is missing and <code>team-decisivity</code> is orphaned.</td>
+          <td><code>test_capability_table.py</code> and <code>test_page_bundle.py</code>, but <code>HELP_SHORTCUTS</code> already drifts: it lists 4 rows while <code>j/k</code>, <code>t</code> and <code>⌘Z</code> are bound.</td>
+          <td class="planned">A Python-only test parses <code>showView</code>, the Config <code>sections</code> literal and every bound single-char key; a Node exec test renders every topic. Each new test is proved red by reverting the fix.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section aria-labelledby="mockup">
+  <h2 id="mockup">The planned dialog</h2>
+  <p class="mock-label">Static mockup — not a working UI</p>
+  <div class="dialog" role="img" aria-label="Mockup of the planned two-pane Help dialog: topic navigation and search on the left, the Board topic with shortcuts and a Copy link button on the right">
+    <div class="dialog-bar">
+      <span class="dialog-title">Help &amp; Guide</span>
+      <span class="dialog-actions">
+        <span class="btn">Copy link</span>
+        <span class="btn">Close</span>
+      </span>
+    </div>
+    <div class="dialog-body">
+      <nav class="nav" aria-label="Help topics">
+        <input class="search" type="search" placeholder="Search help" aria-label="Search help">
+        <div class="nav-group">Start</div>
+        <div class="nav-item">Getting started</div>
+        <div class="nav-item">Classic view</div>
+        <div class="nav-group">Views</div>
+        <div class="nav-item active">Board</div>
+        <div class="nav-item">Sessions</div>
+        <div class="nav-item">Session detail</div>
+        <div class="nav-item">Insights</div>
+        <div class="nav-group">Terminal</div>
+        <div class="nav-item">Terminals</div>
+        <div class="nav-group">Config</div>
+        <div class="nav-item">Interface</div>
+        <div class="nav-item">Terminal</div>
+        <div class="nav-item">Models</div>
+        <div class="nav-group">Reference</div>
+        <div class="nav-item">Coverage</div>
+        <div class="nav-item">States</div>
+        <div class="nav-item">Keyboard</div>
+        <div class="nav-item">Per-tool</div>
+      </nav>
+      <div class="pane">
+        <h3>Board</h3>
+        <p class="lead">Live session tiles in the Control Room. Focus a tile, then act on it without leaving the keyboard.</p>
+        <h4>Keys</h4>
+        <div class="scroll">
+          <table class="keys">
+            <tbody>
+              <tr><td><kbd>j</kbd> <kbd>k</kbd></td><td>Move tile focus</td></tr>
+              <tr><td><kbd>t</kbd></td><td>Open a terminal for the focused tile</td></tr>
+              <tr><td><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd></td><td>Search sessions</td></tr>
+              <tr><td><kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></td><td>Undo the last session removal</td></tr>
+              <tr><td><kbd>r</kbd></td><td>Refresh now</td></tr>
+              <tr><td><kbd>?</kbd></td><td>Open Help on this topic</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h4>What it covers</h4>
+        <div class="chips">
+          <span class="chip">Live sessions</span>
+          <span class="chip">Flags</span>
+          <span class="chip">Pinned tiles</span>
+          <span class="chip">Undo removal</span>
+          <span class="chip">Terminal launch</span>
+        </div>
+        <h4>See also</h4>
+        <div class="see"><span>Sessions</span><span>Keyboard</span><span>Terminals</span></div>
+      </div>
+    </div>
+  </div>
+  <p class="caption">Topic ids are stable slugs (<code>view:board</code>, <code>config:terminal</code>, <code>ref:keyboard</code>) used in <code>#help/&lt;topic&gt;</code>, <code>data-help-topic</code> and the open payload.</p>
+</section>
+
+<section aria-labelledby="phases">
+  <h2 id="phases">Phases</h2>
+  <div class="phases">
+    <article class="phase">
+      <div class="phase-head"><span class="phase-num">Phase 1</span><h3>Manifest, two-pane Help, shortcut completeness</h3><span class="green">ships green</span></div>
+      <dl>
+        <dt>What ships</dt>
+        <dd><code>HELP_TOPICS</code> with one topic per view and Config section plus the five reference tabs; <code>renderHelp</code> becomes the two-pane layout reusing Config's nav classes; <code>HELP_SHORTCUTS</code> gains <code>j / k</code>, <code>t</code> and <code>⌘Z</code>, closing today's drift. No behaviour change outside Help.</dd>
+        <dt>Files / symbols</dt>
+        <dd>New <code>aitracker/web/ext_cr_help.js</code> (<code>HELP_TOPICS</code>, <code>resolveTopic</code>, <code>topicById</code>, <code>parseHelpHash</code>, <code>LEGACY_TAB</code>, <code>DEFAULT_TOPIC</code>). In <code>ext_cr_dialogs.js</code>: <code>HELP_SHORTCUTS</code>, <code>renderHelp</code>, new <code>renderTopic</code>, <code>BUILDERS</code>. New CSS <code>.cr-help-group</code>, <code>.cr-help-see</code>, <code>.cr-help-caps</code> in <code>ext_cr_dialogs.css</code>.</dd>
+        <dt>Tests</dt>
+        <dd><code>tests/test_help_manifest.py</code> (Python only, never skips without Node): every view and Config section has a topic, no orphan topics, unique well-formed ids, <code>see</code> links and <code>caps</code> ids resolve, <code>render</code> names exist, every bound single-char key appears in <code>HELP_SHORTCUTS</code>. <code>tests/test_help_dialog_exec.py</code> (Node): opens by topic, legacy <code>tab</code> mapping, unknown topic falls back, every topic renders. Existing <code>test_capability_table.py</code> and <code>test_page_bundle.py</code> must stay green.</dd>
+      </dl>
+    </article>
+
+    <article class="phase">
+      <div class="phase-head"><span class="phase-num">Phase 2</span><h3>Contextual open, global <code>?</code>, deep link</h3><span class="green">ships green</span></div>
+      <dl>
+        <dt>What ships</dt>
+        <dd>Help opens on the topic for where you are: top-bar button, one global <code>?</code> handler, and a <code>?</code> button on every Config section. <code>#help/&lt;topic&gt;</code> links work on load and on paste; closing Help clears the hash; Copy link copies it.</dd>
+        <dt>Files / symbols</dt>
+        <dd><code>ext_cr_board.js</code>: <code>data-help-topic</code> on <code>viewSlots()</code>, remove the board-only <code>?</code> branch from <code>bindKeyboard</code>, top-bar button emits <code>{fromContext:true}</code>. <code>ext_cr_dialogs.js</code>: <code>renderSection</code> sets the panel attribute and adds the section <code>?</code>; <code>renderHelp</code> writes the hash, returns <code>onClose</code>, adds Copy link. <code>ext_cr_boot.js</code>: new <code>currentHelpTopic()</code>, updated <code>open:help</code> bridge, one global keydown handler, <code>openHelpFromHash()</code>.</dd>
+        <dt>Tests</dt>
+        <dd>Exec tests: <code>parseHelpHash</code> cases (<code>#help</code>, <code>#help/view:detail</code>, junk and <code>#tty=</code> → null); <code>?</code> on the detail view opens <code>view:detail</code>; a focused input swallows <code>?</code>; Config on Terminal opens <code>config:terminal</code>; boot with <code>#help/config:usage</code>. A string assertion in <code>tests/test_cr_topbar_layout.py</code> pins that the board no longer owns <code>?</code> and boot has exactly one handler.</dd>
+      </dl>
+    </article>
+
+    <article class="phase">
+      <div class="phase-head"><span class="phase-num">Phase 3</span><h3>Search</h3><span class="green">ships green</span></div>
+      <dl>
+        <dt>What ships</dt>
+        <dd>A search box at the top of the topic nav. Results replace the nav while the query is non-empty; Enter or click opens the result's topic. AND matching, scored title 3 / summary 2 / body 1, capped at 30.</dd>
+        <dt>Files / symbols</dt>
+        <dd><code>ext_cr_help.js</code>: <code>searchHelp(q, extra)</code>. <code>ext_cr_dialogs.js</code> <code>renderHelp</code>: the <code>&lt;input type=search&gt;</code>, results list, and <code>extra = {shortcuts, capabilities, terminal}</code> passed in at call time.</dd>
+        <dt>Tests</dt>
+        <dd>Exec tests: <code>undo</code> finds the shortcut and maps to <code>ref:keyboard</code>; <code>pin</code> maps capability 12 to <code>view:board</code>; a two-token query returns <code>config:tunnel</code> first; a nonsense query returns <code>[]</code>; results cap at 30. Proved red by making the match OR instead of AND.</dd>
+      </dl>
+    </article>
+
+    <article class="phase">
+      <div class="phase-head"><span class="phase-num">Phase 4</span><h3>Page hints + Config → Interface “Help” block <span style="font-weight:400;color:var(--muted)">(optional, cuttable)</span></h3><span class="green">ships green</span></div>
+      <dl>
+        <dt>What ships</dt>
+        <dd>A one-line dismissible hint band per view, from the topic's <code>summary</code>, with “Learn more” and “Hide all hints”. Config → Interface gains Page hints on/off, Show hints again, and Open Help.</dd>
+        <dt>Files / symbols</dt>
+        <dd><code>ext_cr_help.js</code>: <code>readHints()</code> / <code>writeHints()</code> over <code>localStorage['cr.help.hints']</code>, defensively parsed. <code>ext_cr_boot.js</code>: render the band on <code>view:changed</code>. <code>ext_cr_dialogs.js</code>: add <code>helpHints</code> to <code>CFG_PREF_KEYS</code> (so Reset to defaults clears it) and three <code>cfgRow</code>s in the Interface branch. New <code>.cr-help-hint</code> CSS.</dd>
+        <dt>Tests</dt>
+        <dd>Exec: first <code>view:changed</code> renders the band; Dismiss removes it; “Show hints again” brings it back; Reset to defaults removes the key; a corrupt localStorage value falls back to defaults without throwing. Python: the key appears in <code>CFG_PREF_KEYS</code>. Proved red by removing the key.</dd>
+      </dl>
+    </article>
+  </div>
+</section>
+
+<section aria-labelledby="decisions">
+  <h2 id="decisions">Key decisions</h2>
+  <div class="scroll" role="region" aria-label="Key decisions table" tabindex="0">
+    <table class="decisions">
+      <thead><tr><th scope="col">#</th><th scope="col">Decision</th><th scope="col">Why</th></tr></thead>
+      <tbody>
+        <tr><td>D1</td><td>One <code>HELP_TOPICS</code> manifest keyed by surface id, reusing <code>CAPABILITIES</code> by id and <code>HELP_SHORTCUTS</code> by key.</td><td>The local orchestration app's single manifest is its best idea; its hand-kept copy of the nav is its worst. Ours is checked against the real code.</td></tr>
+        <tr><td>D2</td><td>A Python-only drift test (no Node, so it never silently skips) parses <code>showView</code>, the Config <code>sections</code> literal, and every bound single-char key.</td><td>Exactly the failure the local orchestration app has: a missing page and an orphan.</td></tr>
+        <tr><td>D3</td><td>Contextual open via <code>data-help-topic</code>; the top-bar button, <code>?</code>, and per-section <code>?</code> read the topmost one.</td><td>One resolution rule instead of N buttons wired to N topics.</td></tr>
+        <tr><td>D4</td><td>Global <code>?</code> in Control Room, moved out of the board-only handler; skips typing targets and terminals.</td><td>Today it silently does nothing outside the board.</td></tr>
+        <tr><td>D5</td><td><code>#help</code> / <code>#help/&lt;topic&gt;</code> with <code>replaceState</code>, plus Copy link.</td><td>The local orchestration app's guide can't be linked; this costs about 30 lines.</td></tr>
+        <tr><td>D6</td><td>Client-side search over topics, shortcuts, capability labels and terminal reference; a pure <code>searchHelp(q)</code>.</td><td>No dependencies; the corpus is small (≈25 topics + ≈90 rows) and a pure function is testable without a DOM.</td></tr>
+        <tr><td>D7</td><td>Inline JS strings rendered by <code>mdSafe</code>. No server route, no <code>.md</code> files.</td><td>The page is baked at startup anyway; a route adds fetch and missing-file states and a second place to drift.</td></tr>
+        <tr><td>D8</td><td>Page hints are optional Phase 4, one dismissible line per view.</td><td>Cheap once the manifest exists; cut if Phases 1–3 already feel enough.</td></tr>
+        <tr><td>D9</td><td>No intro tour.</td><td><code>buildFirstRun</code> already does first-run; hints plus a linkable guide cover the rest.</td></tr>
+        <tr><td>D10</td><td>Hint state in <code>localStorage</code> under <code>cr.help.hints</code>, registered in <code>CFG_PREF_KEYS</code>. No server key.</td><td>A per-browser UI preference, like every Interface row. A server key would sync dismissals across devices and 403 for read-only visitors, who could never dismiss a hint.</td></tr>
+        <tr><td>D11</td><td>No Help in the classic UI; a <code>#help/…</code> link there switches to the Control Room.</td><td>Dialogs live inside <code>#nextRoot</code>; classic help would mean moving the dialog layer or forking a renderer.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout">
+    <h3>Decisions you may want to overrule</h3>
+    <ol>
+      <li><strong>Page hints (Phase 4) at all?</strong> Recommendation: build Phases 1–3 now and defer Phase 4 until contextual Help has been used for a week. Hints are the local orchestration app's most visible feature but also the first thing people dismiss, and they are the only part that adds persisted state.</li>
+      <li><strong>Bare Help open still lands on Coverage.</strong> Recommendation: keep. The top-bar button and <code>?</code> now always pass a context topic, so the bare default only affects old callers, and <code>test_capability_table.py</code> stays unchanged. Landing on “Getting started” instead is a one-line <code>DEFAULT_TOPIC</code> change plus that test's expectation.</li>
+      <li><strong>No classic-UI help; <code>#help</code> links force the Control Room.</strong> Recommendation: keep. If classic is still a daily driver, the cheapest route is moving the dialog layer to <code>&lt;body&gt;</code> (one change in <code>buildRoots</code>, <code>ext_cr_boot.js</code>) and adding a Help button to the classic header.</li>
+    </ol>
+  </div>
+</section>
+
+<section aria-labelledby="notbuilt">
+  <h2 id="notbuilt">Deliberately not built</h2>
+  <div class="block">
+    <ul class="notbuilt">
+      <li><strong>Intro tour</strong> — <code>buildFirstRun</code> exists; hints plus the linkable guide cover it.</li>
+      <li><strong>Markdown files, a <code>/api/help</code> route, or a server-side manifest</strong> — no network, the page is baked, one less drift surface. Revisit only if help text ever needs editing without a restart.</li>
+      <li><strong>A server config key for hints</strong> — localStorage, like every Interface pref.</li>
+      <li><strong>Help in the classic UI</strong> — one “Classic view” topic; <code>#help</code> links switch to the Control Room.</li>
+      <li><strong>A keyboard-shortcut registry refactor</strong> — the drift test enforces completeness without rewriting six ad-hoc listeners.</li>
+      <li><strong>Per-row <code>?</code> or tooltips inside Config sections</strong> — per-section only; rows already carry descriptions.</li>
+      <li><strong>“What's new”, AI “ask the docs”, fuzzy/vector search, external doc links</strong> — not needed for ≈25 topics, and external links would break the “0 bytes leaving” line.</li>
+      <li><strong>A hideable Help nav item</strong> (the local orchestration app's Settings → Navigation) — the top bar has no hideable items today.</li>
+      <li><strong>Generating help text from <code>README.md</code> at build</strong> — hand-seeding once and drift-testing the surfaces is cheaper than a generator.</li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="risk">
+  <h2 id="risk">The risky spot, and its fallback</h2>
+  <div class="block">
+    <div class="risk">
+      <h3>A load-time throw kills more than Help</h3>
+      <p>A throw in <code>ext_cr_help.js</code>, or a reference error in the reshaped <code>renderHelp</code>, silently kills every <code>ext_*</code> file sorted after it — the terminal stops working, not just Help, because the page ships as one script tag. Mitigations: <code>ext_cr_help.js</code> is data and pure functions only, IIFE-wrapped, with no DOM and no <code>CR.dialogs</code> access at load; <code>renderHelp</code> reads <code>window.CR.help</code> at call time and falls back to the unchanged five-tab pills when it is absent, so a broken manifest degrades Help instead of breaking it; <code>test_page_bundle.py</code> already executes the whole bundle, and the new exec test renders every topic. After each phase the page is also opened at three widths with the console checked — the gate misses load-time JS/CSS errors.</p>
+    </div>
+    <div class="risk">
+      <h3>The global <code>?</code> steals the key from a terminal or text field</h3>
+      <p>Guard on <code>isTypingTarget</code> plus <code>.xterm, #cr-term-root</code> (the same exclusion <code>r</code> uses), with an exec test covering the input case. Fallback if a regression appears: gate <code>?</code> to “no dialog open and not in a terminal”, which is still wider than today's board-only behaviour.</p>
+    </div>
+    <div class="risk">
+      <h3>The <code>#help</code> hash collides with something</h3>
+      <p>Only the standalone terminal tab reads the hash, and only for <code>#…tty=</code>. <code>parseHelpHash</code> anchors on <code>^#help(/|$)</code>, and Help never writes the hash in a standalone terminal tab (<code>vt-standalone</code> on <code>&lt;html&gt;</code> → skip <code>replaceState</code>).</p>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="done">
+  <h2 id="done">Definition of done</h2>
+  <div class="block">
+    <ul style="margin:0;padding-left:18px">
+      <li>Every Control Room view and Config section opens Help on its own topic from the top-bar button and from <code>?</code>; the per-section <code>?</code> does the same; <code>#help/&lt;topic&gt;</code> opens on load and on paste; Copy link works; closing Help clears the hash.</li>
+      <li>Search finds topics, shortcuts and capability rows, and <code>HELP_SHORTCUTS</code> lists every bound single-char key.</li>
+      <li><code>make check</code> prints <code>selfcheck ok</code>, with each new test shown red by the reversion listed in its phase.</li>
+      <li>The page loads with no console error at desktop, ≤900px and ≤600px widths, and the terminal still opens — proof the files after <code>ext_cr_help.js</code> ran.</li>
+    </ul>
+  </div>
+</section>
+
+<footer class="foot">
+  Source: <code>reports/help-widget-plan.md</code>, with the local-orchestration-app and ai-tracker research surveys in <code>reports/</code>. File and symbol references are quoted from the plan; line numbers are intentionally omitted here. Plan only — no code written.
+</footer>
+
+</div>
+</body>
+</html>
