@@ -439,6 +439,24 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(panes, r"overflow-y\s*:\s*auto")
         self.assertRegex(panes, r"min-height\s*:\s*0")
 
+    def test_convo_timeline_is_the_only_scroll_pane_in_the_wide_layout(self):
+        """m2: in the wide layout the conversation column does not scroll; its
+        timeline's own scroller fills the column (max-height: none), so
+        stick-to-latest keeps the newest entry in view instead of the inner 62vh
+        scroller pushing it past the column's bottom edge. The 62vh cap returns
+        at 1024px and below, where the column flows again."""
+        css = _extract_style_content(_read_page())
+        self.assertRegex(
+            css,
+            r"\.cr\s+\.crd-col-convo\s+\.crd-timeline-scroll\s*\{[^}]*max-height\s*:\s*none",
+            "the wide timeline scroller must not cap its height")
+        m = re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
+        self.assertIsNotNone(m, "1024px media rule missing")
+        self.assertRegex(
+            m.group(1),
+            r"\.cr\s+\.crd-col-convo\s+\.crd-timeline-scroll\s*\{[^}]*max-height\s*:\s*62vh",
+            "the 62vh cap must be restored at 1024px and below")
+
     def test_loading_and_error_hide_every_per_session_region(self):
         """M2: switching session (or a fetch error) must hide the previous
         session's overview, chips, heartbeat and State/Evidence panels too.

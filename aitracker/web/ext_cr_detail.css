@@ -1082,6 +1082,26 @@
    because the conversation is already constrained to its 50% column. */
 .cr .crd-col-convo .crd-timeline-panel { max-width: 80ch; }
 
+/* m2: the conversation column is a NON-scrolling flex column in the wide
+   layout. Its timeline panel fills it and the timeline's own scroller is the
+   only one, so stick-to-latest keeps the newest entry in view instead of the
+   inner 62vh scroller pushing it past the column's bottom edge. (At 1024px and
+   below the column flows again and the 62vh cap is restored -- see the
+   max-width:1024px block.) */
+.cr .crd-col-convo { overflow: hidden; }
+.cr .crd-col-convo > .crd-col-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.cr .crd-col-convo .crd-timeline-panel { flex: 1 1 auto; min-height: 0; }
+.cr .crd-col-convo .crd-timeline-scroll {
+  max-height: none;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .cr .crd-col-eyebrow {
   display: flex;
   align-items: center;
@@ -1960,8 +1980,11 @@
   /* The band flows as the first block in the single column (order 0), ahead of
      the conversation (order 1) and the side column (order 2). */
   .cr .crd-band { grid-column: auto; grid-row: auto; }
-  .cr .crd-col-convo { grid-column: auto; grid-row: auto; order: 1; max-height: none; overflow-y: visible; }
+  .cr .crd-col-convo { grid-column: auto; grid-row: auto; order: 1; max-height: none; overflow: visible; }
   .cr .crd-col-side { grid-column: auto; grid-row: auto; order: 2; position: static; max-height: none; overflow-y: visible; }
+  /* m2: the 62vh timeline cap belongs to the narrow, page-scrolling layout; the
+     wide layout removes it so the panel fills the flex column instead. */
+  .cr .crd-col-convo .crd-timeline-scroll { max-height: 62vh; flex: 0 1 auto; }
   .cr .crd-header { flex-direction: column; }
   .cr .crd-row1-actions { width: 100%; margin-left: 0; }
 }
