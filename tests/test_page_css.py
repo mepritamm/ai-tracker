@@ -406,13 +406,17 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-row\s*:\s*auto")
 
     def test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side(self):
-        """The left column's top must never be clipped.
+        """The left column's top must never be clipped, and a tall band must not
+        starve the columns.
 
-        The grid is two rows: an auto-sized full-width band, then a DEFINITE
-        minmax(0, 1fr) row the two columns live in. Each column is its own scroll
-        pane starting at its own top, so scrolling the conversation never drags
-        the state/evidence column up and clips its first card. This test pins the
-        CSS shape that caused the clipping so it cannot come back.
+        The grid is two rows: an auto-sized full-width band, then a row with a
+        usable FLOOR -- minmax(min(320px, 55vh), 1fr) -- that the two columns live
+        in. A tall band therefore scrolls the grid instead of squeezing both
+        columns to 0px; `overflow: hidden` used to make the clipped part
+        unreachable. Each column is still its own scroll pane starting at its own
+        top, so scrolling the conversation never drags the state/evidence column
+        up and clips its first card. This test pins the CSS shape that caused the
+        clipping so it cannot come back.
         """
         css = _extract_style_content(_read_page())
 
@@ -422,9 +426,10 @@ class TestPageCSS(unittest.TestCase):
             return m.group(1)
 
         cols = body(r"\.cr\s+\.crd-columns")
-        # The band row is auto; the columns row is definite.
-        self.assertRegex(cols, r"grid-template-rows\s*:\s*auto\s+minmax\(0(?:px)?\s*,\s*1fr\)")
-        self.assertRegex(cols, r"overflow\s*:\s*hidden")
+        # The band row is auto; the columns row keeps a usable floor.
+        self.assertRegex(cols, r"grid-template-rows\s*:\s*auto\s+minmax\((?:min\()?\d+px")
+        # A tall band scrolls the grid; it is not clipped and unreachable.
+        self.assertRegex(cols, r"overflow-y\s*:\s*auto")
         # The side column is NOT sticky any more (sticky was inert and clipped).
         self.assertIsNone(
             re.search(r"\.cr\s+\.crd-col-side\s*\{[^}]*position\s*:\s*sticky", css),

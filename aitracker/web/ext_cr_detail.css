@@ -985,13 +985,16 @@
      a narrow side column. */
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   /* Row 1 is the full-width band (overview + chips + collapsed heartbeat/spine),
-     auto-sized. Row 2 is the DEFINITE remaining height, so each column is a
-     scroll pane of that height and BOTH always start at their own top. */
-  grid-template-rows: auto minmax(0, 1fr);
+     auto-sized. Row 2 is the rest of the space, but never below a usable floor:
+     a tall band (overview opened, heartbeat expanded) would otherwise squeeze
+     both columns to 0px, and `overflow: hidden` made the clipped part
+     unreachable. The grid scrolls instead, so both columns keep a floor and are
+     always reachable. */
+  grid-template-rows: auto minmax(min(320px, 55vh), 1fr);
   gap: 18px;
   align-items: stretch;
   padding: 16px 24px 22px;
-  overflow: hidden;
+  overflow-y: auto;
   flex: 1 1 auto;
   min-height: 0;
 }
