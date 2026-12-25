@@ -371,9 +371,10 @@ class TestPageCSS(unittest.TestCase):
         self.assertGreater(css.index(".cr .cr-cfg-row-sub.cr-claude-login-status {"), css.index(".cr .cr-cfg-row-sub {"))
 
     def test_p2_columns_place_side_and_convo(self):
-        """P2: the wide .crd-columns rule puts .crd-col-side in grid-column 1 and
-        .crd-col-convo in grid-column 2; the 1024px-and-below rule resets both to
-        auto (one column, conversation first)."""
+        """The final spec: two EQUAL (50/50) columns below a full-width band.
+        .crd-col-side is grid-column 1, .crd-col-convo grid-column 2; the .crd-band
+        spans both columns (grid-column 1 / -1); the 1024px-and-below rule resets
+        both columns to auto (one column)."""
         css = _extract_style_content(_read_page())
 
         def body(sel):
@@ -381,8 +382,16 @@ class TestPageCSS(unittest.TestCase):
             self.assertIsNotNone(m, sel)
             return m.group(1)
 
+        cols = body(r"\.cr\s+\.crd-columns")
+        # Two equal 1fr halves.
+        self.assertRegex(
+            cols,
+            r"grid-template-columns\s*:\s*minmax\(0(?:px)?\s*,\s*1fr\)\s+minmax\(0(?:px)?\s*,\s*1fr\)",
+            "the columns must be two equal 1fr halves (50/50)")
         self.assertRegex(body(r"\.cr\s+\.crd-col-side"), r"grid-column\s*:\s*1")
         self.assertRegex(body(r"\.cr\s+\.crd-col-convo"), r"grid-column\s*:\s*2")
+        # The full-width band spans both columns.
+        self.assertRegex(body(r"\.cr\s+\.crd-band"), r"grid-column\s*:\s*1\s*/\s*-1")
         # The 1024px-and-below rule resets both to auto.
         m = re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
         self.assertIsNotNone(m, "1024px media rule missing")
@@ -393,13 +402,11 @@ class TestPageCSS(unittest.TestCase):
     def test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side(self):
         """The left column's top must never be clipped.
 
-        The old rule made `.crd-col-side` `position: sticky; top: 0` with
-        `max-height: 100%` inside a content-sized grid row. A sticky box taller
-        than its scrollport does not stick, so scrolling the conversation slid
-        the side column up with it and cut its first stat chips mid-chip. The
-        fix: a DEFINITE row height on the grid, and each column its own scroll
-        pane starting at its own top. This test pins the CSS shape that caused
-        the clipping so it cannot come back.
+        The grid is two rows: an auto-sized full-width band, then a DEFINITE
+        minmax(0, 1fr) row the two columns live in. Each column is its own scroll
+        pane starting at its own top, so scrolling the conversation never drags
+        the state/evidence column up and clips its first card. This test pins the
+        CSS shape that caused the clipping so it cannot come back.
         """
         css = _extract_style_content(_read_page())
 
@@ -409,7 +416,8 @@ class TestPageCSS(unittest.TestCase):
             return m.group(1)
 
         cols = body(r"\.cr\s+\.crd-columns")
-        self.assertRegex(cols, r"grid-template-rows\s*:\s*minmax\(0(?:px)?\s*,\s*1fr\)")
+        # The band row is auto; the columns row is definite.
+        self.assertRegex(cols, r"grid-template-rows\s*:\s*auto\s+minmax\(0(?:px)?\s*,\s*1fr\)")
         self.assertRegex(cols, r"overflow\s*:\s*hidden")
         # The side column is NOT sticky any more (sticky was inert and clipped).
         self.assertIsNone(

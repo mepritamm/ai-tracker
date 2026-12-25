@@ -441,96 +441,10 @@
     if (sp) sp.hidden = view !== "spine";
   }
 
-  // ============================== rail tab (State | Evidence | Images) ==============================
-
-  // The chosen rail tab is a per-browser pref `cr.railTab` (presentation, like
-  // cr.progressView). Anything but "evidence"/"images" is "state".
-  function railTab() {
-    try {
-      var raw = localStorage.getItem("cr.railTab");
-      if (raw == null) return "state";
-      var v = JSON.parse(raw);
-      return v === "evidence" || v === "images" ? v : "state";
-    } catch (e) { return "state"; }
-  }
-  function writeRailTab(v) {
-    try { localStorage.setItem("cr.railTab", JSON.stringify(v)); } catch (e) {}
-  }
-
-  // Build the segmented control and bind its change to show one group and write
-  // cr.railTab. The tab counts are set on every render pass (renderUpdate).
-  function buildRailControl(node, ctx, ui) {
-    var segSlot = qs(node, ".crd-rail-seg");
-    if (!segSlot) return;
-    var items = [
-      { value: "state", label: "State" },
-      { value: "evidence", label: "Evidence" },
-      { value: "images", label: "Images" }
-    ];
-    var seg = window.UI && UI.seg ? UI.seg(items, { role: "tabs", value: railTab() }) : null;
-    if (!seg) return;
-    segSlot.appendChild(seg);
-    ui.railSeg = seg;
-    ui.railTab = railTab();
-    // The Images tab is disabled when the session has no images (always Auggie);
-    // a stored `images` falls back to `state`. The disabled state and the counts
-    // are refreshed on every render pass (renderRailTabs).
-    seg.addEventListener("click", function (ev) {
-      var btn = ev.target && ev.target.closest ? ev.target.closest(".ui-seg__item") : null;
-      if (!btn) return;
-      var v = btn.getAttribute("data-value");
-      if (v === "images" && ui.railImagesDisabled) return;
-      selectRailTab(node, ui, v);
-    });
-    selectRailTab(node, ui, ui.railTab);
-  }
-
-  function selectRailTab(node, ui, v) {
-    if (v !== "state" && v !== "evidence" && v !== "images") v = "state";
-    if (v === "images" && ui.railImagesDisabled) v = "state";
-    ui.railTab = v;
-    writeRailTab(v);
-    qsa(node, "[data-rail-tab]").forEach(function (g) {
-      g.hidden = g.getAttribute("data-rail-tab") !== v;
-    });
-    // Keep the segmented control's own selected state in sync (UI.seg sets it on
-    // its own click; a programmatic select — e.g. focus-agents — must too).
-    if (ui.railSeg) {
-      qsa(ui.railSeg, ".ui-seg__item").forEach(function (b) {
-        var on = b.getAttribute("data-value") === v;
-        b.setAttribute("aria-selected", on ? "true" : "false");
-        b.setAttribute("tabindex", on ? "0" : "-1");
-      });
-    }
-  }
-
-  // Refresh the three tab counts and the Images-tab disabled state from the
-  // session. Called on every render pass.
-  function renderRailTabs(node, ui, session) {
-    if (!ui.railSeg) return;
-    var counts = session.counts || {};
-    var openQ = (session.decisions || []).filter(function (d) { return !d.resolved; }).length;
-    var stateN = openQ + (session.prs || []).length + (session.links || []).length;
-    var evidenceN = (session.files || []).length + (session.commands || []).length +
-      (session.agents_bg || []).length + (session.shells || []).length;
-    var imagesN = (session.images || []).length;
-    var labels = { state: stateN, evidence: evidenceN, images: imagesN };
-    ui.railImagesDisabled = !imagesN;
-    qsa(ui.railSeg, ".ui-seg__item").forEach(function (b) {
-      var v = b.getAttribute("data-value");
-      var label = b.querySelector(".ui-seg__label");
-      var n = labels[v] || 0;
-      if (label) label.textContent = (v === "state" ? "State" : v === "evidence" ? "Evidence" : "Images") + (n ? " " + n : "");
-      if (v === "images") {
-        b.disabled = !imagesN;
-        b.setAttribute("aria-disabled", imagesN ? "false" : "true");
-      }
-    });
-    // A stored `images` on a session without images falls back to `state`.
-    if (ui.railTab === "images" && !imagesN) selectRailTab(node, ui, "state");
-  }
-
-  var OPEN_BY_DEFAULT = { timeline: 1, heartbeat: 1, spine: 1 };
+  // Heartbeat and progress spine are COLLAPSED by default: they sit as collapsed
+  // rows in the full-width band above the two columns (see the skeleton). The
+  // timeline stays open by default. Every other panel follows cr.cardsFolded.
+  var OPEN_BY_DEFAULT = { timeline: 1 };
   function panelDefaultCollapsed(key) {
     return OPEN_BY_DEFAULT[key] ? false : defaultFolded();
   }
@@ -1720,16 +1634,71 @@
           kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
         }, 'data-act="note-queue-send"') +
       "</div>" +
-      // P2 layout: the conversation column (right) and the side column (left:
-      // .crd-lead + the State|Evidence|Images rail) sit in one grid. DOM order
-      // is the narrow order (right column first, then the side column); wide
-      // layouts place the columns with grid-column.
+      // The detail is a full-width BAND above two EQUAL columns (50/50).
+      //  - The band (overview, then the agent-map + stat-chip row, then the
+      //    heartbeat/spine rows) spans BOTH halves: it is the first grid item
+      //    and takes grid-column 1 / -1.
+      //  - LEFT column: State then Evidence, BOTH shown stacked (the old
+      //    State|Evidence|Images segmented rail is gone); Images is a collapsible
+      //    card inside Evidence (appended at mount, only when there are images).
+      //  - RIGHT column: narration (the Now card) -> the CONVERSATION label row ->
+      //    the timeline.
+      // DOM order is the narrow order: band, conversation, (phone awaiting), side.
       '<div class="crd-columns">' +
-        '<div class="crd-col crd-col-convo">' +
-          // The session overview (the narration paragraph that used to sit under
-          // the title) leads the RIGHT column, ABOVE the Conversation label —
-          // the reading order is overview -> conversation -> narration.
+        // ---- Full-width band, spanning both columns ----
+        '<div class="crd-band">' +
+          // The session overview (the narration paragraph), full width, above
+          // both the state/evidence stack and the conversation.
           '<div class="crd-goalline" hidden></div>' +
+          // "Open agent map" beside the stat chips.
+          '<div class="crd-bandrow">' +
+            '<div class="crd-id-row3">' +
+              '<button type="button" class="crd-mapbtn" data-act="agent-map" aria-label="Open agent map"><span class="crd-ico"></span><span class="crd-mapbtn-label">Open agent map</span><span class="crd-mapbtn-count mono"></span></button>' +
+            "</div>" +
+            '<div class="crd-statchips"></div>' +
+          "</div>" +
+          // Heartbeat and progress spine as collapsed rows under the chips (the
+          // cr.progressView pref still picks which one shows).
+          '<section class="crd-panel crd-hb" data-panel="heartbeat">' +
+            '<header class="crd-panel-head" data-act="toggle-panel" data-panel="heartbeat" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-hb-body">' +
+              '<span class="crd-chevron"></span><span class="crd-panel-label">Heartbeat</span>' +
+              '<span class="crd-panel-count mono"></span></header>' +
+            '<div class="crd-panel-body" id="crd-hb-body"></div>' +
+          "</section>" +
+          '<section class="crd-panel crd-progress" data-panel="spine">' +
+            '<header class="crd-panel-head" data-act="toggle-panel" data-panel="spine" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-spine-body">' +
+              '<span class="crd-chevron"></span><span class="crd-panel-label">Progress spine</span>' +
+              '<span class="crd-panel-count crd-spine-count mono"></span></header>' +
+            '<div class="crd-panel-body" id="crd-spine-body">' +
+          '<div class="crd-spine" role="group" aria-label="Progress spine">' +
+            '<span class="crd-spine-sr" aria-live="polite"></span>' +
+            '<div class="crd-spine-head">' +
+              '<span class="crd-spine-spans ui-seg" data-size="sm" data-role="toggle" role="group" aria-label="Spine zoom"></span>' +
+              '<span class="crd-spine-hint mono">segment width = time actually spent · click to jump the chat there</span>' +
+            "</div>" +
+            '<div class="crd-spine-scroll">' +
+              '<div class="crd-spine-track">' +
+                // CR3 row 52: the spine is a ui-meter; the crd-* classes stay as
+                // the view's layout hooks (the segments are custom, time-proportional
+                // meter parts, not UI.meter's equal-width parts).
+                '<div class="crd-spine-bar ui-meter" data-kind="stack" data-state="working"></div>' +
+                '<div class="crd-spine-gutter"></div>' +
+              "</div>" +
+            "</div>" +
+            '<div class="crd-spine-foot mono">' +
+              '<span class="crd-spine-first"></span>' +
+              '<span class="crd-spine-mid"></span>' +
+              '<span class="crd-spine-now"></span>' +
+            "</div>" +
+          "</div>" +
+            "</div>" +
+          "</section>" +
+        "</div>" +
+        // ---- RIGHT column: narration -> CONVERSATION label -> timeline ----
+        '<div class="crd-col crd-col-convo">' +
+          // The live "Now" card leads the right column (narration first). It is
+          // found by `.crd-now` (the ONE renderer/call site).
+          '<div class="crd-now" hidden></div>' +
           '<div class="crd-col-eyebrow">Conversation' +
             '<span class="crd-marker" title="Narration is the assistant’s own text, interleaved with your prompts in one timeline">Its own words</span>' +
             '<span class="crd-convonav">' +
@@ -1745,11 +1714,6 @@
               // label and its prev/next neighbours instead of tracking them.
               '<button data-act="convo-latest"><span class="crd-ico">' + ico("jump-top") + "</span> latest</button>" +
             "</span></div>" +
-          // The live "Now" card, pinned at the top of the conversation column
-          // (under the eyebrow) so current state is the first thing visible.
-          // renderLiveEntry()/ui_findLiveEl() find it by `.crd-now` (the ONE
-          // renderer/call site), so no renderer change.
-          '<div class="crd-now" hidden></div>' +
           '<div class="crd-col-body"></div>' +
         "</div>" +
         // Phone-only awaiting-question card (doc 03 "Phone layout": "the chat
@@ -1760,68 +1724,30 @@
         // above and ext_cr_detail.css. Hidden above the phone breakpoint and
         // whenever there is no open decision.
         '<div class="crd-phone-awaiting" hidden></div>' +
+        // ---- LEFT column: State then Evidence, stacked and always shown ----
         '<div class="crd-col crd-col-side">' +
-          // .crd-lead: the header's row-3 (agent map), the stat chips, then the
-          // heartbeat/spine panel (the cr.progressView pref still picks which one
-          // shows). The narration paragraph now leads the conversation column.
-          '<div class="crd-lead">' +
-            '<div class="crd-id-row3">' +
-              '<button type="button" class="crd-mapbtn" data-act="agent-map" aria-label="Open agent map"><span class="crd-ico"></span><span class="crd-mapbtn-label">Open agent map</span><span class="crd-mapbtn-count mono"></span></button>' +
-            "</div>" +
-            '<div class="crd-statchips"></div>' +
-            '<section class="crd-panel crd-hb" data-panel="heartbeat">' +
-              '<header class="crd-panel-head" data-act="toggle-panel" data-panel="heartbeat" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-hb-body">' +
-                '<span class="crd-chevron"></span><span class="crd-panel-label">Heartbeat</span>' +
-                '<span class="crd-panel-count mono"></span></header>' +
-              '<div class="crd-panel-body" id="crd-hb-body"></div>' +
-            "</section>" +
-            '<section class="crd-panel crd-progress" data-panel="spine">' +
-              '<header class="crd-panel-head" data-act="toggle-panel" data-panel="spine" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-spine-body">' +
-                '<span class="crd-chevron"></span><span class="crd-panel-label">Progress spine</span>' +
-                '<span class="crd-panel-count crd-spine-count mono"></span></header>' +
-              '<div class="crd-panel-body" id="crd-spine-body">' +
-            '<div class="crd-spine" role="group" aria-label="Progress spine">' +
-              '<span class="crd-spine-sr" aria-live="polite"></span>' +
-              '<div class="crd-spine-head">' +
-                '<span class="crd-spine-spans ui-seg" data-size="sm" data-role="toggle" role="group" aria-label="Spine zoom"></span>' +
-                '<span class="crd-spine-hint mono">segment width = time actually spent · click to jump the chat there</span>' +
-              "</div>" +
-              '<div class="crd-spine-scroll">' +
-                '<div class="crd-spine-track">' +
-                  // CR3 row 52: the spine is a ui-meter; the crd-* classes stay as
-                  // the view's layout hooks (the segments are custom, time-proportional
-                  // meter parts, not UI.meter's equal-width parts).
-                  '<div class="crd-spine-bar ui-meter" data-kind="stack" data-state="working"></div>' +
-                  '<div class="crd-spine-gutter"></div>' +
-                "</div>" +
-              "</div>" +
-              '<div class="crd-spine-foot mono">' +
-                '<span class="crd-spine-first"></span>' +
-                '<span class="crd-spine-mid"></span>' +
-                '<span class="crd-spine-now"></span>' +
-              "</div>" +
-            "</div>" +
-              "</div>" +
-            "</section>" +
-          "</div>" +
-          // The rail: a segmented State | Evidence | Images control (UI.seg,
-          // role=tablist) with a count per tab, then three groups, only the
-          // selected one shown. Expand all / Collapse all acts on the visible
-          // group only.
-          '<div class="crd-col-rail">' +
+          '<section class="crd-rail-sec" data-sec="state">' +
             '<div class="crd-rail-head">' +
-              '<span class="crd-rail-seg"></span>' +
+              '<span class="crd-rail-title">State</span>' +
               '<span class="crd-rail-btns">' +
-                '<button data-act="expand-all" data-col="rail">Expand all</button>' +
-                '<button data-act="collapse-all" data-col="rail">Collapse all</button>' +
+                '<button data-act="expand-all" data-col="state">Expand all</button>' +
+                '<button data-act="collapse-all" data-col="state">Collapse all</button>' +
               "</span>" +
             "</div>" +
             '<div class="crd-rail-group" data-rail-tab="state"></div>' +
-            '<div class="crd-rail-group" data-rail-tab="evidence" hidden></div>' +
-            '<div class="crd-rail-group" data-rail-tab="images" hidden>' +
-              '<section class="crd-panel image-gallery crd-images" hidden></section>' +
+          "</section>" +
+          '<section class="crd-rail-sec" data-sec="evidence">' +
+            '<div class="crd-rail-head">' +
+              '<span class="crd-rail-title">Evidence</span>' +
+              '<span class="crd-rail-btns">' +
+                '<button data-act="expand-all" data-col="evidence">Expand all</button>' +
+                '<button data-act="collapse-all" data-col="evidence">Collapse all</button>' +
+              "</span>" +
             "</div>" +
-          "</div>" +
+            // Evidence group; the collapsible Images card is appended here at
+            // mount (only when the session has images — never for Auggie).
+            '<div class="crd-rail-group" data-rail-tab="evidence"></div>' +
+          "</section>" +
         "</div>" +
       "</div>" +
       '<div class="crd-phonebar">' +
@@ -1892,9 +1818,9 @@
 
     mountHeaderSplit(node, ctx, ui);
 
-    // P2: the State and Evidence panels live in the rail's two groups (the
-    // Images group holds .crd-images). The old .crd-col-state/.crd-col-evidence
-    // column containers are gone.
+    // State and Evidence are two ALWAYS-VISIBLE groups in the left column (the
+    // segmented State|Evidence|Images rail is gone). The Images card is appended
+    // to the Evidence group body below, only shown when the session has images.
     var stateBody = qs(node, '[data-rail-tab="state"]');
     var evidenceBody = qs(node, '[data-rail-tab="evidence"]');
     var convoBody = qs(node, ".crd-col-convo .crd-col-body");
@@ -1932,12 +1858,24 @@
     evidenceBody.appendChild(forkCard);
     ui.forkCard = forkCard;
 
-    // P2: the State | Evidence | Images segmented control (UI.seg, role=tablist),
-    // one tab per group with a count. The chosen tab is a per-browser pref
-    // `cr.railTab` (presentation, like cr.progressView). A session with no images
-    // (always Auggie) disables the Images tab and a stored `images` falls back to
-    // `state`.
-    buildRailControl(node, ctx, ui);
+    // Images: a COLLAPSIBLE card at the end of the Evidence group body, built on
+    // the shared renderImageGallery (opts.open => the grid shows and the panel
+    // head is the only toggle, so there is no double toggle). Hidden entirely
+    // when the session has no images (always Auggie), so the card is omitted.
+    var imagesPanel = el(
+      '<section class="crd-panel crd-imagescard" data-panel="images">' +
+        '<header class="crd-panel-head" data-act="toggle-panel" data-panel="images" data-col="evidence" role="button" tabindex="0" aria-expanded="false" aria-controls="crd-images-body">' +
+          '<span class="crd-chevron"></span><span class="crd-panel-label">Images</span>' +
+          '<span class="crd-panel-count mono"></span></header>' +
+        '<div class="crd-panel-body" id="crd-images-body">' +
+          '<section class="image-gallery crd-images" hidden></section>' +
+        "</div>" +
+      "</section>"
+    );
+    qs(imagesPanel, ".crd-chevron").innerHTML = svgIcon(ctx, "chevron");
+    imagesPanel.hidden = true;
+    evidenceBody.appendChild(imagesPanel);
+    ui.panels.images = imagesPanel;
 
     // Conversation timeline: single panel, starts expanded (doc: the only exception).
     var timelineWrap = el(
@@ -2111,10 +2049,6 @@
         if (noteButton) noteButton.disabled = false;
         node.classList.remove("crd-is-error"); node.removeAttribute("data-err");
         var gl = qs(node, ".crd-goalline"); if (gl) gl.classList.remove("crd-goal-open");
-        // P2: reset the rail tab to State and clear the images-disabled flag so
-        // the next session starts on a visible group.
-        ui.railImagesDisabled = false;
-        selectRailTab(node, ui, "state");
         node.classList.add("crd-is-loading");
       });
     }
@@ -2169,12 +2103,13 @@
         }
         case "expand-all":
         case "collapse-all": {
-          // P2: one pair on the segmented-control row, acting on the VISIBLE
-          // group only (the selected rail tab picks the panel list).
-          var tab = ui.railTab || "state";
-          var list = tab === "evidence" ? EVIDENCE_PANELS : STATE_PANELS;
+          // One pair per section (State / Evidence), each acting on its own
+          // panel list. The Images card belongs to the Evidence section.
+          var sec = t.getAttribute("data-col");
+          var list = sec === "evidence" ? EVIDENCE_PANELS : STATE_PANELS;
           var val = act === "collapse-all";
           list.forEach(function (p) { setPanelCollapsed(ctx, ui.panels[p[0]], sid, val); });
+          if (sec === "evidence" && ui.panels.images) setPanelCollapsed(ctx, ui.panels.images, sid, val);
           break;
         }
         case "rename":
@@ -2208,11 +2143,10 @@
           // Clicking the pill just expands and scrolls to that SAME panel
           // instead of opening a second, poll-blind surface -- so "live"
           // comes for free from the render loop that already exists.
-          // P2: the panel now sits in the rail's Evidence tab, so select that
-          // tab first or the scroll lands on a hidden group.
+          // State and Evidence are both always visible in the left column now
+          // (no rail tab to select), so this just expands and scrolls.
           var agentsWrap = ui.panels.agents;
           if (!agentsWrap) return;
-          selectRailTab(node, ui, "evidence");
           setPanelCollapsed(ctx, agentsWrap, sid, false);
           agentsWrap.scrollIntoView({ block: "start", behavior: "smooth" });
           break;
@@ -2723,8 +2657,10 @@
     run("fork banner", function () { renderForkBanner(node, ctx, session, ui); }, ui.forkCard);
     run("image gallery", function () {
       if (typeof renderImageGallery === "function") renderImageGallery(node.querySelector(".crd-images"), sid, session.images, { open: true });
+      // Omit the whole Images card when the session has no images (always
+      // Auggie) rather than showing an empty Evidence card.
+      if (ui.panels.images) ui.panels.images.hidden = !((session.images || []).length);
     }, qs(node, ".crd-images"));
-    run("rail tabs", function () { renderRailTabs(node, ui, session); });
     run("now card", function () { renderLiveEntry(node, session, nowSec); }, qs(node, ".crd-now"));
     var pView = progressView();
     run("progress view", function () { applyProgressView(node, pView); });
@@ -2768,12 +2704,8 @@
     var panel = ui && ui.panels ? ui.panels[pendingReveal.panel] : null;
     if (!panel) return;
     pendingReveal = null;
-    // P2: the panel may sit in a hidden rail tab — select its tab first, as
-    // focus-agents does, or the scroll lands on a hidden group.
-    var tab = null;
-    for (var i = 0; i < STATE_PANELS.length; i++) if (STATE_PANELS[i][0] === panel.getAttribute("data-panel")) tab = "state";
-    if (tab == null) for (var j = 0; j < EVIDENCE_PANELS.length; j++) if (EVIDENCE_PANELS[j][0] === panel.getAttribute("data-panel")) tab = "evidence";
-    if (tab) selectRailTab(ui.node || panel.closest(".crd"), ui, tab);
+    // State and Evidence are both always visible in the left column now (no rail
+    // tab to select first), so just scroll the panel into view.
     if (typeof panel.scrollIntoView === "function") panel.scrollIntoView({ block: "start" });
   }
 

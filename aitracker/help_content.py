@@ -545,12 +545,15 @@ TOPICS = [
      "settings": ["LIVE_WINDOW", "HEADER_LINE"]},
     {"id": "view:detail", "group": "Views", "title": "Session detail",
      "summary": "What one session did: files, commands, agents, narration and decisions.",
-     "body": "The detail view reads the session's own transcript. The right column leads with "
-             "the session overview, then the CONVERSATION label, the live Now card and the "
-             "timeline; the left rail holds the State, Evidence and Images tabs, with the "
-             "agent map and stat chips above it. Panels collapse and stay collapsed; the "
-             "narration is the session's own words, and the evidence panels show the files, "
-             "commands and tests behind the summary.",
+     "body": "The detail view reads the session's own transcript. A full-width band across the "
+             "top holds the session overview, then the agent map beside the stat chips, with the "
+             "heartbeat and progress spine as collapsed rows under them. Below the band sit two "
+             "equal columns: the left column stacks State then Evidence (Images is a collapsible "
+             "card inside Evidence), and the right column leads with the narration — the live Now "
+             "card — then the CONVERSATION label and the timeline. Panels collapse and stay "
+             "collapsed; the narration is the session's own words, and the evidence panels show "
+             "the files, commands and tests behind the summary. The Control Room / classic choice "
+             "is a server setting in Config → Interface → View, not a button on this page.",
      "caps": [11, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 60, 61],
      "keys": ["?", "Esc", "⌘K / Ctrl+K"], "settings": ["SNAPSHOT_TTL_MIN", "HEADER_LINE"]},
     {"id": "view:insights", "group": "Views", "title": "Insights",

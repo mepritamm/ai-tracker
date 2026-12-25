@@ -347,22 +347,37 @@ function __rsObsCR(node) {
     headerText: __rsVisible(header),
     labelInHeader: __rsVisible(header).indexOf("Context history data") >= 0,
     bodyLabel: __rsVisible(node).indexOf("Context history data") >= 0,
-    // P2 layout facts.
+    // Final layout facts.
     p2: {
       headerHasRow1Actions: !!__rsQ(node, ".crd-header .crd-row1-actions"),
       headerHasGoal: !!__rsQ(node, ".crd-header .crd-goal"),
       headerHasStatchips: !!__rsQ(node, ".crd-header .crd-statchips"),
       headerHasGoalline: !!__rsQ(node, ".crd-header .crd-goalline"),
       headerHasIdRow3: !!__rsQ(node, ".crd-header .crd-id-row3"),
-      leadHasStatchips: !!__rsQ(node, ".crd-lead .crd-statchips"),
-      convoHasGoalline: !!__rsQ(node, ".crd-col-convo .crd-goalline"),
-      leadHasGoalline: !!__rsQ(node, ".crd-lead .crd-goalline"),
-      leadHasIdRow3: !!__rsQ(node, ".crd-lead .crd-id-row3"),
-      leadHasHeartbeat: !!__rsQ(node, ".crd-lead [data-panel=heartbeat]"),
+      // The full-width band carries the overview, the agent-map row, the chips
+      // and the heartbeat.
+      bandHasGoalline: !!__rsQ(node, ".crd-band .crd-goalline"),
+      bandHasStatchips: !!__rsQ(node, ".crd-band .crd-statchips"),
+      bandHasIdRow3: !!__rsQ(node, ".crd-band .crd-id-row3"),
+      bandHasHeartbeat: !!__rsQ(node, ".crd-band [data-panel=heartbeat]"),
+      // The band is a direct child of .crd-columns and precedes BOTH columns.
+      bandBeforeColumns: (function () {
+        var kids = __rsAll(node, ".crd-columns > *");
+        var band = -1, convo = -1, side = -1;
+        for (var i = 0; i < kids.length; i++) {
+          var c = String(kids[i].className || "");
+          if (c.indexOf("crd-band") >= 0) band = i;
+          if (c.indexOf("crd-col-convo") >= 0) convo = i;
+          if (c.indexOf("crd-col-side") >= 0) side = i;
+        }
+        return band >= 0 && convo >= 0 && side >= 0 && band < convo && band < side;
+      })(),
       convoHasNow: !!__rsQ(node, ".crd-col-convo .crd-now"),
       convoHasTimeline: !!__rsQ(node, ".crd-col-convo .crd-timeline-panel"),
-      // The right column's reading order: overview -> CONVERSATION label ->
-      // Now card -> timeline (the user's "overview, conversation, narration").
+      sideHasState: !!__rsQ(node, '.crd-col-side [data-rail-tab="state"]'),
+      sideHasEvidence: !!__rsQ(node, '.crd-col-side [data-rail-tab="evidence"]'),
+      // The right column's reading order: narration (Now) -> CONVERSATION label
+      // -> timeline.
       convoChildOrder: (function () {
         var kids = __rsAll(node, ".crd-col-convo > *");
         var names = [];
@@ -373,18 +388,16 @@ function __rsObsCR(node) {
           }
           return -1;
         }
-        return {
-          goalline: at("crd-goalline"),
-          eyebrow: at("crd-col-eyebrow"),
-          now: at("crd-now"),
-          body: at("crd-col-body")
-        };
+        return { now: at("crd-now"), eyebrow: at("crd-col-eyebrow"), body: at("crd-col-body") };
       })(),
+      // No segmented rail control.
       railSegItems: __rsAll(node, ".crd-rail-seg .ui-seg__item").length,
-      imagesInImagesTab: !!__rsQ(node, '[data-rail-tab="images"] .crd-images'),
-      imagesTabDisabled: (function () {
-        var b = __rsAll(node, ".crd-rail-seg .ui-seg__item")[2];
-        return b ? !!b.disabled : null;
+      // Images sit INSIDE the Evidence group.
+      imagesInEvidence: !!__rsQ(node, '[data-rail-tab="evidence"] .crd-images'),
+      // The Images card is hidden for a session with no images (Auggie).
+      imagesCardHidden: (function () {
+        var card = __rsQ(node, '.crd-panel[data-panel="images"]');
+        return card ? !!card.hidden : true;
       })(),
       domOrderConvoThenSide: (function () {
         var cols = __rsAll(node, ".crd-columns > .crd-col");
@@ -769,11 +782,10 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("pull/9", cr["heartbeat"]["links"])
 
     def test_p2_layout_places_every_region(self):
-        """P2: the header keeps row1-actions + the title but not the stat chips /
-        narration / agent-map row; .crd-lead holds those three plus the heartbeat;
-        the conversation column holds the Now card before the timeline; the rail
-        has a three-item ui-seg and .crd-images sits in the Images tab; Auggie's
-        Images tab is disabled; DOM order is convo then side; no col-state/col-evidence."""
+        """Final layout: a full-width band (overview, agent-map + stat chips,
+        heartbeat) above two EQUAL columns; the left column stacks State then
+        Evidence; the right column is narration (Now) -> CONVERSATION label ->
+        timeline; Images sit inside Evidence; there is no segmented rail control."""
         for theme, obs in self.obs.items():
             for provider in ("claude", "auggie"):
                 p2 = obs["providers"][provider]["cr"]["heartbeat"]["p2"]
@@ -782,29 +794,34 @@ class TestRenderSmoke(unittest.TestCase):
                 self.assertFalse(p2["headerHasStatchips"], "%s/%s: stat chips still in header" % (theme, provider))
                 self.assertFalse(p2["headerHasGoalline"], "%s/%s: narration still in header" % (theme, provider))
                 self.assertFalse(p2["headerHasIdRow3"], "%s/%s: agent-map row still in header" % (theme, provider))
-                self.assertTrue(p2["leadHasStatchips"], "%s/%s: lead missing stat chips" % (theme, provider))
-                self.assertFalse(p2["leadHasGoalline"], "%s/%s: narration still in the side column" % (theme, provider))
-                self.assertTrue(p2["convoHasGoalline"], "%s/%s: convo missing the overview" % (theme, provider))
-                order = p2["convoChildOrder"]
-                self.assertEqual(order["goalline"], 0,
-                                 "%s/%s: overview must lead the right column, got %r" % (theme, provider, order))
-                self.assertLess(order["goalline"], order["eyebrow"],
-                                "%s/%s: overview must sit ABOVE the Conversation label, got %r" % (theme, provider, order))
-                self.assertLess(order["eyebrow"], order["now"],
-                                "%s/%s: Conversation label must sit above the Now card, got %r" % (theme, provider, order))
-                self.assertLess(order["now"], order["body"],
-                                "%s/%s: Now card must sit above the timeline, got %r" % (theme, provider, order))
-                self.assertTrue(p2["leadHasIdRow3"], "%s/%s: lead missing agent-map row" % (theme, provider))
-                self.assertTrue(p2["leadHasHeartbeat"], "%s/%s: lead missing heartbeat" % (theme, provider))
+                # The full-width band carries the overview, chips, agent-map row
+                # and the heartbeat, and sits above both columns.
+                self.assertTrue(p2["bandHasGoalline"], "%s/%s: band missing the overview" % (theme, provider))
+                self.assertTrue(p2["bandHasStatchips"], "%s/%s: band missing stat chips" % (theme, provider))
+                self.assertTrue(p2["bandHasIdRow3"], "%s/%s: band missing the agent-map row" % (theme, provider))
+                self.assertTrue(p2["bandHasHeartbeat"], "%s/%s: band missing the heartbeat" % (theme, provider))
+                self.assertTrue(p2["bandBeforeColumns"], "%s/%s: the band must sit ABOVE both columns" % (theme, provider))
+                # Right column: narration -> CONVERSATION label -> timeline.
                 self.assertTrue(p2["convoHasNow"], "%s/%s: convo missing Now card" % (theme, provider))
                 self.assertTrue(p2["convoHasTimeline"], "%s/%s: convo missing timeline" % (theme, provider))
-                self.assertEqual(p2["railSegItems"], 3, "%s/%s: rail seg has %d items" % (theme, provider, p2["railSegItems"]))
-                self.assertTrue(p2["imagesInImagesTab"], "%s/%s: images not in Images tab" % (theme, provider))
+                order = p2["convoChildOrder"]
+                self.assertLess(order["now"], order["eyebrow"],
+                                "%s/%s: narration must sit ABOVE the Conversation label, got %r" % (theme, provider, order))
+                self.assertLess(order["eyebrow"], order["body"],
+                                "%s/%s: Conversation label must sit above the timeline, got %r" % (theme, provider, order))
+                # Left column: State then Evidence, both always present.
+                self.assertTrue(p2["sideHasState"], "%s/%s: side column missing State" % (theme, provider))
+                self.assertTrue(p2["sideHasEvidence"], "%s/%s: side column missing Evidence" % (theme, provider))
+                # No segmented control; Images live inside Evidence.
+                self.assertEqual(p2["railSegItems"], 0, "%s/%s: a segmented rail control is still present" % (theme, provider))
+                self.assertTrue(p2["imagesInEvidence"], "%s/%s: images not inside Evidence" % (theme, provider))
                 self.assertTrue(p2["domOrderConvoThenSide"], "%s/%s: DOM order not convo-then-side" % (theme, provider))
                 self.assertFalse(p2["hasColState"], "%s/%s: .crd-col-state still present" % (theme, provider))
                 self.assertFalse(p2["hasColEvidence"], "%s/%s: .crd-col-evidence still present" % (theme, provider))
                 if provider == "auggie":
-                    self.assertTrue(p2["imagesTabDisabled"], "%s/auggie: Images tab not disabled" % theme)
+                    self.assertTrue(p2["imagesCardHidden"], "%s/auggie: Images card should be omitted (hidden)" % theme)
+                else:
+                    self.assertFalse(p2["imagesCardHidden"], "%s/claude: Images card should be shown" % theme)
 
     def test_every_detail_control_still_renders(self):
         """The control-inventory self-check: every control in the committed fixture

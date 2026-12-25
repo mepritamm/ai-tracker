@@ -980,13 +980,14 @@
 
 .cr .crd-columns {
   display: grid;
-  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
-  /* A DEFINITE row height: the row is exactly the visible area, so each column
-     is a scroll pane of that height. Without it the row is content-sized and a
-     column taller than the viewport could not stick or scroll cleanly — the
-     old sticky side column simply slid up with the scroll and its top was
-     clipped mid-chip. */
-  grid-template-rows: minmax(0, 1fr);
+  /* Two EQUAL columns (50/50), no empty gutter: each half is 1fr, so the
+     conversation is no longer a large fixed-width pane with dead space beside
+     a narrow side column. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* Row 1 is the full-width band (overview + chips + collapsed heartbeat/spine),
+     auto-sized. Row 2 is the DEFINITE remaining height, so each column is a
+     scroll pane of that height and BOTH always start at their own top. */
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 18px;
   align-items: stretch;
   padding: 16px 24px 22px;
@@ -995,11 +996,36 @@
   min-height: 0;
 }
 
-/* P2: the side column (lead + rail) sits in grid-column 1, the conversation in
-   grid-column 2. DOM order is conversation-first (the narrow order); wide
-   layouts place the columns with grid-column. */
-.cr .crd-col-side { grid-column: 1; grid-row: 1; }
-.cr .crd-col-convo { grid-column: 2; grid-row: 1; }
+/* The full-width band spans BOTH columns above them: the overview, then the
+   agent-map + stat-chip row, then the collapsed heartbeat/spine rows. */
+.cr .crd-band {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+/* "Open agent map" beside the stat chips. */
+.cr .crd-bandrow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cr .crd-bandrow .crd-id-row3 { margin: 0; }
+/* The stat chips are flex-chips; beside the map button they take the rest of
+   the row instead of forcing width:100% / their own top margin. */
+.cr .crd-bandrow .crd-statchips { width: auto; margin-top: 0; flex: 1 1 auto; min-width: 0; }
+.cr .crd-band > .crd-goalline { margin-top: 0; }
+
+/* P2: the side column (State + Evidence, stacked) sits in grid-column 1, the
+   conversation in grid-column 2; both in row 2, below the full-width band.
+   DOM order is conversation-first (the narrow order); wide layouts place the
+   columns with grid-column. */
+.cr .crd-col-side { grid-column: 1; grid-row: 2; }
+.cr .crd-col-convo { grid-column: 2; grid-row: 2; }
 
 /* Each column scrolls on its own inside the definite row height, so BOTH always
    start at their own top: reading a long conversation never drags the side
@@ -1022,16 +1048,16 @@
    scroll pane. */
 .cr .crd-col > * { flex: 0 0 auto; }
 
-/* .crd-lead: the header's row-3 (agent map), the stat chips, then the
-   heartbeat/spine panel. */
-.cr .crd-lead { display: flex; flex-direction: column; gap: 14px; }
-
-/* P2: the overview (the session's narration paragraph) leads the conversation
-   column, above the CONVERSATION label. */
-.cr .crd-col-convo > .crd-goalline { margin-top: 0; }
-
-/* The rail: a segmented State|Evidence|Images control + one visible group. */
-.cr .crd-col-rail { display: flex; flex-direction: column; gap: 12px; }
+/* Left column: State then Evidence, both stacked and always shown (the old
+   segmented State|Evidence|Images rail is gone). */
+.cr .crd-rail-sec { display: flex; flex-direction: column; gap: 12px; }
+.cr .crd-rail-title {
+  text-transform: uppercase;
+  letter-spacing: .07em;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-eyebrow);
+}
 .cr .crd-rail-head { display: flex; align-items: center; gap: 10px; }
 .cr .crd-rail-btns { margin-left: auto; display: flex; gap: 10px; }
 .cr .crd-rail-btns button {
@@ -1047,6 +1073,11 @@
 }
 .cr .crd-rail-group { display: flex; flex-direction: column; gap: 14px; }
 .cr .crd-rail-group[hidden] { display: none; }
+
+/* The timeline text reads at a comfortable measure inside the half; on very
+   wide screens the panel stops widening and the remainder is not dead space
+   because the conversation is already constrained to its 50% column. */
+.cr .crd-col-convo .crd-timeline-panel { max-width: 80ch; }
 
 .cr .crd-col-eyebrow {
   display: flex;
@@ -1910,24 +1941,22 @@
 
 /* ============================== breakpoints ============================== */
 
-/* 1024-1279: two columns — State+Evidence stacked left, Conversation right */
-@media (max-width: 1279px) and (min-width: 1025px) {
-  .cr .crd-columns {
-    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
-  }
-  .cr .crd-col-side { grid-column: 1; grid-row: 1; }
-  .cr .crd-col-convo { grid-column: 2; grid-row: 1; }
-}
+/* The base rule is already two EQUAL (50/50) columns for every wide width; no
+   narrower override is needed between 1025 and 1279. */
 
-/* below 1024: one column, order Conversation -> lead/rail (the side column) */
+/* below 1024: one column, order band -> Conversation -> (phone awaiting) ->
+   State -> Evidence (the side column holds State then Evidence) */
 @media (max-width: 1024px) {
   .cr .crd-columns {
     grid-template-columns: 1fr;
-    /* One page-like scroller again: no definite row, both panes flow. */
+    /* One page-like scroller again: no definite row, everything flows. */
     grid-template-rows: none;
     align-items: start;
     overflow-y: auto;
   }
+  /* The band flows as the first block in the single column (order 0), ahead of
+     the conversation (order 1) and the side column (order 2). */
+  .cr .crd-band { grid-column: auto; grid-row: auto; }
   .cr .crd-col-convo { grid-column: auto; order: 1; max-height: none; overflow-y: visible; }
   .cr .crd-col-side { grid-column: auto; order: 2; position: static; max-height: none; overflow-y: visible; }
   .cr .crd-header { flex-direction: column; }
@@ -2343,9 +2372,10 @@
 }
 
 /* ============================== heartbeat panel ============================== */
-/* P2: sits inside .crd-lead (the side column), in the same slot as the progress
-   spine; the Config "Progress view" row shows one of the two via `hidden` -- so
-   never set `display` on these sections (it would beat the [hidden] attribute). */
+/* Sits in the full-width band (above the two columns), in the same slot as the
+   progress spine; the Config "Progress view" row shows one of the two via
+   `hidden` -- so never set `display` on these sections (it would beat the
+   [hidden] attribute). Both are collapsed by default as band rows. */
 .cr .crd-hb,
 .cr .crd-progress { flex: 0 0 auto; }
 .cr .crd-progress .crd-spine {

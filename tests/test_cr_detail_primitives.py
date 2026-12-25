@@ -79,23 +79,28 @@ class TestDetailControlsUseSharedPrimitives(unittest.TestCase):
         self.assertNotRegex(self.css, r"#[0-9a-fA-F]{3,8}\b")
         self.assertNotRegex(self.css, r"z-index:\s*[0-9]+")
 
-    def test_rail_control_hides_groups_and_writes_pref(self):
-        """P2: the rail's segmented control (State|Evidence|Images) hides the two
-        non-selected groups and writes the per-browser `cr.railTab` pref; a stored
-        `images` on a session without images falls back to `state`; Expand all /
-        Collapse all acts on the visible group only."""
+    def test_no_segmented_rail_and_both_groups_always_shown(self):
+        """The final layout removes the segmented State|Evidence|Images rail:
+        there is no .crd-rail-seg slot and no selectRailTab()/railTab() logic.
+        State and Evidence are two always-visible section groups stacked in the
+        left column; Expand all / Collapse all reads each section's data-col."""
         js = self.js
-        # selectRailTab hides the non-selected groups and writes the pref.
-        m = re.search(r"function selectRailTab\(.*?\n  \}", js, re.S)
-        self.assertIsNotNone(m, "selectRailTab() not found")
-        self.assertIn("g.hidden = g.getAttribute(\"data-rail-tab\") !== v", m.group(0))
-        self.assertIn("writeRailTab(v)", m.group(0))
-        # A stored `images` on a session without images falls back to `state`.
-        self.assertIn('if (ui.railTab === "images" && !imagesN) selectRailTab(node, ui, "state")', js)
-        # Expand all / Collapse all reads the selected tab, not a hard-coded column.
+        # The segmented control and its hide/select machinery are gone.
+        self.assertNotIn("crd-rail-seg", js)
+        self.assertIsNone(re.search(r"function selectRailTab\(", js),
+                          "selectRailTab() must be gone (the rail is removed)")
+        self.assertIsNone(re.search(r"function railTab\(", js),
+                          "railTab() must be gone (no rail tab pref)")
+        self.assertNotIn("ui.railTab", js)
+        # State and Evidence groups are always visible (never toggled `hidden`
+        # by a rail select), stacked in the left column.
+        self.assertIn('<div class="crd-rail-group" data-rail-tab="state"></div>', js)
+        self.assertIn('<div class="crd-rail-group" data-rail-tab="evidence"></div>', js)
+        self.assertNotIn('data-rail-tab="evidence" hidden', js)
+        # Expand all / Collapse all reads the section's own data-col, not a tab.
         m2 = re.search(r'case "expand-all":\s*case "collapse-all":\s*\{.*?\n        \}', js, re.S)
         self.assertIsNotNone(m2, "expand-all/collapse-all case not found")
-        self.assertIn("ui.railTab", m2.group(0))
+        self.assertIn('t.getAttribute("data-col")', m2.group(0))
         self.assertIn("EVIDENCE_PANELS", m2.group(0))
         self.assertIn("STATE_PANELS", m2.group(0))
 

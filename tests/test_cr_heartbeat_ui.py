@@ -158,8 +158,10 @@ class TestHeartbeatUi(unittest.TestCase):
         self.assertEqual(self.o["apply_sp"], [True, False])
 
     def test_panel_default_collapsed(self):
-        # heartbeat, spine, timeline open by default; others follow cr.cardsFolded (absent -> folded)
-        self.assertEqual(self.o["pdc"]["unset"], [False, False, False, True])
+        # heartbeat and spine now default COLLAPSED (they are collapsed rows in the
+        # full-width band); only the timeline is open by default; others follow
+        # cr.cardsFolded (absent -> folded).
+        self.assertEqual(self.o["pdc"]["unset"], [True, True, False, True])
         self.assertEqual(self.o["pdc"]["unfolded"], [False, False, False, False])
 
     def test_fmt_toks(self):

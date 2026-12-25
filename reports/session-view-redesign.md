@@ -66,3 +66,42 @@ asserts every fixture entry against both the Claude (extended) and Auggie fixtur
 - The plan's "Risky spot" fallback was used: `viewStored()` keeps a harness-only `localStorage['tracker.ui']` read, used only when `html` has no `data-view` (the production page always has one). This avoided sweeping ~12 test harnesses.
 - `test_help_screen_exec.test_classic_hash_switches_to_control_room` now asserts the contract change (no `tracker.ui` write) rather than the switch, because that harness's `documentElement` is a no-op dummy that can't observe `data-view`.
 - Branch base is `ab23dc0`, behind `personal/main` (`09352bd`); not rebased (uncommitted WIP; not pushed), so the ext_plans gate fix is absent locally. Not part of this deliverable.
+
+## FINAL layout spec — supersedes "P2" and the earlier "overview in the right column" instructions
+
+Contract, verbatim:
+
+5. "the conversation must stay in the right hand side as per the artifact design and the state/evidence must utilised it, and the image must be folded into the evidences section. divide the space into 2, with conversation and narration stay in the right and the other state, evidence stays in the left. The overview and the chips must stay on top of both the state and evidence on the left and the narration and conversation on the right."
+6. "I saw the conversation being too large can you decrease the width a bit ? if those whitespaces being properly utilised"
+
+This supersedes ledger clause 5 above (which put the overview + label before the Now card in the right column): the overview now lives in a full-width band ABOVE both columns, and the right column reads narration (Now card) → CONVERSATION label → TIMELINE.
+
+### Discharge ledger (final spec)
+
+| # | Clause | Status |
+|---|--------|--------|
+| 7 | Full-width band across the top spanning both halves: header, then overview, then stat chips; "Open agent map" beside the chips; Heartbeat as a collapsed row under them (spine with it) | discharged — `.crd-band` is the first child of `.crd-columns`, `grid-column: 1 / -1`, holds `.crd-goalline`, a `.crd-bandrow` (`.crd-id-row3` + `.crd-statchips`), then the heartbeat/spine panels; heartbeat+spine default COLLAPSED (`OPEN_BY_DEFAULT` no longer lists them); `test_p2_layout_places_every_region` (bandHasGoalline/bandHasStatchips/bandHasIdRow3/bandHasHeartbeat/bandBeforeColumns), `test_cr_detail_latest_and_now` |
+| 8 | Two equal columns 50/50, no empty gutter | discharged — `grid-template-columns: minmax(0,1fr) minmax(0,1fr)`; `test_p2_columns_place_side_and_convo` |
+| 9 | LEFT: State then Evidence stacked, both shown, with Expand all/Collapse all; segmented State\|Evidence\|Images control REMOVED | discharged — two `.crd-rail-sec` sections each with its own Expand/Collapse pair (`data-col="state"`/`"evidence"`); no `crd-rail-seg`/`selectRailTab`/`railTab`; `test_no_segmented_rail_and_both_groups_always_shown` |
+| 10 | Images: collapsible card INSIDE Evidence using shared `renderImageGallery`; omitted for Auggie | discharged — `.crd-imagescard` panel appended to the Evidence group body at mount, `renderImageGallery(..., {open:true})` inside, `hidden` when no images; `test_p2_layout_places_every_region` (imagesInEvidence + imagesCardHidden) |
+| 11 | RIGHT: narration (Now card) → CONVERSATION label → TIMELINE | discharged — `.crd-now` precedes `.crd-col-eyebrow` precedes `.crd-col-body` inside `.crd-col-convo`; `test_overview_in_band_then_narration_conversation_label_timeline` + `test_p2_layout_places_every_region` (`convoChildOrder`) |
+| 12 | Timeline text capped at a reading measure (~80ch) inside the half | discharged — `.crd-col-convo .crd-timeline-panel { max-width: 80ch }` |
+| 13 | Left column not clipped at top; both columns scroll to their last item | discharged — two-row grid (`auto minmax(0,1fr)`), each column its own scroll pane (`overflow-y:auto; min-height:0`); `test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side` |
+| 14 | Narrow ≤1024px: one column — header/overview/chips, then narration+conversation, then State, then Evidence | discharged — band resets to `grid-column:auto; grid-row:auto` (order 0), convo `order:1`, side `order:2` (State then Evidence stacked); 1024px media rule |
+| 15 | Every control in the plan's Control inventory still renders/works; code that selected a rail tab first now just scrolls (tabs gone) | discharged — `focus-agents` and `revealPending` drop `selectRailTab` and just expand + `scrollIntoView`; `test_every_detail_control_still_renders` passes on Claude + Auggie fixtures |
+| 16 | Setup and Help in step for the new detail layout + UI_VIEW setting | discharged — `view:detail` body rewritten; `config:interface` already names UI_VIEW (Config → Interface → View); `test_help_content`, `test_help_state`, `test_help_screen_exec`, `test_help_blocks_exec`, `test_models_ui` green |
+
+### Round-3 red-proof log (each proved red by a scoped revert, then restored)
+
+- `test_page_css.test_p2_columns_place_side_and_convo`: RED when the columns reverted to `minmax(320px,400px) minmax(0,1fr)`. Restored → green.
+- `test_page_css.test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side`: RED when `grid-template-rows` reverted to `minmax(0,1fr)` (no band row). Restored → green.
+- `test_cr_detail_latest_and_now.test_overview_in_band_then_narration_conversation_label_timeline`: RED when the Now card moved below the CONVERSATION label. Restored → green.
+- `test_cr_detail_primitives.test_no_segmented_rail_and_both_groups_always_shown`: RED when a `crd-rail-seg` token was reintroduced. Restored → green.
+- `test_cr_heartbeat_ui.test_panel_default_collapsed`: RED when heartbeat/spine restored to `OPEN_BY_DEFAULT`. Restored → green.
+- `test_render_smoke.test_p2_layout_places_every_region`: RED when the overview moved out of `.crd-band` into the conversation column. Restored → green.
+
+### Round-3 notes
+
+- `.crd-lead` is gone; the band (`.crd-band`/`.crd-bandrow`) replaces it. `.crd-col-rail` and the `UI.seg` rail are removed.
+- Sync: branch rebased onto `personal/main` (`26cf893`, the tracker-gap layout/scroll rules) before this round; work intact.
+- Screenshots `reports/session-view-shots/detail-light.png` / `detail-dark.png` re-captured for the final layout.
