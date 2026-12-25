@@ -1444,7 +1444,11 @@ window.CR = window.CR || {};
     parseConfigHash: parseConfigHash,
     applyQueryOverride: applyQueryOverride,
     currentHelpTopic: currentHelpTopic,
-    helpOpensInSecondTab: helpOpensInSecondTab
+    helpOpensInSecondTab: helpOpensInSecondTab,
+    // Exposed for the Node harness: drive the server-view follow and the
+    // localStorage migration without a real browser's boot timer.
+    migrateUiView: migrateUiView,
+    applyServerUiView: applyServerUiView
   };
 
   // ----------------------------------------------------------------------
@@ -1469,19 +1473,39 @@ window.CR = window.CR || {};
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({key: 'UI_VIEW', value: want})
       }).then(function (r2) {
-        if (r2.ok) { try { localStorage.removeItem('tracker.ui'); } catch (e) {} }
-        // else: keep the key so a later load can retry.
+        // Apply on THIS load: don't wait for the SSE, whose first event is
+        // swallowed (cfgSeen starts null), so relying on it would leave the tab
+        // in the Control Room until a reload. Remove the key on ANY HTTP answer
+        // (success, or a read-only 403) so a refusal can't re-POST every load;
+        // keep it only on a network error, where a retry is worthwhile.
+        if (r2.ok) {
+          try { localStorage.removeItem('tracker.ui'); } catch (e) {}
+          lastServerView = want;
+          setView(want);
+        } else {
+          try { localStorage.removeItem('tracker.ui'); } catch (e) {}
+        }
       }).catch(function () { /* keep the key */ });
     }).catch(function () { /* keep the key */ });
   }
 
   // A view switch made in another tab (config:changed) re-reads /api/config and
   // applies the new UI_VIEW here, so every tab follows the server-owned choice.
+  //
+  // `config:changed` fires for EVERY config.json change, not just UI_VIEW, so we
+  // act only when the server's view value itself differs from the one we last
+  // saw. Otherwise a `#config`, `#help` or Insights visit -- which opens the
+  // Control Room for this page load only -- would be undone mid-edit by any
+  // unrelated setting save. lastServerView holds the last SERVER value (the
+  // data-view baked at page load), never a page-load-only local switch.
+  var lastServerView = document.documentElement.getAttribute('data-view');
   function applyServerUiView() {
     fetch('/api/config').then(function (r) { return r.json(); }).then(function (cfg) {
       var meta = cfg && cfg.UI_VIEW;
       if (!meta) return;
       var mode = meta.value === 'classic' ? 'classic' : 'cr';
+      if (mode === lastServerView) return;
+      lastServerView = mode;
       if (window.UI && UI.view && typeof UI.view.set === 'function') UI.view.set(mode);
     }).catch(function () {});
   }
