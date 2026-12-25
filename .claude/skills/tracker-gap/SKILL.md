@@ -166,6 +166,15 @@ part of "done" for every UI change.
   open the surface, and **screenshot it in both palettes (light + dark)**; compare each interactive control
   (button, split + its menu, chip, select/date, focus ring) against an existing primitive-built control —
   the session-detail Resume is the reference for a split. A control you never looked at is not done.
+- **Layout — every surface scrolls to its last item, and long text is contained.** (a) Every page, view,
+  panel and dialog scrolls to its last item: nothing is clipped by a parent's `overflow:hidden` or by an
+  unbounded height. Long content scrolls inside a bounded region (the flex/grid child gets `min-height:0`
+  + `overflow:auto`), and side columns scroll independently or stick. Check desktop and the
+  ≤900px/≤600px breakpoints. (b) Long code, commands or config text never appears as loose text: it goes
+  in a labelled, collapsed disclosure (`<details>`/`<summary>`) with a one-line plain explanation, a
+  contained code box that scrolls inside its card (`min-width:0` + `overflow-x:auto`), and a Copy control
+  that does not overlap the code. Any follow-up instruction is a separate step. A shared block — e.g. a
+  Config block mounted in Setup and Help — is fixed **once**, so both surfaces inherit the fix.
 
 ## Setup and Help stays in step — every user-facing change (mandatory)
 
@@ -209,6 +218,10 @@ them is unfinished, no matter how well it runs by hand. Land them in the same ch
    tokens, `UI.*` primitives, both views/modes/palettes, and the render-smoke assertion proved red.
 8. **Setup and Help stays in step:** every user-facing change updates the help surfaces and drift tests
    named above in the same change; help text stays built-in only (no editor, override file or route).
+9. **Layout checks:** every page/view/panel/dialog scrolls to its last item (bounded region, side columns
+   scrolling independently or sticky, desktop + ≤900px/≤600px), and long code/commands/config sit in a
+   labelled collapsed disclosure with a contained scrolling code box and a Copy control clear of the code
+   — the two layout rules in the UI contract.
 
 ## Step 5 — Sync and push (always, the last step)
 In the worktree, after Step 4 is green: commit, run the **`/branch-sync`** skill so the branch has the
@@ -226,6 +239,11 @@ latest `personal/main` (rebase a solo branch, merge a shared one), re-run `make 
   green. Code without both is incomplete work — do not report a capability as done until they exist and pass.
 - **UI-touching changes follow the UI contract** (module placement + manifest, semantic tokens, `UI.*`
   primitives, both views/modes/palettes, render-smoke proof). The ratchets only go down.
+- **Layout is part of done.** No surface clips its last item: long content scrolls inside a bounded
+  region, side columns scroll independently or stick, at desktop and the ≤900px/≤600px breakpoints. Long
+  code/commands/config never sit loose — they go in a labelled collapsed disclosure with a contained
+  scrolling code box, a Copy control clear of the code, and any follow-up instruction as its own step;
+  shared blocks (Config mounted in Setup and Help) are fixed once so both surfaces inherit it.
 - **Setup and Help stays in step.** Any user-facing functionality or behaviour change updates
   `help_content.py`, the `help_state.py` checks when setup state changes, and the help drift tests in the
   same change. Help text is built-in only: never editable in the app, with no override file or route.
