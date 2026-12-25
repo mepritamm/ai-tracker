@@ -2319,6 +2319,12 @@
           if (ok) {
             if (srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
             showStatus(status, true);
+            // UI_VIEW is server-owned and this row is its only in-dialog commit:
+            // apply the saved value to this tab (the view modules listen for the
+            // document-level ui:view event UI.view.set dispatches).
+            if (key === 'UI_VIEW' && window.UI && UI.view && typeof UI.view.set === 'function') {
+              UI.view.set(resp.value === 'classic' ? 'classic' : 'cr');
+            }
             if (key === 'EXTERNAL_TERMINAL' && typeof window.termExtReset === 'function') window.termExtReset();
             // OPENROUTER_CONFIGURED is server-judged and depends only on the launcher: re-read it
             // (never derive it here) and toggle the note in place, so focus and the Saved badge survive.
@@ -2332,6 +2338,15 @@
           } else {
             srv.lastFail = {key: key, msg: (resp && resp.error) || 'request failed'};
             if (typeof onFail === 'function') onFail();
+            // A read-only refusal still switches this tab (as chooseView does),
+            // and the section re-render below must keep the picked value rather
+            // than snapping back to the old server one.
+            if (key === 'UI_VIEW' && window.UI) {
+              var picked = newVal === 'classic' ? 'classic' : 'cr';
+              if (srv.cfg && srv.cfg[key]) srv.cfg[key].value = picked;
+              if (UI.view && typeof UI.view.set === 'function') UI.view.set(picked);
+              if (UI.toast) UI.toast({title: 'View not saved', body: (resp && resp.error) || 'This view is read-only here.'});
+            }
             renderSection();   // snap every control in this section back to last-known-good
           }
         });
@@ -2500,14 +2515,14 @@
           })));
         // View picker: server-owned (config.UI_VIEW), so a switch here applies
         // everywhere (a phone on the tunnel switches the desktop too). The
-        // commit calls chooseView() (shared.js), which POSTs the key and then
-        // applies it via UI.view.set — a read-only refusal still switches this
-        // tab only and says why.
+        // commit goes through serverRow ALONE: its ok branch applies the value
+        // and its fail (read-only) branch applies it to this tab and says why —
+        // see serverRow below. Calling chooseView() here as well would POST the
+        // key a second time and then snap the control back on a refusal.
         body.appendChild(serverRow('View', 'UI_VIEW',
           'Which view the app opens in: the Control Room or the classic dashboard. Server-wide.',
           function (value, onCommit) {
             return segmented([['cr', 'Control Room'], ['classic', 'Classic']], value || 'cr', function (v) {
-              if (typeof window.chooseView === 'function') window.chooseView(v);
               onCommit(v);
             });
           }));
