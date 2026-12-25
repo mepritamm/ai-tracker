@@ -2464,6 +2464,7 @@ def _agent_file_pass(af, mt):
     files, prs, pst, spawned = {}, {}, {}, {}
     arts = {}
     plan_events = []   # plan writes in THIS agent transcript (plan view)
+    plan_errs = set()  # tool_use ids whose tool_result errored: those writes never landed
     deliveries, handbacks, successful = [], {}, set()
     segs, seg_start, last_msg_ep = [], None, 0.0
     first_ts = stop_ts = None
@@ -2560,12 +2561,14 @@ def _agent_file_pass(af, mt):
                                     "Edit" if nm == "Edit" else "NotebookEdit",
                                     finp, last_ts, by="agent", agent=aid)
                                 if pev:
+                                    pev["id"] = b.get("id")
                                     plan_events.append(pev)
                             elif nm == "Bash":                      # agents open PRs too
                                 ac = (b.get("input") or {}).get("command", "")
                                 pev = plans.plan_event("Bash", {"command": ac}, last_ts,
                                                        by="agent", agent=aid)
                                 if pev:
+                                    pev["id"] = b.get("id")
                                     plan_events.append(pev)
                                 if PR_CREATE_RE.search(ac):
                                     pr_ids.add(b.get("id"))
@@ -2580,6 +2583,8 @@ def _agent_file_pass(af, mt):
                                 if pn:
                                     pst[str(pn)] = "merged"
                         elif b.get("type") == "tool_result":         # a `gh pr create` result carries the new URL
+                            if b.get("is_error"):
+                                plan_errs.add(b.get("tool_use_id"))
                             cc = b.get("content")
                             if o.get("type") == "user" and b.get("tool_use_id") in handbacks and not b.get("is_error"):
                                 payload = cc if isinstance(cc, str) else "".join(
@@ -2616,7 +2621,8 @@ def _agent_file_pass(af, mt):
         "segs": segs, "open_start": seg_start, "last_msg_ep": last_msg_ep,
         "n_stop": n_stop, "stop_after": stop_after, "stop_ts": stop_ts, "last_ts": last_ts,
         "finished": sc.get("finished") is True, "tuid": s_str("toolUseId"),
-        "path": af, "deliveries": deliveries, "plan_events": plan_events,
+        "path": af, "deliveries": deliveries,
+        "plan_events": [e for e in plan_events if e.get("id") not in plan_errs],
         "handbacks": [(handbacks[k], k) for k in handbacks if k in successful],
         "sdepth": sd if isinstance(sd, int) and not isinstance(sd, bool) and sd > 0 else 0,
         "row": {
@@ -3562,6 +3568,7 @@ def _tp_step(state, raw, line_no):
                         e["ops"] += 1; e["last"] = ts; e["created"] = True
                     pev = plans.plan_event("Write", inp, ts)
                     if pev:
+                        pev["id"] = bid
                         state["plan_events"].append(pev)
                 elif name in EDIT_TOOLS:
                     fp = inp.get("file_path") or inp.get("notebook_path")
@@ -3571,6 +3578,7 @@ def _tp_step(state, raw, line_no):
                     pev = plans.plan_event(name if name in ("Edit", "MultiEdit") else "Edit",
                                            inp, ts)
                     if pev:
+                        pev["id"] = bid
                         state["plan_events"].append(pev)
                 elif name == "Read":
                     fp = inp.get("file_path")
@@ -3584,6 +3592,7 @@ def _tp_step(state, raw, line_no):
                         bash_cmd_text[bid] = c[:60]  # for fail_cmd above, same [:60] as _tail_scan's
                     pev = plans.plan_event("Bash", inp, ts)
                     if pev:
+                        pev["id"] = bid
                         state["plan_events"].append(pev)
                     if PR_CREATE_RE.search(c):       # its result URL is a created PR
                         pr_create_ids.add(bid)
@@ -3626,7 +3635,11 @@ def _tp_finish(st):
     st["tests"] = [cmd for cmd in st["cmds"] if cmd["kind"] == "test"]
     st["cost_tok"] = _cost_acc(st["cost_last"])
     st["context_series"] = context_series(st["ctx_points"])
-    return {k: st[k] for k in _PASS_NAMES}
+    out = {k: st[k] for k in _PASS_NAMES}
+    # A plan write whose tool_result errored (rejected, or an Edit that failed) never reached disk.
+    errs = st["errors_by_id"]
+    out["plan_events"] = [e for e in st["plan_events"] if not errs.get(e.get("id"))]
+    return out
 
 
 _TP_FOLD = Fold(_tp_init, _tp_step, _tp_finish)

@@ -1405,8 +1405,6 @@ function planSetPath(plan){
   if(el){ el.textContent=p; el.title=p; }
   // No generic safe file-open helper exists for arbitrary paths; show the path as
   // plain text rather than leave a dead control.
-  const a=$("planfile");
-  if(a){ a.style.display="none"; a.removeAttribute("href"); }
 }
 function planRenderRevisions(plan,sid,now,opts){
   opts=opts||{};

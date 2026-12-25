@@ -311,6 +311,10 @@ def read_backup(sid, name):
     path = os.path.join(config.FILE_HISTORY, sid, name)
     if not _under_root(path, config.FILE_HISTORY):
         return None
+    # O_NOFOLLOW guards only the leaf: a symlinked `<sid>/` directory would still be followed.
+    if os.path.realpath(os.path.dirname(path)) != os.path.join(
+            os.path.realpath(config.FILE_HISTORY), sid):
+        return None
     sig = _regular(path)
     if sig is None:
         return None
@@ -440,6 +444,9 @@ def _title(body, path):
 
 
 def _revisions(merged):
+    # Trim BEFORE diffing: difflib runs per kept revision, never over the whole history.
+    if len(merged) > config.PLAN_MAX_REVISIONS:
+        merged = merged[-config.PLAN_MAX_REVISIONS:]
     revs = []
     for ev in merged:
         body = ev.get("_body")
@@ -450,10 +457,6 @@ def _revisions(merged):
         revs.append({"n": len(revs) + 1, "t": ev.get("t") or "", "tool": ev.get("tool"),
                      "by": ev.get("by") or "session", "agent": ev.get("agent"),
                      "added": added, "removed": removed, "has_body": body is not None})
-    if len(revs) > config.PLAN_MAX_REVISIONS:
-        revs = revs[-config.PLAN_MAX_REVISIONS:]
-        for i, r in enumerate(revs, 1):
-            r["n"] = i
     return revs
 
 
@@ -490,7 +493,9 @@ def build(sid, events, backups, requests, files, idx=None):
         body = ""
     merged = _merged(events, backups)
     revs = _revisions(merged)
-    newest_body = next((ev.get("_body") for ev in reversed(merged) if ev.get("_body") is not None), None)
+    # Only the NEWEST revision's body can say the file matches: an older one would flag an
+    # unresolvable later Edit (e.g. replace_all) as an outside edit.
+    newest_body = merged[-1].get("_body") if merged else None
     last_rev_ep = max([_ts_epoch(ev.get("t")) for ev in merged] or [0.0])
     edited_outside = False
     if newest_body is not None:

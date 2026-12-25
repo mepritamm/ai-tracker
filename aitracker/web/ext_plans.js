@@ -3,8 +3,10 @@
 // The server owns status, status labels, counts, the project list and paging
 // (/api/plans); this view only renders what it is sent. It never derives a
 // status or a count from timestamps. Live refresh rides the existing
-// /api/events stream: ext_cr_boot.js emits `events:v` on every version bump
-// and this view reloads from offset 0 while it is the visible destination.
+// /api/events stream: ext_cr_boot.js emits `events:v` with the stream's payload.
+// While this view is visible it refreshes only when the server's `plans`
+// counter moved or a listed session changed, and it patches rows in place
+// (the open preview, the loaded pages and the scroll position stay).
 //
 // Paging (decision 14): the first load is 100 rows; an IntersectionObserver on
 // row 70 of the loaded set fetches the next 100 (offset = the server's
@@ -30,6 +32,9 @@ window.CR.plans = (function () {
   var nextOffset = null;
   var loading = false;
   var serial = 0;
+  var filterGen = 0;      // bumps on every filter reset; a refresh from an older one is dropped
+  var refreshSerial = 0;
+  var lastPlansV = null;  // the /api/events `plans` counter last seen
   var previewSerial = 0;
   var active = false;
   var openSid = null;
@@ -409,12 +414,85 @@ window.CR.plans = (function () {
     findPlanPanel();
   }
 
+  function plansUrl(offset) {
+    return '/api/plans?offset=' + encodeURIComponent(offset) + '&limit=' + PAGE +
+      (filters.status ? '&status=' + encodeURIComponent(filters.status) : '') +
+      (filters.project ? '&project=' + encodeURIComponent(filters.project) : '') +
+      (filters.q ? '&q=' + encodeURIComponent(filters.q) : '') +
+      (filters.from ? '&from=' + encodeURIComponent(filters.from) : '') +
+      (filters.to ? '&to=' + encodeURIComponent(filters.to) : '');
+  }
+
+  // Live refresh: refetch offset 0 and patch it into what is loaded. Known rows are
+  // updated in place (the open one keeps its preview), new ones are prepended; later
+  // pages, next_offset and the scroll position are left alone.
+  function refreshRows() {
+    if (!root || !els.list) return;
+    var token = ++refreshSerial;
+    var gen = filterGen;
+    fetch(plansUrl(0))
+      .then(function (r) { return r && r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (token !== refreshSerial || gen !== filterGen) return;
+        if (!data || !Array.isArray(data.plans)) return;
+        serverNow = Number(data.now) || serverNow;
+        counts = data.counts || counts;
+        projects = Array.isArray(data.projects) ? data.projects : projects;
+        var list = els.list;
+        var top = list.scrollTop || 0, height = list.scrollHeight || 0;
+        var fresh = [];
+        data.plans.forEach(function (p) {
+          if (!p || !p.sid) return;
+          if (!bySid[p.sid]) { fresh.push(p); return; }
+          bySid[p.sid] = p;
+          for (var i = 0; i < rows.length; i++) if (rows[i].sid === p.sid) { rows[i] = p; break; }
+          var old = rowNodes[p.sid];
+          if (!old || !old.item || !old.item.parentNode) return;
+          var item = rowNode(p);
+          if (p.sid === openSid) {
+            // Keep the open preview: swap only the row line.
+            var row = rowNodes[p.sid].row;
+            row.classList.add('cr-plans-row--open');
+            row.setAttribute('aria-expanded', 'true');
+            old.item.replaceChild(row, old.row);
+            rowNodes[p.sid] = { item: old.item, row: row, preview: old.preview };
+          } else {
+            old.item.parentNode.replaceChild(item, old.item);
+          }
+        });
+        if (fresh.length) {
+          if (!rows.length) clear(list);
+          var first = list.firstChild || null;
+          fresh.forEach(function (p) {
+            bySid[p.sid] = p;
+            list.insertBefore(rowNode(p), first);
+          });
+          rows = fresh.concat(rows);
+        }
+        renderChips();
+        renderProjects();
+        if (top > 0) list.scrollTop = top + Math.max(0, (list.scrollHeight || 0) - height);
+      })
+      .catch(function () {});
+  }
+
+  function onEvents(data) {
+    var pv = data && data.plans;
+    var plansMoved = pv == null || pv !== lastPlansV;
+    if (pv != null) lastPlansV = pv;
+    if (!active) return;
+    var listed = !!(data && Array.isArray(data.sessions) &&
+      data.sessions.some(function (sid) { return !!bySid[sid]; }));
+    if (plansMoved || listed) refreshRows();
+  }
+
   function load(reset) {
     if (!root) return;
     if (reset !== false) reset = true;
     if (reset) {
       // Invalidate any in-flight page; a filter change starts a fresh list.
       serial++;
+      filterGen++;
       loading = false;
       rows = [];
       bySid = {};
@@ -434,13 +512,7 @@ window.CR.plans = (function () {
     var token = ++serial;
     loading = true;
     showLoadingRow(reset);
-    var url = '/api/plans?offset=' + encodeURIComponent(offset) + '&limit=' + PAGE +
-      (filters.status ? '&status=' + encodeURIComponent(filters.status) : '') +
-      (filters.project ? '&project=' + encodeURIComponent(filters.project) : '') +
-      (filters.q ? '&q=' + encodeURIComponent(filters.q) : '') +
-      (filters.from ? '&from=' + encodeURIComponent(filters.from) : '') +
-      (filters.to ? '&to=' + encodeURIComponent(filters.to) : '');
-    fetch(url)
+    fetch(plansUrl(offset))
       .then(function (r) { return r && r.ok ? r.json() : null; })
       .then(function (data) {
         if (token !== serial) return;
@@ -549,8 +621,8 @@ window.CR.plans = (function () {
           if (!active) closePreview();
         } catch (e) {}
       });
-      ctx.on('events:v', function () {
-        try { if (active) load(true); } catch (e) {}
+      ctx.on('events:v', function (data) {
+        try { onEvents(data); } catch (e) {}
       });
     }
     if (typeof document !== 'undefined' && document.addEventListener) {

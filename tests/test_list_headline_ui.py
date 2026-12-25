@@ -39,7 +39,7 @@ SCEN = {
                                now_line="⧖ provide a username", headline=None,
                                plan={"status": "awaiting", "status_label": "Awaiting your review"}),
     "plan_hl": make_session("plan_hl", NOW - 5, headline=_hl("Plan written", band="working", label="Working"),
-                            now_line="⚙ 2 background agents",
+                            now_line="⧖ plan awaiting your review",   # the server's own now_line
                             plan={"status": "awaiting", "status_label": "Awaiting your review"}),
 }
 
@@ -131,12 +131,19 @@ class CrHeadlineRenderTests(unittest.TestCase):
         self.assertEqual(len(o["tileHl"]), 1)
         self.assertEqual(o["tileNow"], ["⚙ 2 background agents"])
 
-    def test_plan_awaiting_owns_the_structural_line_and_modifier(self):
+    def test_plan_awaiting_keeps_the_question_and_tints_the_tile(self):
         for key in ("plan_await", "plan_hl"):
             self.assertIn("cr-tile--plan-awaiting", self.O[key]["tileCls"])
-            self.assertEqual(self.O[key]["tileNow"], ["⧖ plan awaiting your review"])
         self.assertNotIn("cr-tile--plan-awaiting", self.O["job_await"]["tileCls"])
-        self.assertEqual(self.O["plan_await"]["tilePlain"], [])
+        # The session's question wins the line; the tint alone carries the plan.
+        self.assertEqual(self.O["plan_await"]["tilePlain"], ["provide a username"])
+        self.assertEqual(self.O["plan_await"]["tileNow"], [])
+        # A headline tile shows the server's now_line, never a client-built plan line.
+        self.assertEqual(self.O["plan_hl"]["tileNow"], ["⧖ plan awaiting your review"])
+
+    def test_board_does_not_hard_code_the_plan_line(self):
+        with open(os.path.join(_ROOT, "aitracker", "web", "ext_cr_board.js"), encoding="utf-8") as fh:
+            self.assertNotIn("plan awaiting your review", fh.read())
 
 
 _CLASSIC_TAIL = r"""

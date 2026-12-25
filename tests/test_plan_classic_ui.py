@@ -175,11 +175,11 @@ class PlanHostTests(unittest.TestCase):
     def test_index_has_the_card_and_required_ids(self):
         html = _websrc.read("index.html")
         ids = ("card_plan", "planst", "planres", "planwide", "planflag", "plantitle",
-               "planbody", "planrevs", "plandiff", "planpath", "planfile")
+               "planbody", "planrevs", "plandiff", "planpath")
         for ident in ids:
             self.assertRegex(html, r"\bid=" + re.escape(ident) + r"\b", ident)
         self.assertIn("<symbol id=i-copy ", html)
-        self.assertNotIn("Plan on the go", html)
+        self.assertNotIn("plan on the go", html.lower())
         self.assertLess(html.index("id=ext_vt"), html.index("id=card_plan"))
         self.assertLess(html.index("id=card_plan"), html.index("class=statecol"))
 
@@ -191,7 +191,7 @@ class PlanHostTests(unittest.TestCase):
     def test_notes_rename_is_complete_in_web(self):
         for name in os.listdir(_websrc.WEB):
             if name.endswith((".js", ".css", ".html")):
-                self.assertNotIn("Plan on the go", _websrc.read(name), name)
+                self.assertNotIn("plan on the go", _websrc.read(name).lower(), name)
 
 
 if __name__ == "__main__":

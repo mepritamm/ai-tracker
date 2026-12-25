@@ -375,3 +375,7 @@ the classic leg; both were verified here (the board modifier/CSS and all six lab
   `agentplan`; `/api/plans?limit=2` returns paged rows with `next_offset`; `/api/session?id=849bdd21…`
   carries `plan` (2 revisions, `edited_outside: false`); `/api/plan?id=…&rev=2` returns the body; a
   `../etc` id is 400.
+
+## Known limits
+
+- Plans index paging is by offset: if plans change between two page loads, a row that re-sorts across the page boundary can be skipped (duplicates are dropped by sid); reopening the view or changing a filter reloads from offset 0 and brings it back.

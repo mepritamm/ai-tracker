@@ -72,7 +72,7 @@ class PlansIndexSourceTests(unittest.TestCase):
         self.assertIn("if (view === 'plans' && window.CR.plans && typeof window.CR.plans.load === 'function') window.CR.plans.load();", boot)
         self.assertIn("window.CR.openPlans = function () { setView('cr'); go('plans'); }", boot)
         self.assertIn("UI.nav.on('plans'", boot)
-        self.assertIn("emit('events:v')", boot)
+        self.assertIn("emit('events:v', data)", boot)
         self.assertIn("els.viewPlans = slots && slots.plans", boot)
 
     def test_css_is_token_only_and_wide(self):
@@ -151,6 +151,28 @@ var ctx = {
   fmt: { relTime: function (s) { return Math.max(0, Math.round(s)) + 's ago'; } },
   markdown: function (t) { var d = document.createElement('div'); d.textContent = t; return d; }
 };
+
+// The shared fake DOM appends on insertBefore and has no replaceChild/firstChild;
+// the live refresh patches rows in place, so give elements made from here on both.
+makeReal = (function (orig) {
+  return function (tag) {
+    var el = orig(tag);
+    function detach(c) { if (c && c.parentNode && c.parentNode._children) {
+      var i = c.parentNode._children.indexOf(c); if (i >= 0) c.parentNode._children.splice(i, 1); } }
+    el.insertBefore = function (c, ref) {
+      if (!c) return c; detach(c);
+      var i = ref ? el._children.indexOf(ref) : -1;
+      if (i < 0) el._children.push(c); else el._children.splice(i, 0, c);
+      c.parentNode = el; return c;
+    };
+    el.replaceChild = function (n, o) {
+      var i = el._children.indexOf(o); if (i < 0) return o;
+      detach(n); el._children.splice(i, 1, n); n.parentNode = el; o.parentNode = null; return o;
+    };
+    Object.defineProperty(el, 'firstChild', { get: function () { return el._children[0] || null; } });
+    return el;
+  };
+})(makeReal);
 
 var root = makeReal('div');
 docBody.appendChild(root);
@@ -236,11 +258,49 @@ function text(node) { return allTextIn(node); }
   firstRow._listeners.click({target: firstRow, stopPropagation: function () {}});
   out.previewClosed = previews[0] ? previews[0].hidden === true : null;
 
-  // /api/events bridge: active view reloads from offset 0.
+  // /api/events bridge: refresh only on a moved `plans` counter or a listed session,
+  // patching in place (open preview, loaded pages and scroll position kept).
+  __io.cb([{isIntersecting: true}]);
+  await __wait(); await __wait();
+  out.loadedBeforeEvents = rows().length;
+  var row0 = rows()[0];
+  row0._listeners.click({target: row0, stopPropagation: function () {}});
+  await __wait(); await __wait();
+  var list = queryAllReal(slots.plans, '.cr-plans-list')[0];
+  list.scrollTop = 500;
+  function fire(data) { __handlers['events:v'].forEach(function (fn) { fn(data); }); }
+  function previewOpen() {
+    var pv = queryAllReal(slots.plans, '.cr-plans-preview').filter(function (p) { return !p.hidden; });
+    return pv.length === 1 && allTextIn(pv[0]).indexOf('Plan 0') >= 0;
+  }
   var before = __requests.length;
-  __handlers['events:v'][0]();
+  fire({list: 10, plans: 7, sessions: []});           // first counter seen: refresh
   await __wait(); await __wait();
   out.eventUrl = __requests[before];
+  out.eventFetches = __requests.length - before;
+  before = __requests.length;
+  fire({list: 11, plans: 7, sessions: ['other']});    // same counter, unlisted session
+  await __wait(); await __wait();
+  out.unchangedFetches = __requests.length - before;
+  before = __requests.length;
+  fire({list: 12, plans: 7, sessions: ['sid-5']});    // a listed session changed
+  await __wait(); await __wait();
+  out.listedFetches = __requests.length - before;
+  __plans.unshift({sid: 'sid-new', title: 'Plan new', project: 'alpha', cwd: '/tmp/pn',
+                   path: '/tmp/plans/sid-new-drafts/plan-for-review.md', kind: 'draft',
+                   updated_at: 2000050, status: 'awaiting', status_label: 'Awaiting your review',
+                   revisions: null, live: false, unread: false});
+  __plans[1] = Object.assign({}, __plans[1], {title: 'Plan 0 edited'});
+  before = __requests.length;
+  fire({list: 13, plans: 8, sessions: []});           // the plans counter moved
+  await __wait(); await __wait();
+  out.movedFetches = __requests.length - before;
+  out.movedUrl = __requests[before];
+  out.rowsAfter = rows().length;
+  out.firstTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[0]);
+  out.patchedTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[1]);
+  out.previewKept = previewOpen();
+  out.scrollKept = list.scrollTop;
 
   // The Plans pill counts server rows whose plan.status is "awaiting".
   window.CR.board.update({sessions: __BOARD_SESSIONS__, now: 2000100});
@@ -317,6 +377,21 @@ class TestPlansIndexRender(unittest.TestCase):
 
     def test_events_bridge_reloads_from_zero(self):
         self.assertIn("offset=0", self.out["eventUrl"])
+        self.assertEqual(self.out["eventFetches"], 1)
+
+    def test_events_refresh_only_on_plans_or_listed_session(self):
+        self.assertEqual(self.out["unchangedFetches"], 0)
+        self.assertEqual(self.out["listedFetches"], 1)
+        self.assertEqual(self.out["movedFetches"], 1)
+        self.assertIn("offset=0", self.out["movedUrl"])
+
+    def test_events_refresh_patches_in_place(self):
+        self.assertGreater(self.out["loadedBeforeEvents"], 100)
+        self.assertEqual(self.out["rowsAfter"], self.out["loadedBeforeEvents"] + 1)
+        self.assertEqual(self.out["firstTitle"], "Plan new")
+        self.assertEqual(self.out["patchedTitle"], "Plan 0 edited")
+        self.assertTrue(self.out["previewKept"])
+        self.assertEqual(self.out["scrollKept"], 500)
 
     def test_pill_count_is_the_server_awaiting_rows(self):
         self.assertEqual(self.out["pillCountText"], "2")

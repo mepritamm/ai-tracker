@@ -3586,7 +3586,7 @@
       }
       return rowHtml;
     }).join("");
-    var body = '<div class="crd-plan-head"><span class="tn-emo-n" aria-hidden="true">' + svgIcon(ctx, "note") + '</span> PLAN ON THE GO · ' + notes.length + ' notes <button data-act="note-pause">' + (queue.paused?'Resume queue':'Pause queue') + '</button></div>' +
+    var body = '<div class="crd-plan-head"><span class="tn-emo-n" aria-hidden="true">' + svgIcon(ctx, "note") + '</span> Notes · ' + notes.length + ' notes <button data-act="note-pause">' + (queue.paused?'Resume queue':'Pause queue') + '</button></div>' +
       (useNoteItem
         ? (notes.length ? '<div class="crd-note-list"></div>' : emptyHtml("No notes queued", "Jot one below — it'll queue for delivery."))
         : (rows || emptyHtml("No notes queued", "Jot one below — it'll queue for delivery."))) +

@@ -383,8 +383,11 @@ window.CR = window.CR || {};
           }
         } catch (e) {}
         // The Plans index refreshes from this same stream (no second
-        // EventSource / poller): ext_plans.js listens for `events:v`.
-        emit('events:v');
+        // EventSource / poller): ext_plans.js listens for `events:v` and reads
+        // the payload's `plans` counter and `sessions`.
+        var data = null;
+        try { data = JSON.parse(ev && ev.data); } catch (e) { data = null; }
+        emit('events:v', data);
         loadSide();
         if (cur) poll();
       });

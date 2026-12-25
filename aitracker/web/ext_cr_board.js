@@ -3160,19 +3160,17 @@ window.CR = window.CR || {};
     // already dropped a now_line that merely repeats the headline). No headline -> today's tile.
     function tileLine(s, state) {
       var hl = headlineEl(s.headline, 'cr-tile-line cr-tile-line--hl');
-      // Plan-awaiting is orthogonal to the session state (a working session can
-      // still wait on a plan review), so it owns this structural second line.
-      var planLine = (s.plan && s.plan.status === 'awaiting') ? '⧖ plan awaiting your review' : '';
+      // A plan awaiting review shows through the tile's tint (cr-tile--plan-awaiting) and the
+      // server's now_line; the session's own question keeps this line.
+      var nowLine = (typeof s.now_line === 'string') ? s.now_line.trim() : '';
       if (!hl) {
-        if (planLine) return [h('div', { class: 'cr-tile-line cr-tile-line--now' }, [planLine])];
-        if (state === 'awaiting') return [h('div', { class: 'cr-tile-line' }, [s.needs || s.prompt || ''])];
-        var nowLine = (typeof s.now_line === 'string') ? s.now_line.trim() : '';
+        if (state === 'awaiting') return [h('div', { class: 'cr-tile-line' }, [s.needs || s.prompt || nowLine])];
         // no now_line -> no second line at all, never s.prompt
         return [nowLine ? h('div', { class: 'cr-tile-line cr-tile-line--now' }, [nowLine]) : null];
       }
-      var sub = planLine || ((state === 'awaiting')
+      var sub = (state === 'awaiting')
         ? ((s.needs && !s.headline.covers_needs) ? '⧖ ' + s.needs : '')
-        : ((typeof s.now_line === 'string') ? s.now_line.trim() : ''));
+        : nowLine;
       return [hl, sub ? h('div', { class: 'cr-tile-line cr-tile-line--now' }, [sub]) : null];
     }
 

@@ -73,7 +73,7 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
         self.assertLess(block.index('["agentplan"'), block.index('["prs"'))
         # The notes panel id is the saved-layout key: only its label changes.
         self.assertIn('["plan", "Notes"]', block)
-        self.assertNotIn("Plan on the go", self.detail)
+        self.assertNotIn("plan on the go", self.detail.lower())
 
     def test_main_render_pass_paints_the_panel_with_the_live_session(self):
         self.assertRegex(
@@ -132,7 +132,7 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
         from tests import _websrc
         for name in os.listdir(_websrc.WEB):
             if name.endswith((".js", ".css", ".html")):
-                self.assertNotIn("Plan on the go", _websrc.read(name), name)
+                self.assertNotIn("plan on the go", _websrc.read(name).lower(), name)
 
     def test_board_tint_and_css_are_present(self):
         # Done by the classic leg; this leg must not regress it.

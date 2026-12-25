@@ -23,7 +23,10 @@ class EventStreamTests(unittest.TestCase):
         self.auggie = os.path.join(self.tmp.name, 'auggie')
         os.makedirs(os.path.join(self.projects, 'project'))
         os.makedirs(self.auggie)
+        self.plans = os.path.join(self.tmp.name, 'plans')
+        os.makedirs(self.plans)
         for name, value in {'PROJECTS': self.projects, 'AUGGIE_SESSIONS': self.auggie,
+                            'PLANS': self.plans,
                             'AUTH': '', 'FLAGS_FILE': os.path.join(self.tmp.name, 'flags.json'),
                             'NOTES_FILE': os.path.join(self.tmp.name, 'notes.json'),
                             'TITLES_FILE': os.path.join(self.tmp.name, 'titles.json'),
@@ -41,6 +44,7 @@ class EventStreamTests(unittest.TestCase):
             events._version = 0
             events._cfg_version = 0
             events._cfg_stamp = None
+            events._plans_version = 0
             events._tracked.clear()
             events._session_versions.clear()
         self.srv = server.Server(('127.0.0.1', 0), server.Handler)
@@ -95,7 +99,7 @@ class EventStreamTests(unittest.TestCase):
                 data = json.loads(response.readline().decode()[6:])
                 self.assertEqual(response.readline(), b'\n')
                 self.assertLess(time.monotonic() - started, 3, 'stream notification exceeded 3 s')
-                self.assertEqual(set(data), {'list', 'sessions', 'cfg'})
+                self.assertEqual(set(data), {'list', 'plans', 'sessions', 'cfg'})
                 if sid is not None:
                     self.assertIn(sid, data['sessions'])
         finally:
@@ -162,6 +166,22 @@ class EventStreamTests(unittest.TestCase):
             t = threading.Thread(target=events._watch, daemon=True); t.start(); t.join(.2)
             self.assertFalse(t.is_alive())
             self.assertFalse(events._started)
+
+    def test_plan_file_bumps_plans_counter_and_transcript_does_not(self):
+        sid = '11111111-2222-3333-4444-555555555555'
+        transcript = Path(self.projects, 'project', 'one.jsonl')
+        transcript.write_text('a')
+        events.remember([{'id': 'one', 'mtime': 1}])
+        events.sweep()
+        os.makedirs(os.path.join(self.plans, sid + '-drafts'))
+        Path(self.plans, sid + '-drafts', 'plan-for-review.md').write_text('# Plan\n')
+        events.sweep()
+        self.assertEqual(events._version, 1)
+        self.assertEqual(events._plans_version, 1)
+        transcript.write_text('changed')
+        events.sweep()
+        self.assertEqual(events._version, 2)
+        self.assertEqual(events._plans_version, 1)
 
     def test_running_state_and_app_state_bump(self):
         with tempfile.TemporaryDirectory() as live, mock.patch.object(config, 'LIVE_SESSIONS_DIR', live):

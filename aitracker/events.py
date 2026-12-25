@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from . import config
+from . import config, plans
 from .providers import claude
 from .util import safe_path_component
 
@@ -20,6 +20,7 @@ _started = False
 _version = 0
 _cfg_version = 0
 _cfg_stamp = None
+_plans_version = 0
 _session_versions = {}
 _tracked = {}
 _previous = None
@@ -74,12 +75,15 @@ def _fingerprint():
     # Pid-file directory and file timestamps only; no process or transcript reads.
     pidfiles = glob.glob(os.path.join(config.LIVE_SESSIONS_DIR, '*.json'))
     live = tuple((p, _stat(p)) for p in sorted(pidfiles))
-    return (static, (_stat(config.LIVE_SESSIONS_DIR), live)), {sid: (path, _stat(path)) for sid, path in paths.items()}
+    # Plan files: stat-only and memoized (plans.index); an edit made outside any session moves it.
+    plan_sig = tuple(sorted((sid, e["mtime"], e["size"]) for sid, e in plans.index().items()))
+    return ((static, (_stat(config.LIVE_SESSIONS_DIR), live)),
+            {sid: (path, _stat(path)) for sid, path in paths.items()}, plan_sig)
 
 
 def sweep():
     """Take one watcher sample; publish a version only when it changes."""
-    global _previous, _version, _cfg_version, _cfg_stamp
+    global _previous, _version, _cfg_version, _cfg_stamp, _plans_version
     current = _fingerprint()
     cfg = _stat(config.CONFIG_FILE)
     with _lock:
@@ -91,6 +95,8 @@ def sweep():
         if old is None or current == old:
             return
         _version += 1
+        if current[2] != old[2]:
+            _plans_version = _version
         changed = {sid for sid in current[1].keys() | old[1].keys()
                    if current[1].get(sid) != old[1].get(sid)}
         for sid in changed:
@@ -167,11 +173,13 @@ def stream(handler, parsed):
                     _lock.wait(timeout=min(WATCH_SECONDS, max(0, ping_at - time.monotonic())))
                 version = _version
                 cfg = _cfg_version
+                plans_v = _plans_version
                 changed = [sid for sid, v in _session_versions.items() if v > seen]
             if _disconnected(handler.connection):
                 break
             if version != seen:
-                payload = json.dumps({'list': version, 'sessions': sorted(changed), 'cfg': cfg}, separators=(',', ':'))
+                payload = json.dumps({'list': version, 'plans': plans_v, 'sessions': sorted(changed), 'cfg': cfg},
+                                     separators=(',', ':'))
                 handler.wfile.write(('event: v\ndata: ' + payload + '\n\n').encode())
                 handler.wfile.flush()
                 seen = version

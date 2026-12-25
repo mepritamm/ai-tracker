@@ -36,6 +36,12 @@ def user(text, ts, sid=SID):
             "message": {"role": "user", "content": text}}
 
 
+def tool_error(tid, ts, sid=SID, text="The user doesn't want to proceed with this tool use."):
+    return {"type": "user", "timestamp": ts, "sessionId": sid,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "is_error": True, "content": text}]}}
+
+
 def write_jsonl(path, rows):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
@@ -217,6 +223,18 @@ class BackupTests(_Env):
         except OSError:
             self.skipTest("no symlinks")
         self.assertIsNone(plans.read_backup(SID, link))
+
+    def test_symlinked_sid_dir_is_refused(self):
+        real = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(real)
+        name = "609e1d9cc2c651d5@v2"
+        with open(os.path.join(real, name), "w") as fh:
+            fh.write("outside body")
+        try:
+            os.symlink(real, os.path.join(self.fh_dir, SID))
+        except OSError:
+            self.skipTest("no symlinks")
+        self.assertIsNone(plans.read_backup(SID, name))
 
 
 class TailScanTests(_Env):
@@ -423,6 +441,62 @@ class PlanBuildTests(_Env):
         self.assertEqual(first["body"], bodies[5])
         self.assertEqual(last["body"], bodies[-1])
         self.assertIsNone(plans.revision(SID, 41, events, backups))
+
+    def test_revision_cap_diffs_only_kept_revisions(self):
+        base = self._base()
+        bodies = ["# Plan\n\nv%d\n" % i for i in range(45)]
+        p = self.write_plan(bodies[-1], mtime=base + 100)
+        rows = [user("plan", iso(base))]
+        for i, b in enumerate(bodies):
+            rows.append(tool_use("Write", {"file_path": p, "content": b},
+                                 iso(base + i + 1), tid="w%d" % i))
+        self.parse(self.transcript(rows))
+        events, backups = C.ClaudeProvider().plan_events(SID)
+        calls = []
+        real = plans._counts
+        with mock.patch.object(plans, "_counts", lambda a, b: calls.append(1) or real(a, b)):
+            plans.build(SID, events, backups, [], [])
+        self.assertLessEqual(len(calls), config.PLAN_MAX_REVISIONS)
+
+    def test_replace_all_edit_is_not_edited_outside(self):
+        base = self._base()
+        p = self.write_plan("# P\ny\ny\n", mtime=base + 21)
+        rows = [user("plan", iso(base)),
+                tool_use("Write", {"file_path": p, "content": "# P\nx\nx\n"}, iso(base + 10)),
+                tool_use("Edit", {"file_path": p, "old_string": "x", "new_string": "y",
+                                  "replace_all": True}, iso(base + 20), tid="e1")]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertFalse(plan["edited_outside"])
+
+    def test_rejected_write_is_not_a_revision(self):
+        base = self._base()
+        body = "# Plan\n"
+        p = self.write_plan(body, mtime=base + 10)
+        rows = [user("plan", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body}, iso(base + 10)),
+                tool_use("Write", {"file_path": p, "content": "# Rejected\n"},
+                         iso(base + 20), tid="t2"),
+                tool_error("t2", iso(base + 21))]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertEqual(len(plan["revisions"]), 1)
+        self.assertFalse(plan["edited_outside"])
+
+    def test_rejected_agent_write_is_not_a_revision(self):
+        base = self._base()
+        body = "# Plan\n"
+        p = self.write_plan(body, mtime=base + 10)
+        main = self.transcript([user("go", iso(base)),
+                                tool_use("Write", {"file_path": p, "content": body}, iso(base + 10))])
+        agent_dir = os.path.join(self.projects, "proj", SID, "subagents")
+        write_jsonl(os.path.join(agent_dir, "agent-x.jsonl"), [
+            {"type": "assistant", "timestamp": iso(base + 20),
+             "message": {"role": "assistant", "content": [
+                 {"type": "tool_use", "id": "a1", "name": "Write",
+                  "input": {"file_path": p, "content": "# Rejected\n"}}]}},
+            tool_error("a1", iso(base + 21))])
+        plan = self.parse(main)["plan"]
+        self.assertEqual(len(plan["revisions"]), 1)
+        self.assertFalse(plan["edited_outside"])
 
     def test_revision_body_rebuild_matches_file(self):
         base = self._base()
