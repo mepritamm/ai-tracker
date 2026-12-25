@@ -455,3 +455,21 @@ Touched modules (one process each, `unset TRACKER_AUTH OR_KEY_CMD`), all OK:
 `test_page_bundle` 15, `test_tunnel_readonly` 40, `test_cr_routes` 41,
 `test_config_cas` 6 (plus manifest consumers `test_capability_table` +
 `test_cr_topsearch` 15). Full gate deferred to the push, per the contract.
+
+## Follow-up ship prep (2026-12-25)
+
+- Rebased `help-ui-contract` onto `personal/main` f037be2 with no conflicts and
+  verified both commits: help controls use `UI.*` primitives, and help editing is
+  gone (no editor, route or override file; tests assert the removal). Removed the
+  last stale "editable help text" copy from the Setup and Help topic.
+- `tracker-gap`: added "Setup and Help stays in step" after the UI contract, Step 4
+  item 8, a Rules bullet, and the description phrase (1196 chars).
+- `tracker-push`: the shared-checkout edit was refused by worktree isolation; the
+  exact 1c, Rules and description text is in `reports/tracker-push-1c.md`.
+- Generic-name checks over `personal/main..HEAD`: clean.
+- Gates on df4ce74 (base f037be2): 8 UI modules OK (26/27/22/11/8/19/10/9), 4 help
+  modules OK (14/9/51/8), and `make check` printed `selfcheck ok`.
+- Pushed `personal/help-ui-contract` at df4ce74.
+- Clauses discharged: tracker-gap's Setup and Help section, Step 4 item 8, Rules
+  bullet and description; tracker-push 1c written for primary-checkout application;
+  built-in-only help.
