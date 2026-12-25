@@ -158,6 +158,14 @@ part of "done" for every UI change.
   `tests/test_render_smoke.py` fixture/assertion: the render path executes, the panel is non-empty, no
   console error is captured, and no internal label leaks into visible text. **Prove each new test red** —
   revert the fix or inject the fault — before trusting it.
+- **Pre-commit UI gate — BEFORE you commit any new or changed UI surface, do both.** (a) Run
+  `tests/test_ui_control_classes.py`: every class a control hands the shared `termSplit` (`primaryCls`
+  /`caretCls`) must be defined in `web/*.css`, and no surface may invent a control class. A split button's
+  look comes only from the caller's class, so an invented name (`cr-plans-resume-btn`, 2026-12) renders a
+  native, unthemed `<button>` and still slips past the `UI.*`-construction assertions. (b) Start a server,
+  open the surface, and **screenshot it in both palettes (light + dark)**; compare each interactive control
+  (button, split + its menu, chip, select/date, focus ring) against an existing primitive-built control —
+  the session-detail Resume is the reference for a split. A control you never looked at is not done.
 
 ## Setup and Help stays in step — every user-facing change (mandatory)
 

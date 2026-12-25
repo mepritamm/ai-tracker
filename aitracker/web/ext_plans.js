@@ -104,10 +104,14 @@ window.CR.plans = (function () {
     } catch (e) { resumable = true; }
     var split;
     try {
+      // The split widget only adds layout classes; appearance comes from the
+      // caller's primaryCls/caretCls. Use the control room's own button class
+      // (the same one the detail header and Plan for review panel pass), never
+      // an invented name with no CSS — that renders a native, unthemed button.
       split = termSplit({
         key: keyPrefix + sid,
-        primaryCls: 'cr-plans-resume-btn',
-        caretCls: 'cr-plans-resume-btn',
+        primaryCls: 'crd-btn crd-btn-solid',
+        caretCls: 'crd-btn crd-btn-solid',
         resumable: resumable,
         titles: { resume: 'Resume this session to answer', open: 'Open a terminal to answer' }
       });

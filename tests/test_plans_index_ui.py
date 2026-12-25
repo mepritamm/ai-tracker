@@ -276,6 +276,10 @@ function text(node) { return allTextIn(node); }
   var body = queryAllReal(slots.plans, '.cr-plans-preview-body')[0];
   out.previewBody = body ? body.innerHTML : '';
   out.previewHasResume = previews[0] ? queryAllReal(previews[0], '.tsplit').length > 0 : false;
+  var __pvBtn = previews[0] ? queryAllReal(previews[0], '.tsplit-primary')[0] : null;
+  out.previewResumePrimaryClass = __pvBtn ? __pvBtn.className : null;
+  var __rowBtn = rows()[0] ? queryAllReal(rows()[0], '.tsplit-primary')[0] : null;
+  out.rowResumePrimaryClass = __rowBtn ? __rowBtn.className : null;
   var openBtn = queryAllReal(slots.plans, '.cr-plans-open-session')[0];
   var __navOpen = [];
   UI.nav.open = function (target, args) { __navOpen.push([target, args]); };
@@ -401,6 +405,10 @@ class TestPlansIndexRender(unittest.TestCase):
         self.assertIn("Plan 0", self.out["previewBody"])
         self.assertIn("mdh", self.out["previewBody"])
         self.assertTrue(self.out["previewHasResume"])
+        # The Resume split is a themed control-room button in BOTH places it is
+        # rendered (the row and the preview), not an unstyled native <button>.
+        self.assertIn("crd-btn", self.out["previewResumePrimaryClass"])
+        self.assertIn("crd-btn", self.out["rowResumePrimaryClass"])
         self.assertEqual(self.out["openNav"], ["session", {"id": "sid-0", "panel": "agentplan"}])
         self.assertEqual(self.out["openCtxGo"], 0)
         self.assertTrue(self.out["previewClosed"])
