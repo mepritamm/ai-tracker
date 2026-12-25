@@ -151,6 +151,32 @@ def _fixture_details():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _help_fixture():
+    """A deterministic /api/help + /api/help/state pair for the help view.
+
+    Same shape the help exec tests use: every step to do, nothing next, no
+    config values. The view's content is server-owned, so the smoke only
+    needs a valid manifest/state to render the real HELP.frame path.
+    """
+    from aitracker import help_content
+    manifest = help_content.manifest()
+    steps, guides = {}, {}
+    for guide in manifest.get("guides", []):
+        gsteps = guide.get("steps", [])
+        for step in gsteps:
+            steps[guide["id"] + "." + step["id"]] = {
+                "status": "todo", "detail": "", "needs": list(step.get("needs") or [])
+            }
+        guides[guide["id"]] = {
+            "done": 0, "total": len(gsteps), "optional_open": 0
+        }
+    state = {
+        "viewer": {"local": True, "readonly": False, "terminal": True},
+        "cfg": {}, "steps": steps, "guides": guides, "next": [],
+    }
+    return manifest, state
+
+
 # ---------------------------------------------------------------------------
 # The driver. It is defined BEFORE the bundle and scheduled with the REAL
 # node setTimeout (the shim replaces window.setTimeout with a no-op), so it
@@ -242,8 +268,20 @@ function __rsObsClassic() {
     bodyLabel: __rsVisible(document.body).indexOf("Context history data") >= 0
   };
 }
+function __rsObsHelp(node) {
+  var screen = __rsQ(node, ".cr-help-screen");
+  return {
+    screen: !!screen,
+    title: __rsRaw(__rsQ(node, ".cr-help-title")),
+    nav: __rsAll(node, ".cr-help-nav").length,
+    guides: __rsAll(node, ".cr-help-guide-card").length,
+    nextCards: __rsAll(node, ".cr-help-next-card").length,
+    text: __rsVisible(screen),
+    label: __rsVisible(screen).indexOf("Context history data") >= 0
+  };
+}
 function __rsDriver() {
-  var OUT = {load: {}, providers: {}, errors: __rsErrs};
+  var OUT = {load: {}, providers: {}, help: {}, errors: __rsErrs};
   // The sentinel is appended AFTER the whole assembled bundle (see
   // _run_smoke): it only runs if every shared/app/ext file evaluated to the
   // end, so a throw in any ext_* file leaves it false.
@@ -295,6 +333,15 @@ function __rsDriver() {
       p.classic = __rsObsClassic();
     });
   });
+  __rsPhaseRun("help", function () {
+    var hroot = document.createElement("div");
+    document.body.appendChild(hroot);
+    window.CR.help.setData(window.__HELP_MANIFEST__, window.__HELP_STATE__);
+    window.CR.help.mount(hroot, {});
+    window.location.hash = "#help";
+    window.CR.help.route();
+    OUT.help = __rsObsHelp(hroot);
+  });
   __rsPhase = "done";
   console.log("===RENDER_SMOKE===" + JSON.stringify(OUT));
 }
@@ -312,6 +359,7 @@ __nodeST(function () {
 def _run_smoke(web_dir, details, dark, mutate=None, inject_label=False, timeout=45):
     """Run the assembled bundle in node; return the driver's observation dict."""
     bundle = _bundle_from(_build_page(web_dir))
+    help_manifest, help_state = _help_fixture()
     if mutate is not None:
         bundle = mutate(bundle)
     # End-of-bundle sentinel: appended after every ext_*.js, so any load-time
@@ -324,11 +372,15 @@ def _run_smoke(web_dir, details, dark, mutate=None, inject_label=False, timeout=
         "globalThis.__DETAILS__ = %s;\n"
         "globalThis.__STATIC_BODY__ = %s;\n"
         "globalThis.__INJECT_LABEL__ = %s;\n"
+        "globalThis.__HELP_MANIFEST__ = %s;\n"
+        "globalThis.__HELP_STATE__ = %s;\n"
     ) % (
         "true" if dark else "false",
         json.dumps(details),
         json.dumps(_static_body(web_dir)),
         "true" if inject_label else "false",
+        json.dumps(help_manifest),
+        json.dumps(help_state),
     )
     theme_boot = (
         "try { document.documentElement.setAttribute('data-theme', %s); "
@@ -470,6 +522,22 @@ class TestRenderSmoke(unittest.TestCase):
                 self.assertTrue(hb["hbText"].strip(), "%s/%s: heartbeat body empty" % (theme, provider))
                 self.assertTrue(sp["spineText"].strip() or sp["spineBar"].strip(),
                                 "%s/%s: spine body empty" % (theme, provider))
+
+    def test_setup_and_help_view_renders_without_label_leak(self):
+        for theme, obs in self.obs.items():
+            self._assert_no_errors(obs, ("help",))
+            help_view = obs["help"]
+            self.assertTrue(help_view["screen"],
+                            "%s: Setup and Help rendered no screen" % theme)
+            self.assertIn("Learn ai-tracker by setting it up", help_view["title"],
+                          "%s: Setup and Help title missing" % theme)
+            self.assertGreater(help_view["guides"], 0,
+                               "%s: Setup and Help rendered no guides" % theme)
+            self.assertTrue(help_view["text"].strip(),
+                            "%s: Setup and Help panel is empty" % theme)
+            self.assertFalse(help_view["label"],
+                             "%s: %r is a visible Setup and Help text node" %
+                             (theme, _LABEL))
 
     def test_no_raw_context_label_is_a_visible_text_node(self):
         for theme, obs in self.obs.items():

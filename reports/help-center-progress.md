@@ -342,3 +342,88 @@ Commit: 0e5ae75 (Fix Setup and Help review findings). Full gate: green
 - Pushed `personal worktree-setup-and-help` (branch only, never main): `git push personal worktree-setup-and-help` created the remote branch (new branch, no force).
 - Primary checkout: no `help-widget-*` / `help-center-*` drafts were left behind, so nothing
   was moved or deleted.
+
+## UI-contract follow-up (user-approved, 2026-12-25)
+> "approving any follow-up with the fixes with /tracker-gap and then /branch-sync then /tracker-push and gates will run only once right before the push"
+
+| Clause | Status |
+|---|---|
+| Fix the UI-contract audit findings through /tracker-gap | not discharged |
+| Run /branch-sync, then /tracker-push | not discharged |
+| Run the full gate only once, right before the push; between edits, run only the touched modules | not discharged |
+
+### Follow-up additions (user, 2026-12-25)
+> "also I would like to remove this edditing of help contents in that same view. That should never happen, also I would like you to update the tracker-gap and tracker-push skill for any change in functionality and behavior the 'setup and help' should be updated automatically. check with the 'tracker-refinements-ui' session update those skills on top of that session's changes"
+
+| Clause | Status |
+|---|---|
+| Remove help-content editing entirely: the Edit this topic UI, the `?edit=` route, `POST /api/help/override`, `help_overrides.json` and its data note, plus the tests, README and docs that mention them. This reverses decisions 1 and 5. | not discharged |
+| tracker-gap: any change to behaviour must update Setup and Help (help_content.py plus its drift tests) in the same change | not discharged |
+| tracker-push: a preflight blocker that checks Setup and Help is in step with the change | not discharged |
+| Build the skill edits on top of the tracker-refinements-ui session's skills-ui-contract branch (coordinated by message) | not discharged |
+
+## UI-contract fixes (2026-12-25)
+
+Branch `help-ui-contract` off `personal/main` (c9b3f0e). Scope: the five
+findings in `reports/help-center-ui-contract-audit.md`, fixed in this worktree
+only (no subagents, no push). Touched-module runs were one process per module
+with `TRACKER_AUTH`/`OR_KEY_CMD` unset; the full gate is deferred to the push.
+
+- **F1 (primitives, HIGH) — fixed.** `ext_zzz_help.js` now builds its controls
+  through `UI.button`, `UI.chip`, `UI.card`, `UI.toast` and `UI.icon` (24 call
+  sites; zero `HELP.h('button')` left). Deleted `.cr-help-btn`, `.cr-help-chip*`
+  and `.cr-help-undo*` from `ext_zzz_help.css`. Kept every label, data
+  attribute, test hook class (`cr-help-save`, `cr-help-apply`, `cr-help-go`,
+  `cr-help-ask`, `cr-help-refresh`, `cr-help-edit`, `cr-help-undo*`,
+  `cr-help-chip--edited`, …), aria name and disabled/`hidden` behaviour. One
+  control stays hand-built: the "Start this step" / "Open step" CTA is an
+  `<a href>` (link semantics — new tab, middle-click), which `UI.button` cannot
+  express because it renders a `<button>`; it now wears the shared
+  `ui-btn ui-button` classes with `data-kind`/`data-size` instead of the deleted
+  `.cr-help-btn` CSS. The undo bar is `UI.toast` (message, Undo action, 10 s
+  timer, `role=status`); the primitive has no close-button slot, so the
+  existing explicit Dismiss control is a `UI.button` icon appended to the
+  toast node, keeping its `aria-label="Dismiss"` and `.cr-help-undo-close`
+  hook. Tests: `test_help_screen_exec` (57), `test_help_blocks_exec` (8),
+  `test_ui_modules` (26). Red-proofs: changing the nav toggle label made
+  `TestHelpEditing.test_phone_nav_and_step_drawers_toggle` fail
+  (`'Helpx' != 'Help'`); suppressing the undo-toast decoration made the P6
+  undo test fail (no `.cr-help-undo` in the toast host). Both restored.
+- **F2 (render smoke, HIGH) — fixed.** `tests/test_render_smoke.py` now injects
+  a deterministic `/api/help` + `/api/help/state` fixture, mounts
+  `CR.help` through `setData`/`mount`/`route`, and asserts the screen exists,
+  the title and guide cards render, the panel is non-empty, and the raw
+  `Context history data` label is not a visible text node. Test:
+  `TestRenderSmoke.test_setup_and_help_view_renders_without_label_leak` (10
+  tests in the module). Red-proof: a scoped `throw` at the top of
+  `HELP.renderHome` failed the test with `UNCAUGHT Error: red-proof`; restored.
+- **F3 (radius/motion literals, LOW) — fixed.** `border-radius: 0` ×2 →
+  `var(--radius-none)`; the spinner's `border-radius: 50%` →
+  `var(--radius-pill)`; `animation: cr-help-spin 0.9s` →
+  `var(--motion-spin-duration)`, a new semantic token (`900ms`) added to
+  `tokens.css` next to `--motion-pulse-duration`. No test ratchet counts these
+  literals, so no ratchet number changed. Tests: `test_ui_theme` (27),
+  `test_ui_modules` (26).
+- **F4 (cross-view nav, MED) — false alarm, no change.** `UI.nav`/`UI.view`
+  are same-document seams: the `config` nav target opens the Config *dialog*
+  inside the Control Room (`CR.openConfigSection`), and `UI.view.set` switches
+  the current page's classic/CR region. `HELP.goDoIt` is a cross-tab handoff —
+  it opens `#config/<section>?show=<anchor>` in the named `aitracker-app`
+  window so the guide can keep watching server state. Neither `UI.nav` nor
+  `UI.view` can address another tab, and the `config` nav handler does not
+  even forward `show`, so routing through it would break the named tab and the
+  `?show=` ring. The in-app "Show in Config" path already uses the established
+  `open:config` bus. Recorded; no code or test change.
+- **F5 (board → help, LOW) — false alarm, no change.** `ext_cr_board.js` and
+  `ext_zzz_help.js` are both `cr` in `tests/test_ui_modules.py`'s MANIFEST, so
+  `CR.help.search`/`CR.help.route` are intra-module calls, not a view→view
+  dependency across the Shared/Control-Room/Classic boundary. The contract
+  forbids reaching into another view's DOM / crossing layers; these are
+  guarded read-only calls inside one module and the module ratchets pass.
+  Recorded; no code change.
+
+Touched modules (one process each, `unset TRACKER_AUTH OR_KEY_CMD`):
+`test_help_screen_exec` 57 OK, `test_help_blocks_exec` 8 OK,
+`test_render_smoke` 10 OK, `test_ui_modules` 26 OK, `test_ui_theme` 27 OK,
+`test_ui_primitives` 22 OK, `test_ui_widgets` 11 OK,
+`test_cr_detail_regression` 9 OK, `test_page_bundle` 15 OK.

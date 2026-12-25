@@ -117,42 +117,11 @@
 .cr .cr-help-guide-title { color: var(--text-primary); font-weight: var(--fw-tile-title); }
 .cr .cr-help-next-why,
 .cr .cr-help-guide-summary { color: var(--text-muted); margin: var(--space-1) 0 var(--space-2); }
-.cr .cr-help-btn {
-  display: inline-block;
-  padding: 5px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--line-default);
-  color: var(--text-secondary);
-  text-decoration: none;
-}
-.cr .cr-help-btn.is-solid {
-  background: var(--fill-action-solid);
-  color: var(--text-on-action);
-  border-color: var(--fill-action-solid);
-}
-
 .cr .cr-help-guides { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
 .cr .cr-help-guide-card.is-blocked { opacity: .7; }
 .cr .cr-help-progress { height: 4px; background: var(--surface-sunken); border-radius: var(--radius-pill); margin: var(--space-2) 0; }
 .cr .cr-help-progress-fill { display: block; height: 100%; width: 35%; background: var(--state-done); border-radius: var(--radius-pill); }
 .cr .cr-help-guide-foot { color: var(--text-muted); font-size: var(--fs-row-min); }
-
-.cr .cr-help-chip {
-  display: inline-block;
-  border-radius: var(--radius-pill);
-  padding: 1px 8px;
-  font-size: var(--fs-row-min);
-  white-space: nowrap;
-  border: 1px solid var(--line-subtle);
-  color: var(--text-secondary);
-}
-.cr .cr-help-chip--done { color: var(--state-done); background: var(--surface-done); border-color: var(--line-done); }
-.cr .cr-help-chip--default { color: var(--state-pending); background: var(--surface-pending); border-color: var(--line-pending); }
-.cr .cr-help-chip--todo { color: var(--text-awaiting); background: var(--surface-awaiting); border-color: var(--line-awaiting); }
-.cr .cr-help-chip--optional { color: var(--state-pending); background: var(--surface-pending); border-color: var(--line-pending); }
-.cr .cr-help-chip--blocked { color: var(--text-failed); background: var(--surface-failed); border-color: var(--line-failed); }
-.cr .cr-help-chip--unknown { color: var(--text-muted); background: var(--surface-sunken); }
-.cr .cr-help-chip--info { color: var(--text-muted); background: var(--surface-sunken); }
 
 .cr .cr-help-table { width: 100%; border-collapse: collapse; font-size: var(--fs-row-min); }
 .cr .cr-help-table th,
@@ -348,10 +317,6 @@
 }
 .cr .cr-help-head .cr-help-title { flex: 1 1 auto; margin: 0; }
 .cr .cr-help-head .cr-help-h2 { margin: 0; }
-.cr .cr-help-chip--edited {
-  color: var(--accent);
-  border-color: var(--accent);
-}
 .cr .cr-help-editform {
   display: grid;
   gap: var(--space-3);
@@ -463,7 +428,7 @@
     width: min(86vw, 320px);
     margin: 0;
     overflow-y: auto;
-    border-radius: 0;
+    border-radius: var(--radius-none);
   }
   .cr .cr-help-screen.is-steps-open .cr-help-aside {
     display: block;
@@ -475,7 +440,7 @@
     max-height: 70vh;
     margin: 0;
     overflow-y: auto;
-    border-radius: 0;
+    border-radius: var(--radius-none);
   }
   .cr .cr-help-screen.is-nav-open .cr-help-scrim,
   .cr .cr-help-screen.is-steps-open .cr-help-scrim {
@@ -523,30 +488,6 @@
   padding: var(--space-2);
   margin: var(--space-2) 0;
 }
-.cr .cr-help-undo {
-  position: fixed;
-  left: 50%;
-  bottom: var(--space-4);
-  transform: translateX(-50%);
-  z-index: var(--z-toast);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  max-width: 90vw;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--surface-inverse);
-  color: var(--text-inverse);
-  box-shadow: var(--shadow-overlay);
-}
-.cr .cr-help-undo button {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
 .cr .cr-help-ask-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); }
 .cr .cr-help-agent-status { color: var(--text-muted); }
 
@@ -564,9 +505,9 @@
   margin-right: 6px;
   border: 1.5px solid currentColor;
   border-top-color: transparent;
-  border-radius: 50%;
+  border-radius: var(--radius-pill);
   vertical-align: -1px;
-  animation: cr-help-spin 0.9s linear infinite;
+  animation: cr-help-spin var(--motion-spin-duration) linear infinite;
 }
 @keyframes cr-help-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {

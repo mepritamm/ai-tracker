@@ -80,10 +80,26 @@
       return HELP.STATUS_WORDS[status] || HELP.STATUS_WORDS.info;
     };
 
+    // Status chips ride UI.chip's semantic state tone. The cr-help-chip--
+    // classes stay as test/behaviour hooks; their CSS moved to ui.css.
+    HELP.STATUS_STATE = {
+      done: 'done',
+      default: 'pending',
+      todo: 'awaiting',
+      optional: 'pending',
+      blocked: 'failed',
+      unknown: 'idle',
+      info: 'idle'
+    };
+
     HELP.statusChip = function (status) {
-      return HELP.h('span', {
-        class: 'cr-help-chip cr-help-chip--' + (status || 'info')
-      }, [HELP.statusWord(status)]);
+      var key = status || 'info';
+      return UI.chip(HELP.statusWord(status), {
+        kind: 'badge',
+        tone: 'state',
+        state: HELP.STATUS_STATE[key] || 'idle',
+        class: 'cr-help-chip cr-help-chip--' + key
+      });
     };
 
     // --- Edit this topic (P5) -------------------------------------------------
@@ -118,10 +134,13 @@
     HELP.editedChip = function (target) {
       var rec = HELP.editRecord(target);
       if (!rec) return null;
-      return HELP.h('span', {
-        class: 'cr-help-chip cr-help-chip--edited',
-        'data-edited': target
-      }, [rec.builtin_changed ? 'Edited · built-in text changed since' : 'Edited']);
+      var chip = UI.chip(rec.builtin_changed ? 'Edited · built-in text changed since' : 'Edited', {
+        kind: 'badge',
+        tone: 'unread',
+        class: 'cr-help-chip--edited'
+      });
+      chip.setAttribute('data-edited', target);
+      return chip;
     };
 
     HELP.compareBlock = function (target) {
@@ -143,10 +162,11 @@
 
     HELP.editButton = function (target, onClick) {
       if (!HELP.viewerCanEdit()) return null;
-      return HELP.h('button', {
-        type: 'button', class: 'cr-help-btn cr-help-edit',
-        'data-edit-target': target, onclick: onClick
-      }, ['Edit']);
+      var btn = UI.button('Edit', {
+        kind: 'outline', size: 'sm', class: 'cr-help-edit', onClick: onClick
+      });
+      btn.setAttribute('data-edit-target', target);
+      return btn;
     };
 
     HELP.showFormError = function (node, message) {
@@ -281,17 +301,13 @@
         form.appendChild(row);
       });
       var actions = HELP.h('div', { class: 'cr-help-edit-actions' }, [
-        HELP.h('button', {
-          type: 'button', class: 'cr-help-btn is-solid cr-help-save'
-        }, ['Save']),
-        HELP.h('button', {
-          type: 'button', class: 'cr-help-btn cr-help-cancel'
-        }, ['Cancel'])
+        UI.button('Save', { kind: 'solid', size: 'sm', class: 'cr-help-save' }),
+        UI.button('Cancel', { kind: 'outline', size: 'sm', class: 'cr-help-cancel' })
       ]);
       if (HELP.editRecord(target)) {
-        actions.appendChild(HELP.h('button', {
-          type: 'button', class: 'cr-help-btn cr-help-reset'
-        }, ['Reset to built-in']));
+        actions.appendChild(UI.button('Reset to built-in', {
+          kind: 'outline', size: 'sm', class: 'cr-help-reset'
+        }));
       }
       form.appendChild(error);
       form.appendChild(actions);
@@ -452,12 +468,11 @@
       opts = opts || {};
       var href = HELP.gotoHref(goto);
       if (!href) return null;
-      var go = HELP.h('button', {
-        type: 'button',
-        class: 'cr-help-btn is-solid cr-help-go',
-        'data-goto-section': goto[0],
-        'data-goto-anchor': goto[1] || ''
-      }, ['Go do it in the app ↗']);
+      var go = UI.button('Go do it in the app', {
+        kind: 'solid', size: 'sm', icon: 'external', class: 'cr-help-go'
+      });
+      go.setAttribute('data-goto-section', goto[0]);
+      go.setAttribute('data-goto-anchor', goto[1] || '');
       go.addEventListener('click', function () { HELP.goDoIt(goto); });
       var kids = [
         HELP.h('p', { class: 'cr-help-action-preview' }, [
@@ -470,7 +485,9 @@
           'Waiting for the change… checks when you come back to this tab.'
         ]));
       }
-      return HELP.h('div', { class: 'cr-help-do cr-help-go-card' }, kids);
+      return UI.card({
+        kind: 'panel', density: 'compact', class: 'cr-help-go-card', body: kids
+      });
     };
 
     // One index for both search surfaces (the Setup and Help screen and ⌘K).
@@ -781,9 +798,10 @@
 
     HELP.renderNav = function (current) {
       var nav = HELP.h('nav', { class: 'cr-help-nav', 'aria-label': 'Help navigation' });
-      var close = HELP.h('button', {
-        type: 'button', class: 'cr-help-navclose', 'aria-label': 'Close Help navigation'
-      }, ['✕ Close']);
+      var close = UI.button('Close', {
+        kind: 'ghost', size: 'sm', icon: 'close', class: 'cr-help-navclose'
+      });
+      close.setAttribute('aria-label', 'Close Help navigation');
       close.addEventListener('click', function () {
         var screen = nav.parentNode;
         if (!screen || !screen.classList) return;
@@ -907,7 +925,10 @@
         var changed = entry && value !== def;
         var stateCell = entry
           ? (changed
-              ? HELP.h('span', { class: 'cr-help-chip cr-help-chip--default' }, ['Changed from default'])
+              ? UI.chip('Changed from default', {
+                  kind: 'badge', tone: 'state', state: 'pending',
+                  class: 'cr-help-chip cr-help-chip--default'
+                })
               : HELP.statusChip('default'))
           : HELP.h('span', { class: 'cr-help-muted' }, ['—']);
         body.appendChild(HELP.h('tr', { class: changed ? 'is-changed' : null }, [
@@ -1229,10 +1250,10 @@
           inputEl = HELP.inputControl(action, current, newSpan, step.action);
           kids.push(inputEl);
         }
-        var apply = HELP.h('button', {
-          type: 'button', class: 'cr-help-btn is-solid cr-help-apply',
-          'data-action-apply': step.action
-        }, [action.risk === 'restart' ? 'Apply and restart later' : 'Apply']);
+        var apply = UI.button(action.risk === 'restart' ? 'Apply and restart later' : 'Apply', {
+          kind: 'solid', size: 'sm', class: 'cr-help-apply'
+        });
+        apply.setAttribute('data-action-apply', step.action);
         apply.addEventListener('click', function () {
           if (HELP.pendingApply[step.action]) return;
           apply.disabled = true;
@@ -1243,9 +1264,9 @@
         var actions = [apply];
         var topic = HELP.topicForSetting(HELP.manifest || {}, action.key);
         if (topic && HELP.ctx && typeof HELP.ctx.emit === 'function') {
-          var show = HELP.h('button', {
-            type: 'button', class: 'cr-help-btn cr-help-show-config'
-          }, ['Show in Config ↗']);
+          var show = UI.button('Show in Config', {
+            kind: 'outline', size: 'sm', icon: 'external', class: 'cr-help-show-config'
+          });
           show.addEventListener('click', function () {
             HELP.ctx.emit('open:config', { section: topic.title });
           });
@@ -1261,9 +1282,9 @@
       }
       var conflict = HELP.conflicts[step.action];
       if (conflict) {
-        var refresh = HELP.h('button', {
-          type: 'button', class: 'cr-help-btn cr-help-refresh'
-        }, ['Refresh']);
+        var refresh = UI.button('Refresh', {
+          kind: 'outline', size: 'sm', class: 'cr-help-refresh'
+        });
         refresh.addEventListener('click', function () {
           delete HELP.conflicts[step.action];
           HELP.refreshState(true);
@@ -1386,11 +1407,11 @@
           // Fallback when the block cannot mount: the same control in Config,
           // with the same opt-in Show me ring.
           var goto = HELP.blockGoto(action.block) || [section, ''];
-          var go = HELP.h('button', {
-            type: 'button', class: 'cr-help-btn cr-help-go',
-            'data-goto-section': goto[0],
-            'data-goto-anchor': goto[1] || ''
-          }, ['Go do it in the app ↗']);
+          var go = UI.button('Go do it in the app', {
+            kind: 'solid', size: 'sm', icon: 'external', class: 'cr-help-go'
+          });
+          go.setAttribute('data-goto-section', goto[0]);
+          go.setAttribute('data-goto-anchor', goto[1] || '');
           go.addEventListener('click', function () { HELP.goDoIt(goto); });
           kids.push(HELP.h('div', { class: 'cr-help-do-actions' }, [go]));
         }
@@ -1516,35 +1537,44 @@
     };
 
     HELP.mountUndoBar = function () {
-      if (!HELP.slot || !HELP.slot.querySelectorAll) return;
-      var old = HELP.slot.querySelectorAll('.cr-help-undo');
-      for (var i = 0; i < old.length; i++) {
-        if (old[i].parentNode) old[i].parentNode.removeChild(old[i]);
+      // UI.toast owns the live region and the 10s timer. Keep the help hooks
+      // and the explicit dismiss control the old hand-built bar had.
+      if (HELP._undoToast) {
+        try { HELP._undoToast(); } catch (e) {}
+        HELP._undoToast = null;
       }
       var u = HELP.undo;
       if (!u) return;
       if (u.expires && Date.now() > u.expires) { HELP.undo = null; return; }
-      var undoBtn = HELP.h('button', {
-        type: 'button', class: 'cr-help-undo-btn'
-      }, ['Undo']);
-      undoBtn.addEventListener('click', function () { HELP.undoLast(); });
-      var close = HELP.h('button', {
-        type: 'button', class: 'cr-help-undo-close', 'aria-label': 'Dismiss'
-      }, ['×']);
-      close.addEventListener('click', function () {
-        HELP.undo = null;
-        HELP.mountUndoBar();
-      });
-      var bar = HELP.h('div', { class: 'cr-help-undo', role: 'status' }, [
-        HELP.h('span', { class: 'cr-help-mono' }, [
-          u.key + ' ' + HELP.masked(u.key, u.old) + ' → ' + HELP.masked(u.key, u.new)
-        ]),
-        ' · ',
-        undoBtn,
-        ' · ',
-        close
-      ]);
-      HELP.slot.appendChild(bar);
+      HELP._undoToast = UI.toast(
+        u.key + ' ' + HELP.masked(u.key, u.old) + ' → ' + HELP.masked(u.key, u.new),
+        {
+          kind: 'info',
+          ms: 10000,
+          action: { label: 'Undo', onClick: function () { HELP.undoLast(); } }
+        }
+      );
+      var host = null;
+      try { host = document.getElementById ? document.getElementById('toasts') : null; } catch (e2) {}
+      if (!host && document.querySelector) host = document.querySelector('.ui-toasts');
+      var el = host && host.lastChild;
+      if (el && el.classList) {
+        el.classList.add('cr-help-undo');
+        var actionSlot = el.querySelectorAll ? el.querySelectorAll('.ui-toast__action')[0] : null;
+        var actionBtn = actionSlot && (actionSlot.firstChild ||
+          (actionSlot._children && actionSlot._children[0]));
+        if (actionBtn && actionBtn.classList) actionBtn.classList.add('cr-help-undo-btn');
+        var close = UI.button('', {
+          kind: 'icon', size: 'sm', icon: 'close',
+          class: 'cr-help-undo-close', title: 'Dismiss'
+        });
+        close.setAttribute('aria-label', 'Dismiss');
+        close.addEventListener('click', function () {
+          HELP.undo = null;
+          HELP.mountUndoBar();
+        });
+        el.appendChild(close);
+      }
       if (!HELP._undoTimer) {
         HELP._undoTimer = setTimeout(function () {
           HELP._undoTimer = null;
@@ -1723,10 +1753,10 @@
       var agent = HELP.manifest && HELP.manifest.agents
         ? HELP.manifest.agents[step.agent] : null;
       if (!agent) return null;
-      var btn = HELP.h('button', {
-        type: 'button', class: 'cr-help-btn cr-help-ask',
-        'data-agent': step.agent
-      }, ['Ask Claude to set this up']);
+      var btn = UI.button('Ask Claude to set this up', {
+        kind: 'outline', size: 'sm', class: 'cr-help-ask'
+      });
+      btn.setAttribute('data-agent', step.agent);
       btn.addEventListener('click', function () { HELP.askClaude(step.agent); });
       var kids = [btn];
       var run = HELP.agentRun(step.agent);
@@ -1768,10 +1798,12 @@
       var editStep = opts.edit === 'step' && HELP.viewerCanEdit();
       var stepHash = '#help/guide/' + guide.id + '/' + step.id;
 
-      var stepbar = HELP.h('button', {
-        type: 'button', class: 'cr-help-stepbar',
-        'aria-expanded': 'false', 'aria-label': 'Show steps in this guide'
-      }, ['Step ' + (idx + 1) + ' of ' + steps.length + ' · ' + step.title + ' ▾']);
+      var stepbar = UI.button(
+        'Step ' + (idx + 1) + ' of ' + steps.length + ' · ' + step.title + ' ▾',
+        { kind: 'ghost', class: 'cr-help-stepbar' }
+      );
+      stepbar.setAttribute('aria-expanded', 'false');
+      stepbar.setAttribute('aria-label', 'Show steps in this guide');
       stepbar.addEventListener('click', function () {
         var screen = stepbar.parentNode;
         while (screen && !(screen.classList &&
@@ -1987,11 +2019,12 @@
       var keys = Object.keys(hints);
       if (!keys.length) return null;
       var pref = HELP.hintsPref();
-      var toggle = HELP.h('button', {
-        type: 'button', class: 'cr-help-toggle cr-help-hints-toggle',
-        role: 'switch', 'aria-checked': String(!pref.off),
-        'aria-label': 'Show first-visit hints'
-      }, ['Show first-visit hints: ' + (pref.off ? 'Off' : 'On')]);
+      var toggle = UI.button('Show first-visit hints: ' + (pref.off ? 'Off' : 'On'), {
+        kind: 'ghost', size: 'sm', class: 'cr-help-toggle cr-help-hints-toggle'
+      });
+      toggle.setAttribute('role', 'switch');
+      toggle.setAttribute('aria-checked', String(!pref.off));
+      toggle.setAttribute('aria-label', 'Show first-visit hints');
       toggle.addEventListener('click', function () {
         var p = HELP.hintsPref();
         p.off = !p.off;
@@ -1999,9 +2032,9 @@
         HELP.removeAllHints();
         HELP.renderHome();
       });
-      var again = HELP.h('button', {
-        type: 'button', class: 'cr-help-btn cr-help-hints-again'
-      }, ['Show hints again']);
+      var again = UI.button('Show hints again', {
+        kind: 'outline', size: 'sm', class: 'cr-help-hints-again'
+      });
       again.addEventListener('click', function () {
         var p = HELP.hintsPref();
         p.off = false;
@@ -2059,7 +2092,10 @@
           HELP.h('div', { class: 'cr-help-next-title' }, [step.title]),
           HELP.h('div', { class: 'cr-help-next-why' }, [item.why || '']),
           HELP.h('a', {
-            class: 'cr-help-btn' + (idx === 0 ? ' is-solid' : ''),
+            class: 'ui-btn ui-button',
+            'data-kind': idx === 0 ? 'solid' : 'outline',
+            'data-size': 'md',
+            style: 'text-decoration:none',
             href: '#help/guide/' + gid + '/' + sid
           }, [idx === 0 ? 'Start this step' : 'Open step'])
         ]);
@@ -2137,10 +2173,11 @@
       if (!HELP.slot) return;
       HELP.clear(HELP.slot);
       var screen = HELP.h('div', { class: 'cr-help-screen' });
-      var navToggle = HELP.h('button', {
-        type: 'button', class: 'cr-help-navtoggle',
-        'aria-expanded': 'false', 'aria-label': 'Open Help navigation'
-      }, ['☰ Help']);
+      var navToggle = UI.button('Help', {
+        kind: 'ghost', size: 'sm', icon: 'menu', class: 'cr-help-navtoggle'
+      });
+      navToggle.setAttribute('aria-expanded', 'false');
+      navToggle.setAttribute('aria-label', 'Open Help navigation');
       var scrim = HELP.h('div', { class: 'cr-help-scrim' });
       function closeDrawers() {
         screen.classList.remove('is-nav-open');
@@ -2244,7 +2281,7 @@
         HELP.h('a', { class: 'cr-help-link cr-hint-more', href: '#help/topic/view:' + view }, [
           'Learn more'
         ]),
-        HELP.h('button', { type: 'button', class: 'cr-hint-got' }, ['Got it'])
+        UI.button('Got it', { kind: 'ghost', size: 'sm', class: 'cr-hint-got' })
       ]);
       var got = node.querySelectorAll('.cr-hint-got')[0];
       got.addEventListener('click', function () {

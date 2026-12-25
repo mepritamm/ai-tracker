@@ -675,6 +675,7 @@ _TAIL_P5 = r"""
   var toggle = queryAllReal(root, '.cr-help-navtoggle')[0];
   var screen = queryAllReal(root, '.cr-help-screen')[0];
   out.navToggleText = allTextIn(toggle);
+  out.navToggleIcons = queryAllReal(toggle, '.ui-icon').length;
   toggle._listeners.click({});
   out.navOpen = screen.classList.contains('is-nav-open');
   var bar = queryAllReal(root, '.cr-help-stepbar')[0];
@@ -751,7 +752,8 @@ class TestHelpEditing(unittest.TestCase):
         self.assertIn("Edited first-visit hint", self.out["editedHint"])
 
     def test_phone_nav_and_step_drawers_toggle(self):
-        self.assertEqual(self.out["navToggleText"], "☰ Help")
+        self.assertEqual(self.out["navToggleText"], "Help")
+        self.assertGreaterEqual(self.out["navToggleIcons"], 1)
         self.assertTrue(self.out["navOpen"])
         self.assertIn("Step ", self.out["stepbarText"])
         self.assertTrue(self.out["stepsOpen"])
@@ -761,6 +763,14 @@ class TestHelpEditing(unittest.TestCase):
 
 _TAIL_P6 = r"""
 (async function () {
+  // UI.toast renders into the page's #toasts live region. The shared harness
+  // returns a dummy for unknown ids, so let UI.toast create its own host in
+  // docBody instead; the assertions below query it there.
+  var __origGetById = document.getElementById;
+  document.getElementById = function (id) {
+    if (id === 'toasts') return null;
+    return __origGetById.apply(this, arguments);
+  };
   var out = {};
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
   var manifest = clone(window.__HELP_MANIFEST__);
@@ -831,9 +841,9 @@ _TAIL_P6 = r"""
   queryAllReal(root, '.cr-help-apply')[0]._listeners.click({});
   await tick();
   out.applyPost = posts[0];
-  out.undoText = allTextIn(queryAllReal(root, '.cr-help-undo')[0]);
+  out.undoText = allTextIn(queryAllReal(docBody, '.cr-help-undo')[0]);
   posts = [];
-  queryAllReal(root, '.cr-help-undo-btn')[0]._listeners.click({});
+  queryAllReal(docBody, '.cr-help-undo-btn')[0]._listeners.click({});
   await tick();
   out.undoPost = posts[0];
 

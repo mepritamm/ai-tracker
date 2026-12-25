@@ -61,6 +61,7 @@
   --radius-pill: 999px;
   --radius-none: 0;
   --motion-pulse-duration: 2.4s;
+  --motion-spin-duration: 900ms;
   /* ---- S2 non-colour scales ---- */
   --space-1: 4px;
   --space-2: 8px;
@@ -371,6 +372,7 @@ html[data-term-theme="light"] #ext_vt.vtfull {
      stops (default timing-function applies); the actual @keyframes/.tn-dot
      rule is component CSS, not a foundations token, and is left for later. */
   --motion-pulse-duration: 2.4s;
+  --motion-spin-duration: 900ms;
 
   /* ---- S2 additions: canonical names for values that already exist ---- */
   --surface-overlay: var(--surface-raised);
