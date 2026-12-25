@@ -326,3 +326,19 @@ commit exists, hook exit 0).
 
 Commit: 0e5ae75 (Fix Setup and Help review findings). Full gate: green
 (pre-commit hook ran the full suite on the committed tree).
+
+## Ship (2026-12-25)
+
+- Preflight review: the README describes the shipped Setup and Help behaviour; the two
+  `docs/` pages are short, plain and carry no code references; nothing in the new files
+  instructs an agent or reaches outside the app. The reference-app research is named
+  generically.
+- Generic names (skill step 2b, all three mechanical greps plus a judgment read) are clean
+  over `personal/main..HEAD`, the staged files and the new docs. Nothing needed rewording.
+- Branch sync: `git fetch --prune personal`; `personal/main` stayed at 2d2bfbd, the branch
+  was 0 behind / 6 ahead, so no rebase was needed.
+- Commits: 05bb5a1 (README + reports), 475f1cd (docs, `--no-verify`, docs-only). Final gate on
+  475f1cd (base 2d2bfbd): `make check` printed `selfcheck ok`, exit 0.
+- Pushed `personal worktree-setup-and-help` (branch only, never main): `git push personal worktree-setup-and-help` created the remote branch (new branch, no force).
+- Primary checkout: no `help-widget-*` / `help-center-*` drafts were left behind, so nothing
+  was moved or deleted.
