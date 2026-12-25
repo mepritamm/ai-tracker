@@ -1,6 +1,6 @@
 ---
 name: tracker-gap
-description: Close a capability GAP in ai-tracker (stdlib `http.server` backend + embedded vanilla-JS SPA) with ONE change at the SHARED SEAM so every path inherits it — never two forked implementations. The paths — the SESSION-LIST shape and SESSION-DETAIL dict produced by BOTH the Claude and Auggie producers (merged in `/api/list`, dispatched by `/api/session`); the SERVER→CLIENT contract (parse/endpoint AND `render()`/`renderSide()`); background AGENTS vs background SHELLS; LOCALHOST vs REMOTE (tunnel/phone/tablet) — a control that records user data must work from a remote host, never gated to localhost. MANDATORY — a behavioral eval (self-check / `tests/test_selfcheck.py`) AND unit tests in `tests/` for its distinct paths + edge cases (both providers when it spans them), `make check` green; then RESTART the server and curl the endpoint to prove it end-to-end (the page is baked at startup). For ADDING or uplifting a capability in THIS repo — not a 🚩-flagged defect (that's /fix-flags). Worktree → `/branch-sync` → `/tracker-push`. UI-touching changes follow the UI contract — module placement + manifest, semantic tokens only, `UI.*` primitives, both views/modes/palettes, render-smoke proof.
+description: Close a capability GAP in ai-tracker (stdlib `http.server` backend + embedded vanilla-JS SPA) with ONE change at the SHARED SEAM so every path inherits it — never two forked implementations. The paths — the SESSION-LIST shape and SESSION-DETAIL dict produced by BOTH the Claude and Auggie producers (merged in `/api/list`, dispatched by `/api/session`); the SERVER→CLIENT contract (parse/endpoint AND `render()`/`renderSide()`); background AGENTS vs background SHELLS; LOCALHOST vs REMOTE (tunnel/phone/tablet) — a control that records user data must work from a remote host, never gated to localhost. MANDATORY — an eval (self-check / `tests/test_selfcheck.py`) AND unit tests in `tests/` for its paths + edge cases (both providers when it spans them), `make check` green; then RESTART and curl the endpoint to prove it end-to-end (the page is baked at startup). For ADDING or uplifting a capability in THIS repo — not a 🚩-flagged defect (that's /fix-flags). Worktree → `/branch-sync` → `/tracker-push`. UI-touching changes follow the UI contract — module placement + manifest, semantic tokens only, `UI.*` primitives, both views/modes/palettes, render-smoke proof. Keeps Setup and Help in step.
 ---
 
 # Close a Capability Gap in the tracker — universally, across every path
@@ -159,6 +159,19 @@ part of "done" for every UI change.
   console error is captured, and no internal label leaks into visible text. **Prove each new test red** —
   revert the fix or inject the fault — before trusting it.
 
+## Setup and Help stays in step — every user-facing change (mandatory)
+
+Any change to user-facing functionality or behaviour updates Setup and Help in the **same change**:
+
+- **`aitracker/help_content.py`** — topics, guides and their steps, hints, `ACTIONS`, `AGENT_PROMPTS`,
+  `REFERENCE` shortcuts and capabilities, and the Config anchors that **Go do it** / **Show me** use.
+- **`aitracker/help_state.py` checks** — whenever a setup state changes.
+- **The drift tests** — `tests/test_help_content.py`, `tests/test_help_state.py`,
+  `tests/test_help_screen_exec.py` — which go red when a view, Config section, editable key, shortcut,
+  health check, action or anchor has no help.
+
+Help text is **built-in only**: never editable in the app, so there is no override file or route.
+
 ## Step 4 — MANDATORY: ship evals AND unit tests, then prove it end-to-end
 **Every capability lands with BOTH an eval and unit tests — this is not optional.** A capability without
 them is unfinished, no matter how well it runs by hand. Land them in the same change:
@@ -186,6 +199,8 @@ them is unfinished, no matter how well it runs by hand. Land them in the same ch
    names** plus the curl/browser output.
 7. **UI changes:** the **UI contract** above is part of done — module placement + manifest, semantic
    tokens, `UI.*` primitives, both views/modes/palettes, and the render-smoke assertion proved red.
+8. **Setup and Help stays in step:** every user-facing change updates the help surfaces and drift tests
+   named above in the same change; help text stays built-in only (no editor, override file or route).
 
 ## Step 5 — Sync and push (always, the last step)
 In the worktree, after Step 4 is green: commit, run the **`/branch-sync`** skill so the branch has the
@@ -203,6 +218,9 @@ latest `personal/main` (rebase a solo branch, merge a shared one), re-run `make 
   green. Code without both is incomplete work — do not report a capability as done until they exist and pass.
 - **UI-touching changes follow the UI contract** (module placement + manifest, semantic tokens, `UI.*`
   primitives, both views/modes/palettes, render-smoke proof). The ratchets only go down.
+- **Setup and Help stays in step.** Any user-facing functionality or behaviour change updates
+  `help_content.py`, the `help_state.py` checks when setup state changes, and the help drift tests in the
+  same change. Help text is built-in only: never editable in the app, with no override file or route.
 - **No host gating for recorded user-data.** Flags/rename/pin/notes (anything landing in the app's JSON)
   must work from a remote host on every viewport — never gate a control by `location.hostname`.
 - **Restart to see UI/parse changes.** Only the JSON data files (`flags.json`/`titles.json`/`pins.json`/

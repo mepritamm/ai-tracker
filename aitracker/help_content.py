@@ -556,10 +556,10 @@ TOPICS = [
              "of the tracker uses; the cache can be rebuilt at any time.",
      "caps": [], "keys": ["?", "r"], "settings": []},
     {"id": "view:help", "group": "Views", "title": "Setup and Help",
-     "summary": "Guides that tick themselves, reference pages, and editable help text.",
+     "summary": "Guides that tick themselves, reference pages, and built-in help text.",
      "body": "Setup and Help is the fifth Control Room view. A step's state comes from this "
-             "machine, not from whether you have opened the page. You can edit the prose of "
-             "any topic, guide, step or page hint; the built-in text stays in the app.",
+             "machine, not from whether you have opened the page. Its prose is built in and "
+             "read-only; the app has no help editor or override file.",
      "caps": [], "keys": ["?", "Esc"], "settings": []},
 
     {"id": "config:interface", "group": "Config", "title": "Config — Interface",
