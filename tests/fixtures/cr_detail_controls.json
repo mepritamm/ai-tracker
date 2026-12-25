@@ -254,6 +254,18 @@
       "tag": "always"
     },
     {
+      "selector": ".crd-goalline[data-act=\"toggle-goal\"]",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-mcp-slot .mcpchip-reload button",
+      "tag": "mcp"
+    },
+    {
+      "selector": ".crd-imagescard",
+      "tag": "images"
+    },
+    {
       "selector": ".crd-id-row3",
       "tag": "always"
     },

@@ -49,6 +49,7 @@ _HAS_NODE = shutil.which("node") is not None
 
 sys.path.insert(0, _ROOT)
 from aitracker import config, page  # noqa: E402
+from aitracker.util import permission_decision  # noqa: E402
 
 _LABEL = "Context history data"
 _PLAN_STATUS_LABEL = "Awaiting your review"
@@ -193,16 +194,25 @@ def _fixture_details():
         claude["cost"] = claude.get("cost") or {"total": 0.42, "currency": "USD"}
         claude["artifacts"] = [{"name": "demo-artifact", "path": "/tmp/demo-artifact"}]
         claude["images"] = [{"ref": "0:0"}]
-        claude["fork"] = {"continued_from": "demo-original", "label": "demo-original"}
+        # A fork lineage is the TOP-LEVEL continued_from the fork card actually
+        # reads (renderForkBanner), not a nested `fork` object it never sees.
+        claude["continued_from"] = "demo-original"
         claude["links"] = claude.get("links") or [{"url": "https://example.com/pull/7", "title": "PR #7"}]
         claude["shells"] = [{"id": "sh-1", "cmd": "pytest", "running": True}]
+        # A real permission decision (util.permission_decision's shape), not an
+        # invented {permission, kind} object: the renderer keys on `open` and
+        # `questions[]`.
         claude["decisions"] = list(claude.get("decisions") or []) + [
-            {"id": "q1", "text": "Awaiting your approval", "resolved": False,
-             "permission": True, "kind": "permission"}
+            permission_decision("2026-06-22T09:05:00+00:00",
+                                {"tool": "Bash", "cmd": "pytest -q"}, 1)
         ]
         claude["mcp"] = dict(claude.get("mcp") or {})
         claude["mcp"]["stale"] = True
         claude["mcp"]["servers"] = [{"name": "demo-mcp", "stale": True}]
+        # Server-owned reload policy (registry.mcp_reload_hint): allowed renders
+        # the "Reload MCP" button; without it the reload control is absent.
+        claude["mcp"]["reload"] = {"kind": "job", "allowed": True,
+                                   "commands": ["claude stop abc1234"], "short": "abc1234"}
         # The Plans index page (plans.list_plans' shape) and the one-plan read
         # (/api/plan?id=) its row preview fetches, built from the same plan.
         plan_item = {
@@ -414,16 +424,37 @@ function __rsObsCR(node) {
     }
   };
 }
+function __rsVisibleToCrd(el) {
+  // The review's definition of "visible": no `[hidden]` ancestor up to `.crd`.
+  // A selector existing in the SKELETON is not enough -- a control hidden by a
+  // `hidden` attribute on itself or an ancestor (the fork card, the Images card)
+  // is dead to the user.
+  var n = el;
+  while (n && n.nodeType !== 9) {
+    if (n.hidden) return false;
+    var cls = n.classList;
+    if (cls && typeof cls.contains === "function" && cls.contains("crd")) return true;
+    n = n.parentNode;
+  }
+  return true;
+}
 function __rsControls(node, session) {
   // For each control-inventory entry, record whether its selector matches at
-  // least one element in the mounted detail. The Python side decides which
-  // entries must match (always, or a conditional whose field the fixture carries).
+  // least one element in the mounted detail ({n}) and whether any match is
+  // actually visible ({visible}, no [hidden] ancestor up to .crd). The Python
+  // side decides which entries must match, and which must be visible.
   var entries = (window.__CONTROLS__ || []);
   var out = {};
   entries.forEach(function (e) {
-    var n = 0;
-    try { n = __rsAll(node, e.selector).length; } catch (err) { n = -1; }
-    out[e.selector] = n;
+    var n = 0, visible = false;
+    try {
+      var hits = __rsAll(node, e.selector);
+      n = hits.length;
+      for (var i = 0; i < hits.length; i++) {
+        if (__rsVisibleToCrd(hits[i])) { visible = true; break; }
+      }
+    } catch (err) { n = -1; }
+    out[e.selector] = { n: n, visible: visible };
   });
   return out;
 }
@@ -522,9 +553,42 @@ function __rsDriver() {
       // only render when the spine is the progress view.
       var spineControls = __rsControls(node, detail);
       Object.keys(spineControls).forEach(function (k) {
-        if (p.cr.controls[k] === undefined || p.cr.controls[k] < 1) p.cr.controls[k] = spineControls[k];
+        var cur = p.cr.controls[k];
+        if (cur === undefined || !cur || cur.n < 1) p.cr.controls[k] = spineControls[k];
       });
     });
+    // M3: prove three moved controls are actually WIRED, not merely present in
+    // the skeleton. Each click must have its real effect.
+    if (name === "claude") {
+      __rsPhaseRun("clicks:" + name, function () {
+        var c = {};
+        // 1. The "N agents running" pill expands the agents panel.
+        var pill = __rsQ(node, ".crd-pill-agents");
+        var agents = __rsQ(node, '.crd-panel[data-panel="agents"]');
+        c.pillVisible = pill ? __rsVisibleToCrd(pill) : false;
+        c.agentsBeforeCollapsed = agents ? agents.classList.contains("is-collapsed") : null;
+        if (pill) pill.click();
+        c.agentsAfterCollapsed = agents ? agents.classList.contains("is-collapsed") : null;
+        // 2. The overview line toggles open.
+        var gl = __rsQ(node, ".crd-goalline");
+        if (gl) gl.click();
+        c.goalOpen = gl ? gl.classList.contains("crd-goal-open") : false;
+        // 3. A cross-view "open this session at that panel" reveal scrolls the
+        //    agent-plan panel into view. UI.nav's 'session' handler calls exactly
+        //    this seam (revealPanel -> revealPending -> scrollIntoView); the nav
+        //    bus is not registered in this harness (boot's init timer is a no-op
+        //    here), so drive the seam the handler uses.
+        var ap = __rsQ(node, '.crd-panel[data-panel="agentplan"]');
+        if (ap) {
+          ap._scrolledIntoView = false;
+          if (window.CR && CR.detail && typeof CR.detail.revealPanel === "function") {
+            CR.detail.revealPanel(detail.id, "agentplan");
+          }
+        }
+        c.revealScrolled = ap ? !!ap._scrolledIntoView : false;
+        p.cr.clicks = c;
+      });
+    }
     __rsPhaseRun("classic:" + name, function () {
       cur = detail.id;
       dSid = detail.id;
@@ -826,36 +890,72 @@ class TestRenderSmoke(unittest.TestCase):
     def test_every_detail_control_still_renders(self):
         """The control-inventory self-check: every control in the committed fixture
         (tests/fixtures/cr_detail_controls.json, generated from the base commit)
-        still renders. Each entry is tagged "always" or with the session field that
-        makes it appear; the Claude fixture carries the optional parts, the Auggie
-        fixture does not. The only allowed absence is `.cr-back` (the board top bar,
-        asserted gone separately)."""
+        still renders AND, when the fixture carries its data, is actually visible
+        (no `[hidden]` ancestor). Each entry is tagged "always" or with the session
+        field that makes it appear; the Claude fixture carries the optional parts,
+        the Auggie fixture does not. The only allowed absence is `.cr-back` (the
+        board top bar, asserted gone separately)."""
         entries = _controls_fixture()
         # The fields the extended Claude fixture carries (see _fixture_details).
         # A conditional entry whose tag is NOT in this set is documented but not
         # asserted (its data is genuinely hard to fabricate deterministically).
         claude_fields = {
-            "cost", "artifacts", "images", "fork", "prs", "links", "plan", "notes",
-            "decisions", "mcp", "agents_bg", "shells", "commands", "files", "run",
+            "cost", "artifacts", "images", "continued_from", "prs", "links", "plan",
+            "notes", "decisions", "mcp", "agents_bg", "shells", "commands", "files",
+            "run",
         }
+        # Cards that hide themselves when their data is absent: a count-only
+        # check passes while the card is `hidden`, so require real visibility.
+        # The fork card is checked only for Claude (its fixture carries the
+        # continued_from lineage); the Images card only appears for Claude too.
+        always_visible = {".crd-forkcard", ".crd-imagescard"}
         for theme, obs in self.obs.items():
             for provider in ("claude", "auggie"):
                 controls = obs["providers"][provider]["cr"]["controls"]
-                missing = []
+                missing, hidden = [], []
                 for e in entries:
                     sel, tag = e["selector"], e["tag"]
-                    if tag == "always":
-                        must = True
-                    else:
-                        must = provider == "claude" and tag in claude_fields
+                    must = tag == "always" or (provider == "claude" and tag in claude_fields)
                     if not must:
                         continue
-                    if controls.get(sel, 0) < 1:
+                    rec = controls.get(sel) or {}
+                    if rec.get("n", 0) < 1:
                         missing.append(sel)
+                        continue
+                    need_visible = (
+                        provider == "claude" and
+                        (sel in always_visible or tag != "always"))
+                    if need_visible and not rec.get("visible"):
+                        hidden.append(sel)
                 self.assertEqual(
                     missing, [],
                     "%s/%s: controls missing from the detail view:\n  " % (theme, provider) +
                     "\n  ".join(missing))
+                self.assertEqual(
+                    hidden, [],
+                    "%s/%s: controls present but hidden (a [hidden] ancestor):\n  " %
+                    (theme, provider) + "\n  ".join(hidden))
+
+    def test_three_moved_detail_controls_are_wired(self):
+        """M3: the agents pill, the overview toggle and the plans reveal must
+        actually DO something, not merely exist in the skeleton. Each was a
+        mutation in the review that left the old count-only test green."""
+        for theme, obs in self.obs.items():
+            clicks = obs["providers"]["claude"]["cr"].get("clicks")
+            self.assertIsNotNone(clicks, "%s: no click capture" % theme)
+            self.assertTrue(clicks["pillVisible"], "%s: the agents pill is hidden" % theme)
+            self.assertTrue(
+                clicks["agentsBeforeCollapsed"],
+                "%s: the agents panel should start collapsed" % theme)
+            self.assertFalse(
+                clicks["agentsAfterCollapsed"],
+                "%s: clicking the agents pill must expand the agents panel" % theme)
+            self.assertTrue(
+                clicks["goalOpen"],
+                "%s: clicking the overview must open it (crd-goal-open)" % theme)
+            self.assertTrue(
+                clicks["revealScrolled"],
+                "%s: the plans reveal must scroll the agent-plan panel into view" % theme)
 
     def test_classic_renders_fixture_panels(self):
         for theme, obs in self.obs.items():

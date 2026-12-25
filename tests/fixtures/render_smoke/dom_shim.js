@@ -252,7 +252,7 @@
   El.prototype.focus = function () { if (document) document.activeElement = this; };
   El.prototype.blur = function () { if (document && document.activeElement === this) document.activeElement = document.body; };
   El.prototype.click = function () { this.dispatchEvent({type: "click", bubbles: true}); };
-  El.prototype.scrollIntoView = function () {};
+  El.prototype.scrollIntoView = function () { this._scrolledIntoView = true; };
   El.prototype.scrollTo = function () {};
   El.prototype.getBoundingClientRect = function () { return {left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0}; };
   El.prototype.getClientRects = function () { return []; };
