@@ -1,4 +1,5 @@
 """Assemble the single self-contained HTML page from web/ assets (inlined at serve time)."""
+import json
 import os
 
 from . import config
@@ -6,6 +7,7 @@ from . import config
 LIVE_MARK = "300/*__LIVE_WINDOW__*/"
 TERM_TAB_MARK = "false/*__TERM_TAB_HOSTS__*/"
 TERM_THEME_MARK = '<html data-term-theme="black">'
+UI_VIEW_MARK = "var v='cr'/*__UI_VIEW__*/"
 _WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 # Shared foundation, loaded before app.css/app.js in both build_page() and
@@ -23,6 +25,7 @@ def build_page():
         names = sorted(n for n in os.listdir(_WEB) if n.startswith("ext_") and n.endswith(suffix))
         return "\n".join(read(n) for n in names)
     html = read("index.html").replace(TERM_THEME_MARK, '<html data-term-theme="%s">' % config.TERM_THEME)
+    html = html.replace(UI_VIEW_MARK, "var v=%s/*__UI_VIEW__*/" % json.dumps(config.UI_VIEW))
     # The explicit "\n" joins are deliberate: a file ending in a // comment
     # without a trailing newline must not swallow the next file's first line.
     js = ("\n".join(read(n) for n in SHARED_JS) + "\n" + read("app.js") + read_ext(".js")).replace(LIVE_MARK, str(int(config.LIVE_WINDOW)))

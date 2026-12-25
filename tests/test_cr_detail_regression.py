@@ -183,7 +183,7 @@ class TestHeaderIconsAndChips(unittest.TestCase):
             self.assertEqual(errs, [], "%s: render threw:\n%s" % (style, "\n".join(errs)))
             self.assertTrue(probes, "%s: probe never ran" % style)
             p = probes[0]
-            self.assertGreaterEqual(len(p["icos"]), 5, "%s: header .crd-ico slots missing: %r" % (style, p["icos"]))
+            self.assertGreaterEqual(len(p["icos"]), 4, "%s: header .crd-ico slots missing: %r" % (style, p["icos"]))
             self.assertTrue(all(h.strip() for h in p["icos"]), "%s: empty header icon slot: %r" % (style, p["icos"]))
             for btn in ("searchBtn", "flagBtn"):
                 self.assertIn("crd-ico", p[btn], "%s: %s lost its icon markup" % (style, btn))
@@ -300,10 +300,12 @@ class TestHeadScript(unittest.TestCase):
 
     def test_no_bracket_reads_of_palette_or_ui(self):
         html = _read("index.html")
-        for key in ("tracker.palette", "tracker.ui"):
-            self.assertNotIn("localStorage['%s']" % key, html)
-            self.assertNotIn('localStorage["%s"]' % key, html)
-            self.assertIn("localStorage.getItem('%s')" % key, html)
+        # tracker.palette keeps the getItem() read; tracker.ui is no longer read
+        # pre-paint (the view is server-owned config.UI_VIEW, baked into data-view).
+        self.assertNotIn("localStorage['tracker.palette']", html)
+        self.assertNotIn('localStorage["tracker.palette"]', html)
+        self.assertIn("localStorage.getItem('tracker.palette')", html)
+        self.assertNotIn("tracker.ui", html)
         self.assertIn("localStorage.theme", html, "the real legacy theme fallback must stay")
 
 

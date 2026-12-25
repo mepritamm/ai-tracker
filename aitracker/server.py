@@ -283,7 +283,7 @@ def _page_response():
     global _PAGE_KEY, _PAGE_BODY, _PAGE_HASH
     key = (config.LIVE_WINDOW, config.TERM_THEME, config.TERM_TAB_HOSTS, bool(config.AUTH),
            config.LIST_POLL_MS, config.LIST_GAP_MS, config.LIST_STREAM_POLL_MS, config.HIDDEN_RECOVERY_MS,
-           config.LIST_FAILURE_COUNT, config.LIST_SLOW_START_MS)
+           config.LIST_FAILURE_COUNT, config.LIST_SLOW_START_MS, config.UI_VIEW)
     with _PAGE_LOCK:
         if _PAGE_KEY != key:
             body = build_page().encode()

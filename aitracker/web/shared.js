@@ -1112,24 +1112,31 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 /* ---- gallery (lifted verbatim from app.js, S4) ---- */
 
 // One gallery renderer for both detail views; the server supplies the refs and media.
-function renderImageGallery(container, sid, images){
+function renderImageGallery(container, sid, images, opts){
+  opts=opts||{};
   if(!container)return;
   images=Array.isArray(images)?images:[];
   if(container.classList&&container.classList.add){ try{container.classList.add("ui-card");}catch(e){} }
   if(container.setAttribute)container.setAttribute("data-kind","section");
   container.hidden=!images.length;
   if(!images.length){container._imageSignature=null;container.replaceChildren();return;}
-  const signature=JSON.stringify([sid,images]);
+  const signature=JSON.stringify([sid,images,!!opts.open]);
   if(container._imageSignature===signature)return;
-  const expanded=container._imageSid===sid && container._imageExpanded===true;
+  const expanded=opts.open ? true : (container._imageSid===sid && container._imageExpanded===true);
   container._imageSid=sid; container._imageExpanded=expanded; container._imageSignature=signature;
   container.replaceChildren();
-  const toggle=document.createElement('button');
-  toggle.type='button'; toggle.className='image-gallery-toggle';
-  toggle.textContent='Images ('+images.length+')';
-  toggle.setAttribute('aria-expanded',String(expanded));
   const grid=document.createElement('div');grid.className='image-gallery-grid';grid.hidden=!expanded;
-  toggle.onclick=()=>{grid.hidden=!grid.hidden;container._imageExpanded=!grid.hidden;toggle.setAttribute('aria-expanded',String(!grid.hidden));};
+  // opts.open: the grid is open and the inner "Images (N)" toggle is left out,
+  // because the rail's Images tab already IS the toggle (the classic call
+  // passes nothing and keeps its toggle + collapsed start).
+  if(!opts.open){
+    const toggle=document.createElement('button');
+    toggle.type='button'; toggle.className='image-gallery-toggle';
+    toggle.textContent='Images ('+images.length+')';
+    toggle.setAttribute('aria-expanded',String(expanded));
+    toggle.onclick=()=>{grid.hidden=!grid.hidden;container._imageExpanded=!grid.hidden;toggle.setAttribute('aria-expanded',String(!grid.hidden));};
+    container.append(toggle);
+  }
   images.forEach((image,i)=>{
     const url='/api/image?id='+encodeURIComponent(sid)+'&ref='+encodeURIComponent(image.ref);
     const button=document.createElement('button');button.type='button';button.className='image-gallery-item';
@@ -1137,7 +1144,7 @@ function renderImageGallery(container, sid, images){
     const thumb=document.createElement('img');thumb.loading='lazy';thumb.src=url;thumb.alt='Image '+(i+1);
     button.appendChild(thumb);button.onclick=()=>openImageLightbox(url,i+1);grid.appendChild(button);
   });
-  container.append(toggle,grid);
+  container.append(grid);
 }
 function openImageLightbox(url,index){
   if(typeof window!=="undefined"&&window.UI&&window.UI.modals&&typeof window.UI.modals.open==="function"){
@@ -1146,6 +1153,33 @@ function openImageLightbox(url,index){
     return;
   }
 }
+
+// Switch the view (Control Room vs classic) and persist it to the server's
+// UI_VIEW key. The view is server-owned (config.UI_VIEW), so a switch here
+// applies everywhere; a read-only refusal still applies to this tab only and
+// says why. UI.view.set() does the document-level work (data-view + region
+// toggles + the ui:view event); this only adds the persistence.
+function chooseView(mode){
+  mode = mode === "cr" ? "cr" : "classic";
+  var apply = function(){ if(window.UI&&UI.view&&typeof UI.view.set==="function") UI.view.set(mode); };
+  try {
+    fetch("/api/config", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({key: "UI_VIEW", value: mode})
+    }).then(function(r){ return r.json().then(function(j){ return {ok: r.ok, j: j}; }); })
+      .then(function(res){
+        if(res.ok){ apply(); return; }
+        // Read-only (or another refusal): apply to this tab only, say why.
+        apply();
+        if(window.UI&&UI.toast){
+          UI.toast({title: "View not saved", body: (res.j && res.j.error) || "This view is read-only here."});
+        }
+      })
+      .catch(function(){ apply(); });
+  } catch(e) { apply(); }
+}
+window.chooseView = chooseView;
 
 /* ---- diff (lifted verbatim from app.js, S4) ---- */
 

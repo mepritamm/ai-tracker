@@ -266,7 +266,9 @@ console.log(JSON.stringify({ attrs: attrs, classes: classes, styles: styles }));
         # only theme marker (UI.theme.apply never updated the class, so it
         # went stale after the first toggle).
         self.assertNotIn("light", out["classes"])
-        self.assertEqual(out["attrs"]["data-view"], "classic")
+        # The view is server-owned (config.UI_VIEW), baked into the page as
+        # data-view; the default is "cr" (the Control Room).
+        self.assertEqual(out["attrs"]["data-view"], "cr")
 
         out = self._run({"tracker.theme": "auto"}, os_dark=True)
         self.assertEqual(out["attrs"]["data-theme"], "dark")
@@ -286,6 +288,8 @@ console.log(JSON.stringify({ attrs: attrs, classes: classes, styles: styles }));
         out = self._run({})
         self.assertNotIn("data-palette", out["attrs"])
 
+        # The view is server-owned: localStorage['tracker.ui'] and ?ui= are no
+        # longer read pre-paint (the migration moved the choice to UI_VIEW).
         out = self._run({"tracker.ui": "next"})
         self.assertEqual(out["attrs"]["data-view"], "cr")
         out = self._run({"tracker.ui": "classic"}, search="?ui=next")

@@ -545,9 +545,12 @@ TOPICS = [
      "settings": ["LIVE_WINDOW", "HEADER_LINE"]},
     {"id": "view:detail", "group": "Views", "title": "Session detail",
      "summary": "What one session did: files, commands, agents, narration and decisions.",
-     "body": "The detail view reads the session's own transcript. Panels collapse and stay "
-             "collapsed; the narration is the session's own words, and the evidence panels "
-             "show the files, commands and tests behind the summary.",
+     "body": "The detail view reads the session's own transcript. The conversation runs down "
+             "the right column with the live Now card pinned at its top; the left side rail "
+             "holds the State, Evidence and Images tabs, with the agent map, narration and "
+             "stat chips above it. Panels collapse and stay collapsed; the narration is the "
+             "session's own words, and the evidence panels show the files, commands and tests "
+             "behind the summary.",
      "caps": [11, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 60, 61],
      "keys": ["?", "Esc", "⌘K / Ctrl+K"], "settings": ["SNAPSHOT_TTL_MIN", "HEADER_LINE"]},
     {"id": "view:insights", "group": "Views", "title": "Insights",
@@ -568,10 +571,12 @@ TOPICS = [
      "caps": [], "keys": ["?", "Esc"], "settings": []},
 
     {"id": "config:interface", "group": "Config", "title": "Config — Interface",
-     "summary": "Theme, icon style and icon size.",
-     "body": "Interface settings change only this browser's presentation. Reset to defaults "
-             "also clears the Setup and Help browser preferences.",
-     "settings": ["ICON_STYLE", "ICON_SCALE"], "see": ["config:terminal"]},
+     "summary": "View, theme, icon style and icon size.",
+     "body": "View picks which view the app opens in — the Control Room or the classic "
+             "dashboard — and is server-wide (a phone on the tunnel switches the desktop too). "
+             "The rest of the Interface settings change only this browser's presentation. "
+             "Reset to defaults also clears the Setup and Help browser preferences.",
+     "settings": ["UI_VIEW", "ICON_STYLE", "ICON_SCALE"], "see": ["config:terminal"]},
     {"id": "config:board", "group": "Config", "title": "Config — Board",
      "summary": "The session line, the live window and the snapshot cache.",
      "body": "The live window is the one liveness threshold: the board, the detail view and the "
@@ -662,8 +667,8 @@ TOPICS = [
      "see": ["guide:remote", "config:tunnel"]},
     {"id": "concept:classic", "group": "Concepts", "title": "Classic UI",
      "summary": "The original single-page dashboard, without Setup and Help.",
-     "body": "The classic UI has no Help screen. A #help link opened while the classic UI is "
-             "selected switches the browser to the Control Room.",
+     "body": "The classic UI has no Help screen. Pick it in Config → Interface → View; a #help "
+             "link opened while the classic UI is selected switches the browser to the Control Room.",
      "caps": [], "keys": [], "settings": [], "see": ["view:help"]},
 
     {"id": "ref:coverage", "group": "Reference", "title": "Capability coverage",

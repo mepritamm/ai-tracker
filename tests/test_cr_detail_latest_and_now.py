@@ -203,22 +203,26 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         self.css = _read_web_file("ext_cr_detail.css")
 
     def test_now_card_sits_directly_above_the_spine(self):
-        """Owner correction: the Now card goes ABOVE the progress spine (the
-        very first thing in the main session view under the header), not
-        below it."""
-        notecard_close = self.js.index('data-act="note-queue-send"')
+        """P2: the Now card sits inside .crd-col-convo (under the eyebrow, before
+        the timeline panel); the heartbeat and spine panels sit inside .crd-lead
+        (the side column), heartbeat before spine."""
         now_card = self.js.index('<div class="crd-now" hidden></div>')
+        convo_open = self.js.index('<div class="crd-col crd-col-convo">')
+        convo_body = self.js.index('<div class="crd-col-body"></div>', convo_open)
+        lead_open = self.js.index('<div class="crd-lead">')
         heartbeat_open = self.js.index('<section class="crd-panel crd-hb" data-panel="heartbeat">')
         spine_open = self.js.index('<div class="crd-spine" role="group"')
-        columns_open = self.js.index('<div class="crd-columns">')
-        self.assertLess(notecard_close, now_card,
-                         "'.crd-now' must come after the rest of the header/card block")
-        self.assertLess(now_card, heartbeat_open,
-                         "'.crd-now' must come BEFORE the heartbeat panel, not after it")
+        rail_open = self.js.index('<div class="crd-col-rail">')
+        self.assertLess(convo_open, now_card,
+                         "'.crd-now' must come after the conversation column opens")
+        self.assertLess(now_card, convo_body,
+                         "'.crd-now' must come BEFORE the conversation body (the timeline)")
+        self.assertLess(lead_open, heartbeat_open,
+                         "the heartbeat panel must sit inside .crd-lead")
         self.assertLess(heartbeat_open, spine_open,
                          "the heartbeat panel must sit ABOVE the progress spine (it is the default panel)")
-        self.assertLess(spine_open, columns_open,
-                         "the progress spine must still precede the three-column layout")
+        self.assertLess(spine_open, rail_open,
+                         "the progress spine must sit inside .crd-lead (before the rail)")
 
     def test_old_timeline_live_class_no_longer_used_as_a_real_selector(self):
         """The OLD class must no longer be declared as a real selector/markup

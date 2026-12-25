@@ -41,7 +41,7 @@ _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "VSCODE_WS_ROOT", "CURSO
           "TOKEN_FILE", "CONFIG_FILE", "FORKS_FILE", "HIDDEN_FILE")
 
 _CFG_ATTRS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL", "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN",
-              "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "TERM_THEME", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL")
+              "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "TERM_THEME", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "UI_VIEW")
 
 
 
@@ -439,6 +439,30 @@ class TestApiConfigTermTheme(_ServerCase):
     def test_invalid_value_is_rejected_and_never_reaches_disk(self):
         st, j = self._post("/api/config", {"key": "TERM_THEME", "value": "light"})
         self.assertEqual((st, j), (400, {"error": "invalid value for TERM_THEME"}))
+        self.assertFalse(os.path.exists(config.CONFIG_FILE))
+
+
+class TestApiConfigUiView(_ServerCase):
+    """UI_VIEW (Config -> Interface -> View): cr (default) | classic, baked into the
+    page's inline head script as `var v='cr'/*__UI_VIEW__*/` by page.build_page()."""
+
+    def test_default_is_cr_and_page_carries_it(self):
+        st, j = self._get_json("/api/config")
+        self.assertEqual(st, 200)
+        self.assertEqual(j["UI_VIEW"], {"value": "cr", "overridden": False, "restart": False})
+        self.assertIn(b"var v=\"cr\"/*__UI_VIEW__*/", self._get("/")[1])
+
+    def test_classic_round_trips_to_disk_and_page(self):
+        st, j = self._post("/api/config", {"key": "UI_VIEW", "value": "classic"})
+        self.assertEqual((st, j), (200, {"ok": True, "key": "UI_VIEW", "value": "classic", "restart": False}))
+        st, j = self._get_json("/api/config")
+        self.assertEqual(j["UI_VIEW"], {"value": "classic", "overridden": True, "restart": False})
+        self.assertEqual(json.load(open(config.CONFIG_FILE))["UI_VIEW"], "classic")
+        self.assertIn(b"var v=\"classic\"/*__UI_VIEW__*/", self._get("/")[1])
+
+    def test_invalid_value_is_rejected_and_never_reaches_disk(self):
+        st, j = self._post("/api/config", {"key": "UI_VIEW", "value": "next"})
+        self.assertEqual((st, j), (400, {"error": "invalid value for UI_VIEW"}))
         self.assertFalse(os.path.exists(config.CONFIG_FILE))
 
 

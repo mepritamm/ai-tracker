@@ -126,11 +126,11 @@ __RESULT = {cr: crState, classic: classicState, seen: seen};
 """)
         self.assertEqual(out["cr"], {
             "classicHidden": True, "crHidden": False, "hostHidden": False,
-            "view": "cr", "stored": "next", "current": "cr",
+            "view": "cr", "stored": None, "current": "cr",
         })
         self.assertEqual(out["classic"], {
             "classicHidden": False, "crHidden": True, "hostHidden": False,
-            "view": "classic", "stored": "classic", "current": "classic",
+            "view": "classic", "stored": None, "current": "classic",
         })
         self.assertEqual(out["seen"], ["cr", "classic"])
 

@@ -2514,25 +2514,9 @@ window.CR = window.CR || {};
           h('span', { class: 'cr-topbar-label' }, ['Sessions'])]);
       els.topbar.appendChild(els.railToggleTop);
 
-      // NOTE: "the way back" to the classic dashboard is a `document.body`-
-      // level mode switch (`tracker.ui` localStorage + a class toggle on
-      // <body>, doc 02 "Mode switching") owned by whatever bootstrap mounts
-      // this module — not something this file can perform on its own,
-      // since it never touches anything outside its own rootEl. Wired here
-      // as a `ctx.emit` so a bootstrap listener can do the actual switch;
-      // see REQUIRED ADDITIONS in the report.
-      // BLOCKER 1 (phone icon-only compaction): the "‹ " glyph is a bare text
-      // node that always stays visible; "Classic dashboard" is wrapped in
-      // `.cr-topbar-label` so the phone-tier CSS (ext_cr_board.css) can hide
-      // just that redundant text without removing the button. `title`/
-      // `aria-label` (new — this button had neither before) keep the full
-      // accessible name once the visual label is gone.
-      els.topbar.appendChild(h('button', {
-        class: 'cr-back', type: 'button',
-        title: 'Classic dashboard', 'aria-label': 'Back to classic dashboard',
-        onclick: function () { ctx && ctx.emit && ctx.emit('ui:backToClassic'); }
-      }, ['‹ ', h('span', { class: 'cr-topbar-label' }, ['Classic dashboard'])]));
-
+      // The "Classic dashboard" back button was removed: the view is now picked in
+      // Config → Interface → View (server-owned config.UI_VIEW), so there is no
+      // per-session "way back" button in the top bar.
       els.topbar.appendChild(h('span', { class: 'cr-divider' }));
 
       // Three destinations (requirement 3: Board, Sessions, Terminals — the

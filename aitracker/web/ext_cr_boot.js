@@ -143,7 +143,10 @@ window.CR = window.CR || {};
     if (window.UI && UI.view && typeof UI.view.current === 'function') {
       return UI.view.current() === 'cr' ? 'next' : 'classic';
     }
-    try { return localStorage.getItem('tracker.ui') || 'classic'; } catch (e) { return 'classic'; }
+    // The view is server-owned (config.UI_VIEW), baked into html[data-view];
+    // localStorage['tracker.ui'] is no longer read (migrated to the server key).
+    var d = document.documentElement;
+    return (d && d.getAttribute && d.getAttribute('data-view') === 'cr') ? 'next' : 'classic';
   }
   // UI.view.set() announces the switch with a document event. In a real
   // browser that dispatch is synchronous; in the standalone harnesses
@@ -476,7 +479,10 @@ window.CR = window.CR || {};
   // cr_term.js emit (verified by reading both files, not guessed from the
   // abstract brief) that nothing else in the codebase currently handles.
   // ----------------------------------------------------------------------
-  on('ui:backToClassic', function () { setView('classic'); });
+  // (The "back to classic" handler was removed with the "Classic dashboard"
+  // topbar button — the view is now picked in Config → Interface → View.)
+  // A view switch made in another tab re-reads /api/config and applies UI_VIEW.
+  on('config:changed', function () { applyServerUiView(); });
 
   // Setup and Help (decision 4). The screen lives in ext_zzz_help.js; if that
   // file failed to load, say so rather than leaving the entry dead.
@@ -1290,18 +1296,18 @@ window.CR = window.CR || {};
           '<ul class="cr-firstrun-checks">' +
             '<li>' + icon('check') + '<span>Every panel you use today is still here — nothing was removed.</span></li>' +
             '<li>' + icon('check') + '<span>Follows your system theme, and you can flip it any time.</span></li>' +
-            '<li>' + icon('check') + '<span>One click back to the classic dashboard, any time, no reload.</span></li>' +
+            '<li>' + icon('check') + '<span>Switch back any time in Config → Interface → View.</span></li>' +
           '</ul>' +
           '<div class="cr-firstrun-actions">' +
             '<button type="button" class="cr-firstrun-open" id="crFrOpen">Open the board</button>' +
             '<button type="button" class="cr-firstrun-skip" id="crFrSkip">Not now</button>' +
           '</div>' +
-          '<p class="cr-firstrun-foot">Inside the new experience the header carries ← Classic dashboard.</p>' +
+          '<p class="cr-firstrun-foot">Pick the view in Config → Interface → View.</p>' +
         '</div>' +
       '</div>';
     document.body.appendChild(frScrim);
     frScrim.addEventListener('click', function (e) { if (e.target === frScrim) hideFirstRun(); });
-    document.getElementById('crFrOpen').addEventListener('click', function () { hideFirstRun(); setView('cr'); });
+    document.getElementById('crFrOpen').addEventListener('click', function () { hideFirstRun(); chooseView('cr'); });
     document.getElementById('crFrSkip').addEventListener('click', function () { hideFirstRun(); });
   }
   function hideFirstRun() { if (frScrim) frScrim.hidden = true; }
@@ -1311,7 +1317,7 @@ window.CR = window.CR || {};
   // The classic header's entry buttons carry data-nav (index.html); UI.view
   // binds their clicks to UI.nav. CR registers the two targets here.
   function firstRun() {
-    if (seenFirstRun()) { setView('cr'); return; }
+    if (seenFirstRun()) { chooseView('cr'); return; }
     buildFirstRun();
     markSeen(); // "Show once" (doc) — never reappears after the first click, either button.
     frScrim.hidden = false;
@@ -1358,16 +1364,17 @@ window.CR = window.CR || {};
   }
 
   // ----------------------------------------------------------------------
-  // One-shot ?ui=next / ?ui=classic query override (persists thereafter).
+  // One-shot ?ui=next / ?ui=classic query override. The view is server-owned
+  // (config.UI_VIEW) now, so the query param no longer persists to
+  // localStorage['tracker.ui']; a #help link still opens the Control Room for
+  // that page load only (classic has no Help).
   // ----------------------------------------------------------------------
   function applyQueryOverride() {
     try {
-      var qp = new URLSearchParams(location.search).get('ui');
-      if (qp === 'next' || qp === 'classic') localStorage.setItem('tracker.ui', qp);
       // Decision 7: the classic UI has no Help. A #help link opened while
       // classic is selected lands in the Control Room's Setup and Help.
       if (/^#help(\/|$)/.test(String(location.hash || ''))) {
-        localStorage.setItem('tracker.ui', 'next');
+        setView('cr');
       }
     } catch (e) {}
   }
@@ -1400,7 +1407,6 @@ window.CR = window.CR || {};
     var cfgRoute = parseConfigHash(hash);
     if (cfgRoute) {
       if (getUiMode() !== 'next') {
-        try { localStorage.setItem('tracker.ui', 'next'); } catch (e) {}
         setView('cr');
       } else if (!mounted) {
         ensureMounted();
@@ -1412,7 +1418,6 @@ window.CR = window.CR || {};
     }
     if (/^#help(\/|$)/.test(hash)) {
       if (getUiMode() !== 'next') {
-        try { localStorage.setItem('tracker.ui', 'next'); } catch (e) {}
         setView('cr');
       } else if (!mounted) {
         ensureMounted();
@@ -1443,12 +1448,52 @@ window.CR = window.CR || {};
   };
 
   // ----------------------------------------------------------------------
+  // One-shot migration: the per-browser localStorage['tracker.ui'] choice moves
+  // to the server's UI_VIEW key. If the key exists and the server value is not
+  // overridden and differs, POST it and apply it; then remove the key (kept only
+  // when the request failed on the network). Earlier browsers lose their
+  // per-browser choice; the first one to load sets the server value.
+  // ----------------------------------------------------------------------
+  function migrateUiView() {
+    var stored = null;
+    try { stored = localStorage.getItem('tracker.ui'); } catch (e) {}
+    if (stored !== 'next' && stored !== 'classic') return;
+    var want = stored === 'next' ? 'cr' : 'classic';
+    fetch('/api/config').then(function (r) { return r.json(); }).then(function (cfg) {
+      var meta = cfg && cfg.UI_VIEW;
+      if (!meta) return;
+      if (meta.overridden) { try { localStorage.removeItem('tracker.ui'); } catch (e) {} return; }
+      if (meta.value === want) { try { localStorage.removeItem('tracker.ui'); } catch (e) {} return; }
+      fetch('/api/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({key: 'UI_VIEW', value: want})
+      }).then(function (r2) {
+        if (r2.ok) { try { localStorage.removeItem('tracker.ui'); } catch (e) {} }
+        // else: keep the key so a later load can retry.
+      }).catch(function () { /* keep the key */ });
+    }).catch(function () { /* keep the key */ });
+  }
+
+  // A view switch made in another tab (config:changed) re-reads /api/config and
+  // applies the new UI_VIEW here, so every tab follows the server-owned choice.
+  function applyServerUiView() {
+    fetch('/api/config').then(function (r) { return r.json(); }).then(function (cfg) {
+      var meta = cfg && cfg.UI_VIEW;
+      if (!meta) return;
+      var mode = meta.value === 'classic' ? 'classic' : 'cr';
+      if (window.UI && UI.view && typeof UI.view.set === 'function') UI.view.set(mode);
+    }).catch(function () {});
+  }
+
+  // ----------------------------------------------------------------------
   // Init — deferred past the end of the whole concatenated <script> (see the
   // file-order note at the top) so every sibling ext_cr_*.js has already run.
   // ----------------------------------------------------------------------
   function init() {
     buildRoots();
     registerNav();
+    migrateUiView();
     applyQueryOverride();
     if (getUiMode() === 'next') setView('cr'); // mounts, themes, refreshes, shows
     routeFromHash(); // a #help link opened in classic lands in Setup and Help

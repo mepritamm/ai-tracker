@@ -370,6 +370,26 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(css, r"\.cr\s+\.cr-update-confirm\[hidden\]\s*\{[^}]*display\s*:\s*none")
         self.assertGreater(css.index(".cr .cr-cfg-row-sub.cr-claude-login-status {"), css.index(".cr .cr-cfg-row-sub {"))
 
+    def test_p2_columns_place_side_and_convo(self):
+        """P2: the wide .crd-columns rule puts .crd-col-side in grid-column 1 and
+        .crd-col-convo in grid-column 2; the 1024px-and-below rule resets both to
+        auto (one column, conversation first)."""
+        css = _extract_style_content(_read_page())
+
+        def body(sel):
+            m = re.search(sel + r"\s*\{([^}]*)\}", css)
+            self.assertIsNotNone(m, sel)
+            return m.group(1)
+
+        self.assertRegex(body(r"\.cr\s+\.crd-col-side"), r"grid-column\s*:\s*1")
+        self.assertRegex(body(r"\.cr\s+\.crd-col-convo"), r"grid-column\s*:\s*2")
+        # The 1024px-and-below rule resets both to auto.
+        m = re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
+        self.assertIsNotNone(m, "1024px media rule missing")
+        narrow = m.group(1)
+        self.assertRegex(narrow, r"\.cr\s+\.crd-col-convo\s*\{[^}]*grid-column\s*:\s*auto")
+        self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-column\s*:\s*auto")
+
 
 if __name__ == "__main__":
     unittest.main()

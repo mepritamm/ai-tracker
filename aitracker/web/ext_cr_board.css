@@ -136,17 +136,6 @@
 .tracker-next .cr-rail-toggle:hover { background: var(--fill-row-hover); }
 .tracker-next .cr-rail-toggle svg { width: calc(18px * var(--ico-scale)); height: calc(18px * var(--ico-scale)); }
 
-.tracker-next .cr-back {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: var(--text-link);
-  font: 600 11.5px/1 var(--font-sans);
-  cursor: pointer;
-  padding: 4px 2px;
-  white-space: nowrap;
-}
-
 .tracker-next .cr-divider {
   flex: 0 0 auto;
   width: 1px;
@@ -436,7 +425,7 @@
      - 1280-1439px (the rail-cliff range the block comment above measured) no
        longer wraps. Instead it reuses the SAME icon-only compaction the
        phone tier (<=480px, below) already uses for this exact set of
-       controls — `.cr-topbar-label` hidden on cr-back/cr-icon-btn/
+       controls — `.cr-topbar-label` hidden on cr-icon-btn/
        cr-newsession, icon/glyph stays, `title`+`aria-label` (already present
        on every one of these buttons, see buildTopBar in ext_cr_board.js)
        carry the accessible name. No second compaction mechanism invented.
@@ -524,7 +513,6 @@
  * measured at 0 overflow across its original 1280-1439 range) is untouched. */
 /* Refresh button added (~95px labelled): icon-only tier raised 1659 -> 1759px. */
 @media (min-width: 1280px) and (max-width: 1759px) {
-  .tracker-next .cr-back .cr-topbar-label,
   .tracker-next .cr-icon-btn .cr-topbar-label,
   .tracker-next .cr-newsession .cr-topbar-label,
   /* GAP CLOSE (visible top-bar labels): the three newly-labelled controls
@@ -553,19 +541,6 @@
      the 44px box exactly as it did before the label existed. */
   .tracker-next .cr-rail-toggle { width: 44px; height: 44px; padding: 0; }
   .tracker-next .cr-rail-toggle .cr-topbar-label { display: none; }
-
-  /* Blocker 1 — Back: label collapses to icon-only ("‹" stays visible as
-     the permanent glyph, "Classic dashboard" is the hidden `.cr-topbar-label`
-     span added in ext_cr_board.js). Blocker 2 — same button grown to a
-     44x44 box: was unsized (text-driven height ~ font 11.5px * lh 1 + no
-     padding beyond `4px 2px` = ~19.5px). 19.5px -> 44px. */
-  .tracker-next .cr-back {
-    width: 44px;
-    height: 44px;
-    justify-content: center;
-    padding: 0;
-  }
-  .tracker-next .cr-back .cr-topbar-label { display: none; }
 
   /* Blocker 2 — destination pills: padding 6px12 + font 12.5px/1.4 (17.5px
      line box) + 1px top/bottom border = 6+6+17.5+2 = 31.5px. `min-height`

@@ -68,5 +68,41 @@ class TestModelMarker(unittest.TestCase):
         self.assertEqual(model_label("<synthetic>"), "")
 
 
+class TestViewPickerRemovals(unittest.TestCase):
+    """P2: the "Classic dashboard" back button and its ui:backToClassic handler are
+    gone (the view is picked in Config → Interface → View, server-owned UI_VIEW)."""
+
+    def setUp(self):
+        self.board = _read("ext_cr_board.js")
+        self.board_css = _read("ext_cr_board.css")
+        self.boot = _read("ext_cr_boot.js")
+        self.dialogs = _read("ext_cr_dialogs.js")
+
+    def test_no_cr_back_button_or_handler(self):
+        self.assertNotIn("class: 'cr-back'", self.board)
+        self.assertNotIn("ui:backToClassic", self.board)
+        self.assertNotIn("ui:backToClassic", self.boot)
+        # No `.cr-back` selector (the `.cr-backdrop` dialog class is unrelated).
+        self.assertNotRegex(self.board_css, r"\.cr-back\s*\{")
+        self.assertNotRegex(self.board_css, r"\.cr-back\s+\.cr-topbar-label")
+
+    def test_interface_renders_a_ui_view_server_row(self):
+        self.assertIn("serverRow('View', 'UI_VIEW'", self.dialogs)
+        self.assertIn("segmented([['cr', 'Control Room'], ['classic', 'Classic']]", self.dialogs)
+        self.assertIn("UI_VIEW: null", self.dialogs)
+
+    def test_boot_migrates_tracker_ui_to_server_key(self):
+        """The old per-browser localStorage['tracker.ui'] choice migrates to the
+        server UI_VIEW key once: only when the server value is not overridden and
+        differs, then the key is removed (kept only on network failure)."""
+        self.assertIn("function migrateUiView()", self.boot)
+        self.assertIn("localStorage.getItem('tracker.ui')", self.boot)
+        self.assertIn("meta.overridden", self.boot)
+        self.assertIn("method: 'POST'", self.boot)
+        self.assertIn("localStorage.removeItem('tracker.ui')", self.boot)
+        # The one-shot migration runs at boot.
+        self.assertIn("migrateUiView();", self.boot)
+
+
 if __name__ == "__main__":
     unittest.main()

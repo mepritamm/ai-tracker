@@ -980,7 +980,7 @@
 
 .cr .crd-columns {
   display: grid;
-  grid-template-columns: .78fr 1.34fr .78fr;
+  grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
   gap: 18px;
   align-items: start;
   padding: 16px 24px 22px;
@@ -989,7 +989,43 @@
   min-height: 0;
 }
 
+/* P2: the side column (lead + rail) sits in grid-column 1, the conversation in
+   grid-column 2. DOM order is conversation-first (the narrow order); wide
+   layouts place the columns with grid-column. */
+.cr .crd-col-side { grid-column: 1; grid-row: 1; }
+.cr .crd-col-convo { grid-column: 2; grid-row: 1; }
+
+/* The side column scrolls on its own beside a long conversation. */
+.cr .crd-col-side {
+  position: sticky;
+  top: 0;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
 .cr .crd-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* .crd-lead: the header's row-3 (agent map), the narration paragraph, the stat
+   chips, then the heartbeat/spine panel. */
+.cr .crd-lead { display: flex; flex-direction: column; gap: 14px; }
+
+/* The rail: a segmented State|Evidence|Images control + one visible group. */
+.cr .crd-col-rail { display: flex; flex-direction: column; gap: 12px; }
+.cr .crd-rail-head { display: flex; align-items: center; gap: 10px; }
+.cr .crd-rail-btns { margin-left: auto; display: flex; gap: 10px; }
+.cr .crd-rail-btns button {
+  background: none;
+  border: none;
+  color: var(--text-link);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: normal;
+  cursor: pointer;
+  padding: 0;
+}
+.cr .crd-rail-group { display: flex; flex-direction: column; gap: 14px; }
+.cr .crd-rail-group[hidden] { display: none; }
 
 .cr .crd-col-eyebrow {
   display: flex;
@@ -1001,7 +1037,16 @@
   font-weight: 600;
   color: var(--text-eyebrow);
 }
-.cr .crd-col-convo .crd-col-eyebrow { flex-wrap: wrap; }
+/* P2: the conversation eyebrow (prev/next/latest) is sticky at the top of the
+   conversation column, on a surface-token background so entries scroll under it. */
+.cr .crd-col-convo .crd-col-eyebrow {
+  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background: var(--surface-raised);
+  padding: 4px 0;
+}
 .cr .crd-marker {
   font-size: 10px;
   text-transform: none;
@@ -1067,8 +1112,15 @@
 
 .cr .crd-panel-body { padding: 12px 15px; font-size: 13px; }
 /* M2: .crd-images is a bare .ui-card (no .crd-panel-head), so ui-card's
-   display:flex would centre its "Images (N)" toggle. Keep it block. */
+   display:flex would centre its "Images (N)" toggle. Keep it block. P2: in the
+   rail's Images tab the grid is open (no toggle) and thumbnails use a tight
+   auto-fill grid. */
 .cr .crd-images { display: block; }
+.cr .crd-images .image-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 8px;
+}
 .cr .crd-empty { color: var(--text-muted); font-size: 12.5px; }
 .cr .crd-panel-footnote {
   margin-top: 8px;
@@ -1529,6 +1581,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
+  max-width: 88ch;   /* P2: a reading measure so long narration stays scannable */
 }
 /* GAP CLOSE: the Summary panel, the agents panel's task title and the ask-question
    bubble now also run through mdHtml() (see the mdHtml() comment + entryHtml()/
@@ -1839,19 +1892,17 @@
 /* 1024-1279: two columns — State+Evidence stacked left, Conversation right */
 @media (max-width: 1279px) and (min-width: 1025px) {
   .cr .crd-columns {
-    grid-template-columns: 1fr 1.5fr;
+    grid-template-columns: minmax(280px, 320px) minmax(0, 1fr);
   }
-  .cr .crd-col-state { grid-column: 1; grid-row: 1; }
-  .cr .crd-col-evidence { grid-column: 1; grid-row: 2; }
-  .cr .crd-col-convo { grid-column: 2; grid-row: 1 / span 2; }
+  .cr .crd-col-side { grid-column: 1; grid-row: 1; }
+  .cr .crd-col-convo { grid-column: 2; grid-row: 1; }
 }
 
-/* below 1024: one column, order Conversation -> State -> Evidence */
+/* below 1024: one column, order Conversation -> lead/rail (the side column) */
 @media (max-width: 1024px) {
   .cr .crd-columns { grid-template-columns: 1fr; }
-  .cr .crd-col-convo { order: 1; }
-  .cr .crd-col-state { order: 2; }
-  .cr .crd-col-evidence { order: 3; }
+  .cr .crd-col-convo { grid-column: auto; order: 1; }
+  .cr .crd-col-side { grid-column: auto; order: 2; position: static; max-height: none; overflow-y: visible; }
   .cr .crd-header { flex-direction: column; }
   .cr .crd-row1-actions { width: 100%; margin-left: 0; }
 }
@@ -2095,8 +2146,7 @@
     border-radius: var(--radius-md-min);
     padding: 12px 14px;
   }
-  .cr .crd-col-state { order: 3; }
-  .cr .crd-col-evidence { order: 4; }
+  .cr .crd-col-side { order: 3; }
   .cr .crd-phone-awaiting-head {
     display: flex;
     align-items: center;
@@ -2266,11 +2316,11 @@
 }
 
 /* ============================== heartbeat panel ============================== */
-/* Sits between the Now card and the columns, same slot as the progress spine; the
-   Config "Progress view" row shows one of the two via `hidden` -- so never set
-   `display` on these sections (it would beat the [hidden] attribute). */
+/* P2: sits inside .crd-lead (the side column), in the same slot as the progress
+   spine; the Config "Progress view" row shows one of the two via `hidden` -- so
+   never set `display` on these sections (it would beat the [hidden] attribute). */
 .cr .crd-hb,
-.cr .crd-progress { margin: 16px 24px 0; flex: 0 0 auto; }
+.cr .crd-progress { flex: 0 0 auto; }
 .cr .crd-progress .crd-spine {
   margin: 0; padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0;
 }
@@ -2325,8 +2375,6 @@
 }
 
 @media (max-width: 480px) {
-  .cr .crd-hb,
-  .cr .crd-progress { margin: 10px 12px 0; }
   .cr .crd-hb-svg { height: 32px; }
   .cr .crd-hb-sum-cache,
   .cr .crd-hb-sum-span { display: none; }

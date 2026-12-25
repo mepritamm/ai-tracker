@@ -281,7 +281,7 @@ CONFIG_FILE = os.path.join(_HERE, "config.json")
 EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
             "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
-            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN")
+            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
 # GET /api/config and never in EDITABLE (see the exception beside AUTH).
@@ -431,6 +431,7 @@ VALIDATORS = {
     "ICON_SCALE":    _v_int(75, 200),
     "PENDING_INTERVAL": _v_interval,        # "90d" / "2w" / "3m" (m = month) / "off"; read per tick
     "PENDING_CLEAN": _v_enum(("off", "dry-run", "safe")),
+    "UI_VIEW":       _v_enum(("cr", "classic")),  # which view the page opens in; baked into the page at build
 }
 
 # The real env var name backing each key, where one exists (LIVE_WINDOW never had one).
@@ -636,6 +637,14 @@ def resolve_term_theme(overrides):
     return v if v in ("black", "app") else "black"
 
 
+def resolve_ui_view(overrides):
+    """Which view the page opens in: "cr" (the Control Room, default) or "classic". No env
+    var -- config.json > built-in "cr". Server-wide (a phone on the tunnel switches the
+    desktop too), baked into the page at build like TERM_THEME."""
+    v = overrides.get("UI_VIEW")
+    return v if v in ("cr", "classic") else "cr"
+
+
 def resolve_pending_interval(overrides):
     """config.json > env TRACKER_PENDING_INTERVAL (through _v_interval) > "90d"."""
     for raw in (overrides.get("PENDING_INTERVAL"), os.environ.get("TRACKER_PENDING_INTERVAL")):
@@ -767,6 +776,7 @@ _RESOLVERS = {
     "MIX_ROLES": resolve_mix_roles,
     "PENDING_INTERVAL": resolve_pending_interval,
     "PENDING_CLEAN": resolve_pending_clean,
+    "UI_VIEW": resolve_ui_view,
 }
 
 # The seven keys that ALSO exist as a plain, freely-reassignable module attribute (see the
@@ -776,7 +786,7 @@ _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
                     "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
                     "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL",
-                    "NOTIFY_CMD", "NOTIFY_MIN_TURN")
+                    "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW")
 
 # Seeded here from env/default ONLY (an explicit `{}`, never a file read) -- this module has
 # no filesystem access of its own (see the big comment above), so at its own import time
@@ -803,6 +813,7 @@ BYPASS_PERMISSIONS = resolve_bypass_permissions({})
 EXTERNAL_TERMINAL = resolve_external_terminal({})
 NOTIFY_CMD = resolve_notify_cmd({})
 NOTIFY_MIN_TURN = resolve_notify_min_turn({})
+UI_VIEW = resolve_ui_view({})
 
 
 def apply_overrides(overrides):

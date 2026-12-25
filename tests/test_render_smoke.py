@@ -186,6 +186,23 @@ def _fixture_details():
         claude["mtime"] = 1782122520
         auggie["now"] = 1782539300
         auggie["mtime"] = 1782539290
+        # P2 control-inventory: extend the Claude fixture to carry the optional
+        # parts the inventory's conditional entries key on — cost, artifacts,
+        # images, a fork, links, a shell, a permission decision and a stale MCP
+        # config — so test_every_detail_control_still_renders can assert them.
+        claude["cost"] = claude.get("cost") or {"total": 0.42, "currency": "USD"}
+        claude["artifacts"] = [{"name": "demo-artifact", "path": "/tmp/demo-artifact"}]
+        claude["images"] = [{"ref": "0:0"}]
+        claude["fork"] = {"continued_from": "demo-original", "label": "demo-original"}
+        claude["links"] = claude.get("links") or [{"url": "https://example.com/pull/7", "title": "PR #7"}]
+        claude["shells"] = [{"id": "sh-1", "cmd": "pytest", "running": True}]
+        claude["decisions"] = list(claude.get("decisions") or []) + [
+            {"id": "q1", "text": "Awaiting your approval", "resolved": False,
+             "permission": True, "kind": "permission"}
+        ]
+        claude["mcp"] = dict(claude.get("mcp") or {})
+        claude["mcp"]["stale"] = True
+        claude["mcp"]["servers"] = [{"name": "demo-mcp", "stale": True}]
         # The Plans index page (plans.list_plans' shape) and the one-plan read
         # (/api/plan?id=) its row preview fetches, built from the same plan.
         plan_item = {
@@ -207,6 +224,14 @@ def _fixture_details():
         for p in reversed(patches):
             p.stop()
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _controls_fixture():
+    """The committed control-inventory fixture (tests/fixtures/cr_detail_controls.json),
+    generated once from the base commit. Each entry: {selector, tag} where tag is
+    "always" or a session field that makes the control appear."""
+    with open(os.path.join(_TESTS_DIR, "fixtures", "cr_detail_controls.json"), encoding="utf-8") as fh:
+        return json.load(fh)["entries"]
 
 
 def _help_fixture():
@@ -321,8 +346,53 @@ function __rsObsCR(node) {
     spineBar: (function () { var b = __rsQ(node, ".crd-spine-bar"); return b ? b.innerHTML : ""; })(),
     headerText: __rsVisible(header),
     labelInHeader: __rsVisible(header).indexOf("Context history data") >= 0,
-    bodyLabel: __rsVisible(node).indexOf("Context history data") >= 0
+    bodyLabel: __rsVisible(node).indexOf("Context history data") >= 0,
+    // P2 layout facts.
+    p2: {
+      headerHasRow1Actions: !!__rsQ(node, ".crd-header .crd-row1-actions"),
+      headerHasGoal: !!__rsQ(node, ".crd-header .crd-goal"),
+      headerHasStatchips: !!__rsQ(node, ".crd-header .crd-statchips"),
+      headerHasGoalline: !!__rsQ(node, ".crd-header .crd-goalline"),
+      headerHasIdRow3: !!__rsQ(node, ".crd-header .crd-id-row3"),
+      leadHasStatchips: !!__rsQ(node, ".crd-lead .crd-statchips"),
+      leadHasGoalline: !!__rsQ(node, ".crd-lead .crd-goalline"),
+      leadHasIdRow3: !!__rsQ(node, ".crd-lead .crd-id-row3"),
+      leadHasHeartbeat: !!__rsQ(node, ".crd-lead [data-panel=heartbeat]"),
+      convoHasNow: !!__rsQ(node, ".crd-col-convo .crd-now"),
+      convoHasTimeline: !!__rsQ(node, ".crd-col-convo .crd-timeline-panel"),
+      railSegItems: __rsAll(node, ".crd-rail-seg .ui-seg__item").length,
+      imagesInImagesTab: !!__rsQ(node, '[data-rail-tab="images"] .crd-images'),
+      imagesTabDisabled: (function () {
+        var b = __rsAll(node, ".crd-rail-seg .ui-seg__item")[2];
+        return b ? !!b.disabled : null;
+      })(),
+      domOrderConvoThenSide: (function () {
+        var cols = __rsAll(node, ".crd-columns > .crd-col");
+        var names = cols.map(function (c) { return c.className; });
+        var ci = -1, si = -1;
+        for (var i = 0; i < names.length; i++) {
+          if (names[i].indexOf("crd-col-convo") >= 0) ci = i;
+          if (names[i].indexOf("crd-col-side") >= 0) si = i;
+        }
+        return ci >= 0 && si >= 0 && ci < si;
+      })(),
+      hasColState: !!__rsQ(node, ".crd-col-state"),
+      hasColEvidence: !!__rsQ(node, ".crd-col-evidence")
+    }
   };
+}
+function __rsControls(node, session) {
+  // For each control-inventory entry, record whether its selector matches at
+  // least one element in the mounted detail. The Python side decides which
+  // entries must match (always, or a conditional whose field the fixture carries).
+  var entries = (window.__CONTROLS__ || []);
+  var out = {};
+  entries.forEach(function (e) {
+    var n = 0;
+    try { n = __rsAll(node, e.selector).length; } catch (err) { n = -1; }
+    out[e.selector] = n;
+  });
+  return out;
 }
 function __rsObsClassic() {
   var hmeta = document.getElementById("hmeta");
@@ -408,11 +478,19 @@ function __rsDriver() {
       localStorage.setItem("cr.progressView", JSON.stringify("heartbeat"));
       window.CR.detail.update({session: detail, sid: detail.id, now: detail.now, refreshing: false});
       p.cr.heartbeat = __rsObsCR(node);
+      p.cr.controls = __rsControls(node, detail);
     });
     __rsPhaseRun("spine:" + name, function () {
       localStorage.setItem("cr.progressView", JSON.stringify("spine"));
       window.CR.detail.update({session: detail, sid: detail.id, now: detail.now, refreshing: false});
       p.cr.spine = __rsObsCR(node);
+      // Merge the spine-phase controls into the heartbeat-phase capture so the
+      // inventory sees the spine's own controls (spine-now/segment/span), which
+      // only render when the spine is the progress view.
+      var spineControls = __rsControls(node, detail);
+      Object.keys(spineControls).forEach(function (k) {
+        if (p.cr.controls[k] === undefined || p.cr.controls[k] < 1) p.cr.controls[k] = spineControls[k];
+      });
     });
     __rsPhaseRun("classic:" + name, function () {
       cur = detail.id;
@@ -542,6 +620,7 @@ def _run_smoke(web_dir, details, dark, mutate=None, inject_label=False, timeout=
         "globalThis.__INJECT_LABEL__ = %s;\n"
         "globalThis.__HELP_MANIFEST__ = %s;\n"
         "globalThis.__HELP_STATE__ = %s;\n"
+        "globalThis.__CONTROLS__ = %s;\n"
     ) % (
         "true" if dark else "false",
         json.dumps(details),
@@ -549,6 +628,7 @@ def _run_smoke(web_dir, details, dark, mutate=None, inject_label=False, timeout=
         "true" if inject_label else "false",
         json.dumps(help_manifest),
         json.dumps(help_state),
+        json.dumps(_controls_fixture()),
     )
     theme_boot = (
         "try { document.documentElement.setAttribute('data-theme', %s); "
@@ -667,6 +747,68 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("pull/7", hb["links"])
                 else:
                     self.assertIn("pull/9", cr["heartbeat"]["links"])
+
+    def test_p2_layout_places_every_region(self):
+        """P2: the header keeps row1-actions + the title but not the stat chips /
+        narration / agent-map row; .crd-lead holds those three plus the heartbeat;
+        the conversation column holds the Now card before the timeline; the rail
+        has a three-item ui-seg and .crd-images sits in the Images tab; Auggie's
+        Images tab is disabled; DOM order is convo then side; no col-state/col-evidence."""
+        for theme, obs in self.obs.items():
+            for provider in ("claude", "auggie"):
+                p2 = obs["providers"][provider]["cr"]["heartbeat"]["p2"]
+                self.assertTrue(p2["headerHasRow1Actions"], "%s/%s: header lost row1-actions" % (theme, provider))
+                self.assertTrue(p2["headerHasGoal"], "%s/%s: header lost the title" % (theme, provider))
+                self.assertFalse(p2["headerHasStatchips"], "%s/%s: stat chips still in header" % (theme, provider))
+                self.assertFalse(p2["headerHasGoalline"], "%s/%s: narration still in header" % (theme, provider))
+                self.assertFalse(p2["headerHasIdRow3"], "%s/%s: agent-map row still in header" % (theme, provider))
+                self.assertTrue(p2["leadHasStatchips"], "%s/%s: lead missing stat chips" % (theme, provider))
+                self.assertTrue(p2["leadHasGoalline"], "%s/%s: lead missing narration" % (theme, provider))
+                self.assertTrue(p2["leadHasIdRow3"], "%s/%s: lead missing agent-map row" % (theme, provider))
+                self.assertTrue(p2["leadHasHeartbeat"], "%s/%s: lead missing heartbeat" % (theme, provider))
+                self.assertTrue(p2["convoHasNow"], "%s/%s: convo missing Now card" % (theme, provider))
+                self.assertTrue(p2["convoHasTimeline"], "%s/%s: convo missing timeline" % (theme, provider))
+                self.assertEqual(p2["railSegItems"], 3, "%s/%s: rail seg has %d items" % (theme, provider, p2["railSegItems"]))
+                self.assertTrue(p2["imagesInImagesTab"], "%s/%s: images not in Images tab" % (theme, provider))
+                self.assertTrue(p2["domOrderConvoThenSide"], "%s/%s: DOM order not convo-then-side" % (theme, provider))
+                self.assertFalse(p2["hasColState"], "%s/%s: .crd-col-state still present" % (theme, provider))
+                self.assertFalse(p2["hasColEvidence"], "%s/%s: .crd-col-evidence still present" % (theme, provider))
+                if provider == "auggie":
+                    self.assertTrue(p2["imagesTabDisabled"], "%s/auggie: Images tab not disabled" % theme)
+
+    def test_every_detail_control_still_renders(self):
+        """The control-inventory self-check: every control in the committed fixture
+        (tests/fixtures/cr_detail_controls.json, generated from the base commit)
+        still renders. Each entry is tagged "always" or with the session field that
+        makes it appear; the Claude fixture carries the optional parts, the Auggie
+        fixture does not. The only allowed absence is `.cr-back` (the board top bar,
+        asserted gone separately)."""
+        entries = _controls_fixture()
+        # The fields the extended Claude fixture carries (see _fixture_details).
+        # A conditional entry whose tag is NOT in this set is documented but not
+        # asserted (its data is genuinely hard to fabricate deterministically).
+        claude_fields = {
+            "cost", "artifacts", "images", "fork", "prs", "links", "plan", "notes",
+            "decisions", "mcp", "agents_bg", "shells", "commands", "files", "run",
+        }
+        for theme, obs in self.obs.items():
+            for provider in ("claude", "auggie"):
+                controls = obs["providers"][provider]["cr"]["controls"]
+                missing = []
+                for e in entries:
+                    sel, tag = e["selector"], e["tag"]
+                    if tag == "always":
+                        must = True
+                    else:
+                        must = provider == "claude" and tag in claude_fields
+                    if not must:
+                        continue
+                    if controls.get(sel, 0) < 1:
+                        missing.append(sel)
+                self.assertEqual(
+                    missing, [],
+                    "%s/%s: controls missing from the detail view:\n  " % (theme, provider) +
+                    "\n  ".join(missing))
 
     def test_classic_renders_fixture_panels(self):
         for theme, obs in self.obs.items():

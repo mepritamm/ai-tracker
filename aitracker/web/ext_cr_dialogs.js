@@ -754,6 +754,7 @@
     BYPASS_PERMISSIONS: null,   // no env var -- config.json > built-in default
     EXTERNAL_TERMINAL: null,
     TERM_THEME: null,    // no env var -- config.json > built-in default
+    UI_VIEW: null,      // no env var -- config.json > built-in default
     ICON_STYLE: null,    // ditto — no env var, config.json > built-in default
     ICON_SCALE: null,    // ditto — no env var, config.json > built-in default
     TERM_RENDERER: 'TRACKER_TERM_RENDERER',
@@ -2497,6 +2498,19 @@
           segmented([['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], themeVal, function (v) {
             if (_ctx && _ctx.theme && _ctx.theme.set) _ctx.theme.set(v);
           })));
+        // View picker: server-owned (config.UI_VIEW), so a switch here applies
+        // everywhere (a phone on the tunnel switches the desktop too). The
+        // commit calls chooseView() (shared.js), which POSTs the key and then
+        // applies it via UI.view.set — a read-only refusal still switches this
+        // tab only and says why.
+        body.appendChild(serverRow('View', 'UI_VIEW',
+          'Which view the app opens in: the Control Room or the classic dashboard. Server-wide.',
+          function (value, onCommit) {
+            return segmented([['cr', 'Control Room'], ['classic', 'Classic']], value || 'cr', function (v) {
+              if (typeof window.chooseView === 'function') window.chooseView(v);
+              onCommit(v);
+            });
+          }));
         // Palette picker: lists the shared registry (UI.palettes). The
         // `classic` entry is a global [data-palette] block that applies to
         // both views; `tracker` is the default and removes the attribute.
@@ -2549,7 +2563,7 @@
           segmented([['auto', 'Auto'], ['open', 'Open'], ['collapsed', 'Collapsed']], readRailPref(), function (v) { writeRailPref(v); })));
         body.appendChild(cfgRow('Cards start folded', null, 'Every detail-view panel starts collapsed except Conversation and the progress panel.',
           toggleCtl(readPref(CFG_PREF_KEYS.cardsFolded, true), function (v) { writePref(CFG_PREF_KEYS.cardsFolded, v); })));
-        body.appendChild(cfgRow('Progress view', null, 'Which panel sits under the Now card: Heartbeat (where tokens and tool time went) or Progress spine (the task plan over time).',
+        body.appendChild(cfgRow('Progress view', null, 'Which panel sits at the top of the side rail: Heartbeat (where tokens and tool time went) or Progress spine (the task plan over time).',
           segmented([['heartbeat', 'Heartbeat'], ['spine', 'Progress spine']], readPref(CFG_PREF_KEYS.progressView, 'heartbeat'), function (v) { writePref(CFG_PREF_KEYS.progressView, v); })));
         // Fix (drift 4): 5c draws this as ONE row — "Desktop notifications + sound" —
         // not two separate toggles. Combined here, but both underlying preferences

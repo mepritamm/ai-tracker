@@ -1120,20 +1120,25 @@
     // mode survives the rename; the public mode name is 'classic'|'cr'.
     var viewEntriesBound = false;
     function viewStored(){
+      // The view is server-owned (config.UI_VIEW), baked into the page as
+      // html[data-view] by the inline head script. localStorage['tracker.ui']
+      // is no longer read in production (it was the per-browser override,
+      // migrated to the server key). It is read ONLY as a harness fallback when
+      // html carries no data-view (the standalone test harnesses seed
+      // localStorage['tracker.ui'] and never set data-view; the production page
+      // always has one).
+      var d = doc();
+      var attr = d && d.documentElement && d.documentElement.getAttribute
+        ? d.documentElement.getAttribute("data-view") : null;
+      if (attr === "cr" || attr === "classic") return attr;
       var value = null;
       try {
         if (window.localStorage && typeof window.localStorage.getItem === "function") {
           value = window.localStorage.getItem("tracker.ui");
         }
       } catch (e) {}
-      if (value === null || value === undefined || value === "") {
-        try { value = window.localStorage ? window.localStorage["tracker.ui"] : null; } catch (e2) { value = null; }
-      }
       if (value === "next" || value === "classic") return value === "next" ? "cr" : "classic";
-      var d = doc();
-      var attr = d && d.documentElement && d.documentElement.getAttribute
-        ? d.documentElement.getAttribute("data-view") : null;
-      return attr === "cr" || attr === "classic" ? attr : "classic";
+      return "classic";
     }
     function viewBindEntries(){
       if (viewEntriesBound) return;
@@ -1169,14 +1174,10 @@
             el.hidden = region !== mode;
           }
         }
-        try {
-          var stored = mode === "cr" ? "next" : "classic";
-          if (window.localStorage && typeof window.localStorage.setItem === "function") {
-            window.localStorage.setItem("tracker.ui", stored);
-          } else if (window.localStorage) {
-            window.localStorage["tracker.ui"] = stored;
-          }
-        } catch (e) {}
+        // The view is server-owned (config.UI_VIEW); the per-browser
+        // localStorage['tracker.ui'] write is gone. chooseView() (shared.js)
+        // persists a switch to the server; a read-only refusal still applies
+        // the switch to this tab only via this same set().
         try {
           if (d && d.dispatchEvent && typeof CustomEvent !== "undefined") {
             d.dispatchEvent(new CustomEvent("ui:view", { detail: { mode: mode } }));

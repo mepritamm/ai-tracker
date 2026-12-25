@@ -96,9 +96,9 @@ class ImageGalleryTests(unittest.TestCase):
     def test_shared_ui_and_readonly_policy(self):
         from aitracker import page
         html=page.build_page()
-        self.assertIn('function renderImageGallery(container, sid, images)',html)
+        self.assertIn('function renderImageGallery(container, sid, images, opts)',html)
         self.assertIn('renderImageGallery(imagePanel,d.id||cur,d.images)',html)
-        self.assertIn('renderImageGallery(node.querySelector(".crd-images"), sid, session.images)',html)
+        self.assertIn('renderImageGallery(node.querySelector(".crd-images"), sid, session.images, { open: true })',html)
         self.assertIn("thumb.loading='lazy'",html)
         self.assertIn('/api/image',server._RO_GET_ALLOW)
         self.assertIn('image',registry.DRILLS)
@@ -160,6 +160,41 @@ if(!modal || modal.size!=='media' || !modal.body.src.includes('auggie%3Axyz')) t
 if(modal.title!=='Image 1') throw Error('title');
 renderImageGallery(host,'auggie:xyz',[]); if(!host.hidden)throw Error('empty');
 renderImageGallery(host,'auggie:xyz',[{ref:'0:0'}]);if(host.children.length!==2)throw Error('restore');
+'''
+        r=subprocess.run(['node','-e',js],capture_output=True,text=True,timeout=15)
+        self.assertEqual(r.returncode,0,r.stderr)
+
+    def test_gallery_opts_open_renders_grid_open_without_toggle(self):
+        """P2: opts.open renders the grid open with no inner "Images (N)" toggle
+        (the rail's Images tab is the toggle); with no opts the toggle is there and
+        the grid starts hidden (classic unchanged)."""
+        import shutil, subprocess
+        if not shutil.which('node'): self.skipTest('node unavailable')
+        from tests import _websrc
+        helper='\n'.join(_websrc.find_def(n)[1] for n in ('renderImageGallery','openImageLightbox'))
+        js=r'''
+class El {
+ constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.hidden=false;}
+ append(...x){this.children.push(...x);} appendChild(x){this.append(x);} replaceChildren(){this.children=[];}
+ setAttribute(k,v){this.attrs[k]=v;} remove(){this.removed=true;} focus(){this.focused=true;}
+}
+global.document={body:new El('body'),createElement:t=>new El(t),addEventListener(){},removeEventListener(){}};
+global.window={UI:{modals:{open:function(opts){ global.__modal=opts; }}}};
+''' + helper + r'''
+// opts.open: grid open, no toggle.
+const host=new El('section');
+renderImageGallery(host,'auggie:xyz',[{ref:'0:0'}],{open:true});
+if(host.hidden) throw Error('open gallery hidden');
+if(host.children.length!==1) throw Error('open gallery should have no toggle, got '+host.children.length);
+const grid=host.children[0];
+if(grid.hidden) throw Error('open gallery grid should be open');
+if(grid.children[0].children[0].loading!=='lazy') throw Error('not lazy');
+// no opts: toggle present, grid starts hidden (classic unchanged).
+const host2=new El('section');
+renderImageGallery(host2,'auggie:xyz',[{ref:'0:0'}]);
+if(host2.children.length!==2) throw Error('classic gallery should have toggle+grid');
+if(host2.children[0].textContent!=='Images (1)') throw Error('missing toggle');
+if(!host2.children[1].hidden) throw Error('classic grid should start hidden');
 '''
         r=subprocess.run(['node','-e',js],capture_output=True,text=True,timeout=15)
         self.assertEqual(r.returncode,0,r.stderr)

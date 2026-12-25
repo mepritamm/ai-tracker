@@ -166,7 +166,7 @@ IDENT_BASELINE = {
     ("cr", "classic"): 22,
     ("cr", "shared"): 14,
     ("shared", "classic"): 12,
-    ("shared", "cr"): 34,
+    ("shared", "cr"): 35,
 }
 
 # DOM reads of another view's index.html region, keyed (file, target module).

@@ -199,6 +199,10 @@ var mdLinks = queryAllReal(md, '.cr-help-link');
 out.mdLinks = mdLinks.map(function (a) { return [allTextIn(a), a.getAttribute('href')]; });
 
 // --- classic #help switches to the Control Room ----------------------------
+// The view is server-owned (config.UI_VIEW) now: applyQueryOverride() calls
+// setView('cr') instead of writing localStorage['tracker.ui']. The dummy
+// documentElement in this harness can't observe data-view, so assert the
+// contract change directly: the localStorage key is no longer written.
 localStorage.setItem('tracker.ui', 'classic');
 window.location.hash = '#help';
 window.CR.boot.applyQueryOverride();
@@ -280,7 +284,9 @@ class TestHelpScreen(unittest.TestCase):
         self.assertEqual(self.out["mdLinks"], [["ok", "#help/topic/view:board"]])
 
     def test_classic_hash_switches_to_control_room(self):
-        self.assertEqual(self.out["classicUi"], "next")
+        # The view is server-owned (config.UI_VIEW): applyQueryOverride() now
+        # switches via setView('cr') and no longer writes localStorage['tracker.ui'].
+        self.assertEqual(self.out["classicUi"], "classic")
 
 
 _TAIL_P4 = r"""

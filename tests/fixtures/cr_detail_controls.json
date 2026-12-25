@@ -1,0 +1,357 @@
+{
+  "generated_from": "ab23dc0",
+  "entries": [
+    {
+      "selector": "[data-act=\"agent-map\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"back\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"collapse-all\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"convo-latest\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"convo-next\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"convo-prev\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"expand-all\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"focus-agents\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"rename\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"submit-flag\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"toggle-flag\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"toggle-note\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"toggle-panel\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"toggle-pin\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"toggle-search\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"phone-send\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"phone-stop\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"note-queue-send\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"fork-open\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"timeline-filter\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"timeline-popout\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"timeline-entry-open\"]",
+      "tag": "always"
+    },
+    {
+      "selector": "[data-act=\"agent-open\"]",
+      "tag": "agents_bg"
+    },
+    {
+      "selector": "[data-act=\"agent-session-open\"]",
+      "tag": "agent_sessions"
+    },
+    {
+      "selector": "[data-act=\"agent-sessions-show-finished\"]",
+      "tag": "agent_sessions"
+    },
+    {
+      "selector": "[data-act=\"agents-show-finished\"]",
+      "tag": "agents_finished"
+    },
+    {
+      "selector": "[data-act=\"command-row\"]",
+      "tag": "commands"
+    },
+    {
+      "selector": "[data-act=\"copy-evidence\"]",
+      "tag": "files"
+    },
+    {
+      "selector": "[data-act=\"file-row\"]",
+      "tag": "files"
+    },
+    {
+      "selector": "[data-act=\"group-by\"]",
+      "tag": "files"
+    },
+    {
+      "selector": "[data-act=\"narration-diagram\"]",
+      "tag": "narration_diagram"
+    },
+    {
+      "selector": "[data-act=\"note-cancel\"]",
+      "tag": "note_pushed"
+    },
+    {
+      "selector": "[data-act=\"note-copy\"]",
+      "tag": "notes"
+    },
+    {
+      "selector": "[data-act=\"note-move\"]",
+      "tag": "note_scoped"
+    },
+    {
+      "selector": "[data-act=\"note-now\"]",
+      "tag": "note_pushed"
+    },
+    {
+      "selector": "[data-act=\"note-pause\"]",
+      "tag": "notes"
+    },
+    {
+      "selector": "[data-act=\"note-push\"]",
+      "tag": "notes"
+    },
+    {
+      "selector": "[data-act=\"note-remove\"]",
+      "tag": "notes"
+    },
+    {
+      "selector": "[data-act=\"qpage-go\"]",
+      "tag": "qpage"
+    },
+    {
+      "selector": "[data-act=\"qpage-step\"]",
+      "tag": "qpage"
+    },
+    {
+      "selector": "[data-act=\"run-submit\"]",
+      "tag": "run"
+    },
+    {
+      "selector": "[data-act=\"shell-open\"]",
+      "tag": "shells"
+    },
+    {
+      "selector": "[data-act=\"spine-now\"]",
+      "tag": "spine_zoomed"
+    },
+    {
+      "selector": "[data-act=\"spine-segment\"]",
+      "tag": "spine"
+    },
+    {
+      "selector": "[data-act=\"spine-span\"]",
+      "tag": "spine_elapsed"
+    },
+    {
+      "selector": "[data-act=\"terminal-effort\"]",
+      "tag": "term_tty"
+    },
+    {
+      "selector": "[data-act=\"terminal-model\"]",
+      "tag": "term_tty"
+    },
+    {
+      "selector": ".crd-split-slot .tsplit",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-mcp-slot",
+      "tag": "always"
+    },
+    {
+      "selector": ".ctx-toggle",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-images",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-now",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-phonebar",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-phonehead",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-phone-presence",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-searchcard",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-flagcard",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-notecard",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-goal",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-titlenote",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-job-gateway",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-statchips",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-goalline",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-id-row3",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-pill-agents",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-pill-state",
+      "tag": "always"
+    },
+    {
+      "selector": ".cr-model-chip",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-metaline",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-src",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-ctx-series-slot",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-row1-actions",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-rename",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-pin",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-mapbtn",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-timeline-panel",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-timeline-scroll",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-spine",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-spine-scroll",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-hb",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-progress",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-forkcard",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-phone-awaiting",
+      "tag": "always"
+    },
+    {
+      "selector": ".crd-statchip-cost",
+      "tag": "cost"
+    },
+    {
+      "selector": ".crd-statchip-arts",
+      "tag": "artifacts"
+    },
+    {
+      "selector": ".crd-plan-resume .tsplit",
+      "tag": "plan"
+    },
+    {
+      "selector": ".planchip",
+      "tag": "plan"
+    },
+    {
+      "selector": "#crd-hb-body",
+      "tag": "always"
+    },
+    {
+      "selector": "#crd-spine-body",
+      "tag": "always"
+    }
+  ]
+}
