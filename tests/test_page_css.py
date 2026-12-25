@@ -404,6 +404,11 @@ class TestPageCSS(unittest.TestCase):
         # 33px second column) instead of stacked. grid-row must go auto too.
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-convo\s*\{[^}]*grid-row\s*:\s*auto")
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-row\s*:\s*auto")
+        # B1 follow-up: the columns keep min-height:0 for the wide scroll panes,
+        # so under an auto row inside this definite-height flex item each row
+        # shrank to ~100px and the conversation overflowed over State/Evidence.
+        # Content-sized implicit rows keep the one-column stack sequential.
+        self.assertRegex(narrow, r"grid-auto-rows\s*:\s*max-content")
 
     def test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side(self):
         """The left column's top must never be clipped, and a tall band must not

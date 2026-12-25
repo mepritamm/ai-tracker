@@ -1972,8 +1972,13 @@
 @media (max-width: 1024px) {
   .cr .crd-columns {
     grid-template-columns: 1fr;
-    /* One page-like scroller again: no definite row, everything flows. */
+    /* One page-like scroller again: no definite row, everything flows. The
+       implicit rows must size to their content (max-content): the columns keep
+       min-height:0 for the wide scroll panes, so under an auto row inside a
+       definite-height flex item each row would otherwise shrink to ~100px and
+       the conversation would overflow over State/Evidence. */
     grid-template-rows: none;
+    grid-auto-rows: max-content;
     align-items: start;
     overflow-y: auto;
   }
