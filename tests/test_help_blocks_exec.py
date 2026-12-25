@@ -18,7 +18,7 @@ _ROOT = os.path.dirname(_TESTS_DIR)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from aitracker import help_content
+from aitracker import help_content, models
 from tests.test_cr_rail_cap_and_selection import (  # noqa: E402
     _DOM_MID,
     _HAS_NODE,
@@ -205,6 +205,24 @@ function posts(path) {
   out.wrapperNotice = confirms.slice();
   confirmAnswer = true;
 
+  // The hand-edited wrapper's background-parity snippet is a collapsed,
+  // labelled disclosure: the shell in its own box, the last-line change as a
+  // separate step, and Copy in the header row (never over the code).
+  var wb2 = queryAllReal(root, '.mixwrappers')[0];
+  var det = wb2 && queryAllReal(wb2, '.mixbg-details')[0];
+  var code = wb2 && queryAllReal(wb2, '.mixbg-pre')[0];
+  var head = wb2 && queryAllReal(wb2, '.mixbg-head')[0];
+  out.bgBlock = {
+    label: wb2 ? txt(queryAllReal(wb2, '.mixbg-title')[0]) : '',
+    summary: wb2 ? txt(queryAllReal(wb2, '.mixbg-summary')[0]) : '',
+    collapsed: det ? !det.open : null,
+    code: code ? txt(code) : '',
+    step: wb2 ? queryAllReal(wb2, '.mixbg-step').length : 0,
+    inline: wb2 ? queryAllReal(wb2, '.mixbg-inline').map(txt) : [],
+    copyInHead: head ? queryAllReal(head, '.mixbg-copy').length : 0,
+    copyInCode: code ? queryAllReal(code, '.mixbg-copy').length : 0
+  };
+
   // Service: shared confirm in Help; Cancel posts nothing, accept posts once
   // and re-reads /api/help/state exactly once.
   window.location.hash = '#help/guide/keep-running/service';
@@ -332,7 +350,10 @@ def _run():
         "auth": {"available": True, "logged_in": False, "label": "not logged in"},
         "tunnel": {"on": False, "cloudflared": True},
         "tunnelOn": {"on": True, "url": "https://t.example", "cloudflared": True},
-        "models": {"wrappers": [], "create_ready": True, "scanning": False,
+        "models": {"wrappers": [{"name": "claude-mix", "path": "/bin/claude-mix", "kind": "mix",
+                                       "bg_parity": "tracker",
+                                       "bg_parity_snippet": "SHELL LINE\n\n" + models.GATEWAY_SNIPPET_FOR_USER.split("\n\n", 1)[1]}],
+                   "create_ready": True, "scanning": False,
                    "roles": [], "catalog": [], "defaults": {}, "litellm": {}},
         "wrapperReply": {"status": 409, "body": {
             "needs": "confirm", "notice": "Create the wrapper? NOTICE-VERBATIM"}},
@@ -370,6 +391,20 @@ class TestHelpActionBlocks(unittest.TestCase):
         for block, info in self.out["nonLocal"].items():
             self.assertEqual(info["blocks"], 0, block + " mounted for a non-local viewer")
             self.assertIn("Only from the machine running the tracker", info["note"])
+
+    def test_wrapper_snippet_is_a_collapsed_labelled_disclosure(self):
+        block = self.out["bgBlock"]
+        self.assertEqual(block["label"], "Make claude-mix work in the background")
+        self.assertEqual(block["summary"], "Show the lines to add")
+        self.assertTrue(block["collapsed"])
+        self.assertEqual(block["code"], "SHELL LINE")
+        self.assertEqual(block["step"], 1)
+        self.assertEqual(block["inline"], [
+            "claude \"$@\"",
+            models.GATEWAY_SNIPPET_FOR_USER.split(" to `", 1)[1].rsplit("`.", 1)[0],
+        ])
+        self.assertEqual(block["copyInHead"], 1)       # Copy is in the header row...
+        self.assertEqual(block["copyInCode"], 0)       # ...never over the code
 
     def test_update_needs_confirm_renders_inside_the_step(self):
         self.assertTrue(self.out["updateConfirm"]["inside"])

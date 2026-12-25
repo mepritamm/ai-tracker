@@ -306,6 +306,80 @@
     }
     card.appendChild(box);
   }
+  // The server's background-parity snippet is shell lines plus one trailing
+  // instruction ("change the last line from ... to ..."). The shell belongs in a
+  // scrollable code box; the instruction belongs beside it as its own step. The
+  // Copy button still copies the server's whole string byte-for-byte.
+  function splitBgSnippet(text) {
+    var marker = "\n\nand change the last line from `";
+    var at = text.indexOf(marker);
+    if (at < 0) return null;
+    var m = /^([\s\S]*?)` to `([\s\S]*?)`\.\s*$/.exec(text.slice(at + marker.length));
+    if (!m) return null;
+    return { code: text.slice(0, at), from: m[1], to: m[2] };
+  }
+
+  function copySnippet(text, btn) {
+    function done() {
+      if (btn.classList && btn.classList.add) btn.classList.add("ok");
+      var label = btn.querySelector ? btn.querySelector(".ui-btn__label") : null;
+      if (label) {
+        var old = label.textContent;
+        label.textContent = "Copied";
+        setTimeout(function () { label.textContent = old; if (btn.classList && btn.classList.remove) btn.classList.remove("ok"); }, 1200);
+      }
+    }
+    if (typeof copyText === "function") { copyText(text, done); return; }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () {});
+      }
+    } catch (e) {}
+  }
+
+  function snippetCopyButton(text) {
+    var b;
+    if (typeof window !== "undefined" && window.UI && typeof window.UI.button === "function") {
+      b = window.UI.button("Copy", { kind: "ghost", size: "sm", icon: "copy", class: "mixbg-copy" });
+    } else {
+      b = el("button", "mixbg-copy", "Copy");
+      b.type = "button";
+    }
+    b.addEventListener("click", function () { copySnippet(text, b); });
+    return b;
+  }
+
+  function bgParityBlock(w) {
+    var full = String(w.bg_parity_snippet || "");
+    var parts = splitBgSnippet(full);
+    var wrap = el("div", "mixbg");
+    wrap.appendChild(el("div", "mixbg-title", "Make " + w.name + " work in the background"));
+    wrap.appendChild(el("div", "mixnote", "Background sessions work when the tracker launches " + w.name + ". To make a hand-typed " + w.name + " work in the background too, add these lines after its ANTHROPIC_CUSTOM_HEADERS export. The tracker never edits your wrapper."));
+    var det = el("details", "mixbg-details");
+    det.appendChild(el("summary", "mixbg-summary", "Show the lines to add"));
+    var body = el("div", "mixbg-body");
+    var head = el("div", "mixbg-head");
+    head.appendChild(el("span", "mixbg-head-label", "Lines to add"));
+    head.appendChild(snippetCopyButton(full));
+    body.appendChild(head);
+    var box = el("div", "mixbg-code"), pre = el("pre", "mixbg-pre");
+    pre.appendChild(el("code", "", parts ? parts.code : full));
+    box.appendChild(pre);
+    body.appendChild(box);
+    if (parts) {
+      var step = el("div", "mixbg-step");
+      step.appendChild(el("span", null, "Then change the last line from "));
+      step.appendChild(el("code", "mixbg-inline", parts.from));
+      step.appendChild(el("span", null, " to "));
+      step.appendChild(el("code", "mixbg-inline", parts.to));
+      step.appendChild(el("span", null, "."));
+      body.appendChild(step);
+    }
+    det.appendChild(body);
+    wrap.appendChild(det);
+    return wrap;
+  }
+
   function wrappers(d, repaint, rescan) {
     var wrap = el("div", "mixactions mixwrappers"), r = runner(wrap, repaint);
     function note(t) { var n = el("div", "mixnote", t); wrap.appendChild(n); return n; }
@@ -320,10 +394,7 @@
       card.appendChild(head);
       card.appendChild(el("div", "mixnote mixpath", w.path));
       if (w.bg_parity === "tracker" && w.bg_parity_snippet) {
-        card.appendChild(el("div", "mixnote", "Background sessions work when the tracker launches " + w.name + ". To make a hand-typed " + w.name + " work in the background too, add these lines after its ANTHROPIC_CUSTOM_HEADERS export. The tracker never edits your wrapper."));
-        var block = el("div", "cblock"), copy = el("button", "codecopy", "Copy"), pre = el("pre"), code = el("code", "", w.bg_parity_snippet);
-        copy.type = "button"; copy.onclick = function () { copyCode(copy); };
-        pre.appendChild(code); block.appendChild(copy); block.appendChild(pre); card.appendChild(block);
+        card.appendChild(bgParityBlock(w));
       }
       wrap.appendChild(card);
       var sub = runner(card, repaint);

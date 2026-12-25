@@ -1,12 +1,25 @@
 /* ext_zzz_help.css — Setup and Help. Tokens only: the UI-module ratchet
    counts colour literals, z-index literals and undefined custom properties. */
 
+/* The help slot is a .cr-view (flex:1, min-height:0, overflow:hidden), so the
+   screen must be a bounded flex child and each column owns its own scroll —
+   otherwise a long guide is clipped at the slot and can never reach its end. */
+.tracker-next .cr-view#cr-view-help:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .cr .cr-help-screen {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr) 260px;
+  grid-template-rows: minmax(0, 1fr);
   gap: var(--space-4);
   align-items: start;
   padding: var(--space-4);
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .cr .cr-help-nav,
@@ -16,6 +29,9 @@
   border-radius: var(--radius-md);
   padding: var(--space-3);
   min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
 }
 
 .cr .cr-help-nav-group + .cr-help-nav-group { margin-top: var(--space-3); }
@@ -47,7 +63,13 @@
 }
 .cr .cr-help-nav-count { color: var(--text-muted); font-family: var(--font-mono); }
 
-.cr .cr-help-main { min-width: 0; max-width: 760px; }
+.cr .cr-help-main {
+  min-width: 0;
+  max-width: 760px;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+}
 .cr .cr-help-eyebrow {
   font-size: var(--fs-eyebrow-min);
   font-weight: var(--fw-eyebrow);

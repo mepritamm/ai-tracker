@@ -423,6 +423,24 @@ function __rsDriver() {
       p.classic = __rsObsClassic();
     });
   });
+  __rsPhaseRun("models", function () {
+    var mroot = document.createElement("div");
+    document.body.appendChild(mroot);
+    var snippet = "SHELL LINE\n\nand change the last line from `claude \"$@\"` to `claude ${GWARGS[@]+\"${GWARGS[@]}\"} \"$@\"`.";
+    var node = window.ExtModels.wrappers({wrappers: [{name: "claude-mix", path: "/bin/claude-mix",
+      kind: "mix", bg_parity: "tracker", bg_parity_snippet: snippet}], create_ready: true},
+      function () {}, function () {});
+    mroot.appendChild(node);
+    var det = __rsQ(mroot, ".mixbg-details"), head = __rsQ(mroot, ".mixbg-head");
+    OUT.models = {
+      details: __rsAll(mroot, ".mixbg-details").length,
+      collapsed: det ? !det.open : null,
+      label: __rsRaw(__rsQ(mroot, ".mixbg-title")),
+      code: __rsRaw(__rsQ(mroot, ".mixbg-pre")),
+      steps: __rsAll(mroot, ".mixbg-step").length,
+      copyInHead: head ? __rsAll(head, ".mixbg-copy").length : 0
+    };
+  });
   __rsPhaseRun("help", function () {
     var hroot = document.createElement("div");
     document.body.appendChild(hroot);
@@ -759,6 +777,17 @@ class TestRenderSmoke(unittest.TestCase):
             self.assertFalse(help_view["label"],
                              "%s: %r is a visible Setup and Help text node" %
                              (theme, _LABEL))
+
+    def test_models_background_snippet_is_a_collapsed_disclosure(self):
+        for theme, obs in self.obs.items():
+            self._assert_no_errors(obs, ("models",))
+            block = obs["models"]
+            self.assertEqual(block["details"], 1, "%s: no background disclosure" % theme)
+            self.assertIs(block["collapsed"], True, "%s: disclosure starts open" % theme)
+            self.assertIn("Make claude-mix work in the background", block["label"])
+            self.assertIn("SHELL LINE", block["code"])
+            self.assertEqual(block["steps"], 1, "%s: last-line step missing" % theme)
+            self.assertEqual(block["copyInHead"], 1, "%s: Copy is not in the header row" % theme)
 
     def test_no_raw_context_label_is_a_visible_text_node(self):
         for theme, obs in self.obs.items():

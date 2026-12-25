@@ -32,6 +32,12 @@ def _read(*parts):
         return fh.read()
 
 
+def _css_block(css, selector):
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    m = re.search(re.escape(selector) + r"(?:\s*,[^{]+)?\s*\{([^}]*)\}", css)
+    return m.group(1) if m else ""
+
+
 def _bundle_js():
     from aitracker import page
     html = page.build_page()
@@ -939,6 +945,43 @@ class TestHelpSourceContracts(unittest.TestCase):
         self.assertNotIn("HELP_TABS", src)
         self.assertNotIn("addHelpShortcuts", src)
         self.assertNotIn("CAPABILITIES", src)
+
+    def test_help_view_scrolls_inside_its_own_columns(self):
+        """The help slot is .cr-view (overflow:hidden); the screen must be a
+        bounded flex child and each column must own its scroll, or a long guide
+        is clipped and can never reach its last item."""
+        css = _read("aitracker", "web", "ext_zzz_help.css")
+        slot = _css_block(css, ".tracker-next .cr-view#cr-view-help:not([hidden])")
+        self.assertIn("display: flex", slot)
+        self.assertIn("flex-direction: column", slot)
+        screen = _css_block(css, ".cr .cr-help-screen")
+        self.assertIn("grid-template-rows: minmax(0, 1fr)", screen)
+        self.assertIn("min-height: 0", screen)
+        self.assertIn("overflow: hidden", screen)
+        for selector in (".cr .cr-help-nav", ".cr .cr-help-main"):
+            block = _css_block(css, selector)
+            self.assertIn("overflow-y: auto", block, selector)
+            self.assertIn("max-height: 100%", block, selector)
+
+    def test_other_view_scroll_containers_are_untouched(self):
+        boot = _read("aitracker", "web", "ext_cr_boot.css")
+        self.assertIn("overflow: hidden", _css_block(boot, ".cr-view"))
+        board = _read("aitracker", "web", "ext_cr_board.css")
+        self.assertIn("overflow: hidden", _css_block(board, ".tracker-next .cr-sessions-view"))
+        self.assertIn("overflow-y: auto", _css_block(board, ".tracker-next .cr-board-scroll"))
+        self.assertEqual(_read("aitracker", "web", "ext_zz_insights.css").splitlines()[0],
+                         "#cr-view-insights { overflow:auto; }")
+        plans = _read("aitracker", "web", "ext_plans.css")
+        self.assertIn("overflow-y: auto", _css_block(plans, ".tracker-next .cr-plans-list"))
+        detail = _read("aitracker", "web", "ext_cr_detail.css")
+        self.assertIn("overflow-y: auto", detail)
+        # the help fix is scoped to its own slot: no shared .cr-view override.
+        help_css = _read("aitracker", "web", "ext_zzz_help.css")
+        self.assertNotIn("#cr-view-board", help_css)
+        self.assertNotIn("#cr-view-sessions", help_css)
+        self.assertNotIn("#cr-view-detail", help_css)
+        self.assertNotIn("#cr-view-insights", help_css)
+        self.assertNotIn("#cr-view-plans", help_css)
 
 
 _TAIL_P8 = r"""

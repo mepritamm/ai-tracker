@@ -95,28 +95,55 @@ class TestBackgroundJobRows(_Resume):
         web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "aitracker", "web")
         with open(os.path.join(web, "ext_models.js"), encoding="utf-8") as fh:
             src = fh.read()
-        start = src.index("function wrappers(d, repaint, rescan)")
+        start = src.index("function splitBgSnippet(text)")
         body = src[start:src.index("  function catalog(", start)]
+        snippet = 'SHELL LINE\n\n' + models.GATEWAY_SNIPPET_FOR_USER.split('\n\n', 1)[1]
         script = """
-function el(tag, cls, text) { return {tag:tag, cls:cls, text:text, children:[],
-  appendChild:function(x){this.children.push(x);return x;},addEventListener:function(){}}; }
+function el(tag, cls, text) {
+  var e = {tag:tag, cls:cls, text:text, children:[], open:false,
+    appendChild:function(x){this.children.push(x);return x;},
+    addEventListener:function(n,f){ if (n === 'click') this.onclick=f; }};
+  e.classList = {add:function(c){e.cls = (e.cls ? e.cls + ' ' : '') + c;},
+                 remove:function(){}};
+  e.querySelector = function(sel){ var c = sel.charAt(0) === '.' ? sel.slice(1) : sel;
+    return (function walk(n){ if (n.cls === c) return n; for (var i=0;i<n.children.length;i++){ var f=walk(n.children[i]); if (f) return f; } return null; })(e); };
+  return e;
+}
 function runner(){return {line:function(){},run:function(){}};}
-function testBlock(){} function pollBusy(){} function copyCode(button){copied=button;}
+function testBlock(){} function pollBusy(){} function copyText(text){copied=text;}
 var copied=null;
+global.window = {UI:{button:function(label, opts){ return el('button', opts.class, label); }}};
 """ + body + """
 function flatten(x){return [x].concat(...x.children.map(flatten));}
-var data={wrappers:[{name:'mix', path:'/bin/mix', kind:'mix', bg_parity:'tracker', bg_parity_snippet:'SERVER SNIPPET'},
+var snippet=__SNIPPET__;
+var data={wrappers:[{name:'mix', path:'/bin/mix', kind:'mix', bg_parity:'tracker', bg_parity_snippet:snippet},
                     {name:'made', path:'/bin/made', kind:'mix', bg_parity:'wrapper', bg_parity_snippet:'NOT SHOWN'}]};
 var nodes=flatten(wrappers(data,function(){},function(){}));
-var buttons=nodes.filter(x=>x.cls==='codecopy'); buttons[0] && buttons[0].onclick();
-console.log(JSON.stringify({texts:nodes.map(x=>x.text), copies:buttons.length, copied:copied===buttons[0]}));
-"""
+var details=nodes.filter(x=>x.cls==='mixbg-details')[0];
+var codes=nodes.filter(x=>x.tag==='code');
+var copy=nodes.filter(x=>x.cls==='mixbg-copy')[0];
+copy.onclick();
+console.log(JSON.stringify({texts:nodes.map(x=>x.text), copies:nodes.filter(x=>x.cls==='mixbg-copy').length,
+  copied:copied, collapsed:details.open !== true,
+  title:nodes.filter(x=>x.cls==='mixbg-title')[0].text,
+  summary:nodes.filter(x=>x.cls==='mixbg-summary')[0].text,
+  code:codes[0].text, codeCount:codes.length,
+  inline:nodes.filter(x=>x.cls==='mixbg-inline').map(x=>x.text),
+  step:nodes.filter(x=>x.cls==='mixbg-step').length}));
+""".replace("__SNIPPET__", json.dumps(snippet))
         with mock.patch.dict(os.environ, {"PATH": self._path0}):
             result = js_harness._run_node(script)
-        self.assertIn("SERVER SNIPPET", result["texts"])
         self.assertNotIn("NOT SHOWN", result["texts"])
         self.assertEqual(result["copies"], 1)
-        self.assertTrue(result["copied"])
+        self.assertTrue(result["collapsed"])
+        self.assertEqual(result["title"], "Make mix work in the background")
+        self.assertEqual(result["summary"], "Show the lines to add")
+        self.assertEqual(result["code"], "SHELL LINE")
+        self.assertEqual(result["codeCount"], 3)          # shell + the two inline commands
+        self.assertEqual(result["inline"],
+                         ['claude "$@"', models.GATEWAY_SNIPPET_FOR_USER.split(' to `', 1)[1].rsplit('`.', 1)[0]])
+        self.assertEqual(result["step"], 1)
+        self.assertEqual(result["copied"], snippet)
 
     @unittest.skipUnless(js_harness._HAS_NODE, "node not available")
     def test_job_recovery_widget_renders_and_clears(self):
@@ -151,6 +178,16 @@ console.log(JSON.stringify({note:note,commands:cmds,copied:didCopy,hidden:slot.h
             source = fh.read()
         self.assertIn("w.bg_parity_snippet", source)
         self.assertNotIn("gateway-settings-if-absent", source)
+        # The snippet is folded behind a labelled collapsed disclosure, its code
+        # lives in a bounded box, and Copy is a UI primitive in a header row.
+        self.assertIn('"Make " + w.name + " work in the background"', source)
+        self.assertIn('"Show the lines to add"', source)
+        self.assertIn('"mixbg-code"', source)
+        self.assertIn('"mixbg-step"', source)
+        self.assertIn('"mixbg-inline"', source)
+        self.assertIn("window.UI.button", source)
+        self.assertNotIn('"codecopy"', source)
+        self.assertNotIn('el("div", "cblock")', source)
         with open(os.path.join(web, "app.js"), encoding="utf-8") as fh:
             self.assertIn("paintJobGateway(jobSlot,m.job_gateway)", fh.read())
         with open(os.path.join(web, "ext_cr_detail.js"), encoding="utf-8") as fh:

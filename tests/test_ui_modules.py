@@ -83,7 +83,7 @@ REGION_MAP = {
 RUNTIME_BRIDGE = frozenset(
     ("cur EXT poll lastData cachedJSON sessions flags uiState trackerReadOnly LIVE $ "
      "curNarr _setNav curFiles ico loadSide tago sessJSON STALE contextSeriesSetOpen "
-     "copyCode "
+     "copyCode copyText "
      "md mdSafe mdBlock mermaidSvg renderMermaid upgradeMermaidIn termSplit termSplitSet "
      "termSplitOn termSplitClose termSplitSnapshot termSplitRestore scheduleSeen "
      "markSessionUnread modelChipHtml renderImageGallery openDiff closeDiff openText "

@@ -597,7 +597,9 @@ TOPICS = [
     {"id": "config:models", "group": "Config", "title": "Config — Models",
      "summary": "The OpenRouter catalog, wrappers, aliases and the default wrapper.",
      "body": "Models lists the models your OpenRouter key can use, the scanned LiteLLM "
-             "wrappers, and the aliases the tracker may add inside a wrapper's fenced block.",
+             "wrappers, and the aliases the tracker may add inside a wrapper's fenced block. "
+             "A wrapper the tracker did not create has a collapsed \"Make <name> work in the "
+             "background\" block with the lines to add for a hand-typed launch.",
      "settings": ["OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "MIX_WRAPPER", "MIX_MODELS",
                  "MIX_ROLES"],
      "see": ["guide:openrouter", "guide:mix-models"]},
@@ -646,7 +648,8 @@ TOPICS = [
      "summary": "Plain Claude, the OpenRouter launcher, and LiteLLM mix wrappers.",
      "body": "A wrapper is the executable the tracker launches. The model picker can create "
              "and upgrade LiteLLM wrappers; resuming always keeps the wrapper a session was "
-             "launched with.",
+             "launched with. A wrapper the tracker did not create has a collapsed \"Make <name> "
+             "work in the background\" block with the lines to add for a hand-typed launch.",
      "caps": [55, 57], "keys": [], "settings": ["GATEWAY", "OPENROUTER_LAUNCHER", "MIX_WRAPPER",
                                                    "MIX_MODELS", "MIX_ROLES"],
      "see": ["guide:mix-models", "config:models"]},

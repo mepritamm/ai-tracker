@@ -834,7 +834,8 @@ class TestConfigModelsSection(unittest.TestCase):
 
     def test_fix_round_structural_guards(self):
         # F1/F2/F3/F6 are behaviour-tested under node (TestOrListingBehaviour); these cover what a stub DOM cannot.
-        css = open(os.path.join(_WEB, "ext_models.css"), encoding="utf-8").read()
+        with open(os.path.join(_WEB, "ext_models.css"), encoding="utf-8") as fh:
+            css = fh.read()
         self.assertRegex(css, r"\.mixorlist\.is-busy button")                    # F2: other buttons inert while saving
         self.assertRegex(self.sec, r"srv\.cfg\.MIX_MODELS; return m \? \(m\.value \|\| ''\) : null")   # F1 wiring in the dialog
         self.assertRegex(self.mdl, r'showing the last listing" \+ \(j\.error')    # F5: stale note carries the error
@@ -851,6 +852,21 @@ class TestConfigModelsSection(unittest.TestCase):
     def test_old_actions_blob_is_gone(self):
         self.assertNotIn("ExtModels.actions", self.page)
         self.assertNotIn("actions: actions", self.mdl)
+
+    def test_wrapper_background_snippet_is_a_bounded_disclosure(self):
+        with open(os.path.join(_WEB, "ext_models.css"), encoding="utf-8") as fh:
+            css = fh.read()
+        for selector in (".mixbg-title", ".mixbg-summary", ".mixbg-head", ".mixbg-copy",
+                         ".mixbg-code", ".mixbg-pre", ".mixbg-step", ".mixbg-inline"):
+            self.assertIn(selector, css)
+        self.assertIn("overflow-x: auto", css)
+        self.assertIn("white-space: pre", css)
+        self.assertIn("border: 1px solid var(--line-default)", css)
+        self.assertIn("overflow-wrap: anywhere", css)
+        page_html = page.build_page()
+        self.assertIn("Show the lines to add", page_html)
+        self.assertIn("work in the background", page_html)
+
 
 _RESUME_DOM = _DOM + r"""
 (function () {
