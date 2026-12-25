@@ -2443,10 +2443,14 @@
   .cr .crd-hb-live rect:not(.crd-hb-hit) { animation: none; }
 }
 
-/* Session switch: hide the previous session's panels until the new one paints (cache hit or fetch). */
-.cr .crd.crd-is-loading .crd-col-body, .cr .crd.crd-is-loading .crd-header { visibility: hidden; }
+/* Session switch: hide the previous session's panels until the new one paints (cache hit or fetch).
+   The per-session regions are NOT all `.crd-col-body`/`.crd-header` any more: the
+   overview, stat chips, agent-map row and heartbeat live in `.crd-band`, and the
+   State/Evidence bodies are `.crd-rail-group`. Hide every one of them; the backline
+   (the user's way back) stays visible. */
+.cr .crd.crd-is-loading :is(.crd-col-body, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
 .cr .crd.crd-is-loading::after { content: "Loading session…"; display: block; padding: 24px; color: var(--text-muted); animation: sessLoadShow 0s .15s both; }
-.cr .crd.crd-is-error .crd-col-body, .cr .crd.crd-is-error .crd-header { visibility: hidden; }
+.cr .crd.crd-is-error :is(.crd-col-body, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
 .cr .crd.crd-is-error::after { content: attr(data-err); display: block; padding: 24px; color: var(--text-failed); }
 .cr .crd.crd-is-refreshing .crd-header { opacity: .7; }
 .cr .crd.crd-is-refreshing .crd-header::after { content: attr(data-snap); display: block; font-size: 11px; color: var(--text-muted); }

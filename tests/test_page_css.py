@@ -439,6 +439,27 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(panes, r"overflow-y\s*:\s*auto")
         self.assertRegex(panes, r"min-height\s*:\s*0")
 
+    def test_loading_and_error_hide_every_per_session_region(self):
+        """M2: switching session (or a fetch error) must hide the previous
+        session's overview, chips, heartbeat and State/Evidence panels too.
+
+        Those regions are no longer `.crd-col-body`/`.crd-header` (the overview
+        and chips moved into `.crd-band`, the rail bodies are `.crd-rail-group`),
+        so the loading/error rules must name each one. The backline is not
+        hidden -- it is the user's way back.
+        """
+        css = _extract_style_content(_read_page())
+        for kind in ("loading", "error"):
+            m = re.search(
+                r"\.cr\s+\.crd\.crd-is-%s\s+:is\(([^)]*)\)" % kind, css)
+            self.assertIsNotNone(m, "no .crd-is-%s region-hide rule" % kind)
+            names = m.group(1)
+            for sel in (".crd-band", ".crd-rail-group", ".crd-col-body", ".crd-header"):
+                self.assertIn(sel, names,
+                              ".crd-is-%s must hide %s" % (kind, sel))
+            self.assertNotIn(".crd-backline", names,
+                             "the backline is the way back; never hide it")
+
 
 if __name__ == "__main__":
     unittest.main()
