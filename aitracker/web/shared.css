@@ -157,5 +157,36 @@
 .note-toggle input{accent-color:var(--accent)}
 .note-toggle__label{user-select:none}
 
+/* ---- Plan reader (shared: the classic Plan card, the control-room Plan panel and the
+   Plans index preview). The status and revision chips are UI.chip; these rules size
+   the reading surface only. ---- */
+.planflag{margin:10px 16px 0;padding:7px 11px;background:var(--surface-awaiting);border:1px solid var(--line-awaiting);border-left:3px solid var(--state-awaiting);border-radius:8px;color:var(--text-awaiting);font-size:12px;line-height:1.4}
+/* the whole plan, scrollable from the top; the reading measure is padding, not a clamp */
+.plan-body{max-width:none;overflow:auto;max-height:min(70vh,900px);margin-top:10px;padding:14px clamp(14px,3vw,34px);border-top:1px solid var(--line-default);border-bottom:1px solid var(--line-default);background:var(--surface-sunken);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-size:13.5px;color:var(--text-primary);scrollbar-gutter:stable}
+.plan-body:empty{display:none}
+.plan-body .mdh{font-size:15px;font-weight:700;margin:16px 0 8px;color:var(--text-primary)}
+.plan-body .mdh:first-child{margin-top:0}
+.plan-body .mdp{margin:0 0 10px}
+.plan-body .mdul{margin:0 0 10px;padding-left:22px}
+.plan-body .mdul li{margin:3px 0}
+.plan-body .mdq{margin:0 0 10px;padding:2px 0 2px 10px;border-left:3px solid var(--line-strong);color:var(--text-muted)}
+.plan-body .mdpre{background:var(--surface-raised);border:1px solid var(--line-default);border-radius:8px;padding:10px 12px;overflow:auto;white-space:pre;margin:0 0 10px}
+.plan-body .mdpre code{background:none;border:0;padding:0;color:var(--text-secondary)}
+.plan-body .mdt{border-collapse:collapse;margin:4px 0 14px;font-size:13px;display:block;overflow-x:auto}
+.plan-body .mdt th,.plan-body .mdt td{border:1px solid var(--line-strong);padding:6px 11px;text-align:left;vertical-align:top}
+.plan-body .mdt th{background:var(--surface-top);font-weight:600;color:var(--text-primary)}
+.planrevs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px 16px 0;font-size:11px;color:var(--text-muted)}
+.planrevs:empty{display:none}
+.planrevs .revlbl{font-size:10px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-faint);font-weight:700;margin-right:2px}
+.plandiff{margin:10px 16px 0;padding:10px 12px;border:1px solid var(--line-default);border-radius:8px;background:var(--surface-sunken);overflow:auto;max-height:min(50vh,520px);white-space:pre-wrap;overflow-wrap:anywhere;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5;color:var(--text-secondary)}
+.plandiff:empty{display:none}
+.planfile{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px 14px;font-size:11px;color:var(--text-faint)}
+.planpath{font-family:'JetBrains Mono',monospace;overflow-wrap:anywhere;min-width:0;flex:1}
+.planfile a{flex:0 0 auto;white-space:nowrap}
+.planrevs[hidden],.plandiff[hidden],.planflag[hidden]{display:none}
+.planrevs .planrev{font-family:'JetBrains Mono',monospace;font-size:10.5px}
+.planrevs .planrev--outside{border-style:dashed;color:var(--text-awaiting)}
+#planwide-modal .modal.plan-wide{width:min(1100px,92vw);max-width:92vw}
+
 /* read-only: the one universal split rule (kept last, as in app.css) */
 html.tracker-readonly .tsplit{display:none!important}

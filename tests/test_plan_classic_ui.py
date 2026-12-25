@@ -115,7 +115,13 @@ Promise.resolve(h.external()).then(function () {
 class ClassicPlanCardTests(unittest.TestCase):
     def test_status_label_is_server_owned_and_not_hard_coded(self):
         status = _websrc.find_def("planSetStatus")[1]
-        self.assertIn("plan.status_label", status)
+        self.assertIn("PlanReader.statusChip(plan)", status)
+        # The chip is the shared reader's UI.chip, labelled with status_label only.
+        shared = _websrc.read("shared.js")
+        chip = shared[shared.index("  function statusChip(plan){"):shared.index("  function revWho(r){")]
+        self.assertIn("plan.status_label", chip)
+        self.assertIn("UI.chip(label,", chip)
+        self.assertNotIn("style", chip)
         card = _websrc.find_def("renderPlanCard")[1]
         self.assertIn("planSetStatus(plan)", card)
         for label in ("Awaiting your review", "You replied", "Being built"):
@@ -132,9 +138,13 @@ class ClassicPlanCardTests(unittest.TestCase):
     def test_plan_badge_uses_the_server_row_with_inline_svg_and_unread_dot(self):
         badge = _websrc.find_def("planBadge")[1]
         self.assertIn('p.status==="awaiting"', badge)
-        self.assertIn("<svg", badge)
+        # The sprite clipboard (ico, never an emoji) with an accessible name.
+        self.assertIn('ico("clipboard")', badge)
+        self.assertIn('role="img" aria-label="Plan for review', badge)
+        self.assertNotIn("title=", badge)
         self.assertIn("p.unread", badge)
-        self.assertIn('class="dot"', badge)
+        self.assertIn('class="dot ui-dot"', badge)
+        self.assertIn("<symbol id=i-clipboard ", _websrc.read("index.html"))
         row = _websrc.find_def("sessionRow")[1]
         self.assertIn("planBadge(s.plan)", row)
 
@@ -150,17 +160,21 @@ class ClassicPlanCardTests(unittest.TestCase):
         self.assertIn("planSetFlag(plan)", card)
 
     def test_revision_timeline_and_diff_fetch(self):
-        revs = _websrc.find_def("planRenderRevisions")[1]
+        card = _websrc.find_def("renderPlanCard")[1]
+        self.assertIn('PlanReader.renderRevisions(plan,sid,now,{el:$("planrevs"),onPick:n=>openPlanWide(n)})', card)
+        revs = _websrc.find_def("revList")[1]
         self.assertIn("plan.revisions", revs)
-        self.assertIn("openPlanWide(r.n)", revs)
-        fetch = _websrc.find_def("planFetchRevision")[1]
-        self.assertIn('"/api/plan?id="', fetch)
-        self.assertIn('"&rev="', fetch)
+        fetch = _websrc.find_def("fetchRevision")
+        self.assertEqual(fetch[0], "shared.js")
+        self.assertIn('"/api/plan?id="', fetch[1])
+        self.assertIn('"&rev="', fetch[1])
 
     def test_read_wide_defaults_to_the_current_file(self):
-        wide = _websrc.find_def("openPlanWide")[1]
+        wide = _websrc.find_def("openWide")[1]
         self.assertIn("rev==null?0:parseInt(rev,10)", wide)
         self.assertNotIn("revs.length?revs[revs.length-1].n:0", wide)
+        classic = _websrc.find_def("openPlanWide")[1]
+        self.assertIn("PlanReader.openWide(rev,", classic)
 
     def test_placement_toggles_between_full_width_and_after_todos(self):
         card = _websrc.find_def("renderPlanCard")[1]
@@ -184,9 +198,31 @@ class PlanHostTests(unittest.TestCase):
         self.assertLess(html.index("id=card_plan"), html.index("class=statecol"))
 
     def test_css_has_plan_body_and_wide_dialog_rules(self):
-        css = _websrc.read("app.css")
+        # Both views render the reader, so its styles are the Shared module's.
+        css = _websrc.read("shared.css")
         self.assertRegex(css, r"\.plan-body\s*\{")
         self.assertRegex(css, r"\.plan-wide\s*\{")
+        self.assertRegex(css, r"\.planrevs\[hidden\]")
+        self.assertNotRegex(_websrc.read("app.css"), r"\.plan-body\s*\{")
+
+    def test_revision_chip_hover_help_is_ui_tooltip(self):
+        revs = _websrc.find_def("renderRevisions")[1]
+        self.assertIn("UI.tooltip(chip,", revs)
+        self.assertNotIn("title:", revs)
+
+    def test_controls_are_primitives_with_accessible_names(self):
+        html = _websrc.read("index.html")
+        # The visible "Read wide" label is the accessible name (no aria-label that
+        # would hide it from speech input, no title=).
+        self.assertRegex(html, r'class="ui-btn ui-button planwide-btn" data-kind=outline data-size=sm '
+                               r'id=planwide><span class=ui-btn__label>Read wide</span></button>')
+        self.assertRegex(html, r"id=planrevs role=group aria-label=\"Plan revisions\" hidden")
+        wide = _websrc.find_def("ensureWide")[1]
+        self.assertIn('UI.button("",{kind:"icon",size:"sm",icon:"close"', wide)
+        self.assertIn('close.setAttribute("aria-label","Close")', wide)
+        tabs = _websrc.find_def("wideTabs")[1]
+        self.assertIn("UI.seg([{value:\"body\",label:\"Body\"},{value:\"diff\",label:\"Diff\"}]", tabs)
+        self.assertIn('role:"tabs"', tabs)
 
     def test_notes_rename_is_complete_in_web(self):
         for name in os.listdir(_websrc.WEB):

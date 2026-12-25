@@ -105,7 +105,7 @@ html,body{margin:0;height:100%;background-color:var(--surface-page);color:var(--
    amber while the plan waits on you, muted otherwise; the 7px dot is unread. */
 .planbadge{flex:0 0 auto;display:inline-flex;align-items:center;gap:3px;margin-left:2px;font-size:10px;color:var(--text-muted)}
 .planbadge svg{width:14px;height:14px}
-.planbadge .dot{width:7px;height:7px;background:var(--state-awaiting)}
+.planbadge .dot{width:7px;height:7px}
 .planbadge.awaiting{color:var(--state-awaiting)}
 /* matches the control room's failing state, which the sidebar could not show. Foreground
    repointed from the shared --red to the dedicated --st-failed (was the one state consumer
@@ -251,50 +251,17 @@ header.hd{padding:22px 28px 18px;border-bottom:1px solid var(--line-default)}
 /* ---- Plan for review (classic card) ----
    Awaiting: #card_plan is a direct child of .body, so .span2 makes it full width above the
    State/Activity columns. Otherwise app.js moves it into .statecol after Progress, where
-   grid-column no longer applies and the card reads in the normal column measure. */
+   grid-column no longer applies and the card reads in the normal column measure. The
+   reader's own styles (body, flag, revisions, diff, wide dialog) are shared.css's. */
 #card_plan{grid-column:1/-1}
 .statecol #card_plan{grid-column:auto}
 #card_plan>.cbody{max-height:none;overflow:visible}
-#card_plan>h2 .planchip{margin-left:auto}
-#card_plan>h2 .mini{margin-left:0;text-transform:none;letter-spacing:0}
+#card_plan>h2 .planst{margin-left:auto;display:inline-flex;text-transform:none;letter-spacing:0}
+#card_plan>h2 .mini,#card_plan>h2 .planwide-btn{margin-left:0;text-transform:none;letter-spacing:0}
 #card_plan>h2 .plansplit{display:inline-flex;align-items:center;flex:0 0 auto;text-transform:none;letter-spacing:0}
 #card_plan>h2 .plansplit:empty{display:none}
-.planchip{display:inline-flex;align-items:center;gap:6px;font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--text-awaiting);background:var(--surface-awaiting);border:1px solid var(--line-awaiting);border-radius:20px;padding:2px 9px;white-space:nowrap}
-.planchip .dot{width:7px;height:7px}
-.planchip.replied,.planchip[data-status=replied]{color:var(--state-done);background:var(--surface-done);border-color:var(--line-done)}
-.planchip.building,.planchip[data-status=building]{color:var(--state-working);background:var(--surface-done);border-color:var(--line-done)}
-.planchip.unknown,.planchip[data-status=unknown]{color:var(--text-muted);background:var(--surface-sunken);border-color:var(--line-strong)}
-.planflag{margin:10px 16px 0;padding:7px 11px;background:var(--surface-awaiting);border:1px solid var(--line-awaiting);border-left:3px solid var(--state-awaiting);border-radius:8px;color:var(--text-awaiting);font-size:12px;line-height:1.4}
 .plantitle{padding:12px 16px 0;font-size:14px;font-weight:600;line-height:1.4;color:var(--text-primary);overflow-wrap:anywhere}
 .plantitle:empty{display:none}
-/* the whole plan, scrollable from the top; the reading measure is padding, not a clamp */
-.plan-body{max-width:none;overflow:auto;max-height:min(70vh,900px);margin-top:10px;padding:14px clamp(14px,3vw,34px);border-top:1px solid var(--line-default);border-bottom:1px solid var(--line-default);background:var(--surface-sunken);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font-size:13.5px;color:var(--text-primary);scrollbar-gutter:stable}
-.plan-body:empty{display:none}
-.plan-body .mdh{font-size:15px;font-weight:700;margin:16px 0 8px;color:var(--text-primary)}
-.plan-body .mdh:first-child{margin-top:0}
-.plan-body .mdp{margin:0 0 10px}
-.plan-body .mdul{margin:0 0 10px;padding-left:22px}
-.plan-body .mdul li{margin:3px 0}
-.plan-body .mdq{margin:0 0 10px;padding:2px 0 2px 10px;border-left:3px solid var(--line-strong);color:var(--text-muted)}
-.plan-body .mdpre{background:var(--surface-raised);border:1px solid var(--line-default);border-radius:8px;padding:10px 12px;overflow:auto;white-space:pre;margin:0 0 10px}
-.plan-body .mdpre code{background:none;border:0;padding:0;color:var(--text-secondary)}
-.plan-body .mdt{border-collapse:collapse;margin:4px 0 14px;font-size:13px;display:block;overflow-x:auto}
-.plan-body .mdt th,.plan-body .mdt td{border:1px solid var(--line-strong);padding:6px 11px;text-align:left;vertical-align:top}
-.plan-body .mdt th{background:var(--surface-top);font-weight:600;color:var(--text-primary)}
-.planrevs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:10px 16px 0;font-size:11px;color:var(--text-muted)}
-.planrevs:empty{display:none}
-.planrevs .revlbl{font-size:10px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-faint);font-weight:700;margin-right:2px}
-.planrev{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--line-strong);border-radius:20px;background:var(--surface-sunken);color:var(--text-muted);font-family:'JetBrains Mono',monospace;font-size:10.5px;cursor:pointer}
-.planrev:hover{border-color:var(--accent);color:var(--text-primary)}
-.planrev.sel{border-color:var(--accent);color:var(--accent);background:var(--accent-surface)}
-.planrev.outside{border-style:dashed;color:var(--text-awaiting)}
-.planrev .dot{width:6px;height:6px}
-.plandiff{margin:10px 16px 0;padding:10px 12px;border:1px solid var(--line-default);border-radius:8px;background:var(--surface-sunken);overflow:auto;max-height:min(50vh,520px);white-space:pre-wrap;overflow-wrap:anywhere;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.5;color:var(--text-secondary)}
-.plandiff:empty{display:none}
-.planfile{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px 14px;font-size:11px;color:var(--text-faint)}
-.planpath{font-family:'JetBrains Mono',monospace;overflow-wrap:anywhere;min-width:0;flex:1}
-.planfile a{flex:0 0 auto;white-space:nowrap}
-@media(min-width:601px){.plan-wide{width:min(1100px,92vw);max-width:92vw}}
 
 /* background agents */
 .bggrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line-default);border-bottom-left-radius:12px;border-bottom-right-radius:12px;max-height:56vh;overflow:auto}

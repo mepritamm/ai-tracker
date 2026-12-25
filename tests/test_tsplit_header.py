@@ -34,7 +34,8 @@ function setup(sid) {
 
 def _run(body):
     src = D.read("ext_cr_detail.js")
-    fns = D.extract(src, "mountHeaderSplit") + "\n" + D.extract(src, "syncHeaderSplit")
+    fns = (D.extract(src, "crResumeHandlers") + "\n" + D.extract(src, "mountHeaderSplit") + "\n" +
+           D.extract(src, "syncHeaderSplit"))
     js = (D.FAKE_DOM + D.helpers_js() + "\n" + fns + "\n" + PRE +
           "\n(async function () {\nvar out = {};\n" + body +
           "\nconsole.log('OUT:' + JSON.stringify(out));\n})().catch(function (e) { console.error(e && e.stack || e); process.exit(1); });")

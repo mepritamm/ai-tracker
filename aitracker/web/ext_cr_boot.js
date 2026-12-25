@@ -1331,6 +1331,10 @@ window.CR = window.CR || {};
     });
     UI.nav.on('first-run', firstRun);
     UI.nav.on('session', function (args) {
+      // args.panel (optional) names a detail panel to bring into view once it renders.
+      if (args && args.panel && window.CR && CR.detail && typeof CR.detail.revealPanel === 'function') {
+        CR.detail.revealPanel(args.id, args.panel);
+      }
       if (window.CR && typeof window.CR.openSession === 'function') window.CR.openSession(args && args.id);
       return true;
     });

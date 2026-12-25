@@ -87,12 +87,9 @@ RUNTIME_BRIDGE = frozenset(
      "md mdSafe mdBlock mermaidSvg renderMermaid upgradeMermaidIn termSplit termSplitSet "
      "termSplitOn termSplitClose termSplitSnapshot termSplitRestore scheduleSeen "
      "markSessionUnread modelChipHtml renderImageGallery openDiff closeDiff openText "
-     "contextSeriesHtml contextPeakHtml openCostModal esc _openModal _closeModal "
+     "contextSeriesHtml contextPeakHtml openCostModal esc "
      "_afterLines _anchorIdx _ctxWindow _hunkHeader _mermaidSvgFlow _mmdEncodeSrc "
-     "diffExpBarHTML reconstructAfter renderMdView renderOpDiff "
-     # PlanView: app.js's sanctioned plan-card surface (revision strip + wide
-     # reader + resume fallback) reused by the control-room Plan panel.
-     "PlanView").split()
+     "diffExpBarHTML reconstructAfter renderMdView renderOpDiff").split()
 )
 
 # (metric, file) -> measured ceiling. Metrics: colour literals, var(--x,#hex)
@@ -138,7 +135,7 @@ BASELINE = {
     ("undef", "ext_cr_boot.css"): 0,
     ("undef", "ext_cr_detail.css"): 0,
     ("undef", "ext_models.css"): 0,
-    ("title", "app.js"): 50,
+    ("title", "app.js"): 45,
     ("title", "ext_compose.js"): 2,
     ("title", "ext_cr_detail.js"): 26,
     ("title", "ext_cr_term.js"): 2,
@@ -151,9 +148,8 @@ BASELINE = {
     ("escape", "ext_cr_term.js"): 1,
     ("escape", "ext_launch.js"): 1,
     ("escape", "ext_models.js"): 1,
-    ("escape", "ext_plans.js"): 1,
     ("escape", "ext_vt.js"): 4,
-    ("escape", "shared.js"): 3,
+    ("escape", "shared.js"): 2,
     ("escape", "ui.js"): 1,
 }
 
@@ -165,13 +161,10 @@ CR_CALL_BASELINE = {"app.js": 0, "ext_health.js": 0, "ext_vt.js": 0}
 # Identifier references from one module's top-level definitions into another
 # module's files (local re-definitions excluded, runtime bridge allowlisted).
 IDENT_BASELINE = {
-    ("classic", "cr"): 82,
+    ("classic", "cr"): 80,
     ("classic", "shared"): 10,
-    # ext_plans.js adds local state names (active/counts/loading/serial) that also
-    # appear in classic/shared files, plus the shared Resume handler map
-    # (window.ExtLaunch.resumeHandlers) from classic's ext_launch.js.
-    ("cr", "classic"): 25,
-    ("cr", "shared"): 18,
+    ("cr", "classic"): 22,
+    ("cr", "shared"): 14,
     ("shared", "classic"): 12,
     ("shared", "cr"): 34,
 }

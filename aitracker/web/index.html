@@ -72,6 +72,7 @@
 <symbol id=i-layout viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='5' width='18' height='14' rx='2'/><path d='M10 5v14M6 9.5h1M6 12h1M6 14.5h1'/></symbol>
 <symbol id=i-keyboard viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='6' width='18' height='12' rx='2'/><path d='M7 10h.01M10.5 10h.01M14 10h.01M17.5 10h.01M8 14h8'/></symbol>
 <symbol id=i-download viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M12 3v11M7 9.5l5 5 5-5M5 20h14'/></symbol>
+<symbol id=i-clipboard viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><rect x='6' y='5' width='12' height='16' rx='2'/><path d='M9 5V3h6v2M9 10h6M9 14h6M9 18h4'/></symbol>
 <symbol id=i-return viewBox="0 0 24 24" fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><path d='M9 9l-5 5 5 5M20 4v6a4 4 0 0 1-4 4H4'/></symbol>
 </svg>
 <div class=app data-region=classic>
@@ -157,16 +158,16 @@
   <div class="card span2 ui-card" data-kind=panel id=card_plan style=display:none>
     <h2>
       <span><svg class=ico data-ico=copy viewBox="0 0 24 24" aria-hidden=true focusable=false><use href="#i-copy"/></svg> Plan for review</span>
-      <span class=planchip id=planst></span>
+      <span class=planst id=planst></span>
       <span class=plansplit id=planres></span>
-      <button type=button class="mini planwide-btn" id=planwide title="Read the plan in a wide dialog">Read wide</button>
+      <button type=button class="ui-btn ui-button planwide-btn" data-kind=outline data-size=sm id=planwide><span class=ui-btn__label>Read wide</span></button>
     </h2>
     <div class=cbody>
-      <div class=planflag id=planflag role=status aria-live=polite style=display:none></div>
+      <div class=planflag id=planflag role=status aria-live=polite hidden></div>
       <div class=plantitle id=plantitle></div>
       <div class=plan-body id=planbody tabindex=0 role=region aria-label="Plan for review"></div>
-      <div class=planrevs id=planrevs role=list aria-label="Plan revisions"></div>
-      <div class=plandiff id=plandiff role=region aria-label="Plan revision diff" style=display:none></div>
+      <div class=planrevs id=planrevs role=group aria-label="Plan revisions" hidden></div>
+      <div class=plandiff id=plandiff role=region aria-label="Plan revision diff" hidden></div>
       <div class=planfile><span class=planpath id=planpath></span></div>
     </div>
   </div>

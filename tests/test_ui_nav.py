@@ -65,6 +65,20 @@ class NavSeamStaticTests(unittest.TestCase):
         health = _websrc.read("ext_health.js")
         self.assertIn("UI.nav.open('config'", health)
 
+    def test_session_target_reveals_a_named_panel(self):
+        # The Plans index's Open session is cross-view navigation: it opens
+        # UI.nav 'session' with a panel, and the target hands the panel to the
+        # detail view before it opens the session (no DOM reach from Plans).
+        boot = _strip_js_comments(_websrc.read("ext_cr_boot.js"))
+        start = boot.index("UI.nav.on('session'")
+        handler = boot[start:boot.index("});", start)]
+        self.assertIn("CR.detail.revealPanel(args.id, args.panel)", handler)
+        self.assertLess(handler.index("revealPanel"), handler.index("openSession"))
+        plans = _strip_js_comments(_websrc.read("ext_plans.js"))
+        self.assertIn("UI.nav.open('session', { id: sid, panel: 'agentplan' })", plans)
+        detail = _websrc.read("ext_cr_detail.js")
+        self.assertIn('run("reveal panel", function () { revealPending(sid, ui); });', detail)
+
     def test_entry_buttons_declare_nav_targets(self):
         html = _websrc.read("index.html")
         self.assertRegex(html, r"id=classicInsights[^>]*data-nav=insights")

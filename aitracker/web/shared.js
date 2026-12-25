@@ -1589,3 +1589,222 @@ if(typeof document!=="undefined"){
 Object.assign(window,{termSplit,termSplitSet,termSplitOn,termSplitOpen,termSplitClose,termSplitSnapshot,termSplitRestore});
 
 window.openCostModal=openCostModal;
+
+/* ---- Plan reader (shared widget) ----
+   The plan for review is rendered by both views: the classic Plan card and the
+   control-room "Plan for review" panel (and the Plans index preview). The parts
+   they share live here, once: the status chip, the revision strip, the revision
+   fetch, the diff lines and the wide reading dialog. The server owns status,
+   status_label, title and revisions; this only renders them. Each caller passes
+   the session it is rendering ({sid, plan, owner}), so neither view reads the
+   other's state. */
+window.PlanReader=(function(){
+  // Visual tone for the server's status key; the label text is always status_label.
+  var TONE={awaiting:"awaiting",replied:"done",building:"working"};
+  var wideState={open:false,sid:"",rev:0,tab:"body",data:null,owner:"",raw:false,seq:0};
+  var revCache=new Map();   // sid -> {updatedAt, revs: Map(n -> Promise)}
+
+  function tone(status){ return TONE[status]||"idle"; }
+  function statusChip(plan){
+    plan=plan||{};
+    var st=typeof plan.status==="string"&&plan.status?plan.status:"unknown";
+    var label=plan.status_label==null||plan.status_label===""?"—":String(plan.status_label);
+    var el=UI.chip(label,{tone:"state",state:tone(st),class:"planchip"});
+    el.setAttribute("data-status",st);
+    return el;
+  }
+  function revWho(r){
+    if(r&&r.by==="agent") return "agent"+(r.agent?" ("+r.agent+")":"");
+    if(r&&r.by==="outside") return "outside the session";
+    return "session";
+  }
+  function revText(r){
+    return "v"+(r&&r.n!=null?r.n:"?")+(r&&r.tool?" "+r.tool:"")+" · "+revWho(r||{});
+  }
+  function revList(plan){
+    return Array.isArray(plan&&plan.revisions)?plan.revisions.filter(function(r){ return r&&typeof r==="object"; }):[];
+  }
+  // One chip per revision; the newest is pressed. The strip is rebuilt only when
+  // its signature moves, so the 2s poll leaves it (and its focus) alone.
+  function renderRevisions(plan,sid,now,opts){
+    opts=opts||{};
+    var host=opts.el; if(!host)return;
+    var revs=revList(plan);
+    if(!revs.length){ host.textContent=""; host.hidden=true; host._planRevSig=""; return; }
+    host.hidden=false;
+    var sig=sid+"|"+plan.updated_at+"|"+JSON.stringify(revs.map(function(r){
+      return [r.n,r.t,r.tool,r.by,r.agent,r.added,r.removed,r.has_body];
+    }));
+    if(host._planRevSig===sig)return;
+    host._planRevSig=sig;
+    host.textContent="";
+    var lab=document.createElement("span");
+    lab.className="revlbl"; lab.textContent="Revisions"; host.appendChild(lab);
+    var chips=[];
+    revs.forEach(function(r,i){
+      var stats=(r.added||r.removed)?" +"+(r.added||0)+"/-"+(r.removed||0):"";
+      var ts=r.t?Date.parse(r.t):NaN;
+      var when=isFinite(ts)?ago(Math.max(0,(now||Date.now()/1000)-ts/1000)):"";
+      var chip=UI.chip(revText(r),{
+        kind:"filter",
+        class:"planrev"+(r.by==="outside"?" planrev--outside":""),
+        pressed:i===revs.length-1,
+        onClick:function(e){
+          if(e&&e.stopPropagation)e.stopPropagation();
+          chips.forEach(function(c){ c.setAttribute("aria-pressed",c===chip?"true":"false"); });
+          if(typeof opts.onPick==="function") opts.onPick(r.n);
+        }
+      });
+      chip.setAttribute("data-rev",String(r.n));
+      // Hover help is UI.tooltip, never a native tooltip attribute.
+      UI.tooltip(chip,[revText(r)+stats,when].filter(Boolean).join(" · "));
+      chips.push(chip);
+      host.appendChild(chip);
+    });
+  }
+  // A revision fetch is shared by the classic inline diff and the wide dialog. The
+  // cache is keyed by session + the plan's updated_at, so a 2s poll never refetches.
+  // `raw` skips sessJSON's stale-selection check, for a caller rendering a session
+  // other than the classic selection.
+  function fetchRevision(sid,n,updatedAt,raw){
+    var entry=revCache.get(sid);
+    if(!entry||entry.updatedAt!==updatedAt){ entry={updatedAt:updatedAt,revs:new Map()}; revCache.set(sid,entry); }
+    var key=String(n);
+    if(entry.revs.has(key)) return entry.revs.get(key);
+    var url="/api/plan?id="+encodeURIComponent(sid)+"&rev="+encodeURIComponent(n);
+    var base=raw
+      ? fetch(url).then(function(r){
+          return r.json().catch(function(){ return {}; }).then(function(j){
+            if(!r.ok&&j&&j.error==null) j.error="http "+r.status;
+            return j||{error:"empty response"};
+          });
+        })
+      : sessJSON(url).then(function(j){
+          if(j===STALE){ entry.revs.delete(key); return {stale:true}; }
+          return j||{error:"empty response"};
+        });
+    var p=base.catch(function(err){ return {error:String((err&&err.message)||err)}; });
+    entry.revs.set(key,p);
+    return p;
+  }
+  function diffHtml(diff){
+    if(diff==null||diff==="") return '<div class="muted plan-diff-empty">No diff available for this revision.</div>';
+    var lines=String(diff).replace(/\r/g,"").split("\n");
+    return '<div class="plan-diff-lines">'+lines.map(function(line){
+      var cls="dl dctx";
+      if(line.startsWith("+++")||line.startsWith("---")||line.startsWith("@@")||line.startsWith("diff ")||line.startsWith("index ")) cls="dl dh";
+      else if(line.charAt(0)==="+") cls="dl dadd";
+      else if(line.charAt(0)==="-") cls="dl ddel";
+      return '<span class="'+cls+'">'+(esc(line)||"&nbsp;")+'</span>';
+    }).join("")+"</div>";
+  }
+
+  // Wide reading dialog: Body | Diff for one revision, through UI.modals (its one
+  // Escape router, focus trap and scrim). Own overlay so #msgmodal keeps its width.
+  function ensureWide(){
+    var root=document.getElementById("planwide-modal");
+    if(root)return root;
+    root=document.createElement("div");
+    root.id="planwide-modal";
+    root.className="overlay";
+    root.setAttribute("data-region","host");
+    var box=document.createElement("div");
+    box.className="modal plan-wide";
+    box.setAttribute("aria-labelledby","planwidetitle");
+    var head=document.createElement("div"); head.className="mh";
+    var titleEl=document.createElement("span"); titleEl.className="fn"; titleEl.id="planwidetitle";
+    var metaEl=document.createElement("span"); metaEl.className="pp"; metaEl.id="planwidemeta";
+    var tabs=document.createElement("span"); tabs.className="mnav"; tabs.id="planwidetabs";
+    var close=UI.button("",{kind:"icon",size:"sm",icon:"close",class:"planwide-close",
+      onClick:function(e){ if(e&&e.stopPropagation)e.stopPropagation(); closeWide(); }});
+    close.setAttribute("aria-label","Close");
+    head.appendChild(titleEl); head.appendChild(metaEl); head.appendChild(tabs); head.appendChild(close);
+    var body=document.createElement("div"); body.className="msgbody mdmode"; body.id="planwidebody";
+    box.appendChild(head); box.appendChild(body);
+    root.appendChild(box);
+    document.body.appendChild(root);
+    return root;
+  }
+  function wideTabs(){
+    var host=document.getElementById("planwidetabs"); if(!host)return;
+    host.textContent="";
+    host.appendChild(UI.seg([{value:"body",label:"Body"},{value:"diff",label:"Diff"}],{
+      role:"tabs",size:"sm",value:wideState.tab,
+      onChange:function(v){ showWide(v); }
+    }));
+  }
+  function showWide(tab){
+    if(!wideState.open)return;
+    wideState.tab=tab==="diff"?"diff":"body";
+    var body=document.getElementById("planwidebody"); if(!body)return;
+    body.scrollTop=0;
+    var d=wideState.data;
+    if(!d){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>loading…</div>'; return; }
+    if(d.error){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>'+esc(d.error)+'</div>'; return; }
+    if(wideState.tab==="diff"){
+      body.className="msgbody mdmode plan-wide-diffbody";
+      body.innerHTML=diffHtml(d.diff);
+      return;
+    }
+    body.className="msgbody mdmode";
+    if(d.body==null){ body.innerHTML='<div class=empty>Body unavailable for this revision.</div>'; return; }
+    try{
+      body.innerHTML=mdBlock(String(d.body))||'<div class=empty>(empty)</div>';
+      upgradeMermaidIn(body);
+    }catch(e){ body.textContent=String(d.body); }
+  }
+  // rev null/0 opens the CURRENT FILE (the body the card shows, file wins); a
+  // revision chip asks for that revision. src = {sid, plan, owner, raw}.
+  function openWide(rev,src){
+    src=src||{};
+    var plan=src.plan, sid=src.sid||"";
+    if(!plan||!sid)return;
+    var revs=revList(plan);
+    var n=rev==null?0:parseInt(rev,10);
+    if(!isFinite(n)||n<0) n=0;
+    var root=ensureWide();
+    if(wideState.open) _closeModal(root);
+    var seq=wideState.seq+1;
+    wideState={open:true,sid:sid,rev:n,tab:"body",data:null,owner:src.owner||"",raw:!!src.raw,seq:seq};
+    var titleEl=document.getElementById("planwidetitle"), metaEl=document.getElementById("planwidemeta");
+    if(titleEl)titleEl.textContent=plan.title!=null?String(plan.title):"";
+    if(metaEl)metaEl.textContent=n?"v"+n+" of "+revs.length:"current file";
+    wideTabs();
+    // Open first, then show: adopt records the display to restore on close, so an
+    // Escape close through the router must find the hidden value, not "flex".
+    var layer=_openModal(root,"lg");
+    root.style.display="flex";
+    if(layer) layer.onClose=function(){ if(wideState.seq===seq) wideState.open=false; };
+    if(!n){
+      wideState.data={body:plan.body==null?null:String(plan.body),diff:null};
+      showWide("body");
+      return;
+    }
+    showWide("body");
+    fetchRevision(sid,n,plan.updated_at,wideState.raw).then(function(r){
+      if(!wideState.open||wideState.seq!==seq)return;
+      if(r&&r.stale)return;
+      wideState.data=r||{error:"Could not load this revision."};
+      showWide(wideState.tab);
+    });
+  }
+  function closeWide(){
+    var root=document.getElementById("planwide-modal");
+    wideState.open=false;
+    if(root)_closeModal(root);
+  }
+  // A caller closes the dialog only when it opened the one showing (and, with
+  // keepSid, only when that dialog reads another session), so switching sessions
+  // in one view never dismisses a dialog the other view opened.
+  function closeWideFor(owner,keepSid){
+    if(!wideState.open||wideState.owner!==owner)return;
+    if(keepSid!==undefined&&wideState.sid===keepSid)return;
+    closeWide();
+  }
+  return {
+    tone:tone, statusChip:statusChip, revText:revText, revisions:revList,
+    renderRevisions:renderRevisions, fetchRevision:fetchRevision, diffHtml:diffHtml,
+    openWide:openWide, closeWide:closeWide, closeWideFor:closeWideFor,
+    isWideOpen:function(){ return wideState.open; }
+  };
+})();

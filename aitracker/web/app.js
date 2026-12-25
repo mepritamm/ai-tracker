@@ -81,8 +81,8 @@ if(uiState.get('sid',null)===null && cur) uiState.set('sid',cur);   // seed once
 // Icon STYLE is server policy (config ICON_STYLE): "icons" (the SVG sprite, default) | "emoji" |
 // "text" (monochrome typographic glyphs). Both glyph maps cover every sprite id; a name missing
 // from a map falls back to the SVG icon, so an unknown name degrades to an icon, never to blank.
-const ICO_EMOJI={"agent":"🤖","alert":"⚠️","arrow-down":"⬇️","arrow-up":"⬆️","bell":"🔔","bell-off":"🔕","branch":"🔀","chat":"💬","check":"✅","chevron":"▶️","chevron-down":"🔽","chevron-left":"◀️","circle":"⚪","clock":"🕐","close":"❌","compass":"🧭","copy":"📋","desktop":"🖥️","diagram":"📊","diamond":"🔷","download":"⬇️","edit":"✏️","expand":"↔️","expand-vertical":"↕️","external":"🔗","eye":"👁️","file":"📄","flag":"🚩","folder":"📁","gear":"⚙️","hammer":"🔨","heart":"❤️","help":"❓","hourglass":"⏳","jump-top":"⏫","keyboard":"⌨️","layout":"▦","menu":"☰","moon":"🌙","mouse":"🖱️","note":"📝","panel":"▤","pin":"📌","play":"▶️","plus":"➕","puzzle":"🧩","redo":"🔄","return":"↩️","search":"🔍","send":"📤","spark":"✨","stop":"⏹️","sun":"☀️","unlock":"🔓","unfold-down":"🔽","unfold-up":"🔼","working":"🟡","x":"❌"};
-const ICO_TEXT={"agent":"◉","alert":"⚠","arrow-down":"↓","arrow-up":"↑","bell":"♪","bell-off":"∅","branch":"⎇","chat":"❝","check":"✓","chevron":"▸","chevron-down":"▾","chevron-left":"‹","circle":"○","clock":"◷","close":"✕","compass":"⊕","copy":"⧉","desktop":"▭","diagram":"▦","diamond":"◆","download":"⬇","edit":"✎","expand":"⤢","expand-vertical":"⇕","external":"↗","eye":"◎","file":"▤","flag":"⚑","folder":"▣","gear":"⚙","hammer":"⚒","heart":"♥","help":"?","hourglass":"⧖","jump-top":"⤒","keyboard":"⌨","layout":"◧","menu":"☰","moon":"☾","mouse":"↖","note":"✐","panel":"▥","pin":"†","play":"▶","plus":"＋","puzzle":"❖","redo":"⟲","return":"↩","search":"⌕","send":"➤","spark":"✦","stop":"■","sun":"☀","unlock":"⇪","unfold-down":"⤓","unfold-up":"⤒","working":"◐","x":"✗"};
+const ICO_EMOJI={"agent":"🤖","alert":"⚠️","arrow-down":"⬇️","arrow-up":"⬆️","bell":"🔔","bell-off":"🔕","branch":"🔀","chat":"💬","check":"✅","chevron":"▶️","chevron-down":"🔽","chevron-left":"◀️","circle":"⚪","clipboard":"📋","clock":"🕐","close":"❌","compass":"🧭","copy":"📋","desktop":"🖥️","diagram":"📊","diamond":"🔷","download":"⬇️","edit":"✏️","expand":"↔️","expand-vertical":"↕️","external":"🔗","eye":"👁️","file":"📄","flag":"🚩","folder":"📁","gear":"⚙️","hammer":"🔨","heart":"❤️","help":"❓","hourglass":"⏳","jump-top":"⏫","keyboard":"⌨️","layout":"▦","menu":"☰","moon":"🌙","mouse":"🖱️","note":"📝","panel":"▤","pin":"📌","play":"▶️","plus":"➕","puzzle":"🧩","redo":"🔄","return":"↩️","search":"🔍","send":"📤","spark":"✨","stop":"⏹️","sun":"☀️","unlock":"🔓","unfold-down":"🔽","unfold-up":"🔼","working":"🟡","x":"❌"};
+const ICO_TEXT={"agent":"◉","alert":"⚠","arrow-down":"↓","arrow-up":"↑","bell":"♪","bell-off":"∅","branch":"⎇","chat":"❝","check":"✓","chevron":"▸","chevron-down":"▾","chevron-left":"‹","circle":"○","clipboard":"❐","clock":"◷","close":"✕","compass":"⊕","copy":"⧉","desktop":"▭","diagram":"▦","diamond":"◆","download":"⬇","edit":"✎","expand":"⤢","expand-vertical":"⇕","external":"↗","eye":"◎","file":"▤","flag":"⚑","folder":"▣","gear":"⚙","hammer":"⚒","heart":"♥","help":"?","hourglass":"⧖","jump-top":"⤒","keyboard":"⌨","layout":"◧","menu":"☰","moon":"☾","mouse":"↖","note":"✐","panel":"▥","pin":"†","play":"▶","plus":"＋","puzzle":"❖","redo":"⟲","return":"↩","search":"⌕","send":"➤","spark":"✦","stop":"■","sun":"☀","unlock":"⇪","unfold-down":"⤓","unfold-up":"⤒","working":"◐","x":"✗"};
 const ICO_STYLES=["icons","emoji","text"];
 let _icoStyle="icons", _icoScale=100;
 const _icoEsc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -418,14 +418,14 @@ function paintWrapperChip(el,w,sid,silent){
 }
 window.wrapperChipHtml=wrapperChipHtml; window.wrapperChipEl=wrapperChipEl; window.paintWrapperChip=paintWrapperChip;
 // Rail badge: the server's list-row plan field only. No status label is derived here.
+// The clipboard is ico("clipboard"), so it follows the chosen icon style like every
+// other icon (the sprite SVG by default); the badge's accessible name says what it marks.
 function planBadge(p){
   if(!p) return "";
   const awaiting=p.status==="awaiting";
-  return '<span class="planbadge'+(awaiting?" awaiting":" muted")+'" title="Plan for review">'+
-    '<svg viewBox="0 0 24 24" role="img" aria-label="Plan for review" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+
-      '<rect x="6" y="5" width="12" height="16" rx="2"></rect><path d="M9 5V3h6v2M9 10h6M9 14h6M9 18h4"></path>'+
-    '</svg>'+
-    (p.unread?'<span class="dot" aria-hidden="true"></span>':"")+
+  return '<span class="planbadge'+(awaiting?" awaiting":" muted")+'" role="img" aria-label="Plan for review'+(p.unread?", unread":"")+'">'+
+    ico("clipboard")+
+    (p.unread?'<span class="dot ui-dot" data-state="awaiting" data-pulse="false" aria-hidden="true"></span>':"")+
   '</span>';
 }
 function sessionRow(s,now,ex){
@@ -1326,32 +1326,10 @@ function paintJobGateway(slot, job){
 // The server owns the plan's status/status_label/title/revisions; this file only renders
 // them. The card itself is never rebuilt -- it is moved between the full-width slot and
 // the State column, so its listeners and the reader's scroll position survive the 2s poll.
+// The status chip, revision strip, revision fetch, diff and wide reader are the shared
+// PlanReader widget (shared.js), which the control-room panel renders too.
 let planBodyPaint={sid:"",updatedAt:undefined,body:undefined};
-let planRevPaint={sid:"",sig:""};
-const PLAN_REV_CACHE=new Map();   // sid -> {updatedAt, revs: Map(n -> Promise)}
-let planWide=null;
 
-// One sanctioned cross-module surface for the control-room Plan panel: it
-// reuses the classic card's revision strip and wide reader instead of forking
-// a second renderer. Named in tests/test_ui_modules.py's RUNTIME_BRIDGE.
-var PlanView = {
-  renderRevisions: function (plan, sid, now, opts) { return planRenderRevisions(plan, sid, now, opts); },
-  openWide: function (rev, src) { return openPlanWide(rev, src); },
-  closeWideFor: function (owner) { return closePlanWideFor(owner); },
-  resumeFallback: function (sid) { return planResumeFallback(sid); }
-};
-// Guarded like the classic card exports below: some node harnesses evaluate
-// this region without a browser global.
-if (typeof window !== "undefined") window.PlanView = PlanView;
-
-function planRevWho(r){
-  if(r&&r.by==="agent") return "agent"+(r.agent?" ("+r.agent+")":"");
-  if(r&&r.by==="outside") return "outside the session";
-  return "session";
-}
-function planRevText(r){
-  return "v"+(r&&r.n!=null?r.n:"?")+(r&&r.tool?" "+r.tool:"")+" · "+planRevWho(r||{});
-}
 function planClock(sec){
   if(sec==null||sec==="") return "";
   let n=Number(sec);
@@ -1365,25 +1343,13 @@ function planClock(sec){
 }
 function planSetStatus(plan){
   const el=$("planst"); if(!el)return;
-  const st=typeof plan.status==="string"?plan.status:"";
-  el.classList.add("planchip","plan-status");
-  ["awaiting","replied","building","unknown"].forEach(k=>{
-    el.classList.toggle(k,st===k);
-    el.classList.toggle("plan-status-"+k,st===k);
-  });
-  if(st) el.setAttribute("data-status",st); else el.removeAttribute("data-status");
-  el.dataset.status=st;
-  const label=plan.status_label==null?"":String(plan.status_label);
   el.textContent="";
-  const dot=document.createElement("span");
-  dot.className="dot"; dot.setAttribute("aria-hidden","true"); dot.style.background="currentColor";
-  el.appendChild(dot);
-  el.appendChild(document.createTextNode(label));
+  el.appendChild(PlanReader.statusChip(plan));
 }
 function planSetFlag(plan){
   const el=$("planflag"); if(!el)return;
   const on=!!plan.edited_outside;
-  el.style.display=on?"":"none";
+  el.hidden=!on;
   if(!on){ el.textContent=""; return; }
   const t=planClock(plan.edited_outside_at);
   el.textContent="edited outside the session"+(t?" ("+t+")":"")+" — the file on disk wins";
@@ -1397,106 +1363,25 @@ function planSetTitle(card,plan){
     if(body&&body.parentNode) body.parentNode.insertBefore(el,body);
     else card.appendChild(el);
   }
-  el.textContent=plan.title==null?"":String(plan.title);
+  el.textContent=plan.title!=null?String(plan.title):"";
 }
 function planSetPath(plan){
-  const p=plan.path==null?"":String(plan.path);
+  // No generic safe file-open helper exists for arbitrary paths; the path is plain
+  // text (it wraps in full, so it needs no tooltip) rather than a dead control.
   const el=$("planpath");
-  if(el){ el.textContent=p; el.title=p; }
-  // No generic safe file-open helper exists for arbitrary paths; show the path as
-  // plain text rather than leave a dead control.
-}
-function planRenderRevisions(plan,sid,now,opts){
-  opts=opts||{};
-  const el=opts.el||$("planrevs"); if(!el)return;
-  const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
-  if(!revs.length){
-    el.textContent=""; el.style.display="none";
-    if(opts.el) el._planRevSig="";
-    else planRevPaint={sid:sid,sig:""};
-    return;
-  }
-  el.style.display="";
-  const sig=sid+"|"+plan.updated_at+"|"+JSON.stringify(revs.map(r=>[r.n,r.t,r.tool,r.by,r.agent,r.added,r.removed,r.has_body]));
-  // The classic card keeps its module-level paint memo; a caller-supplied host
-  // (the control-room panel) carries its own memo on the element, so both can
-  // render the same session without invalidating each other.
-  if(opts.el){ if(el._planRevSig===sig) return; el._planRevSig=sig; }
-  else { if(planRevPaint.sid===sid&&planRevPaint.sig===sig) return; planRevPaint={sid:sid,sig:sig}; }
-  el.textContent="";
-  const lab=document.createElement("span");
-  lab.className="revlbl"; lab.textContent="Revisions"; el.appendChild(lab);
-  revs.forEach((r,i)=>{
-    const b=document.createElement("button");
-    b.type="button";
-    b.className="planrev"+(r.by==="outside"?" outside":"")+(i===revs.length-1?" sel":"");
-    b.setAttribute("role","listitem");
-    b.setAttribute("data-rev",String(r.n));
-    const dot=document.createElement("span");
-    dot.className="dot"; dot.setAttribute("aria-hidden","true");
-    const txt=document.createElement("span");
-    txt.textContent=planRevText(r);
-    b.appendChild(dot); b.appendChild(txt);
-    const stats=(r.added||r.removed)?" +"+(r.added||0)+"/-"+(r.removed||0):"";
-    const ts=r.t?Date.parse(r.t):NaN;
-    const when=isFinite(ts)?ago(Math.max(0,(now||Date.now()/1000)-ts/1000)):"";
-    b.title=[planRevText(r)+stats,when].filter(Boolean).join(" · ");
-    b.onclick=e=>{
-      if(e)e.stopPropagation();
-      el.querySelectorAll(".planrev").forEach(x=>x.classList.toggle("sel",x===b));
-      if(opts.onPick) opts.onPick(r.n);
-      else openPlanWide(r.n);
-    };
-    el.appendChild(b);
-  });
-}
-// A revision fetch is shared by the inline latest-vs-previous diff and the wide dialog.
-// The cache is keyed by session + the plan's updated_at, so a 2s poll never refetches.
-function planFetchRevision(sid,n,updatedAt,raw){
-  let entry=PLAN_REV_CACHE.get(sid);
-  if(!entry||entry.updatedAt!==updatedAt){ entry={updatedAt:updatedAt,revs:new Map()}; PLAN_REV_CACHE.set(sid,entry); }
-  const key=String(n);
-  if(entry.revs.has(key)) return entry.revs.get(key);
-  const url="/api/plan?id="+encodeURIComponent(sid)+"&rev="+encodeURIComponent(n);
-  // The classic card's fetch rides sessJSON, which drops the response when the
-  // classic selection moved. The control room renders a different session, so
-  // its revision read must not be stale-checked against `cur`; it is a plain
-  // read of the id the panel is showing.
-  const base=raw
-    ? fetch(url).then(r=>r.json().catch(()=>({})).then(j=>{
-        if(!r.ok&&j&&j.error==null) j.error="http "+r.status;
-        return j||{error:"empty response"};
-      }))
-    : sessJSON(url).then(j=>{
-        if(j===STALE){ entry.revs.delete(key); return {stale:true}; }
-        return j||{error:"empty response"};
-      });
-  const p=base.catch(err=>({error:String((err&&err.message)||err)}));
-  entry.revs.set(key,p);
-  return p;
-}
-function planDiffHtml(diff){
-  if(diff==null||diff==="") return '<div class="muted plan-diff-empty">No diff available for this revision.</div>';
-  const lines=String(diff).replace(/\r/g,"").split("\n");
-  return '<div class="plan-diff-lines">'+lines.map(line=>{
-    let cls="dl dctx";
-    if(line.startsWith("+++")||line.startsWith("---")||line.startsWith("@@")||line.startsWith("diff ")||line.startsWith("index ")) cls="dl dh";
-    else if(line.charAt(0)==="+") cls="dl dadd";
-    else if(line.charAt(0)==="-") cls="dl ddel";
-    return '<span class="'+cls+'">'+(esc(line)||"&nbsp;")+'</span>';
-  }).join("")+"</div>";
+  if(el) el.textContent=plan.path==null?"":String(plan.path);
 }
 function planInlineDiff(plan,sid){
   const box=$("plandiff"); if(!box)return;
-  const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
+  const revs=PlanReader.revisions(plan);
   if(plan.status==="awaiting"||revs.length<2){
-    box.style.display="none"; box.textContent=""; box._planDiffKey=""; return;
+    box.hidden=true; box.textContent=""; box._planDiffKey=""; return;
   }
   const latest=revs[revs.length-1], prev=revs[revs.length-2];
   const key=sid+"|"+plan.updated_at+"|"+latest.n;
   if(box._planDiffKey===key) return;
   box._planDiffKey=key;
-  box.style.display="";
+  box.hidden=false;
   box.textContent="";
   const head=document.createElement("div");
   head.className="diffhd";
@@ -1504,12 +1389,12 @@ function planInlineDiff(plan,sid){
   const body=document.createElement("div");
   body.className="empty"; body.textContent="loading diff…";
   box.appendChild(head); box.appendChild(body);
-  planFetchRevision(sid,latest.n,plan.updated_at).then(r=>{
+  PlanReader.fetchRevision(sid,latest.n,plan.updated_at).then(r=>{
     if(box._planDiffKey!==key) return;
     body.className="";
     if(!r||r.stale){ body.className="empty"; body.textContent="loading diff…"; return; }
     if(r.error){ body.className="empty"; body.textContent="Could not load this diff."; return; }
-    body.innerHTML=planDiffHtml(r.diff);
+    body.innerHTML=PlanReader.diffHtml(r.diff);
   });
 }
 function planResumeFallback(sid){
@@ -1557,13 +1442,13 @@ function renderPlanCard(plan,now){
   if(!plan){
     card.style.display="none";
     const res=$("planres"); if(res)res.textContent="";
+    const revs=$("planrevs"); if(revs)revs._planRevSig="";
     planBodyPaint={sid:"",updatedAt:undefined,body:undefined};
-    planRevPaint={sid:"",sig:""};
-    if(planWide&&planWide.open) closePlanWide();
+    PlanReader.closeWideFor("classic");
     return;
   }
   const sid=(lastData&&lastData.id)||cur||"";
-  if(planWide&&planWide.open&&planWide.sid!==sid) closePlanWide();
+  PlanReader.closeWideFor("classic",sid);
   const statecol=document.querySelector(".statecol");
   const todos=$("card_todos");
   const bodyEl=$("planbody");
@@ -1603,119 +1488,24 @@ function renderPlanCard(plan,now){
       bodyEl.scrollTop=keepTop;
     }
   }
-  planRenderRevisions(plan,sid,now);
+  PlanReader.renderRevisions(plan,sid,now,{el:$("planrevs"),onPick:n=>openPlanWide(n)});
   planInlineDiff(plan,sid);
   renderPlanResume(sid);
 }
-// Wide reading dialog: Body | Diff for one revision. Own overlay so the shared
-// #msgmodal keeps its normal width for every other reader.
-function ensurePlanWide(){
-  let root=$("planwide-modal");
-  if(root)return root;
-  root=document.createElement("div");
-  root.id="planwide-modal";
-  root.className="overlay";
-  root.setAttribute("data-region","host");
-  root.innerHTML='<div class="modal plan-wide" role="dialog" aria-modal="true" aria-labelledby="planwidetitle">'+
-    '<div class=mh><span class=fn id=planwidetitle></span><span class=pp id=planwidemeta></span>'+
-    '<span class=mnav>'+
-      '<button type=button class=mdbtn data-plan-tab=body aria-selected=true>Body</button>'+
-      '<button type=button class=mdbtn data-plan-tab=diff aria-selected=false>Diff</button>'+
-    '</span>'+
-    '<span class=x id=planwideclose role=button tabindex=0 aria-label=Close>×</span></div>'+
-    '<div class="msgbody mdmode" id=planwidebody></div></div>';
-  document.body.appendChild(root);
-  // The stylesheet also carries .plan-wide; set the width here so it cannot be
-  // lost to a later .modal rule of equal specificity.
-  const wideBox=root.querySelector(".modal");
-  if(wideBox){ wideBox.style.width="min(1100px,92vw)"; wideBox.style.maxWidth="92vw"; }
-  root.addEventListener("click",e=>{ if(e.target===root) closePlanWide(); });
-  const close=$("planwideclose");
-  close.onclick=e=>{ if(e)e.stopPropagation(); closePlanWide(); };
-  close.onkeydown=e=>{ if(e.key==="Enter"||e.key===" "){ e.preventDefault(); closePlanWide(); } };
-  root.querySelectorAll("[data-plan-tab]").forEach(b=>{
-    b.onclick=()=>planWideShow(b.getAttribute("data-plan-tab"));
-  });
-  return root;
+// The classic card's wide reader: the shared dialog, reading the classic selection.
+function openPlanWide(rev){
+  const plan=lastData&&lastData.plan;
+  const sid=(lastData&&lastData.id)||cur||"";
+  if(!plan||!sid)return;
+  PlanReader.openWide(rev,{sid:sid,plan:plan,owner:"classic"});
 }
-function planWideShow(tab){
-  if(!planWide||!planWide.open)return;
-  planWide.tab=tab==="diff"?"diff":"body";
-  const root=$("planwide-modal"); if(!root)return;
-  root.querySelectorAll("[data-plan-tab]").forEach(b=>{
-    const on=b.getAttribute("data-plan-tab")===planWide.tab;
-    b.classList.toggle("on",on);
-    b.setAttribute("aria-selected",on?"true":"false");
-  });
-  const body=$("planwidebody"); if(!body)return;
-  body.scrollTop=0;
-  if(!planWide.data){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>loading…</div>'; return; }
-  if(planWide.data.error){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>'+esc(planWide.data.error)+'</div>'; return; }
-  if(planWide.tab==="diff"){
-    body.className="msgbody mdmode plan-wide-diffbody";
-    body.innerHTML=planDiffHtml(planWide.data.diff);
-    return;
-  }
-  body.className="msgbody mdmode";
-  if(planWide.data.body==null){ body.innerHTML='<div class=empty>Body unavailable for this revision.</div>'; return; }
-  try{
-    body.innerHTML=mdBlock(String(planWide.data.body))||'<div class=empty>(empty)</div>';
-    upgradeMermaidIn(body);
-  }catch(e){ body.textContent=String(planWide.data.body); }
-}
-function openPlanWide(rev, src){
-  // The classic card calls this with no `src`; the control-room Plan panel
-  // passes the session it is rendering, so the same dialog reads that plan
-  // without depending on whichever session the classic pane last loaded.
-  const plan=(src&&src.plan)||(lastData&&lastData.plan);
-  if(!plan)return;
-  const sid=(src&&src.sid)||(lastData&&lastData.id)||cur||"";
-  if(!sid)return;
-  const revs=Array.isArray(plan.revisions)?plan.revisions.filter(r=>r&&typeof r==="object"):[];
-  // Read wide with no revision opens the CURRENT FILE (the same body the card
-  // shows, file-wins); only a revision-strip click asks for a revision.
-  let n=rev==null?0:parseInt(rev,10);
-  if(!isFinite(n)||n<0) n=0;
-  const root=ensurePlanWide();
-  if(planWide&&planWide.open) _closeModal(root);
-  planWide={open:true,sid:sid,rev:n,updatedAt:plan.updated_at,tab:"body",data:null,
-    owner:(src&&src.owner)||"classic",raw:!!src};
-  const title=$("planwidetitle"), meta=$("planwidemeta");
-  if(title)title.textContent=plan.title||"";
-  if(meta)meta.textContent=n?"v"+n+" of "+revs.length:"current file";
-  root.style.display="flex";
-  _openModal(root,"lg");
-  planWideShow("body");
-  if(!n){
-    planWide.data={body:plan.body==null?null:String(plan.body),diff:null};
-    planWideShow("body");
-    return;
-  }
-  planFetchRevision(sid,n,plan.updated_at,planWide.raw).then(r=>{
-    if(!planWide||!planWide.open||planWide.sid!==sid||planWide.rev!==n)return;
-    if(r&&r.stale)return;
-    planWide.data=r||{error:"Could not load this revision."};
-    planWideShow(planWide.tab);
-  });
-}
-function closePlanWide(){
-  const root=$("planwide-modal");
-  if(root)_closeModal(root);
-  if(planWide)planWide.open=false;
-}
-// A caller that owns a specific opener (the control-room panel) can close the
-// dialog only when it is the one showing, so switching sessions there never
-// dismisses a dialog the classic card opened (and vice versa).
-function closePlanWideFor(owner){
-  if(planWide&&planWide.open&&planWide.owner===owner) closePlanWide();
-}
+function closePlanWide(){ PlanReader.closeWideFor("classic"); }
 // Guarded so a non-browser harness can evaluate this region (tests/test_bg_job_rows
 // slices paintJobGateway..render) without a `window` global.
 if(typeof window!=="undefined"){
   window.renderPlanCard=renderPlanCard;
   window.openPlanWide=openPlanWide;
   window.closePlanWide=closePlanWide;
-  window.closePlanWideFor=closePlanWideFor;
 }
 
 function render(d){

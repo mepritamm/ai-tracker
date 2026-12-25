@@ -52,6 +52,11 @@ from aitracker import config, page  # noqa: E402
 
 _LABEL = "Context history data"
 _PLAN_STATUS_LABEL = "Awaiting your review"
+# Text that must never be visible on a plan surface: unfilled values and the
+# hidden aria/tooltip labels the panels carry.
+_PLAN_LEAKS = ("undefined", "null", "[object Object]", "NaN", _LABEL,
+               "Plan revisions", "Read the plan in a wide dialog")
+_RAW_STATUS = re.compile(r"\b(?:awaiting|replied|building|unknown)\b")
 _PLAN_BODY = (
     "# Demo plan\n\n"
     "Ship the **plan card** with the full body.\n\n"
@@ -181,7 +186,23 @@ def _fixture_details():
         claude["mtime"] = 1782122520
         auggie["now"] = 1782539300
         auggie["mtime"] = 1782539290
-        return {"claude": claude, "auggie": auggie, "plan_row": plan_row}
+        # The Plans index page (plans.list_plans' shape) and the one-plan read
+        # (/api/plan?id=) its row preview fetches, built from the same plan.
+        plan_item = {
+            "sid": "demo-claude", "title": "Demo plan", "project": "demo",
+            "cwd": "/Users/demo/proj", "path": claude["plan"]["path"], "kind": "draft",
+            "updated_at": 1782122500, "status": "awaiting",
+            "status_label": _PLAN_STATUS_LABEL, "revisions": None,
+            "live": True, "unread": True,
+        }
+        plans_page = {
+            "plans": [plan_item], "total": 1, "offset": 0, "next_offset": None,
+            "counts": {"awaiting": 1, "replied": 0, "building": 0, "unknown": 0, "all": 1},
+            "projects": ["demo"], "now": 1782122600,
+        }
+        plans_one = {"plan": dict(claude["plan"], sid="demo-claude")}
+        return {"claude": claude, "auggie": auggie, "plan_row": plan_row,
+                "plans_page": plans_page, "plans_one": plans_one}
     finally:
         for p in reversed(patches):
             p.stop()
@@ -254,6 +275,16 @@ function __rsVisible(n) {
   if (st.display === "none" || st.visibility === "hidden") return "";
   return (n._children || []).map(__rsVisible).join("");
 }
+// Visible text with a space between element boundaries, so a word check
+// cannot miss a raw key glued to the next node's text ("awaitingv1").
+function __rsVisibleSep(n) {
+  if (!n) return "";
+  if (n.nodeType === 3) return n.textContent || "";
+  if (n.hidden) return "";
+  var st = n.style || {};
+  if (st.display === "none" || st.visibility === "hidden") return "";
+  return " " + (n._children || []).map(__rsVisibleSep).join("") + " ";
+}
 function __rsMaybeInjectLabel(node) {
   if (!window.__INJECT_LABEL__ || !node) return;
   try { node.appendChild(document.createTextNode("Context history data")); } catch (e) {}
@@ -282,6 +313,7 @@ function __rsObsCR(node) {
     })(),
     agentplanStatus: __rsRaw(__rsQ(node, '.crd-panel[data-panel="agentplan"] .planchip')),
     agentplanResume: __rsRaw(__rsQ(node, '.crd-panel[data-panel="agentplan"] .crd-plan-resume')),
+    agentplanVisible: __rsVisibleSep(__rsQ(node, '.crd-panel[data-panel="agentplan"] .crd-panel-body')),
     hbHidden: hb ? !!hb.hidden : null,
     spineHidden: sp ? !!sp.hidden : null,
     hbText: __rsRaw(__rsQ(node, "#crd-hb-body")),
@@ -310,6 +342,7 @@ function __rsObsClassic() {
     planbody: __rsRaw(document.getElementById("planbody")),
     planst: __rsRaw(document.getElementById("planst")),
     planres: __rsRaw(document.getElementById("planres")),
+    planVisible: __rsVisibleSep(document.getElementById("card_plan")),
     plancard: (function () {
       var b = document.getElementById("card_plan");
       if (!b) return null;
@@ -403,8 +436,64 @@ function __rsDriver() {
     var row = window.__DETAILS__.plan_row;
     if (row) OUT.planRow = sessionRow(row, row.now || 1782122600);
   });
-  __rsPhase = "done";
-  console.log("===RENDER_SMOKE===" + JSON.stringify(OUT));
+  // The Plans view (CR.plans) loads its rows by fetch, so this phase is async:
+  // a stub answers /api/plans and /api/plan, the list renders, and a row click
+  // expands the inline preview. The marker prints once it settles.
+  __rsPlansPhase(OUT).then(function () {
+    __rsPhase = "done";
+    console.log("===RENDER_SMOKE===" + JSON.stringify(OUT));
+  });
+}
+function __rsTick() { return new Promise(function (r) { __nodeST(r, 0); }); }
+function __rsPlansPhase(OUT) {
+  var page = window.__DETAILS__.plans_page, one = window.__DETAILS__.plans_one;
+  var obs = OUT.plansView = {};
+  __rsPhase = "plans";
+  var slot = null;
+  try {
+    var realFetch = globalThis.fetch;
+    var answer = function (j) {
+      return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve(j); }});
+    };
+    globalThis.fetch = function (url) {
+      url = String(url);
+      if (url.indexOf("/api/plans") === 0) return answer(page);
+      if (url.indexOf("/api/plan?") === 0) return answer(one);
+      return realFetch.apply(this, arguments);
+    };
+    var handlers = {};
+    var ctx = {
+      on: function (name, fn) { (handlers[name] = handlers[name] || []).push(fn); return function () {}; },
+      emit: function () {}, go: function () {}, toast: function () {}, dialog: function () {}
+    };
+    slot = document.createElement("div");
+    document.body.appendChild(slot);
+    window.CR.plans.mount(slot, ctx);
+    (handlers["view:changed"] || []).forEach(function (fn) { fn({view: "plans"}); });
+    window.CR.plans.load(true);
+  } catch (e) {
+    __rsPush("plans", "UNCAUGHT " + String(e && e.stack || e));
+    return Promise.resolve();
+  }
+  return __rsTick().then(__rsTick).then(__rsTick).then(function () {
+    __rsPhase = "plans";
+    obs.rows = __rsAll(slot, ".cr-plans-row").length;
+    obs.list = __rsVisible(__rsQ(slot, ".cr-plans-list"));
+    obs.chips = __rsVisible(__rsQ(slot, ".cr-plans-chips"));
+    obs.rowStatus = __rsRaw(__rsQ(slot, ".cr-plans-row .planchip"));
+    var row = __rsQ(slot, ".cr-plans-row");
+    if (row) row.click();
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    __rsPhase = "plans";
+    var preview = __rsQ(slot, ".cr-plans-preview");
+    obs.previewHidden = preview ? !!preview.hidden : null;
+    obs.previewBody = __rsRaw(__rsQ(slot, ".cr-plans-preview-body"));
+    obs.previewOpen = __rsAll(slot, ".cr-plans-open-session").length;
+    obs.previewResume = __rsRaw(__rsQ(slot, ".cr-plans-preview-actions"));
+    obs.visible = __rsVisibleSep(slot);
+  }).catch(function (e) {
+    __rsPush("plans", "UNCAUGHT " + String(e && e.stack || e));
+  });
 }
 __nodeST(function () {
   try { __rsDriver(); } catch (e) {
@@ -604,7 +693,39 @@ class TestRenderSmoke(unittest.TestCase):
             row = obs.get("planRow") or ""
             self.assertIn("planbadge awaiting", row, "%s: rail badge missing" % theme)
             self.assertIn("<svg", row, "%s: badge must be an inline SVG, not an emoji" % theme)
-            self.assertIn('class="dot"', row, "%s: unread dot missing" % theme)
+            self.assertIn('class="dot ui-dot"', row, "%s: unread dot missing" % theme)
+
+    def test_plans_view_renders_rows_and_preview(self):
+        for theme, obs in self.obs.items():
+            self._assert_no_errors(obs, ("plans",))
+            pv = obs.get("plansView") or {}
+            self.assertEqual(pv.get("rows"), 1, "%s: Plans view rendered no row" % theme)
+            self.assertIn("Demo plan", pv.get("list", ""), "%s: Plans row empty" % theme)
+            self.assertEqual(pv.get("rowStatus"), _PLAN_STATUS_LABEL)
+            self.assertIn("Awaiting 1", pv.get("chips", ""), "%s: status chips empty" % theme)
+            # A row click expands the full block body with Open session + Resume.
+            self.assertIs(pv.get("previewHidden"), False, "%s: row preview did not open" % theme)
+            self.assertIn("read the plan", pv.get("previewBody", ""), "%s: preview body empty" % theme)
+            self.assertNotIn("# Demo plan", pv.get("previewBody", ""))
+            self.assertEqual(pv.get("previewOpen"), 1, "%s: no Open session button" % theme)
+            self.assertIn("Resume", pv.get("previewResume", ""), "%s: no Resume split" % theme)
+
+    def test_plan_surfaces_leak_no_internal_label(self):
+        # The three plan surfaces show the server's label text, never a raw
+        # status key, an unfilled value or a hidden aria/tooltip label.
+        for theme, obs in self.obs.items():
+            surfaces = {
+                "classic card": obs["providers"]["claude"]["classic"].get("planVisible", ""),
+                "control-room panel": obs["providers"]["claude"]["cr"]["heartbeat"].get("agentplanVisible", ""),
+                "Plans view": (obs.get("plansView") or {}).get("visible", ""),
+            }
+            for name, text in surfaces.items():
+                self.assertTrue(text.strip(), "%s: %s rendered no visible text" % (theme, name))
+                self.assertIn(_PLAN_STATUS_LABEL, text, "%s: %s has no status label" % (theme, name))
+                for leak in _PLAN_LEAKS:
+                    self.assertNotIn(leak, text, "%s: %r is visible in the %s" % (theme, leak, name))
+                self.assertIsNone(_RAW_STATUS.search(text),
+                                  "%s: a raw status key is visible in the %s: %r" % (theme, name, text[:400]))
 
     def test_progress_view_shows_exactly_one_panel(self):
         for theme, obs in self.obs.items():

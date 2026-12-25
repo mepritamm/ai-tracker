@@ -46,12 +46,38 @@ class PlansIndexSourceTests(unittest.TestCase):
     def test_row_click_expands_with_open_session_and_shared_resume(self):
         src = _websrc.read("ext_plans.js")
         self.assertIn("'/api/plan?id='", src)
-        self.assertIn("window.ExtLaunch.resumeHandlers(sid)", src)
-        self.assertIn("termSplitOn(split, window.ExtLaunch.resumeHandlers(sid))", src)
-        self.assertIn("ctx.go('detail', sid)", src)
-        self.assertIn('[data-panel="agentplan"]', src)
-        self.assertIn("class: 'cr-plans-open-session'", src)
-        self.assertIn("e.key === 'Escape'", src)
+        # The control room's own Resume set (the detail header's), never the
+        # classic view's ExtLaunch handlers.
+        self.assertIn("termSplitOn(split, window.CR.detail.resumeHandlers(ctx, sid))", src)
+        self.assertNotIn("ExtLaunch", src)
+        # Open session is cross-view navigation: UI.nav only, no reach into the
+        # detail view's DOM and no direct router call.
+        self.assertIn("UI.nav.open('session', { id: sid, panel: 'agentplan' })", src)
+        self.assertNotIn("ctx.go('detail'", src)
+        self.assertNotIn("cr-view-detail", src)
+        self.assertNotIn("data-panel=", src)
+        # Controls are UI.* primitives; Escape belongs to UI.modals' one router.
+        self.assertIn("UI.button('Open session', {", src)
+        self.assertIn("UI.chip(d[1] + ' ' + n, {", src)
+        self.assertIn("kind: 'filter'", src)
+        self.assertIn("UI.input({", src)
+        self.assertNotIn("h('button'", src)
+        self.assertNotIn("Escape", src)
+        self.assertIn("window.PlanReader.renderRevisions(", src)
+
+    def test_hover_help_focus_ring_and_body_escape(self):
+        src = _websrc.read("ext_plans.js")
+        # Hover help is UI.tooltip (no title= on any Plans node).
+        self.assertIn("UI.tooltip(when, new Date(p.updated_at * 1000).toLocaleString())", src)
+        self.assertNotIn("title:", src)
+        # A body that cannot go through mdBlock is escaped, never raw HTML.
+        self.assertIn("mdBlock(text) : UI.esc(text)", src)
+        # Rows use the one shared focus ring: the Plans sheet moves only its offset.
+        css = _websrc.read("ext_plans.css")
+        rule = css[css.index(".tracker-next .cr-plans-row:focus-visible {"):]
+        rule = rule[:rule.index("}")]
+        self.assertNotIn("outline:", rule)
+        self.assertNotIn("var(--", rule)
 
     def test_board_pill_and_view_slot(self):
         board = _websrc.read("ext_cr_board.js")
@@ -251,9 +277,12 @@ function text(node) { return allTextIn(node); }
   out.previewBody = body ? body.innerHTML : '';
   out.previewHasResume = previews[0] ? queryAllReal(previews[0], '.tsplit').length > 0 : false;
   var openBtn = queryAllReal(slots.plans, '.cr-plans-open-session')[0];
-  document.getElementById = function () { return null; };
+  var __navOpen = [];
+  UI.nav.open = function (target, args) { __navOpen.push([target, args]); };
+  var navBefore = __nav.length;
   openBtn._listeners.click({stopPropagation: function () {}});
-  out.openNav = __nav[__nav.length - 1];
+  out.openNav = __navOpen[__navOpen.length - 1] || null;
+  out.openCtxGo = __nav.length - navBefore;
   // Second click closes.
   firstRow._listeners.click({target: firstRow, stopPropagation: function () {}});
   out.previewClosed = previews[0] ? previews[0].hidden === true : null;
@@ -372,7 +401,8 @@ class TestPlansIndexRender(unittest.TestCase):
         self.assertIn("Plan 0", self.out["previewBody"])
         self.assertIn("mdh", self.out["previewBody"])
         self.assertTrue(self.out["previewHasResume"])
-        self.assertEqual(self.out["openNav"], ["detail", "sid-0"])
+        self.assertEqual(self.out["openNav"], ["session", {"id": "sid-0", "panel": "agentplan"}])
+        self.assertEqual(self.out["openCtxGo"], 0)
         self.assertTrue(self.out["previewClosed"])
 
     def test_events_bridge_reloads_from_zero(self):

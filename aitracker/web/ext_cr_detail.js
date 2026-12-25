@@ -2485,6 +2485,16 @@
     update: function (state) {
       renderUpdate(this._root, this._ctx, state);
     },
+    // Scroll `panel` into view once `sid` renders (now, when it is already the
+    // session on screen). Called by the 'session' UI.nav target before it opens.
+    revealPanel: function (sid, panel) {
+      pendingReveal = sid && panel ? { sid: sid, panel: panel } : null;
+      var root = this._root, d = root && root._crDetail;
+      if (d && d.ui && d.ui.sid === sid) revealPending(sid, d.ui);
+    },
+    resumeHandlers: function (ctx, sid) {
+      return crResumeHandlers(ctx, function () { return sid; });
+    },
     // Data on screen is not current (a failed poll): keep the view, label its age, no render.
     stale: function (id, label) {
       var root = this._root, n = root && root._crDetail && root._crDetail.node;
@@ -2622,11 +2632,24 @@
       renderHeartbeat(ui.panels.heartbeat, pView, session.heartbeat || null,
         detailIsWorking(session, (nowSec - (session.mtime || 0)) < LIVE_WINDOW));
     }, ui.panels.heartbeat);
+    run("reveal panel", function () { revealPending(sid, ui); });
     if (!ok) {
       // Keep the last good view and label it, rather than leaving a half-painted
       // detail with no explanation (the pre-existing CR.detail.stale contract).
       try { window.CR.detail.stale(sid, "render error"); } catch (e) {}
     }
+  }
+
+  // A cross-view "open this session at that panel" (UI.nav 'session' with a
+  // panel, e.g. the Plans index's Open session) lands here: the panel is
+  // scrolled into view on the first render of that session, then forgotten.
+  var pendingReveal = null;
+  function revealPending(sid, ui) {
+    if (!pendingReveal || pendingReveal.sid !== sid) return;
+    var panel = ui && ui.panels ? ui.panels[pendingReveal.panel] : null;
+    if (!panel) return;
+    pendingReveal = null;
+    if (typeof panel.scrollIntoView === "function") panel.scrollIntoView({ block: "start" });
   }
 
   function renderHeartbeat(wrap, view, hb, live) {
@@ -2686,19 +2709,26 @@
     var s = termSplit({key: "crd-head", primaryCls: "crd-btn crd-btn-solid", caretCls: "crd-btn crd-btn-solid", resumable: true});
     qs(node, ".crd-split-slot").appendChild(s);
     node._crSplit = s;
-    termSplitOn(s, {
+    termSplitOn(s, crResumeHandlers(ctx, function () { return ui.sid; }));
+  }
+
+  // The control room's one Resume handler set: the header split and the Plan for
+  // review panel use it, and the Plans index takes it through CR.detail, so the
+  // four actions cannot drift apart.
+  function crResumeHandlers(ctx, getSid) {
+    return {
       // REQUIRED ADDITION: no existing sibling event covers "resume this session in a terminal"
       // (cr_board.js only has terminal:open, which cr_term.js treats as "attach/open a pty", not
       // "run `claude --resume <sid>`"). Named to match the session:* / terminal:* namespaces.
-      resume: function () { var sid = ui.sid; if (sid) ctx.emit("session:resume", { id: sid }); },
-      resumeOn: function () { var sid = ui.sid; if (sid) ctx.emit("session:resume", { id: sid, forceWrapper: true }); },
+      resume: function () { var sid = getSid(); if (sid) ctx.emit("session:resume", { id: sid }); },
+      resumeOn: function () { var sid = getSid(); if (sid) ctx.emit("session:resume", { id: sid, forceWrapper: true }); },
       // 'terminal:open' + {id} is the EXACT event/payload cr_board.js already emits for its own
       // "open terminal" tile action -- reused verbatim instead of a second event.
-      open: function () { var sid = ui.sid; if (sid) ctx.emit("terminal:open", { id: sid }); },
+      open: function () { var sid = getSid(); if (sid) ctx.emit("terminal:open", { id: sid }); },
       // The external URL needs the bound port, which the detail dict never carries -- the bootstrap
       // (ext_cr_boot.js) resolves it.
-      external: function () { var sid = ui.sid; if (sid) ctx.emit("session:openExternal", { id: sid }); }
-    });
+      external: function () { var sid = getSid(); if (sid) ctx.emit("session:openExternal", { id: sid }); }
+    };
   }
 
   function syncHeaderSplit(node, sid) {
@@ -3162,12 +3192,11 @@
   // `status_label`; the only status-derived behaviour here is the awaiting
   // tint, which reads `status` exactly as the board/rail do.
   function agentPlanStatusChip(plan) {
-    var st = typeof plan.status === "string" ? plan.status : "";
-    var label = plan.status_label == null ? "" : String(plan.status_label);
-    return '<span class="planchip' + (st ? " " + st : "") + '"' +
-      (st ? ' data-status="' + esc(st) + '"' : "") + ">" +
-      '<span class="dot" aria-hidden="true" style="background:currentColor"></span>' +
-      esc(label) + "</span>";
+    // The shared plan reader's chip (UI.chip, state tone), as markup for the bar.
+    var st = typeof plan.status === "string" && plan.status ? plan.status : "unknown";
+    var label = plan.status_label == null || plan.status_label === "" ? "—" : String(plan.status_label);
+    var tone = window.PlanReader ? window.PlanReader.tone(st) : "idle";
+    return uiChipHtml(label, { tone: "state", state: tone, class: "planchip" }, { "data-status": st });
   }
   function agentPlanBodyHtml(ctx, text) {
     // app.js's block renderer, the same one the classic Plan card uses (full
@@ -3183,9 +3212,7 @@
       (session && session.meta && session.meta.sessionId) || "";
     if (ui && ui._agentPlanSid !== sid) {
       ui._agentPlanSid = sid;
-      if (window.PlanView && typeof window.PlanView.closeWideFor === "function") {
-        window.PlanView.closeWideFor("agentplan");
-      }
+      if (window.PlanReader) window.PlanReader.closeWideFor("agentplan");
     }
     if (!plan) {
       wrap.classList.remove("crd-tint-awaiting");
@@ -3194,9 +3221,7 @@
       if (wrap._planSig !== emptySig) {
         wrap._planSig = emptySig;
         wrap._planPaint = null;
-        if (window.PlanView && typeof window.PlanView.closeWideFor === "function") {
-          window.PlanView.closeWideFor("agentplan");
-        }
+        if (window.PlanReader) window.PlanReader.closeWideFor("agentplan");
         setPanelBody(wrap, emptyHtml("No plan for this session",
           "Claude writes a plan here when it needs your review."));
       }
@@ -3255,7 +3280,7 @@
       "</div>" +
       (flag ? '<div class="planflag">' + esc(flag) + "</div>" : "") +
       '<div class="plan-body crd-plan-body">' + agentPlanBodyHtml(ctx, text) + "</div>" +
-      '<div class="planrevs crd-plan-revs"></div>'
+      '<div class="planrevs crd-plan-revs" role="group" aria-label="Plan revisions"></div>'
     );
 
     var bodyEl = qs(wrap, ".crd-plan-body");
@@ -3265,24 +3290,21 @@
     }
     wrap._planPaint = { sid: sid, updatedAt: plan.updated_at, body: text, top: keepTop };
 
-    var pv = window.PlanView;
+    // The shared plan reader (shared.js): this panel reads its own session, so
+    // the revision fetch is raw (not stale-checked against the classic selection).
+    var pv = window.PlanReader;
+    var src = { sid: sid, plan: plan, owner: "agentplan", raw: true };
     var revHost = qs(wrap, ".crd-plan-revs");
-    if (revHost && pv && typeof pv.renderRevisions === "function") {
+    if (revHost && pv) {
       pv.renderRevisions(plan, sid, nowSec, {
         el: revHost,
-        onPick: function (n) {
-          if (pv && typeof pv.openWide === "function") {
-            pv.openWide(n, { sid: sid, plan: plan, owner: "agentplan" });
-          }
-        }
+        onPick: function (n) { pv.openWide(n, src); }
       });
     }
     var wide = qs(wrap, ".crd-plan-wide");
     if (wide) wide.onclick = function (e) {
       if (e) e.stopPropagation();
-      if (pv && typeof pv.openWide === "function") {
-        pv.openWide(null, { sid: sid, plan: plan, owner: "agentplan" });
-      }
+      if (pv) pv.openWide(null, src);
     };
     var host = qs(wrap, ".crd-plan-resume");
     if (host) {
@@ -3302,13 +3324,7 @@
       host.appendChild(split);
       var ext = termExtAllowed();
       termSplitSet(split, { resumable: resumable, ext: ext === true });
-      var handlers = null;
-      if (window.ExtLaunch && typeof window.ExtLaunch.resumeHandlers === "function") {
-        handlers = window.ExtLaunch.resumeHandlers(sid);
-      } else if (window.PlanView && typeof window.PlanView.resumeFallback === "function") {
-        handlers = window.PlanView.resumeFallback(sid);
-      }
-      if (handlers) termSplitOn(split, handlers);
+      termSplitOn(split, crResumeHandlers(ctx, function () { return sid; }));
       termSplitRestore(snap);
       if (ext === null && typeof termExtProbe === "function") {
         termExtProbe().then(function (ok) {

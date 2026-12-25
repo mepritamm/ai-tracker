@@ -13,9 +13,11 @@
 // next_offset), with a "loading next 100" row while it is in flight.
 //
 // Row click (decision 18): expand the plan inline, wide and scrollable from
-// the top, with an Open session button (detail view, scrolled to the session's
-// Plan panel) and the shared Resume split. One row open at a time; Esc or a
-// second click closes it.
+// the top, with an Open session button (UI.nav 'session', which opens the
+// detail view at the session's Plan panel) and the control room's Resume split.
+// One row open at a time; a second click (or Enter/Space on the row) closes it.
+// Chips and buttons are UI.* primitives; the status chip, revision strip and
+// diff are the shared PlanReader (shared.js).
 window.CR = window.CR || {};
 window.CR.plans = (function () {
   'use strict';
@@ -26,19 +28,19 @@ window.CR.plans = (function () {
   var rows = [];
   var bySid = {};
   var rowNodes = {};
-  var counts = { awaiting: 0, replied: 0, building: 0, unknown: 0, all: 0 };
+  var planCounts = { awaiting: 0, replied: 0, building: 0, unknown: 0, all: 0 };
   var projects = [];
   var serverNow = 0;
   var nextOffset = null;
-  var loading = false;
-  var serial = 0;
+  var pageLoading = false;
+  var pageSerial = 0;
   var filterGen = 0;      // bumps on every filter reset; a refresh from an older one is dropped
   var refreshSerial = 0;
   var lastPlansV = null;  // the /api/events `plans` counter last seen
   var previewSerial = 0;
-  var active = false;
+  var viewActive = false;
   var openSid = null;
-  var observer = null;
+  var rowObserver = null;
   var sentinel = null;
   var searchTimer = null;
   var mounted = false;
@@ -87,13 +89,15 @@ window.CR.plans = (function () {
     return Math.floor(s / 86400) + 'd ago';
   }
 
-  function statusChip(status, label) {
-    return h('span', { class: 'planchip', 'data-status': status || 'unknown' }, [label || '—']);
+  function rowStatusChip(status, label) {
+    return window.PlanReader.statusChip({ status: status, status_label: label });
   }
 
+  // The control room's own Resume handler set (CR.detail, shared with the
+  // detail header), so a Resume here is the Resume you get in the session.
   function resumeSplit(sid, keyPrefix) {
     if (typeof termSplit !== 'function' || typeof termSplitOn !== 'function') return null;
-    if (!window.ExtLaunch || typeof window.ExtLaunch.resumeHandlers !== 'function') return null;
+    if (!window.CR.detail || typeof window.CR.detail.resumeHandlers !== 'function') return null;
     var resumable = true;
     try {
       if (typeof termResumable === 'function') resumable = termResumable(sid);
@@ -107,7 +111,7 @@ window.CR.plans = (function () {
         resumable: resumable,
         titles: { resume: 'Resume this session to answer', open: 'Open a terminal to answer' }
       });
-      termSplitOn(split, window.ExtLaunch.resumeHandlers(sid));
+      termSplitOn(split, window.CR.detail.resumeHandlers(ctx, sid));
     } catch (e) {
       return null;
     }
@@ -129,16 +133,16 @@ window.CR.plans = (function () {
     ];
     defs.forEach(function (d) {
       var key = d[0] || 'all';
-      var n = counts[key] || 0;
-      var btn = h('button', {
-        type: 'button',
-        class: 'cr-plans-chip' + (filters.status === d[0] ? ' cr-plans-chip--active' : ''),
-        'data-status': key,
-        'aria-pressed': filters.status === d[0] ? 'true' : 'false'
-      }, [d[1] + ' ' + n]);
-      btn.addEventListener('click', function () {
-        try { filters.status = d[0]; load(true); } catch (e) {}
+      var n = planCounts[key] || 0;
+      var btn = UI.chip(d[1] + ' ' + n, {
+        kind: 'filter',
+        class: 'cr-plans-chip',
+        pressed: filters.status === d[0],
+        onClick: function () {
+          try { filters.status = d[0]; load(true); } catch (e) {}
+        }
       });
+      btn.setAttribute('data-status', key);
       els.chips.appendChild(btn);
     });
   }
@@ -162,13 +166,12 @@ window.CR.plans = (function () {
       tabindex: '0',
       'aria-expanded': 'false'
     });
-    row.appendChild(statusChip(p.status, p.status_label));
+    row.appendChild(rowStatusChip(p.status, p.status_label));
     row.appendChild(h('span', { class: 'cr-plans-row-title' }, [p.title || '(untitled plan)']));
     row.appendChild(h('span', { class: 'cr-plans-row-project' }, [p.project || '']));
-    row.appendChild(h('span', {
-      class: 'cr-plans-row-time',
-      title: p.updated_at ? new Date(p.updated_at * 1000).toLocaleString() : ''
-    }, [relTime(nowSec() - (p.updated_at || 0))]));
+    var when = h('span', { class: 'cr-plans-row-time' }, [relTime(nowSec() - (p.updated_at || 0))]);
+    if (p.updated_at) UI.tooltip(when, new Date(p.updated_at * 1000).toLocaleString());
+    row.appendChild(when);
     if (p.status === 'awaiting') {
       var split = resumeSplit(p.sid, 'plans-row:');
       if (split) {
@@ -240,22 +243,22 @@ window.CR.plans = (function () {
 
   function armObserver() {
     if (typeof IntersectionObserver !== 'function' || !els.list) return;
-    if (!observer) {
+    if (!rowObserver) {
       try {
-        observer = new IntersectionObserver(function (entries) {
+        rowObserver = new IntersectionObserver(function (entries) {
           try {
             (entries || []).forEach(function (en) {
-              if (en && en.isIntersecting && nextOffset != null && !loading) load(false);
+              if (en && en.isIntersecting && nextOffset != null && !pageLoading) load(false);
             });
           } catch (e) {}
         }, { root: els.list, rootMargin: '0px', threshold: 0 });
       } catch (e) {
-        observer = null;
+        rowObserver = null;
         return;
       }
     }
     if (sentinel) {
-      try { observer.unobserve(sentinel); } catch (e) {}
+      try { rowObserver.unobserve(sentinel); } catch (e) {}
       sentinel = null;
     }
     if (nextOffset == null) return;
@@ -265,7 +268,7 @@ window.CR.plans = (function () {
     var target = nodes[idx];
     if (target) {
       sentinel = target;
-      try { observer.observe(target); } catch (e) {}
+      try { rowObserver.observe(target); } catch (e) {}
     }
   }
 
@@ -313,7 +316,7 @@ window.CR.plans = (function () {
       return;
     }
     var head = h('div', { class: 'cr-plans-preview-head' });
-    head.appendChild(statusChip(plan.status, plan.status_label));
+    head.appendChild(rowStatusChip(plan.status, plan.status_label));
     head.appendChild(h('span', { class: 'cr-plans-preview-title' }, [plan.title || '(untitled plan)']));
     nodes.preview.appendChild(head);
     if (plan.edited_outside) {
@@ -324,29 +327,22 @@ window.CR.plans = (function () {
     var body = h('div', { class: 'plan-body cr-plans-preview-body' });
     var text = plan.body == null ? '' : String(plan.body);
     try {
-      body.innerHTML = (typeof mdBlock === 'function') ? mdBlock(text) : text;
+      body.innerHTML = (typeof mdBlock === 'function') ? mdBlock(text) : UI.esc(text);
     } catch (e) {
       body.textContent = text;
     }
     body.scrollTop = 0;
     nodes.preview.appendChild(body);
 
-    var revs = Array.isArray(plan.revisions) ? plan.revisions : [];
-    if (revs.length) {
-      var strip = h('div', { class: 'planrevs' });
-      strip.appendChild(h('span', { class: 'revlbl' }, ['Revisions']));
+    if (window.PlanReader.revisions(plan).length) {
+      var strip = h('div', { class: 'planrevs', role: 'group', 'aria-label': 'Plan revisions' });
       var diff = h('pre', { class: 'plandiff cr-plans-rev-body' });
       diff.hidden = true;
-      revs.forEach(function (r) {
-        var b = h('button', {
-          type: 'button',
-          class: 'planrev' + (r.by === 'outside' ? ' outside' : ''),
-          'data-rev': String(r.n)
-        }, ['v' + r.n + ' ' + (r.tool || '')]);
-        b.addEventListener('click', function (e) {
-          try { stop(e); showRevision(plan, r.n, diff, strip); } catch (err) {}
-        });
-        strip.appendChild(b);
+      window.PlanReader.renderRevisions(plan, plan.sid || openSid, nowSec(), {
+        el: strip,
+        onPick: function (n) {
+          try { showRevision(plan, n, diff); } catch (err) {}
+        }
       });
       nodes.preview.appendChild(strip);
       nodes.preview.appendChild(diff);
@@ -355,11 +351,12 @@ window.CR.plans = (function () {
     var actions = h('div', { class: 'cr-plans-preview-actions' });
     var split = resumeSplit(plan.sid || openSid, 'plans-preview:');
     if (split) actions.appendChild(split);
-    var open = h('button', { type: 'button', class: 'cr-plans-open-session' }, ['Open session']);
-    open.addEventListener('click', function (e) {
-      try { stop(e); openSession(plan.sid || openSid); } catch (err) {}
-    });
-    actions.appendChild(open);
+    actions.appendChild(UI.button('Open session', {
+      kind: 'solid', size: 'sm', class: 'cr-plans-open-session',
+      onClick: function (e) {
+        try { stop(e); openSession(plan.sid || openSid); } catch (err) {}
+      }
+    }));
     nodes.preview.appendChild(actions);
     if (plan.path) {
       nodes.preview.appendChild(h('div', { class: 'planfile' },
@@ -367,51 +364,22 @@ window.CR.plans = (function () {
     }
   }
 
-  function showRevision(plan, n, diff, strip) {
+  function showRevision(plan, n, diff) {
     var sid = plan.sid || openSid;
     var token = ++previewSerial;
-    fetch('/api/plan?id=' + encodeURIComponent(sid) + '&rev=' + encodeURIComponent(n))
-      .then(function (r) { return r && r.ok ? r.json() : null; })
+    window.PlanReader.fetchRevision(sid, n, plan.updated_at, true)
       .then(function (data) {
         if (token !== previewSerial) return;
-        if (!data) { diff.hidden = false; diff.textContent = 'Revision unavailable.'; return; }
         diff.hidden = false;
+        if (!data || data.error) { diff.textContent = 'Revision unavailable.'; return; }
         diff.textContent = data.diff || data.body || 'No body for this revision.';
-        Array.prototype.forEach.call(strip.querySelectorAll('.planrev'), function (b) {
-          b.classList.toggle('sel', b.getAttribute('data-rev') === String(n));
-        });
-      })
-      .catch(function () {
-        if (token !== previewSerial) return;
-        diff.hidden = false;
-        diff.textContent = 'Revision unavailable.';
       });
   }
 
+  // Cross-view navigation goes through UI.nav only: the 'session' target opens
+  // the detail view and brings its Plan for review panel into view.
   function openSession(sid) {
-    if (ctx && typeof ctx.go === 'function') ctx.go('detail', sid);
-    // The detail view renders after its fetch; wait briefly for the Plan panel
-    // (the control-room agentplan panel) and scroll it into view. Bounded, one
-    // shot per click — not a poller.
-    var tries = 0;
-    function findPlanPanel() {
-      var host = null, panel = null;
-      try { host = document.getElementById('cr-view-detail'); } catch (e) { host = null; }
-      if (host && typeof host.querySelector === 'function') {
-        try { panel = host.querySelector('[data-panel="agentplan"]'); } catch (e) { panel = null; }
-      }
-      if (!panel && typeof document.querySelector === 'function') {
-        try { panel = document.querySelector('#cr-view-detail [data-panel="agentplan"]'); } catch (e) { panel = null; }
-      }
-      if (panel && typeof panel.scrollIntoView === 'function') {
-        try { panel.scrollIntoView({ block: 'start' }); } catch (e) {}
-        return;
-      }
-      if (++tries < 30) {
-        try { setTimeout(findPlanPanel, 100); } catch (e) {}
-      }
-    }
-    findPlanPanel();
+    if (sid) UI.nav.open('session', { id: sid, panel: 'agentplan' });
   }
 
   function plansUrl(offset) {
@@ -436,7 +404,7 @@ window.CR.plans = (function () {
         if (token !== refreshSerial || gen !== filterGen) return;
         if (!data || !Array.isArray(data.plans)) return;
         serverNow = Number(data.now) || serverNow;
-        counts = data.counts || counts;
+        planCounts = data.counts || planCounts;
         projects = Array.isArray(data.projects) ? data.projects : projects;
         var list = els.list;
         var top = list.scrollTop || 0, height = list.scrollHeight || 0;
@@ -480,7 +448,7 @@ window.CR.plans = (function () {
     var pv = data && data.plans;
     var plansMoved = pv == null || pv !== lastPlansV;
     if (pv != null) lastPlansV = pv;
-    if (!active) return;
+    if (!viewActive) return;
     var listed = !!(data && Array.isArray(data.sessions) &&
       data.sessions.some(function (sid) { return !!bySid[sid]; }));
     if (plansMoved || listed) refreshRows();
@@ -491,39 +459,39 @@ window.CR.plans = (function () {
     if (reset !== false) reset = true;
     if (reset) {
       // Invalidate any in-flight page; a filter change starts a fresh list.
-      serial++;
+      pageSerial++;
       filterGen++;
-      loading = false;
+      pageLoading = false;
       rows = [];
       bySid = {};
       rowNodes = {};
       nextOffset = null;
       closePreview();
-      if (observer) {
-        try { observer.disconnect(); } catch (e) {}
-        observer = null;
+      if (rowObserver) {
+        try { rowObserver.disconnect(); } catch (e) {}
+        rowObserver = null;
       }
       sentinel = null;
       if (els.list) clear(els.list);
     }
-    if (loading) return;
+    if (pageLoading) return;
     if (!reset && nextOffset == null) return;
     var offset = reset ? 0 : nextOffset;
-    var token = ++serial;
-    loading = true;
+    var token = ++pageSerial;
+    pageLoading = true;
     showLoadingRow(reset);
     fetch(plansUrl(offset))
       .then(function (r) { return r && r.ok ? r.json() : null; })
       .then(function (data) {
-        if (token !== serial) return;
-        loading = false;
+        if (token !== pageSerial) return;
+        pageLoading = false;
         hideLoadingRow();
         if (!data || !Array.isArray(data.plans)) {
           if (reset) renderEmpty('Plans unavailable.');
           return;
         }
         serverNow = Number(data.now) || serverNow;
-        counts = data.counts || counts;
+        planCounts = data.counts || planCounts;
         projects = Array.isArray(data.projects) ? data.projects : projects;
         nextOffset = (data.next_offset == null ? null : data.next_offset);
         var added = [];
@@ -541,8 +509,8 @@ window.CR.plans = (function () {
         armObserver();
       })
       .catch(function () {
-        if (token !== serial) return;
-        loading = false;
+        if (token !== pageSerial) return;
+        pageLoading = false;
         hideLoadingRow();
         if (reset) renderEmpty('Plans unavailable.');
       });
@@ -569,16 +537,16 @@ window.CR.plans = (function () {
     bar.appendChild(projectLabel);
 
     var searchLabel = h('label', { class: 'cr-plans-field cr-plans-field--search' }, ['Search ']);
-    els.search = h('input', {
-      type: 'search', class: 'cr-plans-search', placeholder: 'Search plans…',
-      'aria-label': 'Search plans', value: filters.q
-    });
-    els.search.addEventListener('input', function () {
-      try {
-        var value = els.search.value;
-        if (searchTimer) clearTimeout(searchTimer);
-        searchTimer = setTimeout(function () { filters.q = value; load(true); }, 250);
-      } catch (e) {}
+    els.search = UI.input({
+      kind: 'search', class: 'cr-plans-search', placeholder: 'Search plans…',
+      ariaLabel: 'Search plans', value: filters.q,
+      onInput: function (typed) {
+        try {
+          var value = els.search && els.search.value != null ? els.search.value : typed;
+          if (searchTimer) clearTimeout(searchTimer);
+          searchTimer = setTimeout(function () { filters.q = value; load(true); }, 250);
+        } catch (e) {}
+      }
     });
     searchLabel.appendChild(els.search);
     bar.appendChild(searchLabel);
@@ -617,19 +585,12 @@ window.CR.plans = (function () {
     if (ctx && typeof ctx.on === 'function') {
       ctx.on('view:changed', function (p) {
         try {
-          active = !!(p && p.view === 'plans');
-          if (!active) closePreview();
+          viewActive = !!(p && p.view === 'plans');
+          if (!viewActive) closePreview();
         } catch (e) {}
       });
       ctx.on('events:v', function (data) {
         try { onEvents(data); } catch (e) {}
-      });
-    }
-    if (typeof document !== 'undefined' && document.addEventListener) {
-      document.addEventListener('keydown', function (e) {
-        try {
-          if (e && e.key === 'Escape' && openSid) closePreview();
-        } catch (err) {}
       });
     }
   }

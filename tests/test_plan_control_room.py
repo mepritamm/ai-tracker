@@ -86,11 +86,15 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
         for needle in (
             "session.plan", "plan.status_label", "plan.edited_outside",
             "plan.edited_outside_at", "plan.revisions", "agentPlanBodyHtml",
-            "crd-plan-body", "pv.renderRevisions", "ExtLaunch.resumeHandlers",
-            "pv.openWide", 'owner: "agentplan"', "termSplitSnapshot",
-            "termSplitRestore", "PlanView.resumeFallback", "fmtClock",
+            "crd-plan-body", "window.PlanReader", "pv.renderRevisions",
+            "pv.openWide", 'owner: "agentplan"', "raw: true", "termSplitSnapshot",
+            "termSplitRestore", "crResumeHandlers(ctx, function () { return sid; })", "fmtClock",
         ):
             self.assertIn(needle, src, needle)
+        # Views never depend on each other: no classic surface (ext_launch.js's
+        # resume handlers, app.js's plan card) is reached from the control room.
+        for needle in ("ExtLaunch", "PlanView", "openPlanWide"):
+            self.assertNotIn(needle, src, needle)
         # The body is the classic card's block renderer, not a second markdown
         # implementation in the control room.
         self.assertIn("mdBlock", self.body)
@@ -99,34 +103,53 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
         for label in ("Awaiting your review", "You replied", "Being built"):
             self.assertNotIn(label, src)
 
+    def test_revision_strip_is_a_named_group(self):
+        src = _read("ext_cr_detail.js")
+        self.assertIn('<div class="planrevs crd-plan-revs" role="group" aria-label="Plan revisions"></div>', src)
+
     def test_status_chip_is_server_owned(self):
         self.assertIn("plan.status_label", self.chip)
         self.assertIn("data-status", self.chip)
+        self.assertIn("uiChipHtml(label,", self.chip)
+        self.assertIn("window.PlanReader.tone(st)", self.chip)
         self.assertNotIn("Awaiting your review", self.chip)
+        self.assertNotIn("style=", self.chip)
 
-    def test_plan_view_namespace_exports_the_shared_helpers(self):
-        self.assertIn("var PlanView = {", self.app)
-        self.assertIn("window.PlanView = PlanView", self.app)
-        for name in ("renderRevisions", "openWide", "closeWideFor", "resumeFallback"):
-            self.assertIn(name + ":", self.app)
+    def test_shared_plan_reader_is_the_one_reader(self):
+        # The reader both views render lives in the Shared module (shared.js),
+        # not in app.js: the control room never depends on the classic view.
+        shared = _read("shared.js")
+        self.assertIn("window.PlanReader=(function(){", shared)
+        for name in ("statusChip", "renderRevisions", "fetchRevision", "diffHtml",
+                     "openWide", "closeWide", "closeWideFor"):
+            self.assertIn(name + ":" + name, shared)
+        self.assertNotIn("PlanView", self.app)
+        self.assertNotIn("PlanView", self.detail)
+        self.assertNotIn("function planRenderRevisions", self.app)
 
-    def test_wide_dialog_reuses_the_classic_one_with_an_explicit_source(self):
-        wide = _extract_function(self.app, "openPlanWide")
+    def test_wide_dialog_is_the_shared_one_with_an_explicit_source(self):
+        shared = _read("shared.js")
+        wide = _extract_function(shared, "openWide")
         self.assertIn("src.plan", wide)
         self.assertIn("src.sid", wide)
         self.assertIn("src.owner", wide)
         self.assertIn("rev==null?0:parseInt(rev,10)", wide)
-        self.assertIn("planFetchRevision(sid,n,plan.updated_at,planWide.raw)", wide)
-        fetch_src = _extract_function(self.app, "planFetchRevision")
+        self.assertIn("fetchRevision(sid,n,plan.updated_at,wideState.raw)", wide)
+        # Through UI.modals (its one Escape router), opened before it is shown so
+        # an Escape close restores the hidden overlay.
+        self.assertLess(wide.index('_openModal(root,"lg")'), wide.index('root.style.display="flex"'))
+        fetch_src = _extract_function(shared, "fetchRevision")
         self.assertIn("raw", fetch_src)
         self.assertIn("fetch(url)", fetch_src)
         self.assertIn("sessJSON(url)", fetch_src)
-        close_for = _extract_function(self.app, "closePlanWideFor")
-        self.assertIn("planWide.owner===owner", close_for)
-        revs = _extract_function(self.app, "planRenderRevisions")
+        close_for = _extract_function(shared, "closeWideFor")
+        self.assertIn("wideState.owner!==owner", close_for)
+        revs = _extract_function(shared, "renderRevisions")
         self.assertIn("opts.el", revs)
         self.assertIn("opts.onPick", revs)
-        self.assertIn("openPlanWide(r.n)", revs)  # classic caller unchanged
+        self.assertIn('UI.chip(revText(r),{', revs)
+        classic = _extract_function(self.app, "openPlanWide")
+        self.assertIn('PlanReader.openWide(rev,{sid:sid,plan:plan,owner:"classic"})', classic)
 
     def test_notes_rename_is_complete_in_web(self):
         from tests import _websrc
@@ -156,8 +179,9 @@ class ControlRoomPlanRenderTests(unittest.TestCase):
         render_src = _extract_function(self.bundle, "renderAgentPlan")
         chip_src = _extract_function(self.bundle, "agentPlanStatusChip")
         body_src = _extract_function(self.bundle, "agentPlanBodyHtml")
+        handlers_src = _extract_function(self.bundle, "crResumeHandlers")
         return r"""
-var calls = { revisions: [], wide: [], closed: [], splits: [] };
+var calls = { revisions: [], wide: [], closed: [], splits: [], emits: [] };
 function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 function qs(root, sel){ return (root && root._q && root._q[sel]) || null; }
 function setPanelBody(wrap, html){ wrap._html = html; }
@@ -166,6 +190,7 @@ function emptyHtml(title, body){ return "<EMPTY>" + esc(title) + "|" + esc(body)
 function mdHtml(ctx, text){ return "<MDH>" + esc(text) + "</MDH>"; }
 function mdBlock(text){ return "<MD len=" + String(text).length + "></MD>"; }
 function uiButtonHtml(label, opts){ return '<button type="button" class="' + ((opts && opts.class) || "") + '">' + esc(label) + '</button>'; }
+function uiChipHtml(text, opts, attrs){ return '<span class="ui-chip ' + ((opts && opts.class) || "") + '" data-tone="' + opts.tone + '" data-state="' + opts.state + '" data-status="' + attrs["data-status"] + '">' + esc(text) + '</span>'; }
 function ico(){ return "<i>"; }
 function ago(){ return "4m ago"; }
 function fmtClock(){ return "11:02"; }
@@ -178,16 +203,15 @@ function termSplitRestore(){}
 function termSplit(o){ var s = { key: o.key, cls: o.primaryCls }; calls.splits.push(s); return s; }
 function termSplitSet(s, state){ s.state = state; }
 function termSplitOn(s, h){ s.handlers = h; }
-function planResumeFallback(sid){ return { fallback: sid }; }
 var window = {
-  ExtLaunch: { resumeHandlers: function (sid) { return { resume: "resume:" + sid }; } },
-  PlanView: {
+  PlanReader: {
+    tone: function (st) { return ({ awaiting: "awaiting", replied: "done", building: "working" })[st] || "idle"; },
     renderRevisions: function (plan, sid, now, opts) { calls.revisions.push({ plan: plan, sid: sid, now: now, opts: opts }); },
     openWide: function (rev, src) { calls.wide.push({ rev: rev, src: src }); },
-    closeWideFor: function (owner) { calls.closed.push(owner); },
-    resumeFallback: planResumeFallback
+    closeWideFor: function (owner) { calls.closed.push(owner); }
   }
 };
+var crCtx = { emit: function (name, payload) { calls.emits.push([name, payload]); } };
 function makeWrap(){
   return {
     _q: {
@@ -206,31 +230,37 @@ function makeWrap(){
 }
 %(chip)s
 %(body)s
+%(handlers)s
 %(render)s
 var plan = %(plan)s;
 var plan2 = %(plan2)s;
 var wrap = makeWrap();
 var ui = { sid: %(sid)s };
 var session = { id: %(sid)s, plan: plan };
-renderAgentPlan(wrap, {}, session, ui, 2000);
+renderAgentPlan(wrap, crCtx, session, ui, 2000);
 var wideBtn = wrap._q[".crd-plan-wide"];
 var revHost = wrap._q[".crd-plan-revs"];
 var revCall = calls.revisions[0];
 var split = calls.splits[0];
 // Second poll: same plan must not rebuild, and the reader's scroll is kept.
 wrap._q[".crd-plan-body"].scrollTop = 41;
-renderAgentPlan(wrap, {}, session, ui, 2000);
+renderAgentPlan(wrap, crCtx, session, ui, 2000);
 var sameSigRebuilds = calls.revisions.length;
 // A changed body rebuilds and starts at the top again.
 wrap._q[".crd-plan-body"].scrollTop = 41;
 var session2 = { id: %(sid)s, plan: plan2 };
-renderAgentPlan(wrap, {}, session2, ui, 2000);
+renderAgentPlan(wrap, crCtx, session2, ui, 2000);
 var out = {
   html: wrap._html,
   count: wrap._count,
   tint: !!wrap.classList._o["crd-tint-awaiting"],
   splitKey: split ? split.key : null,
-  splitHandlers: split ? split.handlers : null,
+  splitHandlers: split && split.handlers ? Object.keys(split.handlers).sort() : null,
+  resumeEmit: (function () {
+    if (!split || !split.handlers) return null;
+    split.handlers.resume();
+    return calls.emits[calls.emits.length - 1] || null;
+  })(),
   revSid: revCall ? revCall.sid : null,
   revHostSame: !!(revCall && revCall.opts && revCall.opts.el === revHost),
   sameSigRebuilds: sameSigRebuilds,
@@ -253,6 +283,7 @@ console.log("===CR_PLAN===" + JSON.stringify(out));
             "chip": chip_src,
             "body": body_src,
             "render": render_src,
+            "handlers": handlers_src,
             "plan": __import__("json").dumps(plan),
             "plan2": __import__("json").dumps(plan2 if plan2 is not None else plan),
             "sid": __import__("json").dumps(sid),
@@ -310,7 +341,7 @@ console.log("===CR_PLAN===" + JSON.stringify(out));
         out = self._run(self._plan())
         self.assertTrue(out["tint"])
         self.assertEqual(out["count"], "v2")
-        self.assertIn("planchip awaiting", out["html"])
+        self.assertIn('ui-chip planchip" data-tone="state" data-state="awaiting"', out["html"])
         self.assertIn('data-status="awaiting"', out["html"])
         self.assertIn("Awaiting your review", out["html"])
         self.assertIn("edited outside the session (11:02) — the file on disk wins", out["html"])
@@ -318,12 +349,15 @@ console.log("===CR_PLAN===" + JSON.stringify(out));
         self.assertNotIn("# Demo plan", out["html"])  # the body went through mdBlock, not raw text
         self.assertNotIn("- read the plan", out["html"])
         self.assertEqual(out["splitKey"], "agentplan:s1")
-        self.assertEqual(out["splitHandlers"], {"resume": "resume:s1"})
+        # The control room's own Resume set (the detail header's), not classic's.
+        self.assertEqual(out["splitHandlers"], ["external", "open", "resume", "resumeOn"])
+        self.assertEqual(out["resumeEmit"], ["session:resume", {"id": "s1"}])
         self.assertEqual(out["revSid"], "s1")
         self.assertTrue(out["revHostSame"])
         self.assertEqual(out["sameSigRebuilds"], 1)  # no rebuild on an identical poll
         self.assertEqual(out["wideRev"], 2)
-        self.assertEqual(out["wideSrc"], {"sid": "s1", "plan": self._plan(), "owner": "agentplan"})
+        self.assertEqual(out["wideSrc"], {"sid": "s1", "plan": self._plan(), "owner": "agentplan",
+                                          "raw": True})
         self.assertIsNone(out["readWideRev"])
         self.assertEqual(out["readWideOwner"], "agentplan")
 
@@ -343,7 +377,9 @@ console.log("===CR_PLAN===" + JSON.stringify(out));
     def test_replied_and_building_chips_use_the_server_label(self):
         for status, label in (("replied", "You replied"), ("building", "Being built")):
             out = self._run(self._plan(status=status, status_label=label))
-            self.assertIn("planchip " + status, out["html"])
+            self.assertIn('data-status="%s"' % status, out["html"])
+            self.assertIn('data-state="%s"' % {"replied": "done", "building": "working"}[status],
+                          out["html"])
             self.assertIn(label, out["html"])
             self.assertFalse(out["tint"])
 

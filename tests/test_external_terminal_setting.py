@@ -106,7 +106,9 @@ class TestExternalTerminalUI(unittest.TestCase):
         self.assertEqual(D.run(source), {"off": True, "on": False, "offAgain": True})
 
     def test_cr_header_resume_on_is_wired(self):
-        source = D.extract(D.read("ext_cr_detail.js"), "mountHeaderSplit") + r"""
+        # The header split takes the control room's one Resume handler set.
+        src = D.read("ext_cr_detail.js")
+        source = D.extract(src, "crResumeHandlers") + "\n" + D.extract(src, "mountHeaderSplit") + r"""
 let handlers, emitted = [];
 function termSplit(){return {};}
 function qs(){return {appendChild(){}};}
