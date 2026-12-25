@@ -105,3 +105,47 @@ This supersedes ledger clause 5 above (which put the overview + label before the
 - `.crd-lead` is gone; the band (`.crd-band`/`.crd-bandrow`) replaces it. `.crd-col-rail` and the `UI.seg` rail are removed.
 - Sync: branch rebased onto `personal/main` (`26cf893`, the tracker-gap layout/scroll rules) before this round; work intact.
 - Screenshots `reports/session-view-shots/detail-light.png` / `detail-dark.png` re-captured for the final layout.
+
+## Review reconciliation
+
+The orchestrator's verdict: all 10 findings in `reports/session-view-review.md` are
+**confirmed, accepted**. Applied in the review's order; each fix carries its test, proved
+red by reverting the fix (scoped Edit) and restored.
+
+| id | verdict | commit |
+|---|---|---|
+| B1 | confirmed, accepted | `334eb9c` (+ `cd4f079` follow-up: the narrow implicit rows were shrinking to ~100px under the definite-height grid, so the stacked conversation overflowed over State/Evidence; `grid-auto-rows: max-content` keeps the stack sequential. Verified with headless Chrome at 900px and 500px: one column, side x=24 w=852, below the conversation.) |
+| M1 | confirmed, accepted | `2e4501c` |
+| M2 | confirmed, accepted | `4e303dd` |
+| M4 | confirmed, accepted | `16273ca` (with M5) |
+| M5 | confirmed, accepted | `16273ca` (with M4) |
+| m2 | confirmed, accepted | `8d238e6` |
+| m1 | confirmed, accepted | `26aaac3` |
+| M3 | confirmed, accepted | `2aa37ae` (with m4) |
+| m4 | confirmed, accepted | `2aa37ae` (with M3) |
+| m3 | confirmed, accepted | `a5c945a` |
+
+### Red-proof status (per finding)
+
+- B1 — red when `grid-row: auto` is removed from the 1024px block; red again when
+  `grid-auto-rows: max-content` is removed. Restored → green.
+- M1 — red when the rows revert to `auto minmax(0,1fr)` / `overflow: hidden`. Restored → green.
+- M2 — red when the loading/error rules name only `.crd-col-body`/`.crd-header`. Restored → green.
+- m2 — red when the wide `max-height: none` rule is removed. Restored → green.
+- M4 — red when `applyServerUiView` sets the view unconditionally (`afterSameClassic` becomes
+  `classic`). Restored → green.
+- M5 — red when the POST-success branch does not `setView(want)` (`view` becomes `cr`).
+  Restored → green.
+- m1 — red when the View row also calls `chooseView` (2 POSTs, not 1). Restored → green.
+- M3 — red on a scratch `web/` copy with the review's three mutations (fork card always
+  hidden → `.crd-forkcard` reported hidden; agents pill dead → agents panel stays collapsed;
+  overview toggle dead → `crd-goal-open` never set). Restored → green.
+- m3 — red when the two Config strings are reverted. Restored → green.
+
+Touched modules run one per process (`tests.test_page_css`, `test_render_smoke`,
+`test_cr_board_gateway`, `test_ui_control_classes`, `test_help_content`, `test_help_state`,
+`test_help_screen_exec`, `test_help_blocks_exec`, `test_models_ui`): all green. The full
+suite runs once after branch-sync (not run here, per the gate cadence).
+
+Screenshots re-captured for the final layout: `reports/session-view-shots/detail-light.png`
+(wide, light), `detail-dark.png` (wide, dark), `detail-900.png` (900px, one column).
