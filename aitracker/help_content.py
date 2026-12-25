@@ -555,6 +555,11 @@ TOPICS = [
      "body": "Insights rolls up the local usage cache. It is a read of the same logs the rest "
              "of the tracker uses; the cache can be rebuilt at any time.",
      "caps": [], "keys": ["?", "r"], "settings": []},
+    {"id": "view:plans", "group": "Views", "title": "Plans",
+     "summary": "Every plan a Claude session wrote, with its drafts and revisions.",
+     "body": "Plans lists the plan files under ~/.claude/plans and the session that wrote each. "
+             "Open one to read it and its revisions, and resume the session it came from.",
+     "caps": [], "keys": ["?", "Esc"], "settings": []},
     {"id": "view:help", "group": "Views", "title": "Setup and Help",
      "summary": "Guides that tick themselves, reference pages, and built-in help text.",
      "body": "Setup and Help is the fifth Control Room view. A step's state comes from this "
@@ -884,6 +889,7 @@ HINTS = {
     "detail": "What this session did: files, commands, agents and narration, in order.",
     "insights": "Cost, tokens and tool use across your sessions, from the local index.",
     "help": "Guides tick themselves from what this machine actually has set up.",
+    "plans": "Every plan your sessions wrote, newest first. Open one to read its revisions.",
 }
 
 
