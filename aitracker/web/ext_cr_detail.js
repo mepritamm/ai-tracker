@@ -1722,10 +1722,14 @@
       "</div>" +
       // P2 layout: the conversation column (right) and the side column (left:
       // .crd-lead + the State|Evidence|Images rail) sit in one grid. DOM order
-      // is the narrow order (conversation first, then the side column); wide
+      // is the narrow order (right column first, then the side column); wide
       // layouts place the columns with grid-column.
       '<div class="crd-columns">' +
         '<div class="crd-col crd-col-convo">' +
+          // The session overview (the narration paragraph that used to sit under
+          // the title) leads the RIGHT column, ABOVE the Conversation label —
+          // the reading order is overview -> conversation -> narration.
+          '<div class="crd-goalline" hidden></div>' +
           '<div class="crd-col-eyebrow">Conversation' +
             '<span class="crd-marker" title="Narration is the assistant’s own text, interleaved with your prompts in one timeline">Its own words</span>' +
             '<span class="crd-convonav">' +
@@ -1757,14 +1761,13 @@
         // whenever there is no open decision.
         '<div class="crd-phone-awaiting" hidden></div>' +
         '<div class="crd-col crd-col-side">' +
-          // .crd-lead: the header's row-3 (agent map), the narration paragraph,
-          // the stat chips, then the heartbeat/spine panel (the cr.progressView
-          // pref still picks which one shows).
+          // .crd-lead: the header's row-3 (agent map), the stat chips, then the
+          // heartbeat/spine panel (the cr.progressView pref still picks which one
+          // shows). The narration paragraph now leads the conversation column.
           '<div class="crd-lead">' +
             '<div class="crd-id-row3">' +
               '<button type="button" class="crd-mapbtn" data-act="agent-map" aria-label="Open agent map"><span class="crd-ico"></span><span class="crd-mapbtn-label">Open agent map</span><span class="crd-mapbtn-count mono"></span></button>' +
             "</div>" +
-            '<div class="crd-goalline" hidden></div>' +
             '<div class="crd-statchips"></div>' +
             '<section class="crd-panel crd-hb" data-panel="heartbeat">' +
               '<header class="crd-panel-head" data-act="toggle-panel" data-panel="heartbeat" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-hb-body">' +
@@ -2710,8 +2713,9 @@
     run("backline", function () { renderBackline(node, session, state); }, qs(node, ".crd-backline"));
     run("header", function () { renderHeader(node, ctx, session, nowSec); }, qs(node, ".crd-header"));
     run("stat chips", function () { renderStatChips(node, session); }, qs(node, ".crd-statchips"));
-    // P2: .crd-goalline lives in .crd-lead now, so the narration paragraph gets
-    // its own step (a render error paints the error box on the lead, not the header).
+    // P2: .crd-goalline leads the conversation column now, so the narration
+    // paragraph gets its own step (a render error paints the error box on the
+    // conversation column, not the header).
     run("narration", function () { paintGoalLine(node, session); }, qs(node, ".crd-goalline"));
     run("phone head", function () { renderPhoneHead(node, session); });
     run("phone presence", function () { renderPhonePresence(node, session, nowSec); });
@@ -2997,8 +3001,8 @@
     // this header.
     qs(node, ".crd-goal").textContent = sessionName;
     // paintGoalLine moved to its own run("narration", …) step: .crd-goalline now
-    // lives in .crd-lead (not .crd-header), so a render error must paint the
-    // error box on the lead, not the header.
+    // leads the conversation column (not .crd-header), so a render error must
+    // paint the error box on that column, not the header.
     paintTitleNote(node, session);
     paintJobGateway(qs(node, ".crd-job-gateway"), meta.job_gateway);
     qs(node, ".crd-rename .crd-ico").innerHTML = svgIcon(ctx, "edit");

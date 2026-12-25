@@ -2,7 +2,7 @@
 
 Real shipped text is brace-extracted from the source files and run under node
 (same idiom as test_cr_dialogs_poll_broadcast_seam.py); skipped if node is missing.
-  1. skeleton: the Open agent map button sits between .crd-id-row2 and .crd-goalline.
+  1. skeleton: the Open agent map button sits between .crd-id-row2 and the lead's stat chips.
   2. renderAgentsPanel: degraded Auggie card keeps NO map link; agents_bg adds it;
      agent_sessions render a Sessions group.
   3. boot drill handler: reply:'agent-map' routes success, {error} and a rejected
@@ -62,10 +62,15 @@ def _node(js):
 
 @unittest.skipUnless(_HAS_NODE, "node not installed")
 class AgentMapEntry(unittest.TestCase):
-    def test_skeleton_button_between_row2_and_goalline(self):
+    def test_skeleton_button_between_row2_and_the_lead_panels(self):
+        # The lower bound used to be .crd-goalline; the P2 fix moved that
+        # overview paragraph into the conversation column, so the lead's first
+        # panel is now the stat-chip row. The invariant it states is unchanged:
+        # the Open agent map entry sits between the title row and the side
+        # column's lead content.
         s = _src("ext_cr_detail.js")
         a = s.index('<div class="crd-id-row2">')
-        g = s.index('<div class="crd-goalline" hidden>')
+        g = s.index('<div class="crd-statchips"></div>', a)
         r3 = s.index('<div class="crd-id-row3">', a)
         b = s.index('data-act="agent-map"', a)
         self.assertTrue(a < r3 < b < g)

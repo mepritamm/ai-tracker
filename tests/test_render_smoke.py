@@ -355,11 +355,31 @@ function __rsObsCR(node) {
       headerHasGoalline: !!__rsQ(node, ".crd-header .crd-goalline"),
       headerHasIdRow3: !!__rsQ(node, ".crd-header .crd-id-row3"),
       leadHasStatchips: !!__rsQ(node, ".crd-lead .crd-statchips"),
+      convoHasGoalline: !!__rsQ(node, ".crd-col-convo .crd-goalline"),
       leadHasGoalline: !!__rsQ(node, ".crd-lead .crd-goalline"),
       leadHasIdRow3: !!__rsQ(node, ".crd-lead .crd-id-row3"),
       leadHasHeartbeat: !!__rsQ(node, ".crd-lead [data-panel=heartbeat]"),
       convoHasNow: !!__rsQ(node, ".crd-col-convo .crd-now"),
       convoHasTimeline: !!__rsQ(node, ".crd-col-convo .crd-timeline-panel"),
+      // The right column's reading order: overview -> CONVERSATION label ->
+      // Now card -> timeline (the user's "overview, conversation, narration").
+      convoChildOrder: (function () {
+        var kids = __rsAll(node, ".crd-col-convo > *");
+        var names = [];
+        for (var i = 0; i < kids.length; i++) names.push(String(kids[i].className || ""));
+        function at(cls) {
+          for (var j = 0; j < names.length; j++) {
+            if (names[j].indexOf(cls) >= 0) return j;
+          }
+          return -1;
+        }
+        return {
+          goalline: at("crd-goalline"),
+          eyebrow: at("crd-col-eyebrow"),
+          now: at("crd-now"),
+          body: at("crd-col-body")
+        };
+      })(),
       railSegItems: __rsAll(node, ".crd-rail-seg .ui-seg__item").length,
       imagesInImagesTab: !!__rsQ(node, '[data-rail-tab="images"] .crd-images'),
       imagesTabDisabled: (function () {
@@ -763,7 +783,17 @@ class TestRenderSmoke(unittest.TestCase):
                 self.assertFalse(p2["headerHasGoalline"], "%s/%s: narration still in header" % (theme, provider))
                 self.assertFalse(p2["headerHasIdRow3"], "%s/%s: agent-map row still in header" % (theme, provider))
                 self.assertTrue(p2["leadHasStatchips"], "%s/%s: lead missing stat chips" % (theme, provider))
-                self.assertTrue(p2["leadHasGoalline"], "%s/%s: lead missing narration" % (theme, provider))
+                self.assertFalse(p2["leadHasGoalline"], "%s/%s: narration still in the side column" % (theme, provider))
+                self.assertTrue(p2["convoHasGoalline"], "%s/%s: convo missing the overview" % (theme, provider))
+                order = p2["convoChildOrder"]
+                self.assertEqual(order["goalline"], 0,
+                                 "%s/%s: overview must lead the right column, got %r" % (theme, provider, order))
+                self.assertLess(order["goalline"], order["eyebrow"],
+                                "%s/%s: overview must sit ABOVE the Conversation label, got %r" % (theme, provider, order))
+                self.assertLess(order["eyebrow"], order["now"],
+                                "%s/%s: Conversation label must sit above the Now card, got %r" % (theme, provider, order))
+                self.assertLess(order["now"], order["body"],
+                                "%s/%s: Now card must sit above the timeline, got %r" % (theme, provider, order))
                 self.assertTrue(p2["leadHasIdRow3"], "%s/%s: lead missing agent-map row" % (theme, provider))
                 self.assertTrue(p2["leadHasHeartbeat"], "%s/%s: lead missing heartbeat" % (theme, provider))
                 self.assertTrue(p2["convoHasNow"], "%s/%s: convo missing Now card" % (theme, provider))

@@ -224,6 +224,25 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         self.assertLess(spine_open, rail_open,
                          "the progress spine must sit inside .crd-lead (before the rail)")
 
+    def test_overview_leads_then_conversation_label_then_narration(self):
+        """Slot order in the right column: the session overview (.crd-goalline)
+        first, then the CONVERSATION label row, then the narration (Now card,
+        then the timeline body). The user's own words: "The conversation label
+        must come below the overview, conversation and then narration." """
+        convo_open = self.js.index('<div class="crd-col crd-col-convo">')
+        goalline = self.js.index('<div class="crd-goalline" hidden></div>', convo_open)
+        eyebrow = self.js.index('<div class="crd-col-eyebrow">Conversation', convo_open)
+        now_card = self.js.index('<div class="crd-now" hidden></div>', convo_open)
+        convo_body = self.js.index('<div class="crd-col-body"></div>', convo_open)
+        lead_open = self.js.index('<div class="crd-lead">')
+        self.assertLess(convo_open, goalline)
+        self.assertLess(goalline, eyebrow, "the overview must sit above the Conversation label")
+        self.assertLess(eyebrow, now_card, "the Conversation label must sit above the Now card")
+        self.assertLess(now_card, convo_body, "the Now card must sit above the timeline")
+        # And the overview is NOT in the side column any more.
+        lead_close = self.js.index('<div class="crd-col-rail">', lead_open)
+        self.assertNotIn('class="crd-goalline"', self.js[lead_open:lead_close])
+
     def test_old_timeline_live_class_no_longer_used_as_a_real_selector(self):
         """The OLD class must no longer be declared as a real selector/markup
         class anywhere -- confirms a real move, not a rename that left a

@@ -981,10 +981,16 @@
 .cr .crd-columns {
   display: grid;
   grid-template-columns: minmax(320px, 400px) minmax(0, 1fr);
+  /* A DEFINITE row height: the row is exactly the visible area, so each column
+     is a scroll pane of that height. Without it the row is content-sized and a
+     column taller than the viewport could not stick or scroll cleanly — the
+     old sticky side column simply slid up with the scroll and its top was
+     clipped mid-chip. */
+  grid-template-rows: minmax(0, 1fr);
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
   padding: 16px 24px 22px;
-  overflow-y: auto;
+  overflow: hidden;
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -995,19 +1001,34 @@
 .cr .crd-col-side { grid-column: 1; grid-row: 1; }
 .cr .crd-col-convo { grid-column: 2; grid-row: 1; }
 
-/* The side column scrolls on its own beside a long conversation. */
+/* Each column scrolls on its own inside the definite row height, so BOTH always
+   start at their own top: reading a long conversation never drags the side
+   column up and clips its first chips. (The old `position: sticky` + `top: 0` +
+   `max-height` on the side column was inert — a sticky box taller than its
+   scrollport does not stick — and its top edge was cut off.) */
+.cr .crd-col-convo,
 .cr .crd-col-side {
-  position: sticky;
-  top: 0;
   max-height: 100%;
+  min-height: 0;
   overflow-y: auto;
 }
 
 .cr .crd-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 
-/* .crd-lead: the header's row-3 (agent map), the narration paragraph, the stat
-   chips, then the heartbeat/spine panel. */
+/* A scrolling column must not shrink its own children to fit: each child keeps
+   its natural height and the column scrolls instead. Without this the
+   overview's clamped box (overflow:hidden gives it an automatic minimum size
+   of 0) collapsed to zero height once the column became a definite-height
+   scroll pane. */
+.cr .crd-col > * { flex: 0 0 auto; }
+
+/* .crd-lead: the header's row-3 (agent map), the stat chips, then the
+   heartbeat/spine panel. */
 .cr .crd-lead { display: flex; flex-direction: column; gap: 14px; }
+
+/* P2: the overview (the session's narration paragraph) leads the conversation
+   column, above the CONVERSATION label. */
+.cr .crd-col-convo > .crd-goalline { margin-top: 0; }
 
 /* The rail: a segmented State|Evidence|Images control + one visible group. */
 .cr .crd-col-rail { display: flex; flex-direction: column; gap: 12px; }
@@ -1900,8 +1921,14 @@
 
 /* below 1024: one column, order Conversation -> lead/rail (the side column) */
 @media (max-width: 1024px) {
-  .cr .crd-columns { grid-template-columns: 1fr; }
-  .cr .crd-col-convo { grid-column: auto; order: 1; }
+  .cr .crd-columns {
+    grid-template-columns: 1fr;
+    /* One page-like scroller again: no definite row, both panes flow. */
+    grid-template-rows: none;
+    align-items: start;
+    overflow-y: auto;
+  }
+  .cr .crd-col-convo { grid-column: auto; order: 1; max-height: none; overflow-y: visible; }
   .cr .crd-col-side { grid-column: auto; order: 2; position: static; max-height: none; overflow-y: visible; }
   .cr .crd-header { flex-direction: column; }
   .cr .crd-row1-actions { width: 100%; margin-left: 0; }

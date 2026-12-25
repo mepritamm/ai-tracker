@@ -390,6 +390,36 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-convo\s*\{[^}]*grid-column\s*:\s*auto")
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-column\s*:\s*auto")
 
+    def test_p2_columns_are_two_scroll_panes_not_a_clipped_sticky_side(self):
+        """The left column's top must never be clipped.
+
+        The old rule made `.crd-col-side` `position: sticky; top: 0` with
+        `max-height: 100%` inside a content-sized grid row. A sticky box taller
+        than its scrollport does not stick, so scrolling the conversation slid
+        the side column up with it and cut its first stat chips mid-chip. The
+        fix: a DEFINITE row height on the grid, and each column its own scroll
+        pane starting at its own top. This test pins the CSS shape that caused
+        the clipping so it cannot come back.
+        """
+        css = _extract_style_content(_read_page())
+
+        def body(sel):
+            m = re.search(sel + r"\s*\{([^}]*)\}", css)
+            self.assertIsNotNone(m, sel)
+            return m.group(1)
+
+        cols = body(r"\.cr\s+\.crd-columns")
+        self.assertRegex(cols, r"grid-template-rows\s*:\s*minmax\(0(?:px)?\s*,\s*1fr\)")
+        self.assertRegex(cols, r"overflow\s*:\s*hidden")
+        # The side column is NOT sticky any more (sticky was inert and clipped).
+        self.assertIsNone(
+            re.search(r"\.cr\s+\.crd-col-side\s*\{[^}]*position\s*:\s*sticky", css),
+            "the side column must not be position: sticky (it clips its own top)")
+        # Both columns are their own scroll pane within the definite row.
+        panes = body(r"\.cr\s+\.crd-col-convo\s*,\s*\.cr\s+\.crd-col-side")
+        self.assertRegex(panes, r"overflow-y\s*:\s*auto")
+        self.assertRegex(panes, r"min-height\s*:\s*0")
+
 
 if __name__ == "__main__":
     unittest.main()

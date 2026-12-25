@@ -545,12 +545,12 @@ TOPICS = [
      "settings": ["LIVE_WINDOW", "HEADER_LINE"]},
     {"id": "view:detail", "group": "Views", "title": "Session detail",
      "summary": "What one session did: files, commands, agents, narration and decisions.",
-     "body": "The detail view reads the session's own transcript. The conversation runs down "
-             "the right column with the live Now card pinned at its top; the left side rail "
-             "holds the State, Evidence and Images tabs, with the agent map, narration and "
-             "stat chips above it. Panels collapse and stay collapsed; the narration is the "
-             "session's own words, and the evidence panels show the files, commands and tests "
-             "behind the summary.",
+     "body": "The detail view reads the session's own transcript. The right column leads with "
+             "the session overview, then the CONVERSATION label, the live Now card and the "
+             "timeline; the left rail holds the State, Evidence and Images tabs, with the "
+             "agent map and stat chips above it. Panels collapse and stay collapsed; the "
+             "narration is the session's own words, and the evidence panels show the files, "
+             "commands and tests behind the summary.",
      "caps": [11, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 60, 61],
      "keys": ["?", "Esc", "⌘K / Ctrl+K"], "settings": ["SNAPSHOT_TTL_MIN", "HEADER_LINE"]},
     {"id": "view:insights", "group": "Views", "title": "Insights",
