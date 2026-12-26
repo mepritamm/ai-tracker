@@ -302,3 +302,11 @@ Contract, verbatim (2026-12-26):
   the gate cadence.
 - Screenshots: `reports/session-view-shots/detail-1850-dark.png` (1850×990, dark), `detail-light.png`
   (1440×900, light), `detail-900.png` (900 wide, one column).
+
+### Follow-up 3: review reconciliation
+
+- **M1** — confirmed and accepted: `test_right_column_cards_fill_the_column_and_compact_by_container` now scans every rule whose selector reaches `crd-timeline-panel` / `crd-now` / `crd-narration-text` / `crd-col-convo` for a `ch` max-width (phone blocks excluded), and both Now-card margin checks are anchored. All three of the review's scratch mutations (`.crd-now` margin `16px 0 0 24px`, `.cr .crd-timeline-panel { max-width: 80ch }`, `.cr .crd-entry .crd-narration-text { max-width: 88ch }`) were applied in turn and each turned a test red; then reverted. No production CSS changed. — `58fdc86`
+- **m1** — confirmed: docs only. `help_content.py` `view:detail`, the `.crd-columns` comment and ledger F3.3 now say the columns split about 40/60 and shrink together, the 320px floor never takes effect, and the layout drops to one column below the container threshold; a `test_help_content` assertion pins it (red on the old wording). No CSS change. — `58fdc86`
+- **m2** — confirmed: the 1024px container threshold is unchanged; the `ext_cr_board.css` tier comment (and the `.crd-col-convo` note in `ext_cr_detail.css`) now describe the container-based switch, with the effective boundaries (~1080px viewport with the orb rail, ~1324px with the full rail) recorded in the ledger Notes. — `58fdc86`
+- **m3** — accepted as documentation only: the ~174-characters-per-line result at 2560px is recorded as an accepted trade-off in the CSS comment and the ledger Notes. No code change. — `58fdc86`
+- **m4** — confirmed and accepted: `README.md:258` says the detail is narrow (a small window, or the rail open); the two heartbeat comments say the side column (about 40%); the ledger's 1850 row and F3.1 are relabelled rail closed. — `58fdc86`
