@@ -985,16 +985,17 @@
      conversation is no longer a large fixed-width pane with dead space beside
      a narrow side column. */
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  /* Row 1 is the full-width band (overview + chips + collapsed heartbeat/spine),
-     auto-sized. Row 2 is the rest of the space, but never below a usable floor:
-     a tall band (overview opened, heartbeat expanded) would otherwise squeeze
-     both columns to 0px, and `overflow: hidden` made the clipped part
-     unreachable. The grid scrolls instead, so both columns keep a floor and are
-     always reachable. */
+  /* Row 1 is the full-width band (chips + overview), auto-sized. Row 2 is the
+     rest of the space, but never below a usable floor: a tall overview would
+     otherwise squeeze both columns to 0px, and `overflow: hidden` made the
+     clipped part unreachable. The grid scrolls instead, so both columns keep a
+     floor and are always reachable. */
   grid-template-rows: auto minmax(min(320px, 55vh), 1fr);
-  /* Tight: the band is chips -> overview and nothing else, so the columns (and
-     the conversation with them) start as high on the page as possible. */
-  gap: 12px;
+  /* Tight VERTICALLY only: the band is chips -> overview and nothing else, so
+     the columns (and the conversation with them) start as high on the page as
+     possible. The column gutter keeps its own 18px, so State and Conversation
+     do not crowd each other sideways. */
+  gap: 12px 18px;
   align-items: stretch;
   padding: 16px 24px 22px;
   overflow-y: auto;
@@ -2415,6 +2416,11 @@
    out/in/cached/calls/age/agents summary. */
 .cr .crd-hb,
 .cr .crd-progress { flex: 0 0 auto; }
+/* A size container, so the summary can shed its low-value pieces against the
+   PANEL's own width rather than the viewport's (the panel is half-width in the
+   two-column layout and full-width when it stacks). The hidden-attribute rule
+   is untouched: this sets no `display`. */
+.cr .crd-hb { container-type: inline-size; }
 /* Half-width home: the summary wraps under the label instead of overflowing the
    left column, and a summary too long for even that clips with an ellipsis. */
 .cr .crd-hb .crd-panel-head { flex-wrap: wrap; row-gap: 2px; }
@@ -2425,6 +2431,11 @@
   margin: 0; padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0;
 }
 .cr .crd-hb .crd-panel-body { max-height: min(300px, 36vh); overflow-y: auto; }
+/* In the left column the COLUMN is the only scroller: the 300px inner scroller
+   was written for the old full-width band row, and here it put a second
+   scrollbar inside `.crd-col-side` and pushed the Models list below an inner
+   fold. Narrow layouts already page-scroll, so `none` is safe there too. */
+.cr .crd-col-side .crd-hb .crd-panel-body { max-height: none; overflow-y: visible; }
 
 .cr .crd-hb-svg { display: block; width: 100%; height: 40px; }
 .cr .crd-hb-out,
@@ -2474,6 +2485,15 @@
   border-radius: 2px; overflow: hidden; background: var(--surface-sunken);
 }
 
+/* The heartbeat's summary drops its low-value pieces (cached tokens, the span)
+   when the PANEL is narrow -- the half column at 1025-1190px, or 1280px with the
+   session rail expanded. Keyed to the `.crd-hb` container rather than the
+   viewport, so "out · in · calls · incl. N agents" always survives; the full
+   text is on the count's `title`. */
+@container (max-width: 560px) {
+  .cr .crd-hb-sum-cache,
+  .cr .crd-hb-sum-span { display: none; }
+}
 @media (max-width: 480px) {
   .cr .crd-hb-svg { height: 32px; }
   .cr .crd-hb-sum-cache,
@@ -2485,8 +2505,9 @@
 
 /* Session switch: hide the previous session's panels until the new one paints (cache hit or fetch).
    The per-session regions are NOT all `.crd-col-body`/`.crd-header` any more: the
-   overview, stat chips, agent-map row and heartbeat live in `.crd-band`, and the
-   State/Evidence bodies are `.crd-rail-group`. Hide every one of them; the backline
+   band holds the stat chips, agent-map row and overview, the heartbeat/spine and
+   the State/Evidence bodies live in `.crd-col-side` (`.crd-rail-group`), and the
+   Now card leads the conversation column. Hide every one of them; the backline
    (the user's way back) stays visible. */
 .cr .crd.crd-is-loading :is(.crd-col-body, .crd-col-side, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
 .cr .crd.crd-is-loading::after { content: "Loading session…"; display: block; padding: 24px; color: var(--text-muted); animation: sessLoadShow 0s .15s both; }

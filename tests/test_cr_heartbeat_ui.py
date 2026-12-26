@@ -68,6 +68,8 @@ OUT.ys = (I.heartbeatHtml(HBY, false).match(/ y="[^"]*"/g) || []);
 function fakeEl(attrs) {
   var a = attrs || {}, cls = {};
   return { innerHTML: "", writes: 0, _a: a,
+    // A real element's textContent is its markup with the tags stripped.
+    get textContent() { return String(this.innerHTML || "").replace(/<[^>]*>/g, ""); },
     classList: { toggle: function (c, v) { cls[c] = !!v; }, _c: cls },
     setAttribute: function (k, v) { a[k] = v; }, getAttribute: function (k) { return k in a ? a[k] : null; },
     hasAttribute: function (k) { return k in a; } };
@@ -84,6 +86,8 @@ var w1 = fakeWrap({ role: "button" });
 I.renderHeartbeat(w1, "heartbeat", HB, true);
 OUT.rh_body = w1.els[".crd-panel-body"].innerHTML;
 OUT.rh_count = w1.els[".crd-panel-count"].innerHTML;
+OUT.rh_count_title = w1.els[".crd-panel-count"].title || "";
+OUT.rh_count_text = w1.els[".crd-panel-count"].textContent;
 w1.els[".crd-panel-body"].innerHTML = "SENTINEL";
 I.renderHeartbeat(w1, "heartbeat", JSON.parse(JSON.stringify(HB)), true);
 OUT.rh_same = w1.els[".crd-panel-body"].innerHTML;
@@ -158,9 +162,9 @@ class TestHeartbeatUi(unittest.TestCase):
         self.assertEqual(self.o["apply_sp"], [True, False])
 
     def test_panel_default_collapsed(self):
-        # heartbeat and spine now default COLLAPSED (they are collapsed rows in the
-        # full-width band); only the timeline is open by default; others follow
-        # cr.cardsFolded (absent -> folded).
+        # heartbeat and spine now default COLLAPSED (they lead the left column as
+        # collapsed rows above State); only the timeline is open by default;
+        # others follow cr.cardsFolded (absent -> folded).
         self.assertEqual(self.o["pdc"]["unset"], [True, True, False, True])
         self.assertEqual(self.o["pdc"]["unfolded"], [False, False, False, False])
 
@@ -186,6 +190,15 @@ class TestHeartbeatUi(unittest.TestCase):
     def test_render_heartbeat_writes_body_and_count(self):
         self.assertIn("crd-hb-svg", self.o["rh_body"])
         self.assertIn("incl. 12 agents", self.o["rh_count"])
+
+    def test_render_heartbeat_count_carries_the_full_summary_as_a_tooltip(self):
+        # M1: at half width the summary sheds cached/span (CSS @container), so
+        # the remaining line can still clip; the full text must be on the count's
+        # title, readable by hovering.
+        self.assertTrue(self.o["rh_count_title"],
+                        "the heartbeat count must carry a title (the full summary)")
+        self.assertEqual(self.o["rh_count_title"], self.o["rh_count_text"],
+                         "the title must be the summary's full text")
 
     def test_render_heartbeat_identical_poll_skips_rewrite(self):
         self.assertEqual(self.o["rh_same"], "SENTINEL")

@@ -372,6 +372,9 @@ function __rsObsCR(node) {
       // The heartbeat LEAVES the band: it leads the LEFT column, above State.
       bandHasHeartbeat: !!__rsQ(node, ".crd-band [data-panel=heartbeat]"),
       sideHasHeartbeat: !!__rsQ(node, ".crd-col-side [data-panel=heartbeat]"),
+      // The spine LEAVES the band too: it shares the heartbeat's slot at the
+      // top of the left column (Config -> Progress view picks which shows).
+      bandHasSpine: !!__rsQ(node, ".crd-band [data-panel=spine]"),
       // Band reading order: the chip row (agent map + stat chips) precedes the
       // overview paragraph.
       bandChildOrder: (function () {
@@ -384,18 +387,19 @@ function __rsObsCR(node) {
         }
         return { row: row, goal: goal };
       })(),
-      // Left column reading order: the heartbeat panel, then State, then
-      // Evidence.
+      // Left column reading order: the heartbeat panel, then the progress
+      // spine (same slot, one shown), then State, then Evidence.
       sideChildOrder: (function () {
         var kids = __rsAll(node, ".crd-col-side > *");
-        var hb = -1, state = -1, evid = -1;
+        var hb = -1, spine = -1, state = -1, evid = -1;
         for (var i = 0; i < kids.length; i++) {
           var c = String(kids[i].className || "") + " " + String(kids[i].getAttribute("data-sec") || "");
           if (String(kids[i].getAttribute("data-panel") || "") === "heartbeat") hb = i;
+          if (String(kids[i].getAttribute("data-panel") || "") === "spine") spine = i;
           if (c.indexOf("crd-rail-sec") >= 0 && c.indexOf("state") >= 0) state = i;
           if (c.indexOf("crd-rail-sec") >= 0 && c.indexOf("evidence") >= 0) evid = i;
         }
-        return { hb: hb, state: state, evidence: evid };
+        return { hb: hb, spine: spine, state: state, evidence: evid };
       })(),
       // The band is a direct child of .crd-columns and precedes BOTH columns.
       bandBeforeColumns: (function () {
@@ -897,12 +901,15 @@ class TestRenderSmoke(unittest.TestCase):
                 self.assertLess(border["row"], border["goal"],
                                 "%s/%s: the overview must sit UNDER the chip row, got %r" % (theme, provider, border))
                 # The heartbeat is NOT in the band; it leads the left column,
-                # above State, which is above Evidence.
+                # above the progress spine, above State, above Evidence.
                 self.assertFalse(p2["bandHasHeartbeat"], "%s/%s: heartbeat still in the band" % (theme, provider))
                 self.assertTrue(p2["sideHasHeartbeat"], "%s/%s: heartbeat not in the left column" % (theme, provider))
+                self.assertFalse(p2["bandHasSpine"], "%s/%s: the progress spine is still in the band" % (theme, provider))
                 sorder = p2["sideChildOrder"]
-                self.assertLess(sorder["hb"], sorder["state"],
-                                "%s/%s: the heartbeat must sit above STATE, got %r" % (theme, provider, sorder))
+                self.assertLess(sorder["hb"], sorder["spine"],
+                                "%s/%s: the heartbeat must sit above the progress spine, got %r" % (theme, provider, sorder))
+                self.assertLess(sorder["spine"], sorder["state"],
+                                "%s/%s: the progress spine must sit above STATE, got %r" % (theme, provider, sorder))
                 self.assertLess(sorder["state"], sorder["evidence"],
                                 "%s/%s: State must sit above Evidence, got %r" % (theme, provider, sorder))
                 # Right column: narration -> CONVERSATION label -> timeline.

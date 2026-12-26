@@ -441,8 +441,8 @@
     if (sp) sp.hidden = view !== "spine";
   }
 
-  // Heartbeat and progress spine are COLLAPSED by default: they sit as collapsed
-  // rows in the full-width band above the two columns (see the skeleton). The
+  // Heartbeat and progress spine are COLLAPSED by default: they lead the LEFT
+  // column as collapsed rows above State (see the skeleton). The
   // timeline stays open by default. Every other panel follows cr.cardsFolded.
   var OPEN_BY_DEFAULT = { timeline: 1 };
   function panelDefaultCollapsed(key) {
@@ -2650,9 +2650,9 @@
     run("backline", function () { renderBackline(node, session, state); }, qs(node, ".crd-backline"));
     run("header", function () { renderHeader(node, ctx, session, nowSec); }, qs(node, ".crd-header"));
     run("stat chips", function () { renderStatChips(node, session); }, qs(node, ".crd-statchips"));
-    // P2: .crd-goalline now leads the full-width band, so the narration
-    // paragraph gets its own step (a render error paints the error box on the
-    // band, not the header).
+    // P2: .crd-goalline now sits second in the full-width band (under the chip
+    // row, ahead of both columns), so the narration paragraph gets its own step
+    // (a render error paints the error box on the band, not the header).
     run("narration", function () { paintGoalLine(node, session); }, qs(node, ".crd-goalline"));
     run("phone head", function () { renderPhoneHead(node, session); });
     run("phone presence", function () { renderPhonePresence(node, session, nowSec); });
@@ -2718,6 +2718,10 @@
     if (wrap._hbSig === sig) return; // an identical poll must not restart the pulse
     wrap._hbSig = sig;
     setPanelCount(wrap, heartbeatSummaryHtml(hb));
+    // At half width the summary sheds cached/span (the CSS @container rule), so
+    // the one line can still clip; the full text stays readable on hover.
+    var countEl = qs(wrap, ".crd-panel-count");
+    if (countEl) countEl.title = countEl.textContent;
     setPanelBody(wrap, heartbeatHtml(hb, live));
   }
 
@@ -2935,9 +2939,9 @@
     // there's nothing to show, same honest-degrade convention as the rest of
     // this header.
     qs(node, ".crd-goal").textContent = sessionName;
-    // paintGoalLine moved to its own run("narration", …) step: .crd-goalline now
-    // leads the full-width band (not .crd-header), so a render error must
-    // paint the error box on that band, not the header.
+    // paintGoalLine moved to its own run("narration", …) step: .crd-goalline sits
+    // in the full-width band's second slot (under the chip row), not in
+    // .crd-header, so a render error must paint the error box on that band.
     paintTitleNote(node, session);
     paintJobGateway(qs(node, ".crd-job-gateway"), meta.job_gateway);
     qs(node, ".crd-rename .crd-ico").innerHTML = svgIcon(ctx, "edit");

@@ -57,6 +57,14 @@ class HelpContentTests(unittest.TestCase):
         # showView, until then it is already a topic and a hint).
         self.assertEqual(set(help_content.HINTS), views | {"help"})
 
+    def test_session_detail_help_tracks_the_left_column_placement(self):
+        """F1.9 / m4: the detail help text must follow the layout -- the progress
+        panel LEADS the left column (above State), it is no longer a band row.
+        Without this, a revert of the help text would pass every help test."""
+        body = next(t["body"] for t in help_content.TOPICS if t["id"] == "view:detail")
+        self.assertIn("left column leads with the collapsed Heartbeat", body)
+        self.assertNotIn("collapsed rows under them", body)
+
     def test_every_config_section_has_topic(self):
         """Every Config section in ext_cr_dialogs.js has a config:<slug> topic."""
         src = _read("aitracker", "web", "ext_cr_dialogs.js")

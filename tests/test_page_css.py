@@ -461,21 +461,56 @@ class TestPageCSS(unittest.TestCase):
         goal = body(r"\.cr\s+\.crd-goalline")
         self.assertRegex(goal, r"-webkit-line-clamp\s*:\s*2\b",
                          "the band overview must clamp to 2 lines")
-        # Tight vertical rhythm: band gap and the band-to-columns gap.
-        def px(v):
-            m = re.search(r"gap\s*:\s*(\d+)px", v)
+        # Tight vertical rhythm: band gap and the band-to-columns gap. `px` reads
+        # BOTH values of the `gap` shorthand -- row first, then column.
+        def gaps(v):
+            m = re.search(r"gap\s*:\s*(\d+)px(?:\s+(\d+)px)?", v)
             self.assertIsNotNone(m)
-            return int(m.group(1))
-        self.assertLessEqual(px(body(r"\.cr\s+\.crd-band")), 10,
-                             "the band's own gaps must be tight")
-        self.assertLessEqual(px(body(r"\.cr\s+\.crd-columns")), 12,
-                             "the band-to-columns gap must be tight")
+            row = int(m.group(1))
+            col = int(m.group(2)) if m.group(2) else row
+            return row, col
+        brow, bcol = gaps(body(r"\.cr\s+\.crd-band"))
+        self.assertLessEqual(brow, 10, "the band's own gaps must be tight")
+        self.assertLessEqual(bcol, 10, "the band's own gaps must be tight")
+        crow, ccol = gaps(body(r"\.cr\s+\.crd-columns"))
+        self.assertLessEqual(crow, 12, "the band-to-columns row gap must be tight")
+        self.assertEqual(ccol, 18,
+                         "only the VERTICAL gaps tightened: the State/Conversation "
+                         "column gutter must stay 18px")
         # The heartbeat head wraps and its summary clips with an ellipsis, so
         # the one-line out/in/cached/calls/age summary fits the half column.
         self.assertRegex(body(r"\.cr\s+\.crd-hb\s+\.crd-panel-head"), r"flex-wrap\s*:\s*wrap")
         summary = body(r"\.cr\s+\.crd-hb\s+\.crd-panel-count")
         self.assertRegex(summary, r"text-overflow\s*:\s*ellipsis")
         self.assertRegex(summary, r"min-width\s*:\s*0")
+
+    def test_heartbeat_summary_drops_low_value_pieces_by_PANEL_width(self):
+        """M1: in the half column the summary drops `cached` and the span so
+        "out · in · calls · incl. N agents" survives. That has to key on the
+        PANEL's width (a size container), not the viewport: at 1025-1190px, and
+        at 1280px with the session rail expanded, the viewport is wide but the
+        panel is not."""
+        css = _extract_style_content(_read_page())
+        self.assertRegex(
+            css, r"\.cr\s+\.crd-hb\s*\{[^}]*container-type\s*:\s*inline-size",
+            "the heartbeat must be a size container")
+        m = re.search(r"@container\s*\(max-width:\s*(\d+)px\)\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(m, "the heartbeat needs a @container width rule")
+        blk = m.group(2)
+        self.assertIn("crd-hb-sum-cache", blk, "the cache piece must drop at half width")
+        self.assertIn("crd-hb-sum-span", blk, "the span piece must drop at half width")
+        self.assertRegex(blk, r"display\s*:\s*none", "both pieces must be hidden")
+
+    def test_expanded_heartbeat_is_not_a_nested_scroller_in_the_left_column(self):
+        """m1: the 300px inner scroller belonged to the old full-width band row.
+        In the left column it is a second scrollbar inside `.crd-col-side`, and
+        the Models list falls below an inner fold."""
+        css = _extract_style_content(_read_page())
+        m = re.search(
+            r"\.cr\s+\.crd-col-side\s+\.crd-hb\s+\.crd-panel-body\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(m, "the left column must let the heartbeat body flow")
+        self.assertRegex(m.group(1), r"max-height\s*:\s*none")
+        self.assertRegex(m.group(1), r"overflow-y\s*:\s*visible")
 
     def test_convo_timeline_is_the_only_scroll_pane_in_the_wide_layout(self):
         """m2: in the wide layout the conversation column does not scroll; its

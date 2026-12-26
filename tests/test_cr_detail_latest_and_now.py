@@ -204,26 +204,38 @@ class TestNowCardRelocatedSource(unittest.TestCase):
 
     def test_now_card_sits_directly_above_the_spine(self):
         """The Now card sits inside .crd-col-convo, before the conversation body
-        (the timeline). The heartbeat and progress spine sit in the full-width
-        .crd-band (heartbeat before spine), which is the first child of
-        .crd-columns and precedes both column blocks in DOM."""
+        (the timeline). The heartbeat and progress-spine panels LEAD the left
+        column (.crd-col-side): heartbeat, then spine, then State. Neither is in
+        the full-width band, which carries only the chip row and the overview."""
         now_card = self.js.index('<div class="crd-now" hidden></div>')
         convo_open = self.js.index('<div class="crd-col crd-col-convo">')
         convo_body = self.js.index('<div class="crd-col-body"></div>', convo_open)
         columns_open = self.js.index('<div class="crd-columns">')
         band_open = self.js.index('<div class="crd-band">')
+        bandrow_open = self.js.index('<div class="crd-bandrow">', band_open)
+        goalline = self.js.index('<div class="crd-goalline" hidden></div>', band_open)
+        side_open = self.js.index('<div class="crd-col crd-col-side">')
         heartbeat_open = self.js.index('<section class="crd-panel crd-hb" data-panel="heartbeat">')
         spine_open = self.js.index('<div class="crd-spine" role="group"')
+        state_sec = self.js.index('data-sec="state"')
         self.assertLess(convo_open, now_card,
                          "'.crd-now' must come after the conversation column opens")
         self.assertLess(now_card, convo_body,
                          "'.crd-now' must come BEFORE the conversation body (the timeline)")
         self.assertLess(columns_open, band_open,
                          "the band must open inside .crd-columns")
-        self.assertLess(band_open, heartbeat_open,
-                         "the heartbeat panel must sit inside the band")
+        # The heartbeat LEAVES the band: it comes after the band's chip row and
+        # overview, and leads the left column, above the spine and State.
+        self.assertLess(bandrow_open, heartbeat_open,
+                         "the heartbeat must come after the band's chip row")
+        self.assertLess(goalline, heartbeat_open,
+                         "the heartbeat must come after the band's overview")
+        self.assertLess(side_open, heartbeat_open,
+                         "the heartbeat panel must sit inside the left column, not the band")
         self.assertLess(heartbeat_open, spine_open,
                          "the heartbeat panel must sit ABOVE the progress spine (it is the default panel)")
+        self.assertLess(spine_open, state_sec,
+                         "the progress spine must sit ABOVE State, inside the left column")
 
     def test_overview_in_band_then_narration_conversation_label_timeline(self):
         """The session overview (.crd-goalline) sits in the full-width band ABOVE
