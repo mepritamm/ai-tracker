@@ -1333,7 +1333,10 @@ window.CR = window.CR || {};
     UI.nav.on('insights', function () {
       if (typeof window.CR.openInsights === 'function') window.CR.openInsights();
     });
-    UI.nav.on('plans', function () {
+    UI.nav.on('plans', function (args) {
+      if (args && args.tab && window.CR.plans && typeof window.CR.plans.showTab === 'function') {
+        window.CR.plans.showTab(args.tab);
+      }
       if (typeof window.CR.openPlans === 'function') window.CR.openPlans();
     });
     UI.nav.on('first-run', firstRun);

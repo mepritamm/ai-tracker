@@ -3310,9 +3310,11 @@
     wrap.classList.toggle("crd-tint-awaiting", plan.status === "awaiting");
 
     var text = plan.body == null ? "" : String(plan.body);
+    var arts = (session && Array.isArray(session.artifacts)) ? session.artifacts : [];
     var sig = sid + "|" + plan.updated_at + "|" + plan.status + "|" + plan.status_label +
       "|" + plan.edited_outside + "|" + plan.edited_outside_at + "|" + plan.title +
-      "|" + JSON.stringify(revs) + "|" + text;
+      "|" + JSON.stringify(revs) + "|" + text +
+      "|" + JSON.stringify(arts.map(function (a) { return a && [a.slug, a.title, a.url, a.at]; }));
     if (wrap._planSig === sig) {
       var live = qs(wrap, ".crd-plan-body");
       if (live && wrap._planPaint) wrap._planPaint.top = live.scrollTop;
@@ -3356,6 +3358,7 @@
       "</div>" +
       (flag ? '<div class="planflag">' + esc(flag) + "</div>" : "") +
       '<div class="plan-body crd-plan-body">' + agentPlanBodyHtml(ctx, text) + "</div>" +
+      '<div class="crd-plan-arts"></div>' +
       '<div class="planrevs crd-plan-revs" role="group" aria-label="Plan revisions"></div>'
     );
 
@@ -3376,6 +3379,13 @@
         el: revHost,
         onPick: function (n) { pv.openWide(n, src); }
       });
+    }
+    var artsHost = qs(wrap, ".crd-plan-arts");
+    if (artsHost) {
+      artsHost.textContent = "";
+      var artsNode = pv ? pv.artifactList(arts, { now: nowSec, label: "Plan artifacts" }) : null;
+      if (artsNode) artsHost.appendChild(artsNode);
+      artsHost.hidden = !artsNode;
     }
     var wide = qs(wrap, ".crd-plan-wide");
     if (wide) wide.onclick = function (e) {

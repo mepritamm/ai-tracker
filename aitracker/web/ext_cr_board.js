@@ -2540,13 +2540,16 @@ window.CR = window.CR || {};
         onclick: function () { ctx && ctx.emit && ctx.emit('nav:terminals'); }
       }, ['Terminals', h('span', { class: 'cr-pill-count' }, [''])]);
       els.pillInsights = h('button', {class: 'cr-pill', type: 'button', onclick: function () { if (ctx && ctx.go) ctx.go('insights'); }}, ['Insights']);
-      // Plans: the cross-session plan index. The count is the number of list
-      // rows whose server-computed plan.status is "awaiting" (a count of a
-      // server field, never a status derived here).
+      // Plans: the cross-session plans + artifacts total, from the server
+      // (/api/plans/counts). The number is never summed here; while the
+      // artifact index is still building the pill shows the plans-only count
+      // with an "indexing" marker (see refreshPlansCounts).
+      els.pillPlansDot = h('span', { class: 'cr-pill-indexing' }, [UI.dot('working', { class: 'cr-pill-indexing-dot' })]);
+      els.pillPlansDot.hidden = true;
       els.pillPlans = h('button', {
         class: 'cr-pill', type: 'button',
         onclick: function () { if (ctx && ctx.go) ctx.go('plans'); }
-      }, ['Plans', h('span', { class: 'cr-pill-count' }, [''])]);
+      }, ['Plans', els.pillPlansDot, h('span', { class: 'cr-pill-count' }, [''])]);
       var pills = h('div', { class: 'cr-dest-pills' }, [els.pillBoard, els.pillSessions, els.terminalsPill, els.pillInsights, els.pillPlans]);
       els.topbar.appendChild(pills);
       updateDestinationActive();
@@ -3436,12 +3439,16 @@ window.CR = window.CR || {};
       root = rootEl;
       ctx = ctxArg;
       buildShell();
+      refreshPlansCounts(null);
       if (ctx && typeof ctx.on === 'function') {
         ctx.on('session:selected', function (payload) {
           selectedSessionId = payload && payload.id;
           renderRail(lastState);
         });
         ctx.on('theme:changed', function () { els.themeRepaint && els.themeRepaint(); });
+        // The Plans pill's total is server-owned and cheap; refetch it when the
+        // stream's `plans` or `artifacts` counter moved (never per poll).
+        ctx.on('events:v', function (data) { try { refreshPlansCounts(data); } catch (e) {} });
         // Config's "Session rail" row writes the SAME key this module owns. Without
         // this subscription railMode is a closure var read once at mount, so picking
         // a mode in Config moved nothing on screen and the next chevron click -- which
@@ -3529,6 +3536,47 @@ window.CR = window.CR || {};
       if (searchQuery.trim()) scheduleSessionsSearch(searchQuery);
     }
 
+    // Plans pill total (/api/plans/counts, decision 6): all plans + all
+    // artifacts once the artifact index is ready; plans only, with an
+    // "indexing" marker, while it is still building. The client never adds the
+    // numbers or reduces /api/list rows.
+    var plansTotals = null;
+    var plansCountSerial = 0;
+    var plansCountSeen = null;
+
+    function paintPlansCounts() {
+      if (!els.pillPlans) return;
+      var t = plansTotals;
+      if (!t) { els.pillPlans.lastChild.textContent = ""; return; }
+      els.pillPlans.lastChild.textContent = String(t.total);
+      var indexing = t.artifacts_ready === false;
+      if (els.pillPlansDot) els.pillPlansDot.hidden = !indexing;
+    }
+
+    function refreshPlansCounts(data) {
+      if (!els.pillPlans) return;
+      if (data) {
+        var moved = !plansCountSeen ||
+          data.plans !== plansCountSeen.plans || data.artifacts !== plansCountSeen.artifacts;
+        plansCountSeen = { plans: data.plans, artifacts: data.artifacts };
+        if (!moved && plansTotals) return;
+      }
+      var token = ++plansCountSerial;
+      fetch("/api/plans/counts")
+        .then(function (r) { return r && r.ok ? r.json() : null; })
+        .then(function (t) {
+          if (token !== plansCountSerial || !t) return;
+          plansTotals = t;
+          paintPlansCounts();
+          try {
+            UI.tooltip(els.pillPlans, t.artifacts_ready === false
+              ? "Plans " + t.plans + " · artifacts still indexing (" + (t.built_pct || 0) + "%)"
+              : "Plans " + t.plans + " · artifacts " + t.artifacts);
+          } catch (e) {}
+        })
+        .catch(function () {});
+    }
+
     function update(state) {
       lastState = state || { sessions: [], now: Math.floor(Date.now() / 1000) };
       // Client overlay: a poll already in flight may still carry a session this page just removed.
@@ -3545,14 +3593,11 @@ window.CR = window.CR || {};
       // before the count-slot fix).
       if (els.flagCountBtn) els.flagCountBtn.lastChild.textContent = String(flagTotal);
 
-      // Plans pill: count the rows whose server-computed plan.status is
-      // "awaiting". The status itself is never derived here.
-      if (els.pillPlans) {
-        var planAwaiting = sessions.reduce(function (n, s) {
-          return n + (s && s.plan && s.plan.status === 'awaiting' ? 1 : 0);
-        }, 0);
-        els.pillPlans.lastChild.textContent = String(planAwaiting);
-      }
+      // Plans pill: the server-owned plans + artifacts total (decision 6). The
+      // number is fetched from /api/plans/counts on mount and again when the
+      // `plans`/`artifacts` events counters move; it is never reduced from
+      // /api/list rows here.
+      if (els.pillPlans) paintPlansCounts();
 
       // ALERTS MUTE PARITY: repaint once per poll so a mute flip made
       // elsewhere (Config's own sound toggle, classic's bell) reaches this

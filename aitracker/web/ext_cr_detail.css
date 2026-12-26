@@ -1275,6 +1275,13 @@
 }
 .cr .crd-panel[data-panel="agentplan"] .planflag { margin: 0 0 8px; }
 .cr .crd-plan-revs { padding: 10px 0 0; }
+.cr .crd-plan-arts { margin-top: 10px; }
+.cr .crd-plan-arts .plan-arts {
+  padding: 10px 12px;
+  border: 1px solid var(--line-artifact);
+  border-radius: 8px;
+}
+.cr .crd-plan-arts[hidden] { display: none; }
 .cr .crd-decision { padding: 8px 0; border-bottom: 1px solid var(--line-subtle); }
 .cr .crd-decision:last-child { border-bottom: none; }
 .cr .crd-decision-q { font-weight: 600; font-size: 13px; margin-bottom: 6px; }

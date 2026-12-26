@@ -225,6 +225,18 @@
  * `inline-flex` rule above). */
 .tracker-next .cr-pill-count:empty { display: none; }
 
+/* Plans pill: the small "indexing" marker while the artifact index is still
+ * building (the number is the plans-only count until it is ready). */
+.tracker-next .cr-pill-indexing {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+}
+
+.tracker-next .cr-pill-indexing[hidden] { display: none; }
+
+.tracker-next .cr-pill-indexing-dot { width: 6px; height: 6px; }
+
 .tracker-next .cr-topbar-spacer { margin-left: auto; }
 .tracker-next .cr-topsearch { display: flex; align-items: center; gap: 6px; flex: 0 1 240px; min-width: 150px; padding: 5px 9px; border: 1px solid var(--line-subtle); border-radius: var(--radius-pill); background: var(--surface-sunken); }
 .tracker-next .cr-topsearch-input, .tracker-next .cr-topsearch input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text-primary); font: inherit; }

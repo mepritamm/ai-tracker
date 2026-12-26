@@ -1835,9 +1835,64 @@ window.PlanReader=(function(){
     if(keepSid!==undefined&&wideState.sid===keepSid)return;
     closeWide();
   }
+
+  // The "Artifacts (N)" section both views render under a plan (the classic
+  // Plan card, the control-room Plan panel and both Plans-index previews).
+  // The server owns the list ({slug,title,url,at}); this only draws it. The
+  // newest five show by default with a "Show all N" disclosure; `opts.all`
+  // shows every item. Each item links out and carries a Copy-link button.
+  var ART_SHOW=5;
+  function artifactList(list,opts){
+    opts=opts||{};
+    list=Array.isArray(list)?list.filter(function(a){
+      return a&&typeof a.url==="string"&&a.url&&a.title!=null;
+    }):[];
+    if(!list.length)return null;
+    var now=opts.now||(Date.now()/1000);
+    var host=UI.h("div",{class:"plan-arts"+(opts.class?" "+opts.class:""),
+      role:"group","aria-label":opts.label||"Plan artifacts"});
+    host.appendChild(UI.h("div",{class:"plan-arts-head"},
+      [UI.h("span",{class:"plan-arts-lbl"},["Artifacts ("+list.length+")"])]));
+    var ul=UI.h("ul",{class:"plan-arts-list"});
+    host.appendChild(ul);
+    function itemFor(a){
+      var li=UI.h("li",{class:"plan-art"});
+      var title = a.title;
+      if (title === null || title === undefined || String(title).trim() === "") title = a.slug || a.url;
+      var link=UI.h("a",{class:"plan-art-title",href:a.url,target:"_blank",rel:"noopener"},
+        [String(title)]);
+      li.appendChild(link);
+      var ts=a.at?Date.parse(a.at):NaN;
+      if(isFinite(ts)){
+        li.appendChild(UI.h("span",{class:"plan-art-time"},
+          [ago(Math.max(0,(now||0)-ts/1000))]));
+      }
+      var copy=UI.button("",{kind:"icon",size:"sm",icon:"copy",class:"plan-art-copy",
+        onClick:function(e){
+          if(e&&e.stopPropagation)e.stopPropagation();
+          try{ if(typeof copyText==="function") copyText(a.url); }catch(err){}
+        }});
+      copy.setAttribute("aria-label","Copy link");
+      UI.tooltip(copy,"Copy link");
+      li.appendChild(copy);
+      return li;
+    }
+    var shown=opts.all?list.length:Math.min(ART_SHOW,list.length);
+    for(var i=0;i<shown;i++) ul.appendChild(itemFor(list[i]));
+    if(shown<list.length){
+      var more=UI.button("Show all "+list.length,{kind:"ghost",size:"sm",class:"plan-arts-more",
+        onClick:function(){
+          for(var j=shown;j<list.length;j++) ul.appendChild(itemFor(list[j]));
+          if(more.parentNode) more.parentNode.removeChild(more);
+        }});
+      host.appendChild(more);
+    }
+    return host;
+  }
   return {
     tone:tone, statusChip:statusChip, revText:revText, revisions:revList,
     renderRevisions:renderRevisions, fetchRevision:fetchRevision, diffHtml:diffHtml,
+    artifactList:artifactList,
     openWide:openWide, closeWide:closeWide, closeWideFor:closeWideFor,
     isWideOpen:function(){ return wideState.open; }
   };

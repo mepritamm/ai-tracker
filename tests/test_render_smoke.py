@@ -192,7 +192,10 @@ def _fixture_details():
         # images, a fork, links, a shell, a permission decision and a stale MCP
         # config — so test_every_detail_control_still_renders can assert them.
         claude["cost"] = claude.get("cost") or {"total": 0.42, "currency": "USD"}
-        claude["artifacts"] = [{"name": "demo-artifact", "path": "/tmp/demo-artifact"}]
+        claude["artifacts"] = [{"slug": "demo-artifact", "title": "Demo artifact",
+                                "url": "https://claude.ai/artifact/demo",
+                                "at": "2026-06-22T09:10:00Z"}]
+        auggie["artifacts"] = []
         claude["images"] = [{"ref": "0:0"}]
         # A fork lineage is the TOP-LEVEL continued_from the fork card actually
         # reads (renderForkBanner), not a nested `fork` object it never sees.
@@ -226,10 +229,25 @@ def _fixture_details():
             "plans": [plan_item], "total": 1, "offset": 0, "next_offset": None,
             "counts": {"awaiting": 1, "replied": 0, "building": 0, "unknown": 0, "all": 1},
             "projects": ["demo"], "now": 1782122600,
+            "totals": {"plans": 1, "artifacts": 1, "artifacts_ready": True,
+                       "built_pct": 100, "total": 2},
         }
-        plans_one = {"plan": dict(claude["plan"], sid="demo-claude")}
+        plans_one = {"plan": dict(claude["plan"], sid="demo-claude"),
+                     "artifacts": list(claude["artifacts"])}
+        artifacts_item = {
+            "sid": "demo-claude", "title": "Demo plan session", "project": "demo",
+            "cwd": "/Users/demo/proj", "live": True, "updated_at": 1782122510,
+            "has_plan": True, "artifacts_n": 1,
+            "artifacts": list(claude["artifacts"]),
+        }
+        artifacts_page = {
+            "artifacts": [artifacts_item], "total": 1, "offset": 0, "next_offset": None,
+            "projects": ["demo"], "now": 1782122600, "note": "",
+            "totals": plans_page["totals"],
+        }
         return {"claude": claude, "auggie": auggie, "plan_row": plan_row,
-                "plans_page": plans_page, "plans_one": plans_one}
+                "plans_page": plans_page, "plans_one": plans_one,
+                "artifacts_page": artifacts_page, "totals": plans_page["totals"]}
     finally:
         for p in reversed(patches):
             p.stop()
@@ -509,6 +527,7 @@ function __rsObsClassic() {
     planbody: __rsRaw(document.getElementById("planbody")),
     planst: __rsRaw(document.getElementById("planst")),
     planres: __rsRaw(document.getElementById("planres")),
+    planarts: __rsVisible(document.getElementById("planarts")),
     planVisible: __rsVisibleSep(document.getElementById("card_plan")),
     plancard: (function () {
       var b = document.getElementById("card_plan");
@@ -673,6 +692,7 @@ function __rsDriver() {
 function __rsTick() { return new Promise(function (r) { __nodeST(r, 0); }); }
 function __rsPlansPhase(OUT) {
   var page = window.__DETAILS__.plans_page, one = window.__DETAILS__.plans_one;
+  var artsPage = window.__DETAILS__.artifacts_page, totals = window.__DETAILS__.totals;
   var obs = OUT.plansView = {};
   __rsPhase = "plans";
   var slot = null;
@@ -683,7 +703,9 @@ function __rsPlansPhase(OUT) {
     };
     globalThis.fetch = function (url) {
       url = String(url);
+      if (url.indexOf("/api/plans/counts") === 0) return answer(totals);
       if (url.indexOf("/api/plans") === 0) return answer(page);
+      if (url.indexOf("/api/artifacts") === 0) return answer(artsPage);
       if (url.indexOf("/api/plan?") === 0) return answer(one);
       return realFetch.apply(this, arguments);
     };
@@ -704,6 +726,7 @@ function __rsPlansPhase(OUT) {
   return __rsTick().then(__rsTick).then(__rsTick).then(function () {
     __rsPhase = "plans";
     obs.rows = __rsAll(slot, ".cr-plans-row").length;
+    obs.tabLabels = __rsAll(slot, ".ui-seg__label").map(function (n) { return __rsRaw(n); });
     obs.list = __rsVisible(__rsQ(slot, ".cr-plans-list"));
     obs.chips = __rsVisible(__rsQ(slot, ".cr-plans-chips"));
     obs.rowStatus = __rsRaw(__rsQ(slot, ".cr-plans-row .planchip"));
@@ -714,9 +737,35 @@ function __rsPlansPhase(OUT) {
     var preview = __rsQ(slot, ".cr-plans-preview");
     obs.previewHidden = preview ? !!preview.hidden : null;
     obs.previewBody = __rsRaw(__rsQ(slot, ".cr-plans-preview-body"));
+    obs.previewArtifacts = __rsVisible(__rsQ(slot, ".cr-plans-preview .plan-arts"));
+    obs.previewCopy = __rsAll(slot, ".cr-plans-preview .plan-art-copy").length;
     obs.previewOpen = __rsAll(slot, ".cr-plans-open-session").length;
     obs.previewResume = __rsRaw(__rsQ(slot, ".cr-plans-preview-actions"));
     obs.visible = __rsVisibleSep(slot);
+    // The second tab is a second instance of the same index, over /api/artifacts.
+    window.CR.plans.showTab("artifacts");
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    __rsPhase = "plans";
+    var artPanel = null;
+    var panels = __rsAll(slot, ".cr-plans-panel");
+    for (var i = 0; i < panels.length; i++) {
+      if (panels[i].getAttribute("data-tab") === "artifacts") artPanel = panels[i];
+    }
+    obs.artPanelVisible = artPanel ? artPanel.hidden === false : null;
+    obs.artRows = artPanel ? __rsAll(artPanel, ".cr-plans-row").length : 0;
+    obs.artList = artPanel ? __rsVisible(__rsQ(artPanel, ".cr-plans-list")) : "";
+    obs.artFilter = __rsVisible(__rsQ(slot, ".cr-plans-filterhost"));
+    var artSearch = __rsQ(slot, ".cr-plans-filterhost .cr-plans-search");
+    obs.artFilterPlaceholder = artSearch ? artSearch.getAttribute("placeholder") : "";
+    var artRow = artPanel ? __rsQ(artPanel, ".cr-plans-row") : null;
+    if (artRow) artRow.click();
+  }).then(__rsTick).then(__rsTick).then(function () {
+    __rsPhase = "plans";
+    obs.artPreview = __rsVisible(__rsQ(slot, ".cr-plans-panel[data-tab='artifacts'] .cr-plans-preview"));
+    obs.artPreviewLinks = __rsAll(slot, ".cr-plans-panel[data-tab='artifacts'] .plan-art-title").length;
+    obs.artPreviewCopy = __rsAll(slot, ".cr-plans-panel[data-tab='artifacts'] .plan-art-copy").length;
+    obs.artPreviewOpen = __rsAll(slot, ".cr-plans-panel[data-tab='artifacts'] .cr-plans-open-session").length;
+    obs.artVisible = __rsVisibleSep(slot);
   }).catch(function (e) {
     __rsPush("plans", "UNCAUGHT " + String(e && e.stack || e));
   });
@@ -864,6 +913,8 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn(_PLAN_STATUS_LABEL, ap["agentplanStatus"])
                     self.assertIn("crd-tint-awaiting", ap["agentplanCls"])
                     self.assertIn("Resume", ap["agentplanResume"])
+                    self.assertIn("Artifacts (1)", ap["agentplan"])
+                    self.assertIn("Demo artifact", ap["agentplan"])
                 else:
                     # A provider with no plan gets an honest empty panel, not
                     # a fabricated status or a Resume control.
@@ -1039,6 +1090,9 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("span2", c["plancard"]["cls"])
                     self.assertEqual(c["plancard"]["parent"], "body")
                     self.assertEqual(c["plancard"]["prev"], "ext_vt")
+                    # The shared artifacts section sits under the plan body.
+                    self.assertIn("Artifacts (1)", c["planarts"])
+                    self.assertIn("Demo artifact", c["planarts"])
                 else:
                     self.assertIn("Implemented the feature", c["narr"])
                     self.assertIn("Write feature", c["todos"])
@@ -1063,12 +1117,34 @@ class TestRenderSmoke(unittest.TestCase):
             self.assertIn("Demo plan", pv.get("list", ""), "%s: Plans row empty" % theme)
             self.assertEqual(pv.get("rowStatus"), _PLAN_STATUS_LABEL)
             self.assertIn("Awaiting 1", pv.get("chips", ""), "%s: status chips empty" % theme)
-            # A row click expands the full block body with Open session + Resume.
+            self.assertEqual(pv.get("tabLabels"), ["Plans 1", "Artifacts 1"],
+                             "%s: tab labels do not read the route totals" % theme)
+            # A row click expands the full block body with Open session + Resume,
+            # and the shared artifacts section underneath.
             self.assertIs(pv.get("previewHidden"), False, "%s: row preview did not open" % theme)
             self.assertIn("read the plan", pv.get("previewBody", ""), "%s: preview body empty" % theme)
             self.assertNotIn("# Demo plan", pv.get("previewBody", ""))
+            self.assertIn("Artifacts (1)", pv.get("previewArtifacts", ""),
+                          "%s: preview has no artifacts section" % theme)
+            self.assertEqual(pv.get("previewCopy"), 1, "%s: no Copy-link button" % theme)
             self.assertEqual(pv.get("previewOpen"), 1, "%s: no Open session button" % theme)
             self.assertIn("Resume", pv.get("previewResume", ""), "%s: no Resume split" % theme)
+
+    def test_artifacts_tab_renders_rows_and_preview(self):
+        for theme, obs in self.obs.items():
+            self._assert_no_errors(obs, ("plans",))
+            pv = obs.get("plansView") or {}
+            self.assertIs(pv.get("artPanelVisible"), True, "%s: artifacts tab did not show" % theme)
+            self.assertEqual(pv.get("artRows"), 1, "%s: no Artifacts row" % theme)
+            self.assertIn("Demo plan session", pv.get("artList", ""), "%s: row empty" % theme)
+            self.assertEqual(pv.get("artFilterPlaceholder"), "Search artifacts…",
+                             "%s: artifacts filter bar missing" % theme)
+            self.assertIn("Artifacts (1)", pv.get("artPreview", ""),
+                          "%s: artifacts preview has no list" % theme)
+            self.assertIn("Demo artifact", pv.get("artPreview", ""))
+            self.assertEqual(pv.get("artPreviewLinks"), 1, "%s: no Open link" % theme)
+            self.assertEqual(pv.get("artPreviewCopy"), 1, "%s: no Copy-link button" % theme)
+            self.assertEqual(pv.get("artPreviewOpen"), 1, "%s: no Open session button" % theme)
 
     def test_plan_surfaces_leak_no_internal_label(self):
         # The three plan surfaces show the server's label text, never a raw
@@ -1078,10 +1154,12 @@ class TestRenderSmoke(unittest.TestCase):
                 "classic card": obs["providers"]["claude"]["classic"].get("planVisible", ""),
                 "control-room panel": obs["providers"]["claude"]["cr"]["heartbeat"].get("agentplanVisible", ""),
                 "Plans view": (obs.get("plansView") or {}).get("visible", ""),
+                "Artifacts tab": (obs.get("plansView") or {}).get("artVisible", ""),
             }
             for name, text in surfaces.items():
                 self.assertTrue(text.strip(), "%s: %s rendered no visible text" % (theme, name))
-                self.assertIn(_PLAN_STATUS_LABEL, text, "%s: %s has no status label" % (theme, name))
+                if name != "Artifacts tab":
+                    self.assertIn(_PLAN_STATUS_LABEL, text, "%s: %s has no status label" % (theme, name))
                 for leak in _PLAN_LEAKS:
                     self.assertNotIn(leak, text, "%s: %r is visible in the %s" % (theme, leak, name))
                 self.assertIsNone(_RAW_STATUS.search(text),

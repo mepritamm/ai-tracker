@@ -569,9 +569,15 @@ TOPICS = [
              "of the tracker uses; the cache can be rebuilt at any time.",
      "caps": [], "keys": ["?", "r"], "settings": []},
     {"id": "view:plans", "group": "Views", "title": "Plans",
-     "summary": "Every plan a Claude session wrote, with its drafts and revisions.",
-     "body": "Plans lists the plan files under ~/.claude/plans and the session that wrote each. "
-             "Open one to read it and its revisions, and resume the session it came from.",
+     "summary": "Every plan a Claude session wrote, and every artifact it published.",
+     "body": "Plans has two tabs. Plans lists the plan files under ~/.claude/plans and the "
+             "session that wrote each; Artifacts lists, one row per session, the claude.ai "
+             "artifacts that session or its subagents published or edited. Open a row in "
+             "either tab to read it and resume the session it came from; a plan also lists "
+             "its session's artifacts beneath it. The Plans pill shows all plans plus all "
+             "artifacts (the Awaiting chip inside the view still counts plans awaiting "
+             "review); while the artifact index is still building it shows the plans count "
+             "with an indexing marker, never a partial sum.",
      "caps": [], "keys": ["?", "Esc"], "settings": []},
     {"id": "view:help", "group": "Views", "title": "Setup and Help",
      "summary": "Guides that tick themselves, reference pages, and built-in help text.",
@@ -907,7 +913,7 @@ HINTS = {
     "detail": "What this session did: files, commands, agents and narration, in order.",
     "insights": "Cost, tokens and tool use across your sessions, from the local index.",
     "help": "Guides tick themselves from what this machine actually has set up.",
-    "plans": "Every plan your sessions wrote, newest first. Open one to read its revisions.",
+    "plans": "Plans and artifacts, newest first. Open a row to read it, or switch tabs.",
 }
 
 

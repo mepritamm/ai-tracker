@@ -25,19 +25,22 @@ class PlansIndexSourceTests(unittest.TestCase):
     def test_ext_plans_is_a_lazy_cr_module(self):
         src = _websrc.read("ext_plans.js")
         self.assertIn("window.CR.plans = (function ()", src)
-        self.assertIn("return { mount: mount, load: load, openSession: openSession }", src)
+        self.assertIn("return { mount: mount, load: load, openSession: openSession, showTab: showTab }", src)
         # No second EventSource: live updates come through the boot bridge.
         self.assertNotIn("new EventSource", src)
         self.assertIn("ctx.on('events:v'", src)
 
     def test_index_is_server_driven(self):
         src = _websrc.read("ext_plans.js")
-        self.assertIn("'/api/plans?offset='", src)
-        self.assertIn("'&limit=' + PAGE", src)
+        # Both tab routes ride one index: the query shape is shared.
+        self.assertIn("url: '/api/plans'", src)
+        self.assertIn("url: '/api/artifacts'", src)
+        self.assertIn("'?offset=' + encodeURIComponent(offset) + '&limit=' + PAGE", src)
         self.assertIn("PAGE = 100", src)
         self.assertIn("data.counts", src)
         self.assertIn("data.projects", src)
         self.assertIn("data.next_offset", src)
+        self.assertIn("applyTotals(data.totals)", src)
         self.assertIn("p.status_label", src)
         # Status text is never written in JS (chips use short UI words).
         for label in ("Awaiting your review", "You replied", "Being built"):
@@ -95,8 +98,24 @@ class PlansIndexSourceTests(unittest.TestCase):
         self.assertIn("plans: els.viewPlans", board)
         self.assertIn("{label: 'Plans', run: function () { if (ctx && ctx.go) ctx.go('plans'); }}",
                       board)
-        self.assertIn("s.plan.status === 'awaiting'", board)
-        self.assertIn("els.pillPlans.lastChild.textContent = String(planAwaiting)", board)
+        # The pill is the server total now: it reads /api/plans/counts and never
+        # reduces /api/list rows (decision 6).
+        self.assertIn("fetch(\"/api/plans/counts\")", board)
+        self.assertIn("els.pillPlans.lastChild.textContent = String(t.total)", board)
+        self.assertNotIn("planAwaiting", board)
+
+    def test_tab_bar_and_nav_tab_arg(self):
+        src = _websrc.read("ext_plans.js")
+        # Two tabs over one index; the label reads the route's own totals.
+        self.assertIn("var TABS = [", src)
+        self.assertIn("role: 'tabs'", src)
+        self.assertIn("function tabLabel(cfg)", src)
+        self.assertIn("t.artifacts_ready === false", src)
+        self.assertIn("uiState.set('plansTab', tab)", src)
+        self.assertIn("uiState.get('plansTab')", src)
+        boot = _websrc.read("ext_cr_boot.js")
+        self.assertIn("if (args && args.tab && window.CR.plans && typeof window.CR.plans.showTab === 'function')", boot)
+        self.assertIn("window.CR.plans.showTab(args.tab)", boot)
 
     def test_boot_routes_and_event_bridge(self):
         boot = _websrc.read("ext_cr_boot.js")
@@ -168,6 +187,19 @@ for (var i = 0; i < 250; i++) {
   });
 }
 var __counts = { awaiting: 2, replied: 167, building: 81, unknown: 0, all: 250 };
+var __totals = { plans: 250, artifacts: 500, artifacts_ready: true, built_pct: 100, total: 750 };
+var __arts = [];
+for (var i = 0; i < 250; i++) {
+  __arts.push({
+    sid: 'art-' + i, title: 'Art session ' + i, project: i % 2 ? 'alpha' : 'beta',
+    cwd: '/tmp/a' + i, live: i === 0, updated_at: 2000000 - i,
+    has_plan: i < 6, artifacts_n: 2,
+    artifacts: [
+      {slug: 's' + i + 'a', title: 'Artifact ' + i + ' A', url: 'https://claude.ai/artifact/' + i + 'a', at: '2026-12-24T10:00:00Z'},
+      {slug: 's' + i + 'b', title: 'Artifact ' + i + ' B', url: 'https://claude.ai/artifact/' + i + 'b', at: '2026-12-23T10:00:00Z'}
+    ]
+  });
+}
 var __detail = {
   plan: {
     path: '/tmp/plans/sid-0-drafts/plan-for-review.md', kind: 'draft', title: 'Plan 0',
@@ -176,11 +208,15 @@ var __detail = {
     revisions: [{n: 1, t: '2026-12-24T10:00:00Z', tool: 'Write', by: 'session',
                  agent: null, added: 3, removed: 0, has_body: true}],
     edited_outside: false, edited_outside_at: null
-  }
+  },
+  artifacts: [{slug: 'p0', title: 'Plan artifact', url: 'https://claude.ai/artifact/p0', at: '2026-12-24T10:00:00Z'}]
 };
 var __requests = [];
 window.fetch = function (url) {
   __requests.push(String(url));
+  if (String(url).indexOf('/api/plans/counts') === 0) {
+    return Promise.resolve({ok: true, json: function () { return Promise.resolve(__totals); }});
+  }
   if (String(url).indexOf('/api/plans?') === 0) {
     var m = /[?&]offset=(\d+)/.exec(url);
     var off = m ? parseInt(m[1], 10) : 0;
@@ -189,7 +225,18 @@ window.fetch = function (url) {
     return Promise.resolve({ok: true, json: function () { return Promise.resolve({
       plans: page, total: 250, offset: off,
       next_offset: next < 250 ? next : null,
-      counts: __counts, projects: ['alpha', 'beta'], now: 2000100
+      counts: __counts, projects: ['alpha', 'beta'], now: 2000100, totals: __totals
+    }); }});
+  }
+  if (String(url).indexOf('/api/artifacts?') === 0) {
+    var am = /[?&]offset=(\d+)/.exec(url);
+    var aoff = am ? parseInt(am[1], 10) : 0;
+    var apage = __arts.slice(aoff, aoff + 100);
+    var anext = aoff + apage.length;
+    return Promise.resolve({ok: true, json: function () { return Promise.resolve({
+      artifacts: apage, total: 250, offset: aoff,
+      next_offset: anext < 250 ? anext : null,
+      projects: ['alpha', 'beta'], now: 2000100, note: '', totals: __totals
     }); }});
   }
   if (String(url).indexOf('/api/plan?') === 0) {
@@ -197,6 +244,13 @@ window.fetch = function (url) {
   }
   return Promise.resolve({ok: false, json: function () { return Promise.resolve({}); }});
 };
+function __urls(prefix) {
+  return __requests.filter(function (u) { return String(u).indexOf(prefix) === 0; });
+}
+function __lastUrl(prefix) {
+  var list = __urls(prefix);
+  return list.length ? list[list.length - 1] : null;
+}
 
 var __handlers = {};
 var __nav = [];
@@ -245,7 +299,7 @@ function text(node) { return allTextIn(node); }
   window.CR.plans.load();
   await __wait(); await __wait();
   out.firstCount = rows().length;
-  out.firstUrl = __requests[0];
+  out.firstUrl = __urls('/api/plans?')[0];
   out.loadingRow = (function () {
     // The loading row is removed as soon as the page lands; check the
     // non-reset path below instead.
@@ -267,7 +321,7 @@ function text(node) { return allTextIn(node); }
   })();
   await __wait(); await __wait();
   out.secondCount = rows().length;
-  out.secondUrl = __requests[1];
+  out.secondUrl = __lastUrl('/api/plans?');
   out.observedIsRow170 = __io && __io.last === rows()[169];
 
   // Filters ride the query string.
@@ -275,27 +329,27 @@ function text(node) { return allTextIn(node); }
   var awaitingChip = chips.filter(function (c) { return c.getAttribute('data-status') === 'awaiting'; })[0];
   awaitingChip._listeners.click({stopPropagation: function () {}});
   await __wait(); await __wait();
-  out.statusUrl = __requests[__requests.length - 1];
+  out.statusUrl = __lastUrl('/api/plans?');
 
   var select = queryAllReal(slots.plans, '.cr-plans-select')[0];
   select.value = 'alpha';
   select._listeners.change();
   await __wait(); await __wait();
-  out.projectUrl = __requests[__requests.length - 1];
+  out.projectUrl = __lastUrl('/api/plans?');
 
   var search = queryAllReal(slots.plans, '.cr-plans-search')[0];
   window.setTimeout = function (fn) { fn(); return 1; };
   search.value = 'money';
   search._listeners.input();
   await __wait(); await __wait();
-  out.searchUrl = __requests[__requests.length - 1];
+  out.searchUrl = __lastUrl('/api/plans?');
   window.setTimeout = function () { return 0; };
 
   var dates = queryAllReal(slots.plans, '.cr-plans-date');
   dates[0].value = '2026-12-01';
   dates[0]._listeners.change();
   await __wait(); await __wait();
-  out.dateUrl = __requests[__requests.length - 1];
+  out.dateUrl = __lastUrl('/api/plans?');
 
   // Row click expands the inline preview.
   var firstRow = rows()[0];
@@ -337,40 +391,138 @@ function text(node) { return allTextIn(node); }
     var pv = queryAllReal(slots.plans, '.cr-plans-preview').filter(function (p) { return !p.hidden; });
     return pv.length === 1 && allTextIn(pv[0]).indexOf('Plan 0') >= 0;
   }
-  var before = __requests.length;
-  fire({list: 10, plans: 7, sessions: []});           // first counter seen: refresh
+  var before = __urls('/api/plans?').length;
+  fire({list: 10, plans: 7, artifacts: 1, sessions: []}); // first counter seen: refresh
   await __wait(); await __wait();
-  out.eventUrl = __requests[before];
-  out.eventFetches = __requests.length - before;
-  before = __requests.length;
-  fire({list: 11, plans: 7, sessions: ['other']});    // same counter, unlisted session
+  out.eventUrl = __lastUrl('/api/plans?');
+  out.eventFetches = __urls('/api/plans?').length - before;
+  before = __urls('/api/plans?').length;
+  fire({list: 11, plans: 7, artifacts: 1, sessions: ['other']}); // same counter, unlisted session
   await __wait(); await __wait();
-  out.unchangedFetches = __requests.length - before;
-  before = __requests.length;
-  fire({list: 12, plans: 7, sessions: ['sid-5']});    // a listed session changed
+  out.unchangedFetches = __urls('/api/plans?').length - before;
+  before = __urls('/api/plans?').length;
+  fire({list: 12, plans: 7, artifacts: 1, sessions: ['sid-5']}); // a listed session changed
   await __wait(); await __wait();
-  out.listedFetches = __requests.length - before;
+  out.listedFetches = __urls('/api/plans?').length - before;
   __plans.unshift({sid: 'sid-new', title: 'Plan new', project: 'alpha', cwd: '/tmp/pn',
                    path: '/tmp/plans/sid-new-drafts/plan-for-review.md', kind: 'draft',
                    updated_at: 2000050, status: 'awaiting', status_label: 'Awaiting your review',
                    revisions: null, live: false, unread: false});
   __plans[1] = Object.assign({}, __plans[1], {title: 'Plan 0 edited'});
-  before = __requests.length;
-  fire({list: 13, plans: 8, sessions: []});           // the plans counter moved
+  before = __urls('/api/plans?').length;
+  fire({list: 13, plans: 8, artifacts: 1, sessions: []}); // the plans counter moved
   await __wait(); await __wait();
-  out.movedFetches = __requests.length - before;
-  out.movedUrl = __requests[before];
+  out.movedFetches = __urls('/api/plans?').length - before;
+  out.movedUrl = __lastUrl('/api/plans?');
   out.rowsAfter = rows().length;
   out.firstTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[0]);
   out.patchedTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[1]);
   out.previewKept = previewOpen();
   out.scrollKept = slots.plans.scrollTop;
 
-  // The Plans pill counts server rows whose plan.status is "awaiting".
+  function panelFor(tab) {
+    return queryAllReal(slots.plans, '.cr-plans-panel').filter(function (n) {
+      return n.getAttribute('data-tab') === tab;
+    })[0];
+  }
+  // Tab bar: both labels, each reading the route's own `totals`.
+  out.tabLabels = queryAllReal(slots.plans, '.ui-seg__label').map(function (n) { return text(n); });
+  // Decision 2: the Plans tab stays plans-only — no "With artifacts" chip.
+  out.plansChipsText = text(queryAllReal(slots.plans, '.cr-plans-chips')[0]);
+
+  // Switch to the Artifacts tab: its own route, rows and preview.
+  var plansPanel = panelFor('plans');
+  var artsPanel = panelFor('artifacts');
+  var segItems = queryAllReal(slots.plans, '.ui-seg__item');
+  var artSeg = segItems.filter(function (b) { return b.getAttribute('data-value') === 'artifacts'; })[0];
+  artSeg._listeners.click({stopPropagation: function () {}});
+  await __wait(); await __wait();
+  out.artPanelVisible = artsPanel ? artsPanel.hidden === false : null;
+  out.plansPanelHidden = plansPanel ? plansPanel.hidden === true : null;
+  out.plansTabState = uiState.get('plansTab');
+  out.artsUrl = __lastUrl('/api/artifacts?');
+  out.artsRows = queryAllReal(artsPanel, '.cr-plans-row').length;
+  out.artsFirstTitle = text(queryAllReal(artsPanel, '.cr-plans-row-title')[0]);
+  out.artsFirstChip = text(queryAllReal(artsPanel, '.cr-plans-artn')[0]);
+  out.artsHasPlanChip = queryAllReal(artsPanel, '.cr-plans-hasplan').length;
+  out.artsFilterBar = text(queryAllReal(slots.plans, '.cr-plans-filterhost')[0]);
+  var artsSearch = queryAllReal(slots.plans, '.cr-plans-search')[0];
+  out.artsSearchPlaceholder = artsSearch ? artsSearch.getAttribute('placeholder') : null;
+  // Row 70 on the artifacts tab fetches the next 100 too.
+  __io.cb([{isIntersecting: true}]);
+  await __wait(); await __wait();
+  out.artsSecondUrl = __lastUrl('/api/artifacts?');
+  out.artsSecondCount = queryAllReal(artsPanel, '.cr-plans-row').length;
+  // Preview: the session's artifact list (Open link + Copy) plus Open session
+  // and the shared Resume split.
+  var artRow = queryAllReal(artsPanel, '.cr-plans-row')[0];
+  artRow._listeners.click({target: artRow, stopPropagation: function () {}});
+  await __wait();
+  var artPreview = queryAllReal(artsPanel, '.cr-plans-preview').filter(function (p) { return !p.hidden; })[0];
+  out.artPreviewText = artPreview ? text(artPreview) : '';
+  out.artPreviewLinks = artPreview ? queryAllReal(artPreview, '.plan-art-title').length : 0;
+  var artCopies = artPreview ? queryAllReal(artPreview, '.plan-art-copy') : [];
+  out.artPreviewCopy = artCopies.length;
+  out.artPreviewCopyAria = artCopies.length ? artCopies[0].getAttribute('aria-label') : null;
+  out.artPreviewResume = artPreview ? queryAllReal(artPreview, '.tsplit').length : 0;
+  out.artPreviewOpen = artPreview ? queryAllReal(artPreview, '.cr-plans-open-session').length : 0;
+  var artOpenBtn = artPreview ? queryAllReal(artPreview, '.cr-plans-open-session')[0] : null;
+  __navOpen.length = 0;
+  if (artOpenBtn) artOpenBtn._listeners.click({stopPropagation: function () {}});
+  out.artOpenNav = __navOpen[__navOpen.length - 1] || null;
+
+  // A hidden tab skips events refreshes: while Artifacts is shown, a moved
+  // `plans` counter refreshes Plans only; a moved `artifacts` counter
+  // refreshes the shown Artifacts tab.
+  var aBefore = __urls('/api/artifacts?').length;
+  var pBefore = __urls('/api/plans?').length;
+  fire({list: 20, plans: 9, sessions: []});
+  await __wait(); await __wait();
+  out.artsAfterPlansEvent = __urls('/api/artifacts?').length - aBefore;
+  out.plansAfterPlansEvent = __urls('/api/plans?').length - pBefore;
+  aBefore = __urls('/api/artifacts?').length;
+  fire({list: 21, plans: 9, artifacts: 4, sessions: []});
+  await __wait(); await __wait();
+  out.artsAfterArtEvent = __urls('/api/artifacts?').length - aBefore;
+
+  // A remount restores the tab from uiState.
+  var root2 = makeReal('div');
+  docBody.appendChild(root2);
+  window.CR.plans.mount(root2, ctx);
+  await __wait(); await __wait();
+  out.remountTab = uiState.get('plansTab');
+  out.remountArtPanelVisible = (function () {
+    var p = queryAllReal(root2, '.cr-plans-panel').filter(function (n) {
+      return n.getAttribute('data-tab') === 'artifacts';
+    })[0];
+    return p ? p.hidden === false : null;
+  })();
+  // showTab (the target of UI.nav's `tab` arg) also switches.
+  window.CR.plans.showTab('plans');
+  window.CR.plans.showTab('artifacts');
+  out.showTabState = uiState.get('plansTab');
+
+  // The Plans pill shows the server's total (plans + artifacts), refetched
+  // when the events counters move, and never reduced from /api/list rows.
+  await __wait(); await __wait();
   window.CR.board.update({sessions: __BOARD_SESSIONS__, now: 2000100});
   var pills = queryAllReal(root, '.cr-pill');
   var plansPill = pills.filter(function (p) { return text(p).indexOf('Plans') === 0; })[0];
   out.pillCountText = plansPill && plansPill.lastChild ? plansPill.lastChild.textContent : null;
+  out.pillDotHidden = (function () {
+    var d = queryAllReal(plansPill, '.cr-pill-indexing')[0];
+    return d ? d.hidden : null;
+  })();
+  // While the artifact index builds: plans-only total + the indexing marker.
+  __totals = { plans: 250, artifacts: 500, artifacts_ready: false, built_pct: 42, total: 250 };
+  fire({list: 30, plans: 10, artifacts: 5, sessions: []});
+  await __wait(); await __wait();
+  window.CR.board.update({sessions: __BOARD_SESSIONS__, now: 2000100});
+  out.pillIndexingText = plansPill.lastChild.textContent;
+  out.pillIndexingDotHidden = (function () {
+    var d = queryAllReal(plansPill, '.cr-pill-indexing')[0];
+    return d ? d.hidden : null;
+  })();
 
   console.log('===PLANS_INDEX===' + JSON.stringify(out));
 })().catch(function (e) {
@@ -468,8 +620,51 @@ class TestPlansIndexRender(unittest.TestCase):
         self.assertTrue(self.out["previewKept"])
         self.assertEqual(self.out["scrollKept"], 500)
 
-    def test_pill_count_is_the_server_awaiting_rows(self):
-        self.assertEqual(self.out["pillCountText"], "2")
+    def test_tab_bar_reads_totals_and_plans_tab_stays_plans_only(self):
+        self.assertEqual(self.out["tabLabels"], ["Plans 250", "Artifacts 500"])
+        self.assertNotIn("With artifacts", self.out["plansChipsText"])
+
+    def test_artifacts_tab_has_its_own_route_rows_and_paging(self):
+        self.assertIs(self.out["artPanelVisible"], True)
+        self.assertIs(self.out["plansPanelHidden"], True)
+        self.assertEqual(self.out["plansTabState"], "artifacts")
+        self.assertIn("/api/artifacts?", self.out["artsUrl"])
+        self.assertIn("offset=0", self.out["artsUrl"])
+        self.assertEqual(self.out["artsRows"], 100)
+        self.assertEqual(self.out["artsFirstTitle"], "Art session 0")
+        self.assertIn("2 artifacts", self.out["artsFirstChip"])
+        self.assertGreater(self.out["artsHasPlanChip"], 0)
+        self.assertEqual(self.out["artsSearchPlaceholder"], "Search artifacts…")
+        self.assertIn("offset=100", self.out["artsSecondUrl"])
+        self.assertEqual(self.out["artsSecondCount"], 200)
+
+    def test_artifacts_preview_shows_artifacts_open_copy_and_actions(self):
+        self.assertIn("Artifact 0 A", self.out["artPreviewText"])
+        self.assertEqual(self.out["artPreviewLinks"], 2)
+        self.assertEqual(self.out["artPreviewCopy"], 2)
+        self.assertEqual(self.out["artPreviewCopyAria"], "Copy link")
+        self.assertEqual(self.out["artPreviewResume"], 1)
+        self.assertEqual(self.out["artPreviewOpen"], 1)
+        # A has_plan session opens the detail at the Plan panel.
+        self.assertEqual(self.out["artOpenNav"], ["session", {"id": "art-0", "panel": "agentplan"}])
+
+    def test_hidden_tab_skips_events_until_shown(self):
+        self.assertEqual(self.out["artsAfterPlansEvent"], 0)
+        self.assertEqual(self.out["plansAfterPlansEvent"], 0)
+        self.assertEqual(self.out["artsAfterArtEvent"], 1)
+
+    def test_remount_restores_tab_and_show_tab_switches(self):
+        self.assertEqual(self.out["remountTab"], "artifacts")
+        self.assertIs(self.out["remountArtPanelVisible"], True)
+        self.assertEqual(self.out["showTabState"], "artifacts")
+
+    def test_pill_shows_server_total(self):
+        self.assertEqual(self.out["pillCountText"], "750")
+        self.assertIs(self.out["pillDotHidden"], True)
+
+    def test_pill_while_indexing_shows_plans_only_with_marker(self):
+        self.assertEqual(self.out["pillIndexingText"], "250")
+        self.assertIs(self.out["pillIndexingDotHidden"], False)
 
 
 if __name__ == "__main__":

@@ -52,6 +52,22 @@
   gap: 10px 14px;
 }
 
+.tracker-next .cr-plans-tabs {
+  display: flex;
+}
+
+.tracker-next .cr-plans-filterhost {
+  display: flex;
+}
+
+.tracker-next .cr-plans-panel {
+  display: block;
+}
+
+.tracker-next .cr-plans-panel[hidden] {
+  display: none;
+}
+
 .tracker-next .cr-plans-chips {
   display: inline-flex;
   flex-wrap: wrap;
@@ -156,6 +172,27 @@
   display: inline-flex;
 }
 
+.tracker-next .cr-plans-row-art {
+  flex: 0 1 auto;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-artifact);
+  font-size: 12px;
+}
+
+.tracker-next .cr-plans-hasplan,
+.tracker-next .cr-plans-artn,
+.tracker-next .cr-plans-preview-project,
+.tracker-next .cr-plans-preview-n {
+  flex: 0 0 auto;
+}
+
+.tracker-next .cr-plans-live {
+  flex: 0 0 auto;
+}
+
 .tracker-next .cr-plans-caret {
   flex: 0 0 auto;
   color: var(--text-faint);
@@ -219,6 +256,12 @@
   padding: 14px 8px;
   color: var(--text-muted);
   font-size: 12.5px;
+}
+
+.tracker-next .cr-plans-note {
+  margin-top: 4px;
+  color: var(--text-faint);
+  font-size: 12px;
 }
 
 .tracker-next .cr-plans-empty {

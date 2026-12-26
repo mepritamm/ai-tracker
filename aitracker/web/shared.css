@@ -188,5 +188,19 @@
 .planrevs .planrev--outside{border-style:dashed;color:var(--text-awaiting)}
 #planwide-modal .modal.plan-wide{width:min(1100px,92vw);max-width:92vw}
 
+/* Artifacts section under a plan (PlanReader.artifactList): both views render
+ * it, so it lives here. Colours come from the --*-artifact tokens only. */
+.plan-arts{margin-top:10px;padding:10px clamp(14px,3vw,34px) 12px;border-top:1px solid var(--line-subtle);background:var(--surface-artifact)}
+.plan-arts[hidden]{display:none}
+.plan-arts-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.plan-arts-lbl{font-size:10px;letter-spacing:.5px;text-transform:uppercase;color:var(--text-artifact);font-weight:700}
+.plan-arts-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.plan-art{display:flex;align-items:center;gap:10px;min-width:0}
+.plan-art-title{flex:1;min-width:0;color:var(--text-artifact);text-decoration:none;font-size:12.5px;overflow-wrap:anywhere}
+.plan-art-title:hover{text-decoration:underline}
+.plan-art-time{flex:0 0 auto;font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--text-faint);white-space:nowrap}
+.plan-art-copy{flex:0 0 auto}
+.plan-arts-more{margin-top:6px}
+
 /* read-only: the one universal split rule (kept last, as in app.css) */
 html.tracker-readonly .tsplit{display:none!important}

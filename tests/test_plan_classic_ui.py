@@ -184,6 +184,42 @@ class ClassicPlanCardTests(unittest.TestCase):
         self.assertIn('card.classList.remove("span2")', card)
         self.assertIn('plan.status==="awaiting"', card)
 
+    def test_artifacts_section_sits_under_the_plan(self):
+        card = _websrc.find_def("renderPlanCard")[1]
+        self.assertIn("planArtifactsPaint(sid,now)", card)
+        paint = _websrc.find_def("planArtifactsPaint")[1]
+        self.assertIn("lastData.artifacts", paint)
+        self.assertIn('$("planarts")', paint)
+        self.assertIn("PlanReader.artifactList(arts,", paint)
+        self.assertIn("host.hidden=!node", paint)
+        # No plan card is shown when there is no plan, and the section is
+        # cleared with it.
+        self.assertIn("arts.hidden=true;arts.innerHTML=\"\";arts._artsSig=\"\"", card)
+        html = _websrc.read("index.html")
+        self.assertIn("id=planarts", html)
+        self.assertLess(html.index("id=plandiff"), html.index("id=planarts"))
+        self.assertLess(html.index("id=planarts"), html.index("class=planfile"))
+
+    def test_artifact_list_is_shared_token_only_and_accessible(self):
+        shared = _websrc.read("shared.js")
+        start = shared.index("function artifactList(list,opts){")
+        art = shared[start:shared.index("return host;", start)]
+        self.assertIn('"Artifacts ("+list.length+")"', art)
+        self.assertIn('target:"_blank"', art)
+        self.assertIn('rel:"noopener"', art)
+        self.assertIn('aria-label","Copy link"', art)
+        self.assertNotIn("title:", art)
+        # A blank artifact title falls back to its slug (the server can send "").
+        self.assertIn('String(title).trim() === ""', art)
+        self.assertIn("title = a.slug || a.url", art)
+        # Both views render it, so its styles are the Shared module's.
+        css = _websrc.read("shared.css")
+        self.assertIn(".plan-arts{", css)
+        self.assertIn(".plan-art-title{", css)
+        self.assertIn("var(--surface-artifact)", css)
+        self.assertIn("var(--text-artifact)", css)
+        self.assertNotRegex(_websrc.read("app.css"), r"\.plan-arts\s*\{")
+
 
 class PlanHostTests(unittest.TestCase):
     def test_index_has_the_card_and_required_ids(self):

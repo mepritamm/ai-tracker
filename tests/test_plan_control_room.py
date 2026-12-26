@@ -168,6 +168,17 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
                          r'\.cr \.crd-panel\[data-panel="agentplan"\] \.plan-body\s*\{[^}]*max-height')
         self.assertRegex(self.css, r"\.cr \.crd-plan-revs\s*\{")
 
+    def test_artifacts_section_renders_under_the_plan(self):
+        # The panel is a second consumer of the session's artifacts, via the
+        # shared PlanReader section — never a second implementation.
+        self.assertIn("session.artifacts", self.render)
+        self.assertIn('"crd-plan-arts"', self.render)
+        self.assertIn("pv.artifactList(arts,", self.render)
+        self.assertIn("artsHost.hidden = !artsNode", self.render)
+        self.assertIn("crd-plan-arts", self.css)
+        self.assertRegex(self.css, r"\.cr \.crd-plan-arts \.plan-arts\s*\{")
+        self.assertIn("var(--line-artifact)", self.css)
+
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class ControlRoomPlanRenderTests(unittest.TestCase):

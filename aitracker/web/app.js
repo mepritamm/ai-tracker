@@ -1443,6 +1443,7 @@ function renderPlanCard(plan,now){
     card.style.display="none";
     const res=$("planres"); if(res)res.textContent="";
     const revs=$("planrevs"); if(revs)revs._planRevSig="";
+    const arts=$("planarts"); if(arts){arts.hidden=true;arts.innerHTML="";arts._artsSig="";}
     planBodyPaint={sid:"",updatedAt:undefined,body:undefined};
     PlanReader.closeWideFor("classic");
     return;
@@ -1490,7 +1491,23 @@ function renderPlanCard(plan,now){
   }
   PlanReader.renderRevisions(plan,sid,now,{el:$("planrevs"),onPick:n=>openPlanWide(n)});
   planInlineDiff(plan,sid);
+  planArtifactsPaint(sid,now);
   renderPlanResume(sid);
+}
+// "Artifacts (N)" under the plan body: the shared PlanReader section, fed by
+// the session detail's own artifacts (the server owns the list). Rebuilt only
+// when the session or the list changed, so the 2s poll leaves it alone.
+function planArtifactsPaint(sid,now){
+  const host=$("planarts");
+  if(!host)return;
+  const arts=(lastData&&Array.isArray(lastData.artifacts))?lastData.artifacts:[];
+  const sig=sid+"|"+JSON.stringify(arts.map(a=>[a&&a.slug,a&&a.title,a&&a.url,a&&a.at]));
+  if(host._artsSig===sig)return;
+  host._artsSig=sig;
+  host.innerHTML="";
+  const node=PlanReader.artifactList(arts,{now:now,label:"Plan artifacts"});
+  if(node)host.appendChild(node);
+  host.hidden=!node;
 }
 // The classic card's wide reader: the shared dialog, reading the classic selection.
 function openPlanWide(rev){
