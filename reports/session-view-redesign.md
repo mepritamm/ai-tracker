@@ -274,7 +274,7 @@ Contract, verbatim (2026-12-26):
 - `test_cr_detail_latest_and_now.test_crd_now_css_rule_exists_with_expected_chrome` — RED with the Now card's
   `margin: 16px 0 0` reverted to `16px 24px 0`.
 
-### Measurements (headless Chrome, CDP; worktree server 8900 vs base dc1e914 server 8901, same session aio-4881)
+### Measurements (headless Chrome, CDP; worktree server 8900 vs base dc1e914 server 8901, same test session)
 
 | viewport / rail | right column width before → after | label–panel right gap before → after |
 |---|---|---|
