@@ -7,11 +7,18 @@ preview with the shared Resume split and Open session, and live refresh from
 the /api/events bridge (no second EventSource).
 """
 import json
+import re
 import unittest
 
 from tests import _websrc
 from tests.test_cr_rail_polish import _HAS_NODE, _run_node, make_session
 from tests.test_cr_rail_cap_and_selection import _dom_preamble, _DOM_MID, _bundle_js
+
+
+def _css_block(css, selector):
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    m = re.search(re.escape(selector) + r"(?:\s*,[^{]+)?\s*\{([^}]*)\}", css)
+    return m.group(1) if m else ""
 
 
 class PlansIndexSourceTests(unittest.TestCase):
@@ -106,11 +113,34 @@ class PlansIndexSourceTests(unittest.TestCase):
         self.assertIn(".cr-plans", css)
         self.assertIn("max-width: 1280px", css)
         self.assertIn("var(--surface-sunken)", css)
-        # The slot must be a flex column or the list's flex:1 has no definite
-        # height and the rows overflow the clipped slot instead of scrolling.
         # :not([hidden]) keeps the hidden rule winning while the view is away.
         self.assertIn(".cr-view#cr-view-plans:not([hidden])", css)
         self.assertIn("flex-direction: column", css)
+
+    def test_plans_view_has_one_page_scroller(self):
+        # One scroller: the view slot. The heading, the filters, the rows and
+        # the side gutters all scroll with the wheel, and the expanded preview
+        # flows in the page instead of being a second nested scroller.
+        css = _websrc.read("ext_plans.css")
+        slot = _css_block(css, ".tracker-next .cr-view#cr-view-plans:not([hidden])")
+        self.assertIn("display: block", slot)
+        self.assertIn("overflow-y: auto", slot)
+        self.assertNotIn("overflow: hidden", slot)
+        # Neither the wrapper nor the row list declares its own vertical scroll.
+        for selector in (".tracker-next .cr-plans", ".tracker-next .cr-plans-list"):
+            block = _css_block(css, selector)
+            self.assertTrue(block, selector)
+            self.assertNotRegex(block, r"overflow(?:-y)?\s*:\s*(?:auto|scroll)", selector)
+        # The filter bar stays visible while the page scrolls, on theme tokens.
+        head = _css_block(css, ".tracker-next .cr-plans-head")
+        self.assertIn("position: sticky", head)
+        self.assertIn("top: 0", head)
+        self.assertIn("z-index: var(--z-sticky)", head)
+        self.assertIn("background: var(--surface-page-tex)", head)
+        # The inline preview's plan body flows in the page.
+        preview = _css_block(css, ".tracker-next .cr-plans-preview-body")
+        self.assertIn("max-height: none", preview)
+        self.assertIn("overflow: visible", preview)
 
 
 _DRIVER = r"""
@@ -223,6 +253,7 @@ function text(node) { return allTextIn(node); }
   })();
   out.observedIndex = __io ? __io.observed.indexOf(__io.last) : -1;
   out.observedIsRow70 = __io && __io.last === rows()[69];
+  out.observerRootIsSlot = !!(__io && __io.opts && __io.opts.root === slots.plans);
   out.chipText = text(queryAllReal(slots.plans, '.cr-plans-chips')[0]);
   out.projectOptions = queryAllReal(slots.plans, '.cr-plans-select')[0]._children.map(function (o) {
     return o._children[0] ? o._children[0].textContent : '';
@@ -300,7 +331,7 @@ function text(node) { return allTextIn(node); }
   row0._listeners.click({target: row0, stopPropagation: function () {}});
   await __wait(); await __wait();
   var list = queryAllReal(slots.plans, '.cr-plans-list')[0];
-  list.scrollTop = 500;
+  slots.plans.scrollTop = 500;
   function fire(data) { __handlers['events:v'].forEach(function (fn) { fn(data); }); }
   function previewOpen() {
     var pv = queryAllReal(slots.plans, '.cr-plans-preview').filter(function (p) { return !p.hidden; });
@@ -333,7 +364,7 @@ function text(node) { return allTextIn(node); }
   out.firstTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[0]);
   out.patchedTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[1]);
   out.previewKept = previewOpen();
-  out.scrollKept = list.scrollTop;
+  out.scrollKept = slots.plans.scrollTop;
 
   // The Plans pill counts server rows whose plan.status is "awaiting".
   window.CR.board.update({sessions: __BOARD_SESSIONS__, now: 2000100});
@@ -375,6 +406,12 @@ class TestPlansIndexRender(unittest.TestCase):
         self.assertIn("offset=0", self.out["firstUrl"])
         self.assertIn("limit=100", self.out["firstUrl"])
         self.assertTrue(self.out["observedIsRow70"])
+
+    def test_row70_observer_roots_on_the_view(self):
+        # The view slot is the one page-level scroller, so the sentinel must be
+        # observed against it, never against the inner .cr-plans-list box.
+        self.assertTrue(self.out.get("observerRootIsSlot"),
+                        "row-70 observer must root on the mounted view slot")
 
     def test_second_page_appends_and_shows_loading_row(self):
         self.assertEqual(self.out["loadingRowWhileFetching"], "loading next 100")

@@ -7,29 +7,30 @@
  * from tokens only (test_ui_modules ratchet). */
 
 .tracker-next .cr-view#cr-view-plans:not([hidden]) {
-  /* The slot is a flex item of .cr-content; it must itself be a flex column
-   * or .cr-plans/.cr-plans-list's flex:1 never gets a definite height and
-   * the list grows past the clipped slot instead of scrolling. :not([hidden])
-   * keeps .cr-view[hidden]{display:none} winning while the view is hidden. */
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  /* The slot is the ONE page scroller for the Plans view: the wheel scrolls
+   * from the heading, the filter bar, the rows and the side gutters alike.
+   * Block layout (not a flex column), so the content flows in the page and
+   * the slot owns the scrollbar. :not([hidden]) keeps .cr-view[hidden]'s
+   * display:none winning while the view is away. */
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .tracker-next .cr-plans {
-  flex: 1;
-  min-height: 0;
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
   padding: 18px clamp(14px, 3vw, 34px) 0;
   box-sizing: border-box;
 }
 
 .tracker-next .cr-plans-head {
-  flex: 0 0 auto;
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background: var(--surface-page-tex);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -88,10 +89,6 @@
 }
 
 .tracker-next .cr-plans-list {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
   padding: 4px 0 24px;
 }
 
@@ -198,7 +195,10 @@
 
 .tracker-next .cr-plans-preview-body {
   margin-top: 10px;
-  max-height: min(70vh, 900px);
+  /* The plan flows in the page (the slot is the one scroller); code blocks
+   * and tables keep their own horizontal-only overflow. */
+  max-height: none;
+  overflow: visible;
 }
 
 .tracker-next .cr-plans-rev-body {

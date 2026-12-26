@@ -247,19 +247,27 @@ window.CR.plans = (function () {
 
   function armObserver() {
     if (typeof IntersectionObserver !== 'function' || !els.list) return;
-    if (!rowObserver) {
-      try {
-        rowObserver = new IntersectionObserver(function (entries) {
-          try {
-            (entries || []).forEach(function (en) {
-              if (en && en.isIntersecting && nextOffset != null && !pageLoading) load(false);
-            });
-          } catch (e) {}
-        }, { root: els.list, rootMargin: '0px', threshold: 0 });
-      } catch (e) {
-        rowObserver = null;
-        return;
-      }
+    // The view slot is the one page-level scroller (ext_plans.css), so row 70
+    // is observed against it, never against the inner list. The rootMargin is
+    // the sticky filter bar's height, so the sentinel fires as it clears the
+    // bar rather than behind it.
+    var slot = els.scroller || els.list;
+    var margin = (els.head && els.head.offsetHeight ? Math.round(els.head.offsetHeight) : 0) + 'px';
+    if (rowObserver) {
+      try { rowObserver.disconnect(); } catch (e) {}
+      rowObserver = null;
+    }
+    try {
+      rowObserver = new IntersectionObserver(function (entries) {
+        try {
+          (entries || []).forEach(function (en) {
+            if (en && en.isIntersecting && nextOffset != null && !pageLoading) load(false);
+          });
+        } catch (e) {}
+      }, { root: slot, rootMargin: margin, threshold: 0 });
+    } catch (e) {
+      rowObserver = null;
+      return;
     }
     if (sentinel) {
       try { rowObserver.unobserve(sentinel); } catch (e) {}
@@ -313,6 +321,28 @@ window.CR.plans = (function () {
       });
   }
 
+  // Keep the expanded row's top just under the sticky filter bar: the preview
+  // flows in the page (it is not a second scroller), so the reader starts at
+  // the plan's first line.
+  function scrollToRowTop(nodes) {
+    var slot = els.scroller;
+    if (!slot || !nodes || !nodes.item) return;
+    var headH = (els.head && els.head.offsetHeight) || 0;
+    try {
+      if (typeof nodes.item.getBoundingClientRect === 'function' &&
+          typeof slot.getBoundingClientRect === 'function' &&
+          typeof slot.scrollTop === 'number') {
+        var delta = nodes.item.getBoundingClientRect().top -
+          slot.getBoundingClientRect().top - headH;
+        slot.scrollTop = Math.max(0, (slot.scrollTop || 0) + delta);
+        return;
+      }
+      if (typeof nodes.item.offsetTop === 'number' && typeof slot.scrollTop === 'number') {
+        slot.scrollTop = Math.max(0, nodes.item.offsetTop - headH);
+      }
+    } catch (e) {}
+  }
+
   function renderPreview(nodes, plan) {
     clear(nodes.preview);
     if (!plan) {
@@ -335,7 +365,6 @@ window.CR.plans = (function () {
     } catch (e) {
       body.textContent = text;
     }
-    body.scrollTop = 0;
     nodes.preview.appendChild(body);
 
     if (window.PlanReader.revisions(plan).length) {
@@ -366,6 +395,7 @@ window.CR.plans = (function () {
       nodes.preview.appendChild(h('div', { class: 'planfile' },
         [h('span', { class: 'planpath' }, [plan.path])]));
     }
+    scrollToRowTop(nodes);
   }
 
   function showRevision(plan, n, diff) {
@@ -411,7 +441,8 @@ window.CR.plans = (function () {
         planCounts = data.counts || planCounts;
         projects = Array.isArray(data.projects) ? data.projects : projects;
         var list = els.list;
-        var top = list.scrollTop || 0, height = list.scrollHeight || 0;
+        var scrollEl = els.scroller || list;
+        var top = scrollEl.scrollTop || 0, height = scrollEl.scrollHeight || 0;
         var fresh = [];
         data.plans.forEach(function (p) {
           if (!p || !p.sid) return;
@@ -443,7 +474,7 @@ window.CR.plans = (function () {
         }
         renderChips();
         renderProjects();
-        if (top > 0) list.scrollTop = top + Math.max(0, (list.scrollHeight || 0) - height);
+        if (top > 0) scrollEl.scrollTop = top + Math.max(0, (scrollEl.scrollHeight || 0) - height);
       })
       .catch(function () {});
   }
@@ -526,6 +557,7 @@ window.CR.plans = (function () {
     rowNodes = {};
     var page = h('div', { class: 'cr-plans' });
     var head = h('div', { class: 'cr-plans-head' });
+    els.head = head;
     head.appendChild(h('h1', { class: 'cr-plans-heading' }, ['Plans']));
     var bar = h('div', { class: 'cr-plans-filters' });
 
@@ -582,6 +614,7 @@ window.CR.plans = (function () {
 
   function mount(node, context) {
     root = node;
+    els.scroller = node; // the view slot is the one page-level scroller
     ctx = context || null;
     build();
     if (mounted) return;

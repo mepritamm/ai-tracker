@@ -978,7 +978,8 @@ class TestHelpSourceContracts(unittest.TestCase):
         self.assertEqual(_read("aitracker", "web", "ext_zz_insights.css").splitlines()[0],
                          "#cr-view-insights { overflow:auto; }")
         plans = _read("aitracker", "web", "ext_plans.css")
-        self.assertIn("overflow-y: auto", _css_block(plans, ".tracker-next .cr-plans-list"))
+        self.assertIn("overflow-y: auto",
+                      _css_block(plans, ".tracker-next .cr-view#cr-view-plans:not([hidden])"))
         detail = _read("aitracker", "web", "ext_cr_detail.css")
         self.assertIn("overflow-y: auto", detail)
         # the help fix is scoped to its own slot: no shared .cr-view override.
