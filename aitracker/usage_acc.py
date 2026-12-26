@@ -522,8 +522,9 @@ def artifacts_by_session(limit_per=20):
 
 
 def artifact_count():
-    """Every distinct (sid, slug) artifact in the rollup; 0 when the cache is missing/stale."""
-    rows = _read_snapshot('SELECT COUNT(*) FROM (SELECT DISTINCT u.sid, a.slug FROM arts a '
+    """Every distinct artifact slug in the rollup (one artifact edited across sessions
+    counts once); 0 when the cache is missing/stale."""
+    rows = _read_snapshot('SELECT COUNT(*) FROM (SELECT DISTINCT a.slug FROM arts a '
                           'JOIN ucur u ON u.doc=a.doc)')
     return int(rows[0][0]) if rows else 0
 

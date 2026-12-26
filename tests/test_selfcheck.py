@@ -228,13 +228,33 @@ def _run():
     assert arts_out[1]["title"] == "New title" and arts_out[1]["url"] == "https://claude.ai/artifact/aaa", arts_out
     assert set(arts_out[0]) == {"slug", "title", "url", "at"}, arts_out
 
-    # declare_capabilities is a publish call too (its successful result carries a claude.ai url)
+    # A successful edit_version result has the real publish shape: one text block
+    # whose JSON carries top-level slug/title/url among many other keys. Keys from
+    # a real result on disk; every value here invented.
+    ev_payload = {"appliedOver": "1000-aaaa", "contract": "0.0.0", "favicon": "",
+                  "folder_audience": "owner", "history": ["1001-bbbb", "1000-aaaa"],
+                  "icon": "Shapes", "minContract": "0.0.0", "own_file_count": 1,
+                  "preferredContract": "0.2.100", "read": "owner", "seq": 2,
+                  "slug": "slug-ev", "title": "Edited page",
+                  "updated_at": "2026-06-22T10:13:00Z",
+                  "url": "https://claude.ai/artifact/eeee", "version": "1001-bbbb",
+                  "wake": {"reason": "no_address", "state": "not_armed"}}
     with open(apath, "a") as f:
-        for o in (_art_use("dc1", "2026-06-22T10:13:00Z", "mcp__claude-artifacts__declare_capabilities"),
-                  _art_res("dc1", "2026-06-22T10:13:01Z", "slug-dc", "Declared", "https://claude.ai/artifact/cap")):
+        for o in (_art_use("ev1", "2026-06-22T10:13:00Z", "mcp__claude-artifacts__edit_version"),
+                  {"type": "user", "timestamp": "2026-06-22T10:13:01Z", "message": {"content": [{
+                      "type": "tool_result", "tool_use_id": "ev1",
+                      "content": [{"type": "text", "text": json.dumps(ev_payload)}]}]}}):
             f.write(json.dumps(o) + "\n")
-    _dc = next(a for a in parse_session(apath)["artifacts"] if a["slug"] == "slug-dc")
-    assert _dc["url"] == "https://claude.ai/artifact/cap", _dc
+    _ev = next(a for a in parse_session(apath)["artifacts"] if a["slug"] == "slug-ev")
+    assert _ev["title"] == "Edited page" and _ev["url"] == "https://claude.ai/artifact/eeee", _ev
+
+    # declare_capabilities creates no artifact, so a publish-shaped result from it
+    # must not be counted as one.
+    with open(apath, "a") as f:
+        for o in (_art_use("dc1", "2026-06-22T10:14:00Z", "mcp__claude-artifacts__declare_capabilities"),
+                  _art_res("dc1", "2026-06-22T10:14:01Z", "slug-dc", "Declared", "https://claude.ai/artifact/cap")):
+            f.write(json.dumps(o) + "\n")
+    assert not any(a["slug"] == "slug-dc" for a in parse_session(apath)["artifacts"])
 
     # heartbeat: a main transcript + an agent transcript, each with one message split over two
     # lines sharing a message.id (a usage block on both). Main row == `tokens`; the agent counts once.

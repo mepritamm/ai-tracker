@@ -878,6 +878,25 @@ class ArtifactRollupTests(unittest.TestCase):
         self.assertEqual(('s1', 'My page', 'https://claude.ai/artifact/x'), (slug, title, url))
         self.assertGreater(at, 0)
 
+    def test_artifact_count_counts_distinct_slugs_across_sessions(self):
+        # One artifact edited in two sessions is one artifact for the pill
+        # total, while each session still keeps its own row.
+        root, path, proj = self._project()
+        path2 = os.path.join(proj, 's2.jsonl')
+        with open(path, 'w') as f:
+            for r in self._pub('t1', '2026-07-13T12:00:01Z',
+                               {'slug': 'shared', 'title': 'A', 'url': 'https://claude.ai/artifact/x'}):
+                f.write(json.dumps(r) + '\n')
+        with open(path2, 'w') as f:
+            for r in (_use('t2', 'mcp__claude-artifacts__edit_version', '2026-07-13T12:05:00Z'),
+                      _res('2026-07-13T12:05:01Z', 't2', json.dumps(
+                          {'slug': 'shared', 'title': 'A2', 'url': 'https://claude.ai/artifact/x'}))):
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        by_session, _ = usage_acc.artifacts_by_session()
+        self.assertEqual({'s', 's2'}, set(by_session))
+        self.assertEqual(1, usage_acc.artifact_count())
+
     def test_error_result_and_read_tool_add_nothing(self):
         root, path, _ = self._project()
         err = {'type': 'user', 'timestamp': '2026-07-13T12:00:01Z', 'message': {'content': [

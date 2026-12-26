@@ -664,10 +664,11 @@ class RouteTests(_Env):
 
 class _FakeAcc:
     """Stand-in for usage_acc: the rollup the index reads, without a SQLite cache."""
-    def __init__(self, by_session, totals=None, pct=100):
+    def __init__(self, by_session, totals=None, pct=100, state=None):
         self._by = by_session
         self._totals = totals or {sid: len(v) for sid, v in by_session.items()}
         self._pct = pct
+        self._state = state or ("ready" if pct >= 100 else "building")
 
     def artifacts_by_session(self, limit_per=20):
         return ({sid: list(v)[:limit_per] for sid, v in self._by.items()}, dict(self._totals))
@@ -676,7 +677,7 @@ class _FakeAcc:
         return sum(len(v) for v in self._by.values())
 
     def status(self):
-        return {"built_pct": self._pct}
+        return {"built_pct": self._pct, "state": self._state}
 
 
 def _art(slug, title, at):
@@ -758,6 +759,20 @@ class ArtifactIndexTests(_Env):
         with mock.patch.object(plans, "_usage_acc", lambda: self._fake(pct=10)):
             c = plans.counts()
         self.assertEqual((1, 1, False), (c["plans"], c["total"], c["artifacts_ready"]))
+
+    def test_stale_capped_sweep_is_still_ready(self):
+        # A live transcript keeps every sweep `incomplete`, so built_pct caps at
+        # 99 and state is 'stale'. That is a completed first build, not a
+        # still-building index — the pill must include the artifacts.
+        self.write_plan("# P\n")
+        acc = _FakeAcc({SID: [_art("a", "Plan page", _A1)]}, pct=99, state="stale")
+        with mock.patch.object(plans, "_usage_acc", lambda: acc), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            c = plans.counts()
+            note = plans.list_artifacts()["note"]
+        self.assertTrue(c["artifacts_ready"])
+        self.assertEqual(2, c["total"])          # 1 plan + 1 artifact
+        self.assertEqual("", note)
 
     def test_totals_ride_both_routes(self):
         self.write_plan("# P\n")

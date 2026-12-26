@@ -583,6 +583,7 @@ window.CR.plans = (function () {
           renderChips();
           renderProjects();
           if (top > 0) scrollEl.scrollTop = top + Math.max(0, (scrollEl.scrollHeight || 0) - height);
+          armObserver(); // rows were replaced in place; re-target the row-70 sentinel
         })
         .catch(function () {});
     }
@@ -737,8 +738,16 @@ window.CR.plans = (function () {
       onEvents: onEvents,
       setVisible: function (on) {
         index.visible = !!on;
-        if (on) armObserver();
-        else closePreview();
+        if (on) {
+          armObserver();
+          // Each tab owns its scroll offset. Assigning an out-of-range value is
+          // clamped by the browser to this slot's height, so the first show of a
+          // tab lands at the top.
+          if (els.scroller) els.scroller.scrollTop = index._scroll || 0;
+        } else {
+          if (els.scroller) index._scroll = els.scroller.scrollTop || 0;
+          closePreview();
+        }
       },
       filterNode: function () { return index.els.bar; },
       mounted: function () { return index.mounted; },
@@ -793,11 +802,17 @@ window.CR.plans = (function () {
       if (typeof uiState !== 'undefined' && uiState && uiState.set) uiState.set('plansTab', tab);
     } catch (e) {}
     renderTabs();
+    // Each tab owns its scroll offset: save the outgoing tab while its panel is
+    // still shown, restore the incoming one after its panel is shown.
     TABS.forEach(function (cfg) {
       var idx = planIndices[cfg.id];
+      if (cfg.id !== tab && idx) idx.setVisible(false);
+    });
+    TABS.forEach(function (cfg) {
       var panel = els.panels && els.panels[cfg.id];
       if (panel) panel.hidden = (cfg.id !== tab);
-      if (idx) idx.setVisible(cfg.id === tab);
+      var idx = planIndices[cfg.id];
+      if (cfg.id === tab && idx) idx.setVisible(true);
     });
     var index = planIndices[tab];
     if (!index) return;

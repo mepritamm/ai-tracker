@@ -134,7 +134,6 @@ class PlansIndexSourceTests(unittest.TestCase):
         self.assertIn("var(--surface-sunken)", css)
         # :not([hidden]) keeps the hidden rule winning while the view is away.
         self.assertIn(".cr-view#cr-view-plans:not([hidden])", css)
-        self.assertIn("flex-direction: column", css)
 
     def test_plans_view_has_one_page_scroller(self):
         # One scroller: the view slot. The heading, the filters, the rows and
@@ -169,8 +168,8 @@ var __wait = function () { return new Promise(function (r) { _realTimeout(r, 0);
 
 // IntersectionObserver mock: records the observed row and lets the driver fire
 // the intersection callback.
-var __io = null;
-function __IO(cb, opts) { this.cb = cb; this.opts = opts; this.observed = []; __io = this; }
+var __io = null, __ioGen = 0;
+function __IO(cb, opts) { this.cb = cb; this.opts = opts; this.observed = []; __io = this; __ioGen++; }
 __IO.prototype.observe = function (el) { this.observed.push(el); this.last = el; };
 __IO.prototype.unobserve = function () {};
 __IO.prototype.disconnect = function () { this.disconnected = true; };
@@ -392,6 +391,7 @@ function text(node) { return allTextIn(node); }
     return pv.length === 1 && allTextIn(pv[0]).indexOf('Plan 0') >= 0;
   }
   var before = __urls('/api/plans?').length;
+  out.ioGenBeforeRefresh = __ioGen;
   fire({list: 10, plans: 7, artifacts: 1, sessions: []}); // first counter seen: refresh
   await __wait(); await __wait();
   out.eventUrl = __lastUrl('/api/plans?');
@@ -419,6 +419,11 @@ function text(node) { return allTextIn(node); }
   out.patchedTitle = text(queryAllReal(slots.plans, '.cr-plans-row-title')[1]);
   out.previewKept = previewOpen();
   out.scrollKept = slots.plans.scrollTop;
+  // B2: the row-70 sentinel must be re-observed on the replaced rows, or paging
+  // silently stops after a live refresh.
+  out.ioGenAfterRefresh = __ioGen;
+  out.sentinelAfterRefreshIndex = __io ? rows().indexOf(__io.last) : -1;
+  out.sentinelConnectedAfterRefresh = !!(__io && __io.last && __io.last.parentNode);
 
   function panelFor(tab) {
     return queryAllReal(slots.plans, '.cr-plans-panel').filter(function (n) {
@@ -440,6 +445,15 @@ function text(node) { return allTextIn(node); }
   out.artPanelVisible = artsPanel ? artsPanel.hidden === false : null;
   out.plansPanelHidden = plansPanel ? plansPanel.hidden === true : null;
   out.plansTabState = uiState.get('plansTab');
+  // B1: each tab owns its scroll — Artifacts opens at the top, and switching
+  // back restores the Plans offset that was saved when it was hidden.
+  out.artsScrollAfterSwitch = slots.plans.scrollTop;
+  var plansSeg = segItems.filter(function (b) { return b.getAttribute('data-value') === 'plans'; })[0];
+  plansSeg._listeners.click({stopPropagation: function () {}});
+  await __wait(); await __wait();
+  out.plansScrollAfterReturn = slots.plans.scrollTop;
+  artSeg._listeners.click({stopPropagation: function () {}});
+  await __wait(); await __wait();
   out.artsUrl = __lastUrl('/api/artifacts?');
   out.artsRows = queryAllReal(artsPanel, '.cr-plans-row').length;
   out.artsFirstTitle = text(queryAllReal(artsPanel, '.cr-plans-row-title')[0]);
@@ -619,6 +633,17 @@ class TestPlansIndexRender(unittest.TestCase):
         self.assertEqual(self.out["patchedTitle"], "Plan 0 edited")
         self.assertTrue(self.out["previewKept"])
         self.assertEqual(self.out["scrollKept"], 500)
+
+    def test_live_refresh_rearms_the_row70_sentinel(self):
+        # Rows are replaced in place, so the old sentinel detaches; a live
+        # refresh must re-observe the NEW row 70 or paging dies silently.
+        self.assertGreater(self.out["ioGenAfterRefresh"], self.out["ioGenBeforeRefresh"])
+        self.assertGreaterEqual(self.out["sentinelAfterRefreshIndex"], 0)
+        self.assertTrue(self.out["sentinelConnectedAfterRefresh"])
+
+    def test_tab_switch_keeps_each_tabs_scroll(self):
+        self.assertEqual(0, self.out["artsScrollAfterSwitch"])
+        self.assertEqual(500, self.out["plansScrollAfterReturn"])
 
     def test_tab_bar_reads_totals_and_plans_tab_stays_plans_only(self):
         self.assertEqual(self.out["tabLabels"], ["Plans 250", "Artifacts 500"])

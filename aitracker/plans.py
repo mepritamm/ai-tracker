@@ -703,8 +703,10 @@ def list_artifacts(project="", q="", date_from="", date_to="", offset=0, limit=1
     total = len(scoped)
     page = scoped[offset:offset + limit]
     nxt = offset + len(page)
-    pct = (acc.status().get("built_pct") or 0) if acc else 0
-    note = "" if pct >= 100 else "Artifact index building, %d%%" % pct
+    st = acc.status() if acc else {}
+    pct = st.get("built_pct") or 0
+    ready = st.get("state") in ("ready", "stale")
+    note = "" if ready else "Artifact index building, %d%%" % pct
     return {"artifacts": page, "total": total, "offset": offset,
             "next_offset": nxt if nxt < total else None,
             "projects": projects, "now": now, "note": note, "totals": counts()}
@@ -724,9 +726,10 @@ def counts():
     distinct artifact, or plans only while the artifact index is still building."""
     acc = _usage_acc()
     plans_n = len(index())
-    pct = (acc.status().get("built_pct") or 0) if acc else 0
+    st = acc.status() if acc else {}
+    pct = st.get("built_pct") or 0
     artifacts_n = acc.artifact_count() if acc else 0
-    ready = pct >= 100
+    ready = st.get("state") in ("ready", "stale")
     return {"plans": plans_n, "artifacts": artifacts_n, "artifacts_ready": ready,
             "built_pct": pct, "total": (plans_n + artifacts_n) if ready else plans_n}
 
