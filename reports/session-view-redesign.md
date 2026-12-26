@@ -244,3 +244,54 @@ Contract, verbatim (2026-12-26):
 - Before-measure ran from a `git archive HEAD` snapshot on a second worktree-less server (8842); after on the
   worktree server (8841). Both hit the same session and the same 1280×800 CDP viewport.
 - Screenshots re-captured at 1280×800 (light, dark) and 900px (one column): `reports/session-view-shots/`.
+
+## Follow-up 3 — the right column fills its width, and the split adapts
+
+Contract, verbatim (2026-12-26):
+
+> "theres some more space left just right after the narration, can you widen up the narration and conversation such that it covers that space, and utilise it, make it auto-compactible which adjusts to different screens and different views"
+
+### Discharge ledger
+
+| # | Clause | Verdict |
+|---|--------|---------|
+| F3.1 | The TIMELINE card, the Now card and the CONVERSATION label row all fill the right column edge to edge | **discharged** — the `max-width: 80ch` on `.crd-col-convo .crd-timeline-panel` is deleted and the Now card's `margin: 16px 24px 0` became `16px 0 0`; measured at 1850×990 (rail open) the label's right edge and the timeline panel's right edge are both **1826px** and the Now card's too (gap **0px**; was **57.8px** for the panel and **24px** for the Now card) |
+| F3.2 | The narration text itself uses the width (no leftover strip right of the prose) | **discharged** — the `max-width: 88ch` on `.crd-narration-text` is deleted; prose now flows to the card width and still wraps at word boundaries (`overflow-wrap: anywhere` keeps a long path/URL inside the card) |
+| F3.3 | The split favours the conversation, adapts, and the left column gives up space first | **discharged** — `.crd-columns { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr) }` (18px gutter unchanged). Reasoning: 40/60 at full width is the widest a reading column can be without the side column losing its 320px working width; `minmax(320px, …)` means the LEFT column hits its floor and stops shrinking first, and only the conversation can shrink below 2fr. Measured at 1850 the split is 691 / 1037px (was 864 / 864) |
+| F3.4 | Auto-compact via CONTAINER queries, not just viewport media queries | **discharged** — `.cr .crd` is `container-type: inline-size; container-name: crd`, and the old `@media (max-width: 1024px)` block is now `@container crd (max-width: 1024px)`. It therefore reacts to the session rail (300px) opening/closing and to any Config view that changes the page's width. Measured: at 1280 viewport the detail has 1224px with the rail closed (two columns) and 980px with it open (one column) — same window, different layout |
+| F3.5 | Too narrow → the existing single-column order (band, conversation, heartbeat, State, Evidence) | **discharged** — the same block's `grid-template-columns: 1fr`, `grid-auto-rows: max-content`, `order: 1/2` rules move verbatim into the container query; measured at 1024×800 and 900×800 the conversation is full width (666 / 842px) with `.crd-col-side` stacked below it |
+| F3.6 | Text flows to the card width; inline code and long lines never overflow | **discharged** — no width cap left inside the timeline; `overflow-wrap: anywhere` and the existing `min-width: 0` on flex children keep long tokens inside the card (the 1850 shot shows long `/private/tmp/...` paths wrapping inside the TIMELINE panel) |
+| F3.7 | Every control in the control-inventory test still renders and works | **discharged** — `test_ui_control_classes` + `test_render_smoke.test_every_detail_control_still_renders` green on both fixtures |
+| F3.8 | Tests assert: no fixed max-width / ch cap on the right column's cards, the new grid template, the container-query fallback | **discharged** — `test_page_css.test_p2_columns_place_side_and_convo` (grid template + `container-type`/`container-name` on `.crd` + the `@container` fallback) and the new `test_page_css.test_right_column_cards_fill_the_column_and_compact_by_container` (no `max-width` on the timeline panel, none on `.crd-narration-text`, no Now-card inset, container query present, the 1024 media rule gone); `test_cr_detail_latest_and_now` pins the Now card's flush margin |
+| F3.9 | Help, README and comments describe the new split | **discharged** — `help_content.py` `view:detail` ("the conversation taking the larger share … compact to one when the detail has too little width"), the README session-detail paragraph, and the CSS/JS placement comments |
+
+### Red-proof log (each proved red by a scoped Edit, then restored)
+
+- `test_p2_columns_place_side_and_convo` — RED with the grid back at `minmax(0,1fr) minmax(0,1fr)`.
+- `test_right_column_cards_fill_the_column_and_compact_by_container` — RED with the `80ch` cap restored on
+  `.crd-col-convo .crd-timeline-panel`, and RED again with `@container crd (max-width: 1024px)` reverted to
+  `@media (max-width: 1024px)`.
+- `test_cr_detail_latest_and_now.test_crd_now_css_rule_exists_with_expected_chrome` — RED with the Now card's
+  `margin: 16px 0 0` reverted to `16px 24px 0`.
+
+### Measurements (headless Chrome, CDP; worktree server 8900 vs base dc1e914 server 8901, same session aio-4881)
+
+| viewport / rail | right column width before → after | label–panel right gap before → after |
+|---|---|---|
+| 1850×990 open | 864 → **1037** | 57.8 → **0** |
+| 1440×900 open | 537 → **644** | 0 → 0 |
+| 1280×800 open | 452 (2 cols) → **922 (1 col)** | 0 → 0 |
+| 1280×800 closed | 579 → **695** | 0 → 0 |
+| 1024×800 | 666 (1 col both) | 0 → 0 |
+
+### Notes
+
+- At 1280 the rail open leaves the detail 980px, which is under the 1024px container threshold, so that window now
+  stacks to one column where it used to show two ~452px halves — the "responds to the space it actually has"
+  behaviour the ask named. Closing the rail restores two columns (1224px of detail).
+- Touched modules run one per process, all green (`test_page_css`, `test_render_smoke`, `test_cr_heartbeat_ui`,
+  `test_cr_detail_latest_and_now`, `test_goalline_clamp`, `test_ui_control_classes`, `test_help_content`,
+  `test_help_state`, `test_help_screen_exec`, `test_help_blocks_exec`, `test_models_ui`); no full-suite run per
+  the gate cadence.
+- Screenshots: `reports/session-view-shots/detail-1850-dark.png` (1850×990, dark), `detail-light.png`
+  (1440×900, light), `detail-900.png` (900 wide, one column).

@@ -371,10 +371,10 @@ class TestPageCSS(unittest.TestCase):
         self.assertGreater(css.index(".cr .cr-cfg-row-sub.cr-claude-login-status {"), css.index(".cr .cr-cfg-row-sub {"))
 
     def test_p2_columns_place_side_and_convo(self):
-        """The final spec: two EQUAL (50/50) columns below a full-width band.
-        .crd-col-side is grid-column 1, .crd-col-convo grid-column 2; the .crd-band
-        spans both columns (grid-column 1 / -1); the 1024px-and-below rule resets
-        both columns to auto (one column)."""
+        """The final spec: a 2fr/3fr split (the conversation larger) below a
+        full-width band. .crd-col-side is grid-column 1, .crd-col-convo
+        grid-column 2; the .crd-band spans both columns (grid-column 1 / -1);
+        the <=1024px CONTAINER query resets both columns to auto (one column)."""
         css = _extract_style_content(_read_page())
 
         def body(sel):
@@ -383,18 +383,23 @@ class TestPageCSS(unittest.TestCase):
             return m.group(1)
 
         cols = body(r"\.cr\s+\.crd-columns")
-        # Two equal 1fr halves.
+        # 2fr / 3fr, the conversation larger; the side column keeps a 320px floor.
         self.assertRegex(
             cols,
-            r"grid-template-columns\s*:\s*minmax\(0(?:px)?\s*,\s*1fr\)\s+minmax\(0(?:px)?\s*,\s*1fr\)",
-            "the columns must be two equal 1fr halves (50/50)")
+            r"grid-template-columns\s*:\s*minmax\(320px\s*,\s*2fr\)\s+minmax\(0(?:px)?\s*,\s*3fr\)",
+            "the columns must be a minmax(320px,2fr) / minmax(0,3fr) split")
+        # The detail is a CONTAINER so the collapse responds to the space it has.
+        crd = body(r"\.cr\s+\.crd")
+        self.assertRegex(crd, r"container-type\s*:\s*inline-size",
+                         "the detail must be a size container for the column query")
+        self.assertRegex(crd, r"container-name\s*:\s*crd")
         self.assertRegex(body(r"\.cr\s+\.crd-col-side"), r"grid-column\s*:\s*1")
         self.assertRegex(body(r"\.cr\s+\.crd-col-convo"), r"grid-column\s*:\s*2")
         # The full-width band spans both columns.
         self.assertRegex(body(r"\.cr\s+\.crd-band"), r"grid-column\s*:\s*1\s*/\s*-1")
-        # The 1024px-and-below rule resets both to auto.
-        m = re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
-        self.assertIsNotNone(m, "1024px media rule missing")
+        # The <=1024px CONTAINER rule resets both to auto.
+        m = re.search(r"@container\s+crd\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
+        self.assertIsNotNone(m, "1024px container rule missing")
         narrow = m.group(1)
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-convo\s*\{[^}]*grid-column\s*:\s*auto")
         self.assertRegex(narrow, r"\.cr\s+\.crd-col-side\s*\{[^}]*grid-column\s*:\s*auto")
@@ -468,7 +473,7 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(body(r"\.cr\s+\.crd-id-row2"), r"flex-wrap\s*:\s*wrap")
         # Narrow (<=1024px): the overview drops to its own line, clamped to 2 lines.
         narrow_goal = None
-        for blk in re.findall(r"@media\s*\(max-width:\s*1024px\)\s*\{(.*?)\n\}", css, re.S):
+        for blk in re.findall(r"@container\s+crd\s*\(max-width:\s*1024px\)\s*\{(.*?)\n\}", css, re.S):
             m = re.search(r"\.cr\s+\.crd-goalline\s*\{([^}]*)\}", blk)
             if m:
                 narrow_goal = m.group(1)
@@ -540,12 +545,12 @@ class TestPageCSS(unittest.TestCase):
             css,
             r"\.cr\s+\.crd-col-convo\s+\.crd-timeline-scroll\s*\{[^}]*max-height\s*:\s*none",
             "the wide timeline scroller must not cap its height")
-        m = re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
-        self.assertIsNotNone(m, "1024px media rule missing")
+        m = re.search(r"@container\s+crd\s*\(max-width:\s*1024px\)\s*\{([^@]*)\}", css)
+        self.assertIsNotNone(m, "1024px container rule missing")
         self.assertRegex(
             m.group(1),
             r"\.cr\s+\.crd-col-convo\s+\.crd-timeline-scroll\s*\{[^}]*max-height\s*:\s*62vh",
-            "the 62vh cap must be restored at 1024px and below")
+            "the 62vh cap must be restored at <=1024px of container")
 
     def test_loading_and_error_hide_every_per_session_region(self):
         """M2: switching session (or a fetch error) must hide the previous
@@ -570,6 +575,42 @@ class TestPageCSS(unittest.TestCase):
                               ".crd-is-%s must hide %s" % (kind, sel))
             self.assertNotIn(".crd-backline", names,
                              "the backline is the way back; never hide it")
+
+
+    def test_right_column_cards_fill_the_column_and_compact_by_container(self):
+        """F3: the conversation column's cards run edge to edge -- the Now card,
+        the CONVERSATION label row and the TIMELINE panel all fill the full
+        column width. Nothing in the right column carries a fixed `ch` measure
+        any more (the 80ch on the timeline panel and 88ch on narration were what
+        left a ~170px strip empty at 1850px), the Now card has no horizontal
+        margin inset, and the collapse to one column is a CONTAINER query so it
+        tracks the space the detail actually has."""
+        css = _extract_style_content(_read_page())
+
+        def body(sel):
+            m = re.search(sel + r"\s*\{([^}]*)\}", css)
+            self.assertIsNotNone(m, sel)
+            return m.group(1)
+
+        # No `ch` measure on the conversation's cards or their text: that cap
+        # is what left the 170px strip empty.
+        self.assertIsNone(
+            re.search(r"\.cr\s+\.crd-col-convo\s+\.crd-timeline-panel\s*\{[^}]*max-width", css),
+            "the timeline panel must not carry a fixed max-width cap again")
+        self.assertNotRegex(body(r"\.cr\s+\.crd-narration-text"), r"max-width\s*:",
+                            "narration must flow to the card width, not a ch measure")
+        # The Now card is flush with the column (label row) edges.
+        self.assertRegex(body(r"\.cr\s+\.crd-now"), r"margin\s*:\s*16px\s+0\s+0",
+                         "the Now card must not be inset from the column edge")
+        # The conversation timeline fills its column.
+        self.assertRegex(body(r"\.cr\s+\.crd-col-convo\s*>\s*\.crd-col-body"),
+                         r"flex\s*:\s*1\s+1\s+auto")
+        # The collapse is a container query, not only a viewport media query.
+        self.assertRegex(css, r"@container\s+crd\s*\(max-width:\s*1024px\)\s*\{",
+                         "the one-column fallback must be a container query")
+        self.assertIsNone(
+            re.search(r"@media\s*\(max-width:\s*1024px\)\s*\{", css),
+            "the 1024px fallback must be a container query, not a viewport one")
 
 
 if __name__ == "__main__":

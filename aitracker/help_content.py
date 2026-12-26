@@ -549,14 +549,16 @@ TOPICS = [
              "inline on the title row — one line of muted text after the title and its Rename/Pin "
              "controls, click to expand — so it never costs the conversation its space. A full-width "
              "band across the top then holds the agent map beside the stat chips. Below the band sit "
-             "two equal "
-             "columns: the left column leads with the collapsed Heartbeat (or progress spine, per "
+             "two columns, the conversation taking the larger share (the left one keeps a usable "
+             "floor and gives up space first): the left column leads with the collapsed Heartbeat (or progress spine, per "
              "Config → Interface → Progress view), whose one-line summary stays visible, then "
              "stacks State and Evidence (Images is a collapsible card inside Evidence), and the "
              "right column leads with the narration — the live Now "
              "card — then the CONVERSATION label and the timeline. Panels collapse and stay "
              "collapsed; the narration is the session's own words, and the evidence panels show "
-             "the files, commands and tests behind the summary. The Control Room / classic choice "
+             "the files, commands and tests behind the summary. The columns compact to one when the "
+             "detail has too little width (a narrow window, or the session rail taking its share), "
+             "so nothing is clipped. The Control Room / classic choice "
              "is a server setting in Config → Interface → View, not a button on this page.",
      "caps": [11, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 60, 61],
      "keys": ["?", "Esc", "⌘K / Ctrl+K"], "settings": ["SNAPSHOT_TTL_MIN", "HEADER_LINE"]},

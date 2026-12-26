@@ -36,6 +36,12 @@
   height: 100%;
   font-family: var(--font-sans);
   color: var(--text-primary);
+  /* F3: the detail is a CONTAINER, not just a viewport consumer. The column
+     collapse below is a `@container crd` query, so it responds to the space the
+     page actually has -- the session rail open or closed, the timeline's popout
+     button, the Config views -- not only to the window width. */
+  container-type: inline-size;
+  container-name: crd;
 }
 
 .cr .crd-backline {
@@ -996,10 +1002,13 @@
 
 .cr .crd-columns {
   display: grid;
-  /* Two EQUAL columns (50/50), no empty gutter: each half is 1fr, so the
-     conversation is no longer a large fixed-width pane with dead space beside
-     a narrow side column. */
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* F3: the conversation gets the larger share (3fr against the side column's
+     2fr) and the left column keeps a real floor: minmax(320px, 2fr) gives up
+     space FIRST when the container narrows, then the whole thing collapses to
+     one column at the container query below. At 1850px with the rail closed the
+     split is ~40/60 (the side column ~714px, the conversation ~1070px) instead
+     of the old dead 50/50. The 18px gutter is unchanged. */
+  grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
   /* Row 1 is the full-width band (agent-map row + stat chips), auto-sized. The
      session overview no longer takes a band row -- it rides inline on the
      header's title row. Row 2 is the
@@ -1098,10 +1107,10 @@
 .cr .crd-rail-group { display: flex; flex-direction: column; gap: 14px; }
 .cr .crd-rail-group[hidden] { display: none; }
 
-/* The timeline text reads at a comfortable measure inside the half; on very
-   wide screens the panel stops widening and the remainder is not dead space
-   because the conversation is already constrained to its 50% column. */
-.cr .crd-col-convo .crd-timeline-panel { max-width: 80ch; }
+/* F3: the timeline fills its column edge to edge. The old `max-width: 80ch`
+   here was the cap that left the card ~170px short of the CONVERSATION label
+   row above it at 1850px; the column (and the container query) now decides how
+   wide it can be. */
 
 /* m2: the conversation column is a NON-scrolling flex column in the wide
    layout. Its timeline panel fills it and the timeline's own scroller is the
@@ -1677,7 +1686,11 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   min-width: 0;
-  max-width: 88ch;   /* P2: a reading measure so long narration stays scannable */
+  /* F3: no `ch` measure here any more. Long narration used to stop at 88ch and
+     leave the space to its right empty; it now flows to the card's width, and
+     the card's width is the column's width, which the container query shrinks
+     on narrow screens. Prose still wraps at word boundaries; `overflow-wrap:
+     anywhere` keeps a long URL/path inside the card. */
 }
 /* GAP CLOSE: the Summary panel, the agents panel's task title and the ask-question
    bubble now also run through mdHtml() (see the mdHtml() comment + entryHtml()/
@@ -1774,7 +1787,7 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
-  margin: 16px 24px 0;
+  margin: 16px 0 0;
   padding: 9px 12px;
   border: 2px solid var(--line-agent);
   border-radius: 8px;
@@ -1985,12 +1998,16 @@
 
 /* ============================== breakpoints ============================== */
 
-/* The base rule is already two EQUAL (50/50) columns for every wide width; no
-   narrower override is needed between 1025 and 1279. */
+/* The base rule is a 2fr/3fr split for every wide width; no narrower override
+   is needed between 1025 and 1279. */
 
-/* below 1024: one column, order band -> Conversation -> (phone awaiting) ->
-   State -> Evidence (the side column holds State then Evidence) */
-@media (max-width: 1024px) {
+/* F3: the collapse is a CONTAINER query on `.crd` (container-type: inline-size
+   above), so the layout responds to the width the detail actually has -- the
+   session rail open (a ~300px slice out of the page) or closed, and the Config
+   views -- not just to the browser window. Below 1024px of container: one
+   column, order band -> Conversation -> State -> Evidence (the side column
+   holds State then Evidence). */
+@container crd (max-width: 1024px) {
   .cr .crd-columns {
     grid-template-columns: 1fr;
     /* One page-like scroller again: no definite row, everything flows. The

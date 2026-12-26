@@ -303,9 +303,9 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         self.assertIn("border", block)
         self.assertIn("var(--line-agent)", block)
         self.assertIn("var(--glow-agent)", block)
-        # top-level card margin rhythm, matching .crd-spine's own (not the old
-        # panel-internal 15px gutter margin)
-        self.assertIn("24px", block)
+        # F3: the card is flush with the column's own left/right edges (the
+        # CONVERSATION label row's edges) -- no 24px horizontal inset.
+        self.assertIn("margin: 16px 0 0", block)
 
 
 # ===========================================================================

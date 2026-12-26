@@ -1642,7 +1642,10 @@
           kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
         }, 'data-act="note-queue-send"') +
       "</div>" +
-      // The detail is a full-width BAND above two EQUAL columns (50/50).
+      // The detail is a full-width BAND above a 2fr / 3fr column split (the
+      // conversation gets the larger share; the side column keeps a 320px floor
+      // and gives up space first, then the container query collapses to one
+      // column -- see `.crd-columns` and `@container crd` in ext_cr_detail.css).
       //  - The band (the agent-map + stat-chip row) spans BOTH halves: it is the
       //    first grid item and takes grid-column 1 / -1.
       //  - The session overview (the narration paragraph) lives up on the title
