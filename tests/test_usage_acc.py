@@ -9,7 +9,13 @@ from unittest import mock
 from aitracker import config, registry, tindex, usage_acc, util
 from aitracker.providers.claude import ClaudeProvider
 from aitracker.providers.auggie import AuggieProvider
-from tests.test_agent_cache import _asst, _tu
+from tests.test_agent_cache import _asst, _tu, _res
+
+
+def _use(tid, name, ts, inp=None):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": tid, "name": name, "input": inp or {}}]}}
 
 
 @unittest.skipUnless(usage_acc.sqlite3 is not None, 'SQLite unavailable')
@@ -825,6 +831,136 @@ class UsageAccumulatorTests(unittest.TestCase):
         with usage_acc._transaction() as db:
             cost = db.execute('SELECT SUM(usd) FROM minute').fetchone()[0]
         self.assertAlmostEqual((200 * 1 + 40 * 5) / 1e6, cost, places=12)
+
+
+@unittest.skipUnless(usage_acc.sqlite3 is not None, 'SQLite unavailable')
+class ArtifactRollupTests(unittest.TestCase):
+    """The `arts` rollup fed from artifacts-MCP tool_use/tool_result pairs."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = mock.patch.object(config, 'INDEX_DB', os.path.join(self.tmp.name, 'index.db'))
+        p.start(); self.addCleanup(p.stop)
+        self._seq = usage_acc.ARTS_SEQ
+
+    def _project(self):
+        root = os.path.join(self.tmp.name, 'projects')
+        proj = os.path.join(root, 'one')
+        os.makedirs(proj, exist_ok=True)
+        return root, os.path.join(proj, 's.jsonl'), proj
+
+    def _sweep(self, root, n=3):
+        with mock.patch.object(config, 'PROJECTS', root), \
+             mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider()]):
+            state = None
+            for _ in range(n):
+                state = usage_acc.sweep()
+            return state
+
+    def _pub(self, tid, ts, payload):
+        return (_use(tid, 'mcp__claude-artifacts__publish_files', ts),
+                _res(ts, tid, json.dumps(payload)))
+
+    def _rows(self):
+        return sorted(usage_acc._read_snapshot(
+            'SELECT a.slug,a.title,a.url,a.at FROM arts a'))
+
+    def test_publish_result_becomes_one_row(self):
+        root, path, _ = self._project()
+        with open(path, 'w') as f:
+            for r in self._pub('t1', '2026-07-13T12:00:01Z',
+                               {'slug': 's1', 'title': '  My  page ', 'url': 'https://claude.ai/artifact/x'}):
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        rows = self._rows()
+        self.assertEqual(1, len(rows))
+        slug, title, url, at = rows[0]
+        self.assertEqual(('s1', 'My page', 'https://claude.ai/artifact/x'), (slug, title, url))
+        self.assertGreater(at, 0)
+
+    def test_error_result_and_read_tool_add_nothing(self):
+        root, path, _ = self._project()
+        err = {'type': 'user', 'timestamp': '2026-07-13T12:00:01Z', 'message': {'content': [
+            {'type': 'tool_result', 'tool_use_id': 't1', 'is_error': True,
+             'content': json.dumps({'slug': 'e1', 'title': 'E', 'url': 'https://claude.ai/artifact/e'})}]}}
+        rd = (_use('t2', 'mcp__claude-artifacts__read_artifact', '2026-07-13T12:00:02Z'),
+              _res('2026-07-13T12:00:02Z', 't2', json.dumps(
+                  {'slug': 'r1', 'title': 'R', 'url': 'https://claude.ai/artifact/r'})))
+        with open(path, 'w') as f:
+            f.write(json.dumps(_use('t1', 'mcp__claude-artifacts__publish_files', '2026-07-13T12:00:00Z')) + '\n')
+            f.write(json.dumps(err) + '\n')
+            for r in rd:
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        self.assertEqual([], self._rows())
+
+    def test_pending_round_trip_across_sweeps(self):
+        root, path, _ = self._project()
+        with open(path, 'w') as f:
+            f.write(json.dumps(_use('t1', 'mcp__claude-artifacts__publish_files', '2026-07-13T12:00:00Z')) + '\n')
+        self._sweep(root, n=1)                       # tool_use seen, result not yet written
+        with open(path, 'a') as f:
+            f.write(json.dumps(_res('2026-07-13T12:00:01Z', 't1', json.dumps(
+                {'slug': 's1', 'title': 'T', 'url': 'https://claude.ai/artifact/x'}))) + '\n')
+        self._sweep(root, n=2)
+        self.assertEqual(['s1'], [r[0] for r in self._rows()])
+
+    def test_subagent_doc_rolls_up_under_the_parent_sid(self):
+        root, path, proj = self._project()
+        with open(path, 'w') as f:
+            f.write(json.dumps({'type': 'user', 'message': {'content': 'go'}}) + '\n')
+        adir = os.path.join(proj, 's', 'subagents')
+        os.makedirs(adir)
+        with open(os.path.join(adir, 'agent-x.jsonl'), 'w') as f:
+            for r in self._pub('a1', '2026-07-13T12:00:01Z',
+                               {'slug': 'sa', 'title': 'Sub', 'url': 'https://claude.ai/artifact/s'}):
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        with usage_acc.sqlite3.connect(config.INDEX_DB) as db:
+            rows = db.execute('SELECT u.sid, a.slug FROM arts a JOIN ucur u ON u.doc=a.doc').fetchall()
+        self.assertEqual([('s', 'sa')], rows)
+
+    def test_edit_version_updates_title_newest_wins(self):
+        root, path, _ = self._project()
+        with open(path, 'w') as f:
+            for r in self._pub('t1', '2026-07-13T12:00:01Z',
+                               {'slug': 's1', 'title': 'Old', 'url': 'https://claude.ai/artifact/x'}):
+                f.write(json.dumps(r) + '\n')
+            for r in (_use('t2', 'mcp__claude-artifacts__edit_version', '2026-07-13T12:05:00Z'),
+                      _res('2026-07-13T12:05:01Z', 't2', json.dumps(
+                          {'slug': 's1', 'title': 'New', 'url': 'https://claude.ai/artifact/x'}))):
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        rows = self._rows()
+        self.assertEqual(1, len(rows))
+        self.assertEqual('New', rows[0][1])
+
+    def test_schema_bump_rebuilds_and_refills(self):
+        root, path, _ = self._project()
+        with open(path, 'w') as f:
+            for r in self._pub('t1', '2026-07-13T12:00:01Z',
+                               {'slug': 's1', 'title': 'T', 'url': 'https://claude.ai/artifact/x'}):
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        self.assertEqual(1, len(self._rows()))
+        with usage_acc.sqlite3.connect(config.INDEX_DB) as db:
+            db.execute("UPDATE cache_meta SET value='2' WHERE key='usage_schema_version'")
+            db.execute('DELETE FROM arts')
+        self._sweep(root)
+        self.assertEqual(1, len(self._rows()))
+
+    def test_artifacts_by_session_missing_db_is_empty(self):
+        self.assertEqual(({}, {}), usage_acc.artifacts_by_session())
+        self.assertEqual(0, usage_acc.artifact_count())
+
+    def test_arts_seq_moves_on_an_upsert(self):
+        root, path, _ = self._project()
+        with open(path, 'w') as f:
+            for r in self._pub('t1', '2026-07-13T12:00:01Z',
+                               {'slug': 's1', 'title': 'T', 'url': 'https://claude.ai/artifact/x'}):
+                f.write(json.dumps(r) + '\n')
+        self._sweep(root)
+        self.assertGreater(usage_acc.ARTS_SEQ, self._seq)
 
 
 if __name__ == '__main__':

@@ -423,7 +423,16 @@ def collect_prs(acc, text, ts, created=False, narr=False):
             e["t"] = ts
 
 
-ART_TOOL_RE = re.compile(r"^mcp__[\w-]*artifacts__(publish_version|publish_files|edit_version|create_from_type)$")
+ART_TOOL_RE = re.compile(r"^mcp__[\w-]*artifacts__(publish_version|publish_files|edit_version|create_from_type|declare_capabilities)$")
+
+
+def artifact_entries(content, ts):
+    """The artifacts one successful publish tool_result names, newest first (the same shape
+    the detail parse keeps). Wraps collect_artifacts in a fresh accumulator for a caller that
+    has no per-session dict to merge into (the usage rollup's line emitter)."""
+    acc = {}
+    collect_artifacts(acc, content, ts)
+    return artifacts_sorted(acc)
 
 
 def _art_put(acc, e):

@@ -99,12 +99,23 @@ class EventStreamTests(unittest.TestCase):
                 data = json.loads(response.readline().decode()[6:])
                 self.assertEqual(response.readline(), b'\n')
                 self.assertLess(time.monotonic() - started, 3, 'stream notification exceeded 3 s')
-                self.assertEqual(set(data), {'list', 'plans', 'sessions', 'cfg'})
+                self.assertEqual(set(data), {'list', 'plans', 'artifacts', 'sessions', 'cfg'})
                 if sid is not None:
                     self.assertIn(sid, data['sessions'])
         finally:
             stop.set()
             watcher.join(2)
+
+    def test_artifacts_counter_moves_when_the_rollup_seq_changes(self):
+        with mock.patch.object(events.usage_acc, 'ARTS_SEQ', 5), \
+             mock.patch.object(events, '_arts_seq', None), \
+             mock.patch.object(events, '_arts_version', 0), \
+             mock.patch.object(events, '_version', 0):
+            events.sweep()                       # first sample seeds the sequence
+            self.assertEqual(0, events._arts_version)
+            with mock.patch.object(events.usage_acc, 'ARTS_SEQ', 6):
+                events.sweep()
+            self.assertGreater(events._arts_version, 0)
 
     def test_periodic_ping(self):
         with mock.patch.object(events, 'PING_SECONDS', .1), mock.patch.object(events, 'WATCH_SECONDS', .05):

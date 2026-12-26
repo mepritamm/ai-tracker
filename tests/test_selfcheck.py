@@ -228,6 +228,14 @@ def _run():
     assert arts_out[1]["title"] == "New title" and arts_out[1]["url"] == "https://claude.ai/artifact/aaa", arts_out
     assert set(arts_out[0]) == {"slug", "title", "url", "at"}, arts_out
 
+    # declare_capabilities is a publish call too (its successful result carries a claude.ai url)
+    with open(apath, "a") as f:
+        for o in (_art_use("dc1", "2026-06-22T10:13:00Z", "mcp__claude-artifacts__declare_capabilities"),
+                  _art_res("dc1", "2026-06-22T10:13:01Z", "slug-dc", "Declared", "https://claude.ai/artifact/cap")):
+            f.write(json.dumps(o) + "\n")
+    _dc = next(a for a in parse_session(apath)["artifacts"] if a["slug"] == "slug-dc")
+    assert _dc["url"] == "https://claude.ai/artifact/cap", _dc
+
     # heartbeat: a main transcript + an agent transcript, each with one message split over two
     # lines sharing a message.id (a usage block on both). Main row == `tokens`; the agent counts once.
     hdir = _tf.mkdtemp()

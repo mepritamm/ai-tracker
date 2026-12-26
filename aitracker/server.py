@@ -398,7 +398,7 @@ _RO_GET_ALLOW = frozenset((
     "/", "/api/list", "/api/session", "/api/lineage", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/image", "/api/flags", "/api/tunnel",
     "/api/config", "/api/events", "/api/retention", "/api/help", "/api/help/state",
-    "/api/plans", "/api/plan",
+    "/api/plans", "/api/plan", "/api/artifacts", "/api/plans/counts",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
 _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}

@@ -39,7 +39,7 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
    > *Data note (permission prompt as open decision, user-requested 2026-12-17: "this kind of operation or question should also counted as decisions/open questions"; user-approved 2026-12-21: "yes continue"): `aitracker/providers/claude.py` may read, from `~/.claude/sessions/<pid>.json`, `status`, `waitingFor` (kept only as the fixed value "permission prompt", any other value reduced to "other") and `statusUpdatedAt` (int), for a file whose pid is alive and whose procStart matches; and, for a session in such a wait, the tails of its main transcript and its unfinished `subagents/agent-*.jsonl` (newest 32) plus their `.meta.json` `description`/`finished`, copying out only a pending call's id, timestamp and tool name, the subagent's description (≤80), `input.description` (≤200), a Bash `input.command` (≤300) and a file tool's `input.file_path` (≤300). No other tool input value is copied into a response, cache, log or file; nothing is written, no process is signalled and no socket is opened.*
    > *Exception (wrapper detection, user-requested 2026-12-15: "No, plan detection"; approved "Approve lsof"): `aitracker/models.py`'s `_live_port` — and only it — may run `lsof -nP -a -p <pid> -iTCP -sTCP:ESTABLISHED -Fn` through `update._run` (no shell, stdin closed, own session and process group, cwd `~`, 3 s timeout), where `<pid>` is the live Claude process that `providers.claude.running_sessions()` lists for the session being resolved (its `~/.claude/sessions/<pid>.json` procStart equal to the process's real start time) — never a pid from the request. It runs only while resolving such a session when the scan lists at least one `mix` wrapper and either the transcript's first route says custom endpoint + login and the scan lists two or more `mix` wrappers, or the transcript has no route line; at most one run at a time, at most once per pid per 30 s on a miss; a hit is kept in memory for that (pid, procStart) for the server's life and never written to disk. It keeps only the port of a `127.0.0.1`/`[::1]` peer that equals a scanned `mix` wrapper's own `port`; every other line, remote address and descriptor is discarded. It never reads another process's environment, memory or command line, signals nothing, opens no socket and sends nothing.*
 > *Data note (update channel, Decision 8): `GET /api/events` (`aitracker/events.py`) is a local text/event-stream
-> carrying only version counters, session ids, a config counter and a plans counter, capped at 8 concurrent streams; its watcher thread stats
+> carrying only version counters, session ids, a config counter, a plans counter and an artifacts counter, capped at 8 concurrent streams; its watcher thread stats
 > directories and files the tracker already reads and opens no socket.*
 > *Exception (notify command, user-granted 2026-12-16 — Decision 13 / 5.4; this exact text lands in the P9.4 commit):
 > `aitracker/notify.py` — and only it, only on its own background thread, never inside a request handler — may run
@@ -61,8 +61,8 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > connections) — may create, write and delete the app-owned SQLite file `aitracker/index.db` and its
 > `index.db-wal`, `index.db-shm` and `index.db.bad` siblings (mode 0600, gitignored). It holds only data derived from
 > the session logs the tracker already reads — trigram postings of the text `search()` matches (contentless: the
-> text itself is not stored), per-chunk source-line byte offsets and lengths, per-file byte cursors, and token, cost, tool, command, turn-span and image-metadata
-> rollups. It is a cache: deleting it loses nothing; a schema-version mismatch drops and rebuilds it; a corrupt file is
+> text itself is not stored), per-chunk source-line byte offsets and lengths, per-file byte cursors, and token, cost, tool, command, turn-span, image-metadata
+> and artifact (slug, title, claude.ai url, time) rollups. It is a cache: deleting it loses nothing; a schema-version mismatch drops and rebuilds it; a corrupt file is
 > renamed to `index.db.bad` (one kept) and rebuilt. Each sweep reads at most 50 MB and runs at most 2 s. It never
 > writes, moves or truncates a session log, opens no socket and starts no process.*
 > *Data note (setup health and retention): `aitracker/health.py` and `aitracker/retention.py` may read
@@ -81,7 +81,11 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
    > `~/.claude/plans/` (regular files only, no symlink followed, each ≤ 256 KiB). It returns their text through
    > `/api/session`, `/api/plans` and `/api/plan`. From transcripts it keeps only the path, time, tool, author
    > and written content of Write/Edit/MultiEdit/Bash calls whose target is a `.md` under `~/.claude/plans/`,
-   > and the path, version, backup name and time of those file-history lines. Nothing is written, no process is
+   > and the path, version, backup name and time of those file-history lines. It also returns, per session, the slug,
+   > title, claude.ai url and time of each artifact that the session's transcripts (main and subagents) record as
+   > created or updated by an artifacts-MCP publish call (`ART_TOOL_RE`), read from that call's successful
+   > tool_result, through `/api/session`, `/api/plan` and `/api/artifacts`, and the plan and artifact totals through
+   > `/api/plans/counts`; no other result field is kept. Nothing is written, no process is
    > started and no socket is opened.*
 7. **Confirm the real log shape** — open an actual `~/.claude/projects/*.jsonl` or `~/.augment/sessions/*.json` — before writing or changing a parser. Guessing a schema is the #1 cause of bad fixes here.
 8. Keep the `BrokenPipeError`/`ConnectionResetError` guards — clients disconnect mid-poll every 2s.

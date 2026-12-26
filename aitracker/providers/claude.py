@@ -5,7 +5,7 @@ from collections import Counter
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from .. import plans
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, artifact_entries, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_tracker_line, TRACKER_LINE_PREFIX
 from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, permission_decision
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
@@ -3945,12 +3945,21 @@ def _usage_line_events(row, line_no, line_start, pending):
             events.append({'kind': 'tool', 'name': name, 'server': server, 'time': epoch})
             inp = block.get('input') or {}
             identifier = usage_identifier(block.get('id'))
-            if name == 'Bash' and isinstance(inp, dict) and identifier:
+            if identifier and ART_TOOL_RE.match(name):
+                uses[identifier] = {'time': epoch, 'art': 1}
+            elif name == 'Bash' and isinstance(inp, dict) and identifier:
                 command = inp.get('command')
                 uses[identifier] = {'time': epoch, 'head': cmd_kind(command if isinstance(command, str) else '')}
         elif typ == 'tool_result':
             start = uses.pop(usage_identifier(block.get('tool_use_id')), None)
             if start is not None:
+                if start.get('art'):
+                    if not block.get('is_error'):
+                        for entry in artifact_entries(block.get('content'), epoch):
+                            events.append({'kind': 'artifact', 'time': start['time'],
+                                           'slug': entry['slug'], 'title': entry['title'],
+                                           'url': entry['url'], 'at': entry['at']})
+                    continue
                 content_text = block.get('content')
                 text = content_text if isinstance(content_text, str) else (json.dumps(content_text) if content_text else '')
                 duration = (epoch - start['time']) * 1000 if epoch and start['time'] else None

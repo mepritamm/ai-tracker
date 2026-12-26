@@ -597,6 +597,16 @@ def _plan_events(sid):
     return _registered("plan_events")(sid)
 
 
+def _usage_acc():
+    """The usage rollup module, or None where it is absent (the standalone bundle). Loaded
+    lazily so importing plans never requires the SQLite cache module."""
+    try:
+        from . import usage_acc
+        return usage_acc
+    except Exception:
+        return None
+
+
 def list_plans(status_f="", project="", q="", date_from="", date_to="", offset=0, limit=100):
     """Paged cross-session plan index (plan §3.1)."""
     idx = index()
@@ -638,9 +648,9 @@ def list_plans(status_f="", project="", q="", date_from="", date_to="", offset=0
         })
     projects = sorted({b["project"] for b in built if b["project"]})
     scoped = [b for b in built if not project or b["project"] == project]
-    counts = {"awaiting": 0, "replied": 0, "building": 0, "unknown": 0, "all": len(scoped)}
+    status_counts = {"awaiting": 0, "replied": 0, "building": 0, "unknown": 0, "all": len(scoped)}
     for b in scoped:
-        counts[b["status"]] = counts.get(b["status"], 0) + 1
+        status_counts[b["status"]] = status_counts.get(b["status"], 0) + 1
     if status_f and status_f != "all":
         scoped = [b for b in scoped if b["status"] == status_f]
     scoped.sort(key=lambda b: (-(b["updated_at"] or 0), b["sid"]))
@@ -649,7 +659,76 @@ def list_plans(status_f="", project="", q="", date_from="", date_to="", offset=0
     nxt = offset + len(page)
     return {"plans": page, "total": total, "offset": offset,
             "next_offset": nxt if nxt < total else None,
-            "counts": counts, "projects": projects, "now": now}
+            "counts": status_counts, "projects": projects, "now": now, "totals": counts()}
+
+
+def list_artifacts(project="", q="", date_from="", date_to="", offset=0, limit=100):
+    """Paged cross-session artifact index: one row per session (decision 5), joined to the
+    list rows for title/project/cwd/live. Reads the usage rollup, never a transcript."""
+    acc = _usage_acc()
+    by_session, totals = acc.artifacts_by_session(config.PLAN_ARTIFACTS_ROW) if acc else ({}, {})
+    rows = _all_sessions()
+    by_id = {r.get("id"): r for r in rows if isinstance(r, dict)}
+    now = time.time()
+    q = (q or "").strip().lower()
+    lo, hi = _day(date_from), _day(date_to, end=True)
+    idx = index()
+    built = []
+    for sid, entries in by_session.items():
+        r = by_id.get(sid)
+        title = ((r.get("title") if r else "") or (entries[0].get("title") if entries else "") or "")
+        if q:
+            haystack = title + " " + " ".join(e.get("title") or "" for e in entries)
+            if q not in haystack.lower():
+                continue
+        updated_at = _ts_epoch(entries[0].get("at")) if entries else 0.0
+        if lo is not None and updated_at < lo:
+            continue
+        if hi is not None and updated_at > hi:
+            continue
+        built.append({
+            "sid": sid,
+            "title": title,
+            "project": (r.get("project") or "") if r else "",
+            "cwd": (r.get("cwd") or "") if r else "",
+            "live": bool(r and (now - (r.get("mtime") or 0)) < config.LIVE_WINDOW),
+            "updated_at": updated_at,
+            "artifacts": entries,
+            "artifacts_n": totals.get(sid, len(entries)),
+            "has_plan": sid in idx,
+        })
+    projects = sorted({b["project"] for b in built if b["project"]})
+    scoped = [b for b in built if not project or b["project"] == project]
+    scoped.sort(key=lambda b: (-(b["updated_at"] or 0), b["sid"]))
+    total = len(scoped)
+    page = scoped[offset:offset + limit]
+    nxt = offset + len(page)
+    pct = (acc.status().get("built_pct") or 0) if acc else 0
+    note = "" if pct >= 100 else "Artifact index building, %d%%" % pct
+    return {"artifacts": page, "total": total, "offset": offset,
+            "next_offset": nxt if nxt < total else None,
+            "projects": projects, "now": now, "note": note, "totals": counts()}
+
+
+def _rollup_artifacts(sid):
+    """One session's artifacts from the rollup (for a pruned transcript / an artifact-only sid)."""
+    acc = _usage_acc()
+    if not acc:
+        return []
+    by_session, _ = acc.artifacts_by_session(config.PLAN_ARTIFACTS_ROW)
+    return by_session.get(sid, [])
+
+
+def counts():
+    """The server-owned totals for the Plans pill (decision 6): every plan file plus every
+    distinct artifact, or plans only while the artifact index is still building."""
+    acc = _usage_acc()
+    plans_n = len(index())
+    pct = (acc.status().get("built_pct") or 0) if acc else 0
+    artifacts_n = acc.artifact_count() if acc else 0
+    ready = pct >= 100
+    return {"plans": plans_n, "artifacts": artifacts_n, "artifacts_ready": ready,
+            "built_pct": pct, "total": (plans_n + artifacts_n) if ready else plans_n}
 
 
 def get_plans(h, p):
@@ -687,15 +766,17 @@ def get_plan(h, p):
         if rev is None:
             data = _parse_any(sid)
             if not data:
-                # The plan file can outlive its transcript (Claude prunes old
-                # sessions): the index still lists it, so serve it from the file.
+                # The plan file (or an artifact rollup row) can outlive its transcript
+                # (Claude prunes old sessions): serve what is still on disk.
                 idx = index()
-                if sid not in idx:
+                arts = _rollup_artifacts(sid)
+                if sid not in idx and not arts:
                     h._json({"error": "session not found", "id": sid}, 404)
                     return
-                h._json({"plan": build(sid, [], [], [], [], idx)}, 200)
+                h._json({"plan": build(sid, [], [], [], [], idx) if sid in idx else None,
+                         "artifacts": arts}, 200)
                 return
-            h._json({"plan": data.get("plan")}, 200)
+            h._json({"plan": data.get("plan"), "artifacts": data.get("artifacts") or []}, 200)
             return
         try:
             n = int(rev)
@@ -714,6 +795,37 @@ def get_plan(h, p):
         h._json({"error": str(e)}, 500)
 
 
+def get_artifacts(h, p):
+    try:
+        from urllib.parse import parse_qs
+        qs = parse_qs(p.query)
+        try:
+            off = max(0, int(qs.get("offset", ["0"])[0]))
+        except (TypeError, ValueError):
+            off = 0
+        try:
+            lim = int(qs.get("limit", [str(config.PLANS_PAGE)])[0])
+        except (TypeError, ValueError):
+            lim = config.PLANS_PAGE
+        lim = min(config.PLANS_PAGE, max(1, lim))
+        data = list_artifacts(qs.get("project", [""])[0], qs.get("q", [""])[0],
+                             qs.get("from", [""])[0], qs.get("to", [""])[0], off, lim)
+        h._json(data, 200)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        h._json({"error": str(e)}, 500)
+
+
+def get_plans_counts(h, p):
+    try:
+        h._json(counts(), 200)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        h._json({"error": str(e)}, 500)
+
+
 def register(extra_get, all_sessions_fn=None, parse_any_fn=None, plan_events_fn=None):
     """Mount the read-only routes. Called from server.py after EXTRA_GET exists.
 
@@ -725,6 +837,8 @@ def register(extra_get, all_sessions_fn=None, parse_any_fn=None, plan_events_fn=
     _REG["plan_events"] = plan_events_fn
     extra_get["/api/plans"] = get_plans
     extra_get["/api/plan"] = get_plan
+    extra_get["/api/artifacts"] = get_artifacts
+    extra_get["/api/plans/counts"] = get_plans_counts
 
 
 # scripts/bundle.py flattens every module into one namespace and strips imports;
@@ -738,6 +852,10 @@ plans_plan_event = plan_event
 plans_backup_events = backup_events
 plans_is_plan_path = is_plan_path
 plans_is_human_reply = is_human_reply
+plans_list_artifacts = list_artifacts
+plans_counts = counts
+plans_get_artifacts = get_artifacts
+plans_get_plans_counts = get_plans_counts
 _plans_index = index
 _plans_row = row
 _plans_register = register

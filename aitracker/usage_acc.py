@@ -23,12 +23,13 @@ _SCHEMA = (
     'CREATE TABLE IF NOT EXISTS imgs (doc TEXT NOT NULL, t REAL, media TEXT, ref TEXT)',
     'CREATE TABLE IF NOT EXISTS usage_latest (doc TEXT NOT NULL, mid TEXT NOT NULL, minute INTEGER NOT NULL, model TEXT NOT NULL, who TEXT NOT NULL, signature TEXT NOT NULL, rates_json TEXT NOT NULL, priced INTEGER NOT NULL, usd REAL NOT NULL, PRIMARY KEY(doc, mid))',
     'CREATE TABLE IF NOT EXISTS usage_prices (doc TEXT NOT NULL, mid TEXT NOT NULL, model TEXT NOT NULL, speed TEXT NOT NULL, mode TEXT NOT NULL, rates_json TEXT NOT NULL, PRIMARY KEY(doc, mid, model, speed, mode))',
+    'CREATE TABLE IF NOT EXISTS arts (doc TEXT NOT NULL, slug TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(doc, slug))',
 )
 
 
-_SCHEMA_VERSION = '2'  # Rebuild cached synthetic usage rows from the source.
+_SCHEMA_VERSION = '3'  # Rebuild cached synthetic usage rows from the source (adds the artifact rollup).
 _TABLES = ('ucur', 'oversized', 'minute', 'tools', 'cmds', 'spans', 'imgs',
-           'usage_latest', 'usage_prices')
+           'usage_latest', 'usage_prices', 'arts')
 
 
 def _ensure_schema(db):
@@ -176,6 +177,7 @@ def _apply_usage(db, doc, mid, timestamp, model, who, usage, speed=None, cost_mo
 
 
 _STATE = {'state': 'idle', 'docs': 0, 'oversized': 0, 'built_pct': 0, 'reason': '', 'swept_at': None}
+ARTS_SEQ = 0   # bumps whenever a sweep inserted or updated an `arts` row (the events counter)
 _SWEEP_LOCK = threading.Lock()
 _START_LOCK = threading.Lock()
 _STARTED = False
@@ -197,7 +199,7 @@ def _cursor_crc(path, offset, n):
 
 
 def _clear_doc(db, doc, preserve_prices=False):
-    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur'):
+    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur', 'arts'):
         db.execute('DELETE FROM %s WHERE doc=?' % table, (doc,))
     if not preserve_prices:
         db.execute('DELETE FROM usage_prices WHERE doc=?', (doc,))
@@ -210,6 +212,7 @@ def _time(value):
 
 
 def _apply_events(db, doc, sid, who, events):
+    global ARTS_SEQ
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -251,6 +254,23 @@ def _apply_events(db, doc, sid, who, events):
         elif kind == 'oversized':
             db.execute('INSERT OR REPLACE INTO oversized(doc,sid,offset,size) VALUES(?,?,?,?)',
                        (doc, sid, int(event['offset']), int(event['size'])))
+        elif kind == 'artifact':
+            slug = event.get('slug')
+            url = event.get('url') if isinstance(event.get('url'), str) else ''
+            if not isinstance(slug, str) or not slug or not url.startswith('https://claude.ai/'):
+                continue
+            at = event.get('at')
+            at = _time(at if isinstance(at, (int, float)) and not isinstance(at, bool) else event.get('time'))
+            title = event.get('title') if isinstance(event.get('title'), str) else ''
+            title = ' '.join(title.split())[:200]
+            old = db.execute('SELECT at,title,url FROM arts WHERE doc=? AND slug=?', (doc, slug)).fetchone()
+            if old and (at or 0) < old[0]:
+                continue                     # an older copy never overwrites the newer one
+            title = title or (old[1] if old else '')
+            url = url or (old[2] if old else '')
+            db.execute('INSERT OR REPLACE INTO arts(doc,slug,title,url,at) VALUES(?,?,?,?,?)',
+                       (doc, slug, title, url, at or 0.0))
+            ARTS_SEQ += 1
     return sid
 
 
@@ -449,6 +469,63 @@ def rollups(since, until):
         result.update(minutes=[], tools=[], commands=[], spans=[], images=[], sources={}, series=[],
                       oversized=0, rebuilt_at=None, note='Usage cache is not ready.')
     return result
+
+
+def _arts_iso(epoch):
+    """Epoch seconds -> the detail shape's ISO-8601 UTC `at` string."""
+    try:
+        import datetime as _dt
+        return _dt.datetime.fromtimestamp(epoch, _dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+    except (OverflowError, OSError, ValueError):
+        return ''
+
+
+def _read_snapshot(sql, args=()):
+    """Run one read-only query against the cache; None when it is missing or stale."""
+    if sqlite3 is None or not os.path.isfile(config.INDEX_DB) or os.path.islink(config.INDEX_DB):
+        return None
+    from urllib.parse import quote
+    try:
+        db = sqlite3.connect('file:' + quote(os.path.abspath(config.INDEX_DB)) + '?mode=ro', uri=True, timeout=1)
+        try:
+            version = db.execute("SELECT value FROM cache_meta WHERE key='usage_schema_version'").fetchone()
+            if version is None or version[0] != _SCHEMA_VERSION:
+                return None
+            return db.execute(sql, args).fetchall()
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return None
+
+
+def artifacts_by_session(limit_per=20):
+    """{sid: [artifact entry, newest first]} plus {sid: total}, read-only. `({}, {})` when
+    the cache is missing or stale. Entries share the detail shape {slug, title, url, at}."""
+    rows = _read_snapshot(
+        'SELECT u.sid, a.slug, a.title, a.url, MAX(a.at) AS at FROM arts a '
+        'JOIN ucur u ON u.doc=a.doc GROUP BY u.sid,a.slug')
+    if not rows:
+        return {}, {}
+    by_session, totals = {}, {}
+    for sid, slug, title, url, at in rows:
+        if not isinstance(sid, str) or not sid or not isinstance(slug, str) or not slug:
+            continue
+        if not isinstance(url, str) or not url.startswith('https://claude.ai/'):
+            continue
+        totals[sid] = totals.get(sid, 0) + 1
+        by_session.setdefault(sid, []).append(
+            {'slug': slug, 'title': title if isinstance(title, str) else '', 'url': url, 'at': _arts_iso(at)})
+    for sid, entries in by_session.items():
+        entries.sort(key=lambda e: e['at'] or '', reverse=True)
+        del entries[limit_per:]
+    return by_session, totals
+
+
+def artifact_count():
+    """Every distinct (sid, slug) artifact in the rollup; 0 when the cache is missing/stale."""
+    rows = _read_snapshot('SELECT COUNT(*) FROM (SELECT DISTINCT u.sid, a.slug FROM arts a '
+                          'JOIN ucur u ON u.doc=a.doc)')
+    return int(rows[0][0]) if rows else 0
 
 
 def start():

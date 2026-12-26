@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from . import config, plans
+from . import config, plans, usage_acc
 from .providers import claude
 from .util import safe_path_component
 
@@ -21,6 +21,8 @@ _version = 0
 _cfg_version = 0
 _cfg_stamp = None
 _plans_version = 0
+_arts_version = 0
+_arts_seq = None
 _session_versions = {}
 _tracked = {}
 _previous = None
@@ -83,7 +85,16 @@ def _fingerprint():
 
 def sweep():
     """Take one watcher sample; publish a version only when it changes."""
-    global _previous, _version, _cfg_version, _cfg_stamp, _plans_version
+    global _previous, _version, _cfg_version, _cfg_stamp, _plans_version, _arts_version, _arts_seq
+    seq = usage_acc.ARTS_SEQ
+    with _lock:
+        if _arts_seq is None:
+            _arts_seq = seq
+        elif seq != _arts_seq:
+            _arts_seq = seq
+            _version += 1
+            _arts_version = _version
+            _lock.notify_all()
     current = _fingerprint()
     cfg = _stat(config.CONFIG_FILE)
     with _lock:
@@ -174,11 +185,13 @@ def stream(handler, parsed):
                 version = _version
                 cfg = _cfg_version
                 plans_v = _plans_version
+                arts_v = _arts_version
                 changed = [sid for sid, v in _session_versions.items() if v > seen]
             if _disconnected(handler.connection):
                 break
             if version != seen:
-                payload = json.dumps({'list': version, 'plans': plans_v, 'sessions': sorted(changed), 'cfg': cfg},
+                payload = json.dumps({'list': version, 'plans': plans_v, 'artifacts': arts_v,
+                                      'sessions': sorted(changed), 'cfg': cfg},
                                      separators=(',', ':'))
                 handler.wfile.write(('event: v\ndata: ' + payload + '\n\n').encode())
                 handler.wfile.flush()

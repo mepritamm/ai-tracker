@@ -63,9 +63,10 @@ class _Env(unittest.TestCase):
         self._saved = {k: getattr(config, k) for k in (
             "PLANS", "FILE_HISTORY", "PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS",
             "SEEN_FILE", "PINS_FILE", "NOTES_FILE", "FLAGS_FILE", "FORKS_FILE",
-            "HIDDEN_FILE", "TITLES_FILE")}
+            "HIDDEN_FILE", "TITLES_FILE", "INDEX_DB")}
         config.PLANS = self.plans_dir
         config.FILE_HISTORY = self.fh_dir
+        config.INDEX_DB = os.path.join(self.tmp, "index.db")
         config.PROJECTS = self.projects
         config.AUGMENT_DIR = self.augment
         config.AUGGIE_SESSIONS = os.path.join(self.augment, "sessions")
@@ -659,6 +660,164 @@ class RouteTests(_Env):
             h3 = _Handler()
             plans.get_plans(h3, urlparse("/api/plans?q=zzz"))
             self.assertEqual(h3.obj["plans"], [])
+
+
+class _FakeAcc:
+    """Stand-in for usage_acc: the rollup the index reads, without a SQLite cache."""
+    def __init__(self, by_session, totals=None, pct=100):
+        self._by = by_session
+        self._totals = totals or {sid: len(v) for sid, v in by_session.items()}
+        self._pct = pct
+
+    def artifacts_by_session(self, limit_per=20):
+        return ({sid: list(v)[:limit_per] for sid, v in self._by.items()}, dict(self._totals))
+
+    def artifact_count(self):
+        return sum(len(v) for v in self._by.values())
+
+    def status(self):
+        return {"built_pct": self._pct}
+
+
+def _art(slug, title, at):
+    return {"slug": slug, "title": title, "url": "https://claude.ai/artifact/" + slug, "at": at}
+
+
+NOW = time.time()
+_A1 = iso(NOW - 100)
+_A2 = iso(NOW - 5 * 86400)
+
+
+class ArtifactIndexTests(_Env):
+    def _fake(self, pct=100):
+        """SID has a plan AND artifacts; SID2 has artifacts only."""
+        return _FakeAcc({SID: [_art("a", "Plan page", _A1)],
+                         SID2: [_art("b", "Only page", _A2)]}, pct=pct)
+
+    def test_one_row_per_session_with_has_plan(self):
+        self.write_plan("# The plan\n")
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake()), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            data = plans.list_artifacts()
+        rows = {r["sid"]: r for r in data["artifacts"]}
+        self.assertEqual({SID, SID2}, set(rows))
+        self.assertTrue(rows[SID]["has_plan"])
+        self.assertFalse(rows[SID2]["has_plan"])
+        self.assertEqual(1, rows[SID]["artifacts_n"])
+        # newest artifact first
+        self.assertEqual([SID, SID2], [r["sid"] for r in data["artifacts"]])
+
+    def test_list_plans_excludes_an_artifact_only_session(self):
+        self.write_plan("# Only plan\n")
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake()), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            self.assertEqual(1, plans.list_plans()["total"])
+            self.assertEqual(2, plans.list_artifacts()["total"])
+
+    def test_paging_caps_at_100_and_returns_next_offset(self):
+        by = {}
+        for i in range(105):
+            sid = "%08d-2222-3333-4444-555555555555" % i
+            by[sid] = [_art("x%d" % i, "T%d" % i, iso(NOW - i))]
+        with mock.patch.object(plans, "_usage_acc", lambda: _FakeAcc(by)), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            data = plans.list_artifacts(limit=100)
+            self.assertEqual(100, len(data["artifacts"]))
+            self.assertEqual(105, data["total"])
+            self.assertEqual(100, data["next_offset"])
+            page2 = plans.list_artifacts(offset=100)
+            self.assertEqual(5, len(page2["artifacts"]))
+            self.assertIsNone(page2["next_offset"])
+
+    def test_query_project_and_date_filters(self):
+        self.write_plan("# P\n")
+        day = time.strftime("%Y-%m-%d", time.localtime(NOW - 100))
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake()), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            by_title = plans.list_artifacts(q="only page")
+            self.assertEqual([SID2], [r["sid"] for r in by_title["artifacts"]])
+            by_project = plans.list_artifacts(project="nope")
+            self.assertEqual([], by_project["artifacts"])
+            same_day = plans.list_artifacts(date_from=day, date_to=day)
+            self.assertEqual([SID], [r["sid"] for r in same_day["artifacts"]])
+
+    def test_note_while_index_is_building(self):
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake(pct=42)), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            self.assertIn("building, 42%", plans.list_artifacts()["note"])
+
+    def test_counts_sums_plans_and_artifacts_when_ready(self):
+        self.write_plan("# P\n")
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake()):
+            c = plans.counts()
+        self.assertEqual({"plans": 1, "artifacts": 2, "artifacts_ready": True,
+                          "built_pct": 100, "total": 3}, c)
+
+    def test_counts_plans_only_while_building(self):
+        self.write_plan("# P\n")
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake(pct=10)):
+            c = plans.counts()
+        self.assertEqual((1, 1, False), (c["plans"], c["total"], c["artifacts_ready"]))
+
+    def test_totals_ride_both_routes(self):
+        self.write_plan("# P\n")
+        with mock.patch.object(plans, "_usage_acc", lambda: self._fake()), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            self.assertEqual(3, plans.list_plans()["totals"]["total"])
+            self.assertEqual(3, plans.list_artifacts()["totals"]["total"])
+
+
+class ArtifactRouteTests(_Env):
+    def test_routes_registered_and_read_only(self):
+        from aitracker import server
+        for route in ("/api/artifacts", "/api/plans/counts"):
+            self.assertIn(route, server.EXTRA_GET)
+            self.assertIn(route, server._RO_GET_ALLOW)
+
+    def test_get_artifacts_parses_and_clamps(self):
+        by = {}
+        for i in range(105):
+            sid = "%08d-2222-3333-4444-555555555555" % i
+            by[sid] = [_art("x%d" % i, "T%d" % i, iso(NOW - i))]
+        with mock.patch.object(plans, "_usage_acc", lambda: _FakeAcc(by)), \
+             mock.patch.object(registry, "all_sessions", lambda: []):
+            h = _Handler()
+            plans.get_artifacts(h, urlparse("/api/artifacts?limit=500"))
+            self.assertEqual(h.code, 200)
+            self.assertEqual(0, h.obj["offset"])
+            self.assertEqual(100, len(h.obj["artifacts"]))
+            h2 = _Handler()
+            plans.get_artifacts(h2, urlparse("/api/artifacts?offset=x&limit=y"))
+            self.assertEqual(0, h2.obj["offset"])
+
+    def test_get_plans_counts(self):
+        self.write_plan("# P\n")
+        with mock.patch.object(plans, "_usage_acc", lambda: _FakeAcc({})):
+            h = _Handler()
+            plans.get_plans_counts(h, urlparse("/api/plans/counts"))
+        self.assertEqual(200, h.code)
+        self.assertEqual(1, h.obj["plans"])
+
+    def test_get_plan_returns_the_artifact_list(self):
+        arts = [{"slug": "s", "title": "T", "url": "https://claude.ai/artifact/s", "at": _A1}]
+        with mock.patch.object(plans, "_parse_any", lambda sid: {"plan": {"title": "P"}, "artifacts": arts}):
+            h = _Handler()
+            plans.get_plan(h, urlparse("/api/plan?id=" + SID))
+        self.assertEqual(200, h.code)
+        self.assertEqual(arts, h.obj["artifacts"])
+
+    def test_artifact_only_session_is_200_and_unknown_is_404(self):
+        with mock.patch.object(plans, "_parse_any", lambda sid: None), \
+             mock.patch.object(plans, "_usage_acc", lambda: _FakeAcc({SID2: [_art("b", "B", _A2)]})), \
+             mock.patch.object(plans, "index", lambda: {}):
+            h = _Handler()
+            plans.get_plan(h, urlparse("/api/plan?id=" + SID2))
+            self.assertEqual(200, h.code)
+            self.assertIsNone(h.obj["plan"])
+            self.assertEqual(1, len(h.obj["artifacts"]))
+            h2 = _Handler()
+            plans.get_plan(h2, urlparse("/api/plan?id=" + SID))
+            self.assertEqual(404, h2.code)
 
 
 if __name__ == "__main__":

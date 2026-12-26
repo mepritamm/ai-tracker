@@ -129,6 +129,7 @@ PLAN_MAX_BYTES = 262144          # body cap (256 KiB)
 PLAN_MAX_REVISIONS = 40          # revision strip keeps the newest
 PLAN_DIFF_LINES = 400            # one revision's unified diff
 PLANS_PAGE = 100                 # /api/plans page size
+PLAN_ARTIFACTS_ROW = 20          # artifacts listed per session row in /api/artifacts
 
 
 AUGGIE_SESSIONS = os.path.join(AUGMENT_DIR, "sessions")
