@@ -149,3 +149,39 @@ suite runs once after branch-sync (not run here, per the gate cadence).
 
 Screenshots re-captured for the final layout: `reports/session-view-shots/detail-light.png`
 (wide, light), `detail-dark.png` (wide, dark), `detail-900.png` (900px, one column).
+
+## Follow-up 1 — overview in the band, heartbeat into the left column
+
+Contract, verbatim (2026-12-26):
+
+> "can you move the overview right below the chips covering the entire space and the heartbeat must be squeezed into left panel where state and evidence is there. By this conversation starts from a bit upwards such that its easily readable. Take favourable decisions where the main focus is on the conversation and narration"
+
+### Discharge ledger
+
+| # | Clause | Verdict |
+|---|--------|---------|
+| F1.1 | Overview moves directly BELOW the chip row and spans the full width | **discharged** — `.crd-band` is now `.crd-bandrow` (agent map + stat chips) → `.crd-goalline`, `grid-column: 1 / -1`; `test_render_smoke.test_p2_layout_places_every_region` (`bandChildOrder.row < goal`) |
+| F1.2 | Overview clamped to 2 lines with an expand toggle (reuse the existing one) | **discharged** — `-webkit-line-clamp: 2` (was 3); the existing click → `.crd-goal-open` toggle is unchanged; `test_page_css.test_band_overview_clamp_and_heartbeat_fit_the_half_column`; measured 36.4px = 2 lines live |
+| F1.3 | Heartbeat leaves the band: compact collapsed card at the TOP of the LEFT column, above STATE | **discharged** — `.crd-hb` (and its alternate `.crd-progress` spine) are the first children of `.crd-col-side`; the full-width heartbeat row is gone; `test_p2_layout_places_every_region` (`bandHasHeartbeat` false, `sideHasHeartbeat`, `sideChildOrder.hb < state < evidence`) |
+| F1.4 | Its one-line summary (out/in/cached/calls/age/agents) stays visible when collapsed and fits the half column | **discharged** — collapsed the panel head still renders `.crd-panel-count` (unchanged behaviour); new CSS lets the head `flex-wrap: wrap` and the summary `min-width: 0; overflow: hidden; text-overflow: ellipsis`; live at 1280 the summary renders on one line (panel 567px) without clipping |
+| F1.5 | RIGHT column order unchanged (Now → CONVERSATION → TIMELINE), starting directly under the overview | **discharged** — skeleton DOM untouched for `.crd-col-convo`; `convoChildOrder` assertion still passes |
+| F1.6 | Tighten the vertical gaps so the conversation starts higher | **discharged** — `.crd-columns` gap 18→12px, `.crd-band` gap 14→8px, and the ~56px full-width heartbeat row is gone; conversation label top 675 → 603px at 1280×713 viewport (Now card 598 → 526) |
+| F1.7 | Narrow ≤1024px: header, chips, overview, conversation, then heartbeat, State, Evidence | **discharged** — the heartbeat rides inside `.crd-col-side` (order 2), so the narrow stack is band (chips+overview) → convo (order 1) → side (heartbeat, State, Evidence); measured at 900px: convo top 760, side top 1420, side's first child `data-panel="heartbeat"` |
+| F1.8 | Every control in the control-inventory test still renders | **discharged** — `test_ui_control_classes` + `test_render_smoke.test_every_detail_control_still_renders` green on Claude and Auggie fixtures |
+| F1.9 | Setup and Help in step where it describes the heartbeat / band placement | **discharged** — `help_content.py` `view:detail` body rewritten (chips → clamped overview; heartbeat leads the left column); the Config "Progress view" row's description no longer says "full-width band"; `test_help_content`/`test_help_state`/`test_help_screen_exec`/`test_help_blocks_exec` green |
+| F1.10 | Loading/error must not leave the moved heartbeat visible | **discharged** — `.crd-col-side` added to the `.crd-is-loading` / `.crd-is-error` hide lists; `test_page_css.test_loading_and_error_hide_every_per_session_region` |
+
+### Red-proof log (each proved red by a scoped revert, then restored)
+
+- `test_render_smoke.test_p2_layout_places_every_region` — RED with the overview restored above the chip row
+  (`1 not less than 0`); RED again with the heartbeat section moved between State and Evidence
+  (`{'hb': 2, 'state': 1, ...}`).
+- `test_page_css.test_band_overview_clamp_and_heartbeat_fit_the_half_column` — RED with the clamp back at 3 lines.
+- `test_page_css.test_loading_and_error_hide_every_per_session_region` — RED with `.crd-col-side` dropped from the rule.
+
+### Notes
+
+- The progress spine (the alternate panel for that slot, per Config → Progress view) moved with the heartbeat:
+  they are one slot, and leaving the spine in the band would have re-opened the same row when a user picks it.
+- Screenshots: `reports/session-view-shots/detail-light.png`, `detail-dark.png` (1280×713 viewport) and
+  `detail-900.png` (900px, one column) — worktree server on 8833, base 39cd621 server on 8834 for the before-measure.

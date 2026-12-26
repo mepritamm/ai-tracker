@@ -546,10 +546,12 @@ TOPICS = [
     {"id": "view:detail", "group": "Views", "title": "Session detail",
      "summary": "What one session did: files, commands, agents, narration and decisions.",
      "body": "The detail view reads the session's own transcript. A full-width band across the "
-             "top holds the session overview, then the agent map beside the stat chips, with the "
-             "heartbeat and progress spine as collapsed rows under them. Below the band sit two "
-             "equal columns: the left column stacks State then Evidence (Images is a collapsible "
-             "card inside Evidence), and the right column leads with the narration — the live Now "
+             "top holds the agent map beside the stat chips, then the session overview — clamped "
+             "to two lines, click to expand — directly under them. Below the band sit two equal "
+             "columns: the left column leads with the collapsed Heartbeat (or progress spine, per "
+             "Config → Interface → Progress view), whose one-line summary stays visible, then "
+             "stacks State and Evidence (Images is a collapsible card inside Evidence), and the "
+             "right column leads with the narration — the live Now "
              "card — then the CONVERSATION label and the timeline. Panels collapse and stay "
              "collapsed; the narration is the session's own words, and the evidence panels show "
              "the files, commands and tests behind the summary. The Control Room / classic choice "

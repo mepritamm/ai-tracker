@@ -364,12 +364,39 @@ function __rsObsCR(node) {
       headerHasStatchips: !!__rsQ(node, ".crd-header .crd-statchips"),
       headerHasGoalline: !!__rsQ(node, ".crd-header .crd-goalline"),
       headerHasIdRow3: !!__rsQ(node, ".crd-header .crd-id-row3"),
-      // The full-width band carries the overview, the agent-map row, the chips
-      // and the heartbeat.
+      // The full-width band carries the agent-map row, the chips and the
+      // overview -- chips FIRST, the overview directly under them.
       bandHasGoalline: !!__rsQ(node, ".crd-band .crd-goalline"),
       bandHasStatchips: !!__rsQ(node, ".crd-band .crd-statchips"),
       bandHasIdRow3: !!__rsQ(node, ".crd-band .crd-id-row3"),
+      // The heartbeat LEAVES the band: it leads the LEFT column, above State.
       bandHasHeartbeat: !!__rsQ(node, ".crd-band [data-panel=heartbeat]"),
+      sideHasHeartbeat: !!__rsQ(node, ".crd-col-side [data-panel=heartbeat]"),
+      // Band reading order: the chip row (agent map + stat chips) precedes the
+      // overview paragraph.
+      bandChildOrder: (function () {
+        var kids = __rsAll(node, ".crd-band > *");
+        var row = -1, goal = -1;
+        for (var i = 0; i < kids.length; i++) {
+          var c = String(kids[i].className || "");
+          if (c.indexOf("crd-bandrow") >= 0) row = i;
+          if (c.indexOf("crd-goalline") >= 0) goal = i;
+        }
+        return { row: row, goal: goal };
+      })(),
+      // Left column reading order: the heartbeat panel, then State, then
+      // Evidence.
+      sideChildOrder: (function () {
+        var kids = __rsAll(node, ".crd-col-side > *");
+        var hb = -1, state = -1, evid = -1;
+        for (var i = 0; i < kids.length; i++) {
+          var c = String(kids[i].className || "") + " " + String(kids[i].getAttribute("data-sec") || "");
+          if (String(kids[i].getAttribute("data-panel") || "") === "heartbeat") hb = i;
+          if (c.indexOf("crd-rail-sec") >= 0 && c.indexOf("state") >= 0) state = i;
+          if (c.indexOf("crd-rail-sec") >= 0 && c.indexOf("evidence") >= 0) evid = i;
+        }
+        return { hb: hb, state: state, evidence: evid };
+      })(),
       // The band is a direct child of .crd-columns and precedes BOTH columns.
       bandBeforeColumns: (function () {
         var kids = __rsAll(node, ".crd-columns > *");
@@ -846,10 +873,11 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("pull/9", cr["heartbeat"]["links"])
 
     def test_p2_layout_places_every_region(self):
-        """Final layout: a full-width band (overview, agent-map + stat chips,
-        heartbeat) above two EQUAL columns; the left column stacks State then
-        Evidence; the right column is narration (Now) -> CONVERSATION label ->
-        timeline; Images sit inside Evidence; there is no segmented rail control."""
+        """Final layout: a full-width band (agent-map + stat chips, then the
+        overview) above two EQUAL columns; the left column leads with the
+        collapsed heartbeat, then State, then Evidence; the right column is
+        narration (Now) -> CONVERSATION label -> timeline; Images sit inside
+        Evidence; there is no segmented rail control."""
         for theme, obs in self.obs.items():
             for provider in ("claude", "auggie"):
                 p2 = obs["providers"][provider]["cr"]["heartbeat"]["p2"]
@@ -858,13 +886,25 @@ class TestRenderSmoke(unittest.TestCase):
                 self.assertFalse(p2["headerHasStatchips"], "%s/%s: stat chips still in header" % (theme, provider))
                 self.assertFalse(p2["headerHasGoalline"], "%s/%s: narration still in header" % (theme, provider))
                 self.assertFalse(p2["headerHasIdRow3"], "%s/%s: agent-map row still in header" % (theme, provider))
-                # The full-width band carries the overview, chips, agent-map row
-                # and the heartbeat, and sits above both columns.
+                # The full-width band carries the agent-map row, the chips and
+                # the overview, and sits above both columns.
                 self.assertTrue(p2["bandHasGoalline"], "%s/%s: band missing the overview" % (theme, provider))
                 self.assertTrue(p2["bandHasStatchips"], "%s/%s: band missing stat chips" % (theme, provider))
                 self.assertTrue(p2["bandHasIdRow3"], "%s/%s: band missing the agent-map row" % (theme, provider))
-                self.assertTrue(p2["bandHasHeartbeat"], "%s/%s: band missing the heartbeat" % (theme, provider))
                 self.assertTrue(p2["bandBeforeColumns"], "%s/%s: the band must sit ABOVE both columns" % (theme, provider))
+                # Chips first, the overview directly under them.
+                border = p2["bandChildOrder"]
+                self.assertLess(border["row"], border["goal"],
+                                "%s/%s: the overview must sit UNDER the chip row, got %r" % (theme, provider, border))
+                # The heartbeat is NOT in the band; it leads the left column,
+                # above State, which is above Evidence.
+                self.assertFalse(p2["bandHasHeartbeat"], "%s/%s: heartbeat still in the band" % (theme, provider))
+                self.assertTrue(p2["sideHasHeartbeat"], "%s/%s: heartbeat not in the left column" % (theme, provider))
+                sorder = p2["sideChildOrder"]
+                self.assertLess(sorder["hb"], sorder["state"],
+                                "%s/%s: the heartbeat must sit above STATE, got %r" % (theme, provider, sorder))
+                self.assertLess(sorder["state"], sorder["evidence"],
+                                "%s/%s: State must sit above Evidence, got %r" % (theme, provider, sorder))
                 # Right column: narration -> CONVERSATION label -> timeline.
                 self.assertTrue(p2["convoHasNow"], "%s/%s: convo missing Now card" % (theme, provider))
                 self.assertTrue(p2["convoHasTimeline"], "%s/%s: convo missing timeline" % (theme, provider))

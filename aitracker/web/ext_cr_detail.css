@@ -229,10 +229,11 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
   /* goal = the raw last prompt; after a compaction that's the whole multi-KB
-     summary. Clamp to 3 lines; click toggles .crd-goal-open (full text). */
+     summary. Clamp to 2 lines (the overview is a lead-in, not a reading pane);
+     click toggles .crd-goal-open (full text). */
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   overflow: hidden;
   cursor: pointer;
 }
@@ -991,7 +992,9 @@
      unreachable. The grid scrolls instead, so both columns keep a floor and are
      always reachable. */
   grid-template-rows: auto minmax(min(320px, 55vh), 1fr);
-  gap: 18px;
+  /* Tight: the band is chips -> overview and nothing else, so the columns (and
+     the conversation with them) start as high on the page as possible. */
+  gap: 12px;
   align-items: stretch;
   padding: 16px 24px 22px;
   overflow-y: auto;
@@ -999,14 +1002,15 @@
   min-height: 0;
 }
 
-/* The full-width band spans BOTH columns above them: the overview, then the
-   agent-map + stat-chip row, then the collapsed heartbeat/spine rows. */
+/* The full-width band spans BOTH columns above them: the agent-map + stat-chip
+   row, then the clamped overview directly under it. (The heartbeat/spine row
+   lives at the top of the LEFT column, not here.) */
 .cr .crd-band {
   grid-column: 1 / -1;
   grid-row: 1;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   min-width: 0;
 }
 /* "Open agent map" beside the stat chips. */
@@ -1022,6 +1026,7 @@
    the row instead of forcing width:100% / their own top margin. */
 .cr .crd-bandrow .crd-statchips { width: auto; margin-top: 0; flex: 1 1 auto; min-width: 0; }
 .cr .crd-band > .crd-goalline { margin-top: 0; }
+/* Chips first, overview under them: the band's own order is DOM order. */
 
 /* P2: the side column (State + Evidence, stacked) sits in grid-column 1, the
    conversation in grid-column 2; both in row 2, below the full-width band.
@@ -2403,12 +2408,19 @@
 }
 
 /* ============================== heartbeat panel ============================== */
-/* Sits in the full-width band (above the two columns), in the same slot as the
-   progress spine; the Config "Progress view" row shows one of the two via
-   `hidden` -- so never set `display` on these sections (it would beat the
-   [hidden] attribute). Both are collapsed by default as band rows. */
+/* Leads the LEFT column (above State), in the same slot as the progress spine;
+   the Config "Progress view" row shows one of the two via `hidden` -- so never
+   set `display` on these sections (it would beat the [hidden] attribute). Both
+   are collapsed by default, and collapsed the head still carries the one-line
+   out/in/cached/calls/age/agents summary. */
 .cr .crd-hb,
 .cr .crd-progress { flex: 0 0 auto; }
+/* Half-width home: the summary wraps under the label instead of overflowing the
+   left column, and a summary too long for even that clips with an ellipsis. */
+.cr .crd-hb .crd-panel-head { flex-wrap: wrap; row-gap: 2px; }
+.cr .crd-progress .crd-panel-head { flex-wrap: wrap; row-gap: 2px; }
+.cr .crd-hb .crd-panel-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr .crd-progress .crd-panel-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cr .crd-progress .crd-spine {
   margin: 0; padding: 0; border: 0; background: none; box-shadow: none; border-radius: 0;
 }
@@ -2476,9 +2488,9 @@
    overview, stat chips, agent-map row and heartbeat live in `.crd-band`, and the
    State/Evidence bodies are `.crd-rail-group`. Hide every one of them; the backline
    (the user's way back) stays visible. */
-.cr .crd.crd-is-loading :is(.crd-col-body, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
+.cr .crd.crd-is-loading :is(.crd-col-body, .crd-col-side, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
 .cr .crd.crd-is-loading::after { content: "Loading session…"; display: block; padding: 24px; color: var(--text-muted); animation: sessLoadShow 0s .15s both; }
-.cr .crd.crd-is-error :is(.crd-col-body, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
+.cr .crd.crd-is-error :is(.crd-col-body, .crd-col-side, .crd-header, .crd-band, .crd-rail-group, .crd-now) { visibility: hidden; }
 .cr .crd.crd-is-error::after { content: attr(data-err); display: block; padding: 24px; color: var(--text-failed); }
 .cr .crd.crd-is-refreshing .crd-header { opacity: .7; }
 .cr .crd.crd-is-refreshing .crd-header::after { content: attr(data-snap); display: block; font-size: 11px; color: var(--text-muted); }

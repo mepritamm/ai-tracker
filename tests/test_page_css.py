@@ -444,6 +444,39 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(panes, r"overflow-y\s*:\s*auto")
         self.assertRegex(panes, r"min-height\s*:\s*0")
 
+    def test_band_overview_clamp_and_heartbeat_fit_the_half_column(self):
+        """Layout follow-up: the overview is a two-line lead-in directly under
+        the chips (chips-first order is asserted in test_render_smoke), the gaps
+        between the band and the columns are tight so the conversation starts
+        high, and the heartbeat -- which now leads the LEFT column -- wraps its
+        summary instead of overflowing a half-width pane."""
+        css = _extract_style_content(_read_page())
+
+        def body(sel):
+            m = re.search(sel + r"\s*\{([^}]*)\}", css)
+            self.assertIsNotNone(m, sel)
+            return m.group(1)
+
+        # Overview: clamped to two lines (three was one screenful of lead-in).
+        goal = body(r"\.cr\s+\.crd-goalline")
+        self.assertRegex(goal, r"-webkit-line-clamp\s*:\s*2\b",
+                         "the band overview must clamp to 2 lines")
+        # Tight vertical rhythm: band gap and the band-to-columns gap.
+        def px(v):
+            m = re.search(r"gap\s*:\s*(\d+)px", v)
+            self.assertIsNotNone(m)
+            return int(m.group(1))
+        self.assertLessEqual(px(body(r"\.cr\s+\.crd-band")), 10,
+                             "the band's own gaps must be tight")
+        self.assertLessEqual(px(body(r"\.cr\s+\.crd-columns")), 12,
+                             "the band-to-columns gap must be tight")
+        # The heartbeat head wraps and its summary clips with an ellipsis, so
+        # the one-line out/in/cached/calls/age summary fits the half column.
+        self.assertRegex(body(r"\.cr\s+\.crd-hb\s+\.crd-panel-head"), r"flex-wrap\s*:\s*wrap")
+        summary = body(r"\.cr\s+\.crd-hb\s+\.crd-panel-count")
+        self.assertRegex(summary, r"text-overflow\s*:\s*ellipsis")
+        self.assertRegex(summary, r"min-width\s*:\s*0")
+
     def test_convo_timeline_is_the_only_scroll_pane_in_the_wide_layout(self):
         """m2: in the wide layout the conversation column does not scroll; its
         timeline's own scroller fills the column (max-height: none), so
@@ -477,7 +510,10 @@ class TestPageCSS(unittest.TestCase):
                 r"\.cr\s+\.crd\.crd-is-%s\s+:is\(([^)]*)\)" % kind, css)
             self.assertIsNotNone(m, "no .crd-is-%s region-hide rule" % kind)
             names = m.group(1)
-            for sel in (".crd-band", ".crd-rail-group", ".crd-col-body", ".crd-header"):
+            # `.crd-col-side` joins the list because the heartbeat panel now
+            # lives in the left column: its title would otherwise survive a
+            # session switch while everything under it went blank.
+            for sel in (".crd-band", ".crd-rail-group", ".crd-col-body", ".crd-header", ".crd-col-side"):
                 self.assertIn(sel, names,
                               ".crd-is-%s must hide %s" % (kind, sel))
             self.assertNotIn(".crd-backline", names,

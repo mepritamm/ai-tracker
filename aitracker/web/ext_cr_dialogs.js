@@ -2578,7 +2578,7 @@
           segmented([['auto', 'Auto'], ['open', 'Open'], ['collapsed', 'Collapsed']], readRailPref(), function (v) { writeRailPref(v); })));
         body.appendChild(cfgRow('Cards start folded', null, 'Every detail-view panel starts collapsed except the Conversation timeline.',
           toggleCtl(readPref(CFG_PREF_KEYS.cardsFolded, true), function (v) { writePref(CFG_PREF_KEYS.cardsFolded, v); })));
-        body.appendChild(cfgRow('Progress view', null, 'Which progress panel the full-width band shows: Heartbeat (where tokens and tool time went) or Progress spine (the task plan over time).',
+        body.appendChild(cfgRow('Progress view', null, 'Which progress panel leads the detail view\'s left column, above State: Heartbeat (where tokens and tool time went) or Progress spine (the task plan over time).',
           segmented([['heartbeat', 'Heartbeat'], ['spine', 'Progress spine']], readPref(CFG_PREF_KEYS.progressView, 'heartbeat'), function (v) { writePref(CFG_PREF_KEYS.progressView, v); })));
         // Fix (drift 4): 5c draws this as ONE row — "Desktop notifications + sound" —
         // not two separate toggles. Combined here, but both underlying preferences

@@ -1635,30 +1635,67 @@
         }, 'data-act="note-queue-send"') +
       "</div>" +
       // The detail is a full-width BAND above two EQUAL columns (50/50).
-      //  - The band (overview, then the agent-map + stat-chip row, then the
-      //    heartbeat/spine rows) spans BOTH halves: it is the first grid item
-      //    and takes grid-column 1 / -1.
-      //  - LEFT column: State then Evidence, BOTH shown stacked (the old
-      //    State|Evidence|Images segmented rail is gone); Images is a collapsible
-      //    card inside Evidence (appended at mount, only when there are images).
+      //  - The band (the agent-map + stat-chip row, then the overview) spans
+      //    BOTH halves: it is the first grid item and takes grid-column 1 / -1.
+      //  - LEFT column: the collapsed Heartbeat/Progress-spine row, then State,
+      //    then Evidence, all stacked (the old State|Evidence|Images segmented
+      //    rail is gone); Images is a collapsible card inside Evidence (appended
+      //    at mount, only when there are images).
       //  - RIGHT column: narration (the Now card) -> the CONVERSATION label row ->
-      //    the timeline.
+      //    the timeline. It starts directly under the band, so the conversation
+      //    begins as high on the page as the layout allows.
       // DOM order is the narrow order: band, conversation, (phone awaiting), side.
       '<div class="crd-columns">' +
         // ---- Full-width band, spanning both columns ----
         '<div class="crd-band">' +
-          // The session overview (the narration paragraph), full width, above
-          // both the state/evidence stack and the conversation.
-          '<div class="crd-goalline" hidden></div>' +
-          // "Open agent map" beside the stat chips.
+          // "Open agent map" beside the stat chips, FIRST in the band.
           '<div class="crd-bandrow">' +
             '<div class="crd-id-row3">' +
               '<button type="button" class="crd-mapbtn" data-act="agent-map" aria-label="Open agent map"><span class="crd-ico"></span><span class="crd-mapbtn-label">Open agent map</span><span class="crd-mapbtn-count mono"></span></button>' +
             "</div>" +
             '<div class="crd-statchips"></div>' +
           "</div>" +
-          // Heartbeat and progress spine as collapsed rows under the chips (the
-          // cr.progressView pref still picks which one shows).
+          // The session overview (the narration paragraph) directly under the
+          // chips, full width, above both the state/evidence stack and the
+          // conversation. Clamped to two lines; click expands it.
+          '<div class="crd-goalline" hidden></div>' +
+        "</div>" +
+        // ---- RIGHT column: narration -> CONVERSATION label -> timeline ----
+        '<div class="crd-col crd-col-convo">' +
+          // The live "Now" card leads the right column (narration first). It is
+          // found by `.crd-now` (the ONE renderer/call site).
+          '<div class="crd-now" hidden></div>' +
+          '<div class="crd-col-eyebrow">Conversation' +
+            '<span class="crd-marker" title="Narration is the assistant’s own text, interleaved with your prompts in one timeline">Its own words</span>' +
+            '<span class="crd-convonav">' +
+              '<button data-act="convo-prev">‹ prev</button>' +
+              '<button data-act="convo-next">next ›</button>' +
+              // The icon rides in the SAME `.crd-ico` wrapper every other header icon
+              // uses (see the Stop/Search/Flag/Rename/Pin buttons above) rather than a
+              // bare ico() call — that wrapper is what gives an icon a fixed CSS-px base
+              // (`.crd-ico svg { width: calc(14px * var(--ico-scale)) }`, ext_cr_detail.css)
+              // instead of inheriting this button's own fixed 10.5px font-size as its 1em
+              // base. A bare icon here still multiplies by --ico-scale, but off that tiny,
+              // non-scaling font-size base — so at 150%+ it visibly outgrows its "latest"
+              // label and its prev/next neighbours instead of tracking them.
+              '<button data-act="convo-latest"><span class="crd-ico">' + ico("jump-top") + "</span> latest</button>" +
+            "</span></div>" +
+          '<div class="crd-col-body"></div>' +
+        "</div>" +
+        // Phone-only awaiting-question card (doc 03 "Phone layout": "the chat
+        // timeline -> the awaiting question card -> folded State and Evidence
+        // cards"). A direct grid child of .crd-columns (sibling of the two
+        // .crd-col-* blocks) so the phone breakpoint's `order` can place it
+        // between Conversation and the side column — see renderPhoneAwaiting()
+        // above and ext_cr_detail.css. Hidden above the phone breakpoint and
+        // whenever there is no open decision.
+        '<div class="crd-phone-awaiting" hidden></div>' +
+        // ---- LEFT column: Heartbeat (collapsed), then State, then Evidence ----
+        '<div class="crd-col crd-col-side">' +
+          // Heartbeat and progress spine lead the LEFT column as one compact,
+          // COLLAPSED row above State (the cr.progressView pref still picks which
+          // one shows). Collapsed it keeps its one-line out/in/cached/calls/age
+          // summary visible in the panel head.
           '<section class="crd-panel crd-hb" data-panel="heartbeat">' +
             '<header class="crd-panel-head" data-act="toggle-panel" data-panel="heartbeat" data-col="progress" role="button" tabindex="0" aria-expanded="true" aria-controls="crd-hb-body">' +
               '<span class="crd-chevron"></span><span class="crd-panel-label">Heartbeat</span>' +
@@ -1693,39 +1730,6 @@
           "</div>" +
             "</div>" +
           "</section>" +
-        "</div>" +
-        // ---- RIGHT column: narration -> CONVERSATION label -> timeline ----
-        '<div class="crd-col crd-col-convo">' +
-          // The live "Now" card leads the right column (narration first). It is
-          // found by `.crd-now` (the ONE renderer/call site).
-          '<div class="crd-now" hidden></div>' +
-          '<div class="crd-col-eyebrow">Conversation' +
-            '<span class="crd-marker" title="Narration is the assistant’s own text, interleaved with your prompts in one timeline">Its own words</span>' +
-            '<span class="crd-convonav">' +
-              '<button data-act="convo-prev">‹ prev</button>' +
-              '<button data-act="convo-next">next ›</button>' +
-              // The icon rides in the SAME `.crd-ico` wrapper every other header icon
-              // uses (see the Stop/Search/Flag/Rename/Pin buttons above) rather than a
-              // bare ico() call — that wrapper is what gives an icon a fixed CSS-px base
-              // (`.crd-ico svg { width: calc(14px * var(--ico-scale)) }`, ext_cr_detail.css)
-              // instead of inheriting this button's own fixed 10.5px font-size as its 1em
-              // base. A bare icon here still multiplies by --ico-scale, but off that tiny,
-              // non-scaling font-size base — so at 150%+ it visibly outgrows its "latest"
-              // label and its prev/next neighbours instead of tracking them.
-              '<button data-act="convo-latest"><span class="crd-ico">' + ico("jump-top") + "</span> latest</button>" +
-            "</span></div>" +
-          '<div class="crd-col-body"></div>' +
-        "</div>" +
-        // Phone-only awaiting-question card (doc 03 "Phone layout": "the chat
-        // timeline -> the awaiting question card -> folded State and Evidence
-        // cards"). A direct grid child of .crd-columns (sibling of the two
-        // .crd-col-* blocks) so the phone breakpoint's `order` can place it
-        // between Conversation and the side column — see renderPhoneAwaiting()
-        // above and ext_cr_detail.css. Hidden above the phone breakpoint and
-        // whenever there is no open decision.
-        '<div class="crd-phone-awaiting" hidden></div>' +
-        // ---- LEFT column: State then Evidence, stacked and always shown ----
-        '<div class="crd-col crd-col-side">' +
           '<section class="crd-rail-sec" data-sec="state">' +
             '<div class="crd-rail-head">' +
               '<span class="crd-rail-title">State</span>' +
