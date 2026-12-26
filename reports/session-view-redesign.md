@@ -255,9 +255,9 @@ Contract, verbatim (2026-12-26):
 
 | # | Clause | Verdict |
 |---|--------|---------|
-| F3.1 | The TIMELINE card, the Now card and the CONVERSATION label row all fill the right column edge to edge | **discharged** — the `max-width: 80ch` on `.crd-col-convo .crd-timeline-panel` is deleted and the Now card's `margin: 16px 24px 0` became `16px 0 0`; measured at 1850×990 (rail open) the label's right edge and the timeline panel's right edge are both **1826px** and the Now card's too (gap **0px**; was **57.8px** for the panel and **24px** for the Now card) |
+| F3.1 | The TIMELINE card, the Now card and the CONVERSATION label row all fill the right column edge to edge | **discharged** — the `max-width: 80ch` on `.crd-col-convo .crd-timeline-panel` is deleted and the Now card's `margin: 16px 24px 0` became `16px 0 0`; measured at 1850×990 (rail closed) the label's right edge and the timeline panel's right edge are both **1826px** and the Now card's too (gap **0px**; was **57.8px** for the panel and **24px** for the Now card) |
 | F3.2 | The narration text itself uses the width (no leftover strip right of the prose) | **discharged** — the `max-width: 88ch` on `.crd-narration-text` is deleted; prose now flows to the card width and still wraps at word boundaries (`overflow-wrap: anywhere` keeps a long path/URL inside the card) |
-| F3.3 | The split favours the conversation, adapts, and the left column gives up space first | **discharged** — `.crd-columns { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr) }` (18px gutter unchanged). Reasoning: 40/60 at full width is the widest a reading column can be without the side column losing its 320px working width; `minmax(320px, …)` means the LEFT column hits its floor and stops shrinking first, and only the conversation can shrink below 2fr. Measured at 1850 the split is 691 / 1037px (was 864 / 864) |
+| F3.3 | The split favours the conversation and adapts | **discharged** — `.crd-columns { grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr) }` (18px gutter unchanged): about 40/60, and both columns shrink together (the ratio is a constant 0.40 at 1100 / 1200 / 1280 / 1850 rail-closed). The 320px floor is only a guard and never takes effect: two columns exist only while the container is over 1024px, where the narrowest side column is ~384px. Measured at 1850 rail-closed the split is 691 / 1037px (was 864 / 864) |
 | F3.4 | Auto-compact via CONTAINER queries, not just viewport media queries | **discharged** — `.cr .crd` is `container-type: inline-size; container-name: crd`, and the old `@media (max-width: 1024px)` block is now `@container crd (max-width: 1024px)`. It therefore reacts to the session rail (300px) opening/closing and to any Config view that changes the page's width. Measured: at 1280 viewport the detail has 1224px with the rail closed (two columns) and 980px with it open (one column) — same window, different layout |
 | F3.5 | Too narrow → the existing single-column order (band, conversation, heartbeat, State, Evidence) | **discharged** — the same block's `grid-template-columns: 1fr`, `grid-auto-rows: max-content`, `order: 1/2` rules move verbatim into the container query; measured at 1024×800 and 900×800 the conversation is full width (666 / 842px) with `.crd-col-side` stacked below it |
 | F3.6 | Text flows to the card width; inline code and long lines never overflow | **discharged** — no width cap left inside the timeline; `overflow-wrap: anywhere` and the existing `min-width: 0` on flex children keep long tokens inside the card (the 1850 shot shows long `/private/tmp/...` paths wrapping inside the TIMELINE panel) |
@@ -278,7 +278,7 @@ Contract, verbatim (2026-12-26):
 
 | viewport / rail | right column width before → after | label–panel right gap before → after |
 |---|---|---|
-| 1850×990 open | 864 → **1037** | 57.8 → **0** |
+| 1850×990 closed | 864 → **1037** | 57.8 → **0** |
 | 1440×900 open | 537 → **644** | 0 → 0 |
 | 1280×800 open | 452 (2 cols) → **922 (1 col)** | 0 → 0 |
 | 1280×800 closed | 579 → **695** | 0 → 0 |
@@ -289,6 +289,13 @@ Contract, verbatim (2026-12-26):
 - At 1280 the rail open leaves the detail 980px, which is under the 1024px container threshold, so that window now
   stacks to one column where it used to show two ~452px halves — the "responds to the space it actually has"
   behaviour the ask named. Closing the rail restores two columns (1224px of detail).
+- Tiers (m2): the detail's column collapse is its own `@container crd (max-width: 1024px)` width query, so its
+  effective boundary is about a **1080px viewport with the rail as orbs** and about **1324px with the full rail
+  open** — deliberately different from the board/rail's viewport `max-width: 1023px` overlay tier (see the
+  `ext_cr_board.css` comment). The full rail at 1280x800 now stacks the header too.
+- Accepted trade-off (m3): with no `ch` cap, the widest prose block runs about **174 characters per line** at
+  2560px with the rail closed (base was ~102 characters; ~114 at 1850). The user asked for that width, so this is
+  recorded, not fixed. If it is ever revisited, cap the GRID (for example a `140ch` second track), never the cards.
 - Touched modules run one per process, all green (`test_page_css`, `test_render_smoke`, `test_cr_heartbeat_ui`,
   `test_cr_detail_latest_and_now`, `test_goalline_clamp`, `test_ui_control_classes`, `test_help_content`,
   `test_help_state`, `test_help_screen_exec`, `test_help_blocks_exec`, `test_models_ui`); no full-suite run per

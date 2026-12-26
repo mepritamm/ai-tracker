@@ -67,6 +67,13 @@ class HelpContentTests(unittest.TestCase):
         # band row; the help text must say so.
         self.assertIn("inline on the title row", body)
         self.assertNotIn("collapsed rows under them", body)
+        # Follow-up 3 (m1): the two columns split about 40/60 and shrink TOGETHER;
+        # the 320px floor is only a guard that never takes effect (two columns
+        # imply a >1024px container, where the side column is >=~384px). The help
+        # must not claim the left column "gives up space first".
+        self.assertNotIn("gives up space first", body)
+        self.assertIn("320px", body)
+        self.assertIn("40/60", body)
 
     def test_every_config_section_has_topic(self):
         """Every Config section in ext_cr_dialogs.js has a config:<slug> topic."""

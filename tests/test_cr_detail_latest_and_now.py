@@ -304,8 +304,9 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         self.assertIn("var(--line-agent)", block)
         self.assertIn("var(--glow-agent)", block)
         # F3: the card is flush with the column's own left/right edges (the
-        # CONVERSATION label row's edges) -- no 24px horizontal inset.
-        self.assertIn("margin: 16px 0 0", block)
+        # CONVERSATION label row's edges) -- no 24px horizontal inset. Anchored
+        # so a trailing fourth value (16px 0 0 24px) cannot slip through.
+        self.assertRegex(block, r"margin\s*:\s*16px\s+0(?:\s+0)?\s*;")
 
 
 # ===========================================================================

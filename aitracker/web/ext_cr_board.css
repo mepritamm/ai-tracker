@@ -1210,7 +1210,13 @@
  * 1024px` (`<=1024`) to match ext_cr_detail.css's own compact-tier boundary;
  * the owner's docs-win ruling supersedes that reconciliation for the board/
  * rail here — `max-width: 1023px` (`<1024`) matches the doc's own table.
- * ext_cr_board.js's `window.innerWidth` checks (openRailOverlay/
+ * ext_cr_detail.css's own column collapse is now a `@container crd (max-width:
+ * 1024px)` query on the detail's own width, not the viewport, so its boundary
+ * no longer sits at 1024px viewport: it collapses at about a 1080px viewport
+ * with the rail as orbs and about 1324px with the full rail open. That is a
+ * deliberate, documented divergence — this rail/overlay tier stays keyed to the
+ * viewport, since when the rail itself is an overlay is a function of the
+ * window. ext_cr_board.js's `window.innerWidth` checks (openRailOverlay/
  * closeRailOverlay/applyRailMode/bindResize) use the matching `< 1024`. */
 @media (max-width: 1023px) {
   .tracker-next .cr-rail {

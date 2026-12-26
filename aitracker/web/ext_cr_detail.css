@@ -1003,11 +1003,13 @@
 .cr .crd-columns {
   display: grid;
   /* F3: the conversation gets the larger share (3fr against the side column's
-     2fr) and the left column keeps a real floor: minmax(320px, 2fr) gives up
-     space FIRST when the container narrows, then the whole thing collapses to
-     one column at the container query below. At 1850px with the rail closed the
-     split is ~40/60 (the side column ~714px, the conversation ~1070px) instead
-     of the old dead 50/50. The 18px gutter is unchanged. */
+     2fr): about 40/60, both shrink together, and the 320px floor is only a
+     guard -- it never takes effect because two columns only exist while the
+     container is over 1024px, where the narrowest side column is ~384px. The
+     whole thing collapses to one column at the container query below. At
+     1850px with the rail closed the measured split is 691 / 1037px (the side
+     column / the conversation) instead of the old dead 50/50. The 18px gutter
+     is unchanged. */
   grid-template-columns: minmax(320px, 2fr) minmax(0, 3fr);
   /* Row 1 is the full-width band (agent-map row + stat chips), auto-sized. The
      session overview no longer takes a band row -- it rides inline on the
@@ -1115,9 +1117,9 @@
 /* m2: the conversation column is a NON-scrolling flex column in the wide
    layout. Its timeline panel fills it and the timeline's own scroller is the
    only one, so stick-to-latest keeps the newest entry in view instead of the
-   inner 62vh scroller pushing it past the column's bottom edge. (At 1024px and
-   below the column flows again and the 62vh cap is restored -- see the
-   max-width:1024px block.) */
+   inner 62vh scroller pushing it past the column's bottom edge. (When the
+   detail's own container is 1024px or narrower the column flows again and the
+   62vh cap is restored -- see the `@container crd (max-width: 1024px)` block.) */
 .cr .crd-col-convo { overflow: hidden; }
 .cr .crd-col-convo > .crd-col-body {
   flex: 1 1 auto;
@@ -1690,7 +1692,10 @@
      leave the space to its right empty; it now flows to the card's width, and
      the card's width is the column's width, which the container query shrinks
      on narrow screens. Prose still wraps at word boundaries; `overflow-wrap:
-     anywhere` keeps a long URL/path inside the card. */
+     anywhere` keeps a long URL/path inside the card. Accepted trade-off (the
+     user's own ask was to use that space): the widest prose block runs about
+     174 characters per line at 2560px with the rail closed (base was ~102).
+     If it is ever revisited, cap the GRID, never the cards. */
 }
 /* GAP CLOSE: the Summary panel, the agents panel's task title and the ask-question
    bubble now also run through mdHtml() (see the mdHtml() comment + entryHtml()/
@@ -2452,12 +2457,12 @@
 .cr .crd-hb,
 .cr .crd-progress { flex: 0 0 auto; }
 /* A size container, so the summary can shed its low-value pieces against the
-   PANEL's own width rather than the viewport's (the panel is half-width in the
-   two-column layout and full-width when it stacks). The hidden-attribute rule
-   is untouched: this sets no `display`. */
+   PANEL's own width rather than the viewport's (the panel is the side column,
+   about 40% of the detail, in the two-column layout and full-width when it
+   stacks). The hidden-attribute rule is untouched: this sets no `display`. */
 .cr .crd-hb { container-type: inline-size; }
-/* Half-width home: the summary wraps under the label instead of overflowing the
-   left column, and a summary too long for even that clips with an ellipsis. */
+/* Two-column home: the summary wraps under the label instead of overflowing the
+   side column, and a summary too long for even that clips with an ellipsis. */
 .cr .crd-hb .crd-panel-head { flex-wrap: wrap; row-gap: 2px; }
 .cr .crd-progress .crd-panel-head { flex-wrap: wrap; row-gap: 2px; }
 .cr .crd-hb .crd-panel-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2521,8 +2526,8 @@
 }
 
 /* The heartbeat's summary drops its low-value pieces (cached tokens, the span)
-   when the PANEL is narrow -- the half column at 1025-1190px, or 1280px with the
-   session rail expanded. Keyed to the `.crd-hb` container rather than the
+   when the PANEL is narrow -- the side column (about 40% of the detail) or a
+   narrow detail width. Keyed to the `.crd-hb` container rather than the
    viewport, so "out · in · calls · incl. N agents" always survives; the full
    text is on the count's `title`. */
 @container (max-width: 560px) {

@@ -151,6 +151,41 @@ def _extract_media_blocks(css, query_substr):
     return blocks
 
 
+_PHONE_MEDIA_RE = re.compile(r"@media\s*\([^)]*max-width:\s*(?:600px|480px)[^)]*\)")
+
+
+def _iter_css_rules(css, skip_phone=False):
+    """Yield ``(selector, declarations)`` for every style rule in ``css``.
+
+    Descends into at-rule blocks (@media/@container/@keyframes) so a rule
+    nested in one is still seen; an at-rule's own prelude is never reported as
+    a selector. With ``skip_phone`` the rules inside a
+    ``@media (max-width: 600px|480px)`` block are omitted (those set mobile
+    paddings, not a desktop reading measure).
+    """
+    i, n = 0, len(css)
+    while i < n:
+        j = css.find("{", i)
+        if j < 0:
+            break
+        prelude = css[i:j].strip()
+        depth, k = 1, j + 1
+        while k < n and depth:
+            if css[k] == "{":
+                depth += 1
+            elif css[k] == "}":
+                depth -= 1
+            k += 1
+        body = css[j + 1:k - 1]
+        if prelude.startswith("@"):
+            if not (skip_phone and _PHONE_MEDIA_RE.search(prelude)):
+                for rule in _iter_css_rules(body, skip_phone):
+                    yield rule
+        else:
+            yield prelude, body
+        i = k
+
+
 class TestPageCSS(unittest.TestCase):
     """Test that the assembled page's CSS is syntactically valid and complete."""
 
@@ -599,9 +634,24 @@ class TestPageCSS(unittest.TestCase):
             "the timeline panel must not carry a fixed max-width cap again")
         self.assertNotRegex(body(r"\.cr\s+\.crd-narration-text"), r"max-width\s*:",
                             "narration must flow to the card width, not a ch measure")
-        # The Now card is flush with the column (label row) edges.
-        self.assertRegex(body(r"\.cr\s+\.crd-now"), r"margin\s*:\s*16px\s+0\s+0",
+        # The Now card is flush with the column (label row) edges. Anchored so a
+        # 24px fourth value (the old inset) can never pass as a prefix match.
+        self.assertRegex(body(r"\.cr\s+\.crd-now"), r"margin\s*:\s*16px\s+0(?:\s+0)?\s*;",
                          "the Now card must not be inset from the column edge")
+        # Widened after the follow-up 3 review (M1): the literal checks above only
+        # see ONE spelling of the selector, so the same defect could come back
+        # through a neighbouring one (`.cr .crd-timeline-panel { max-width: 80ch }`,
+        # `.crd-entry .crd-narration-text { max-width: 88ch }`). Scan EVERY rule
+        # whose selector list reaches these elements and refuse any `ch` measure.
+        # Phone blocks are excluded: they set mobile paddings, not a reading cap.
+        scannable = _strip_css_comments_and_strings(css)
+        for selector, decls in _iter_css_rules(scannable, skip_phone=True):
+            if not re.search(r"crd-(?:timeline-panel|now|narration-text)|crd-col-convo",
+                             selector):
+                continue
+            self.assertIsNone(
+                re.search(r"max-width\s*:\s*[^;]*ch\b", decls),
+                "a `ch` max-width came back through %r" % selector)
         # The conversation timeline fills its column.
         self.assertRegex(body(r"\.cr\s+\.crd-col-convo\s*>\s*\.crd-col-body"),
                          r"flex\s*:\s*1\s+1\s+auto")
