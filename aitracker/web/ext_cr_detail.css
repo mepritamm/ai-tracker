@@ -185,6 +185,10 @@
   align-items: center;
   gap: 10px;
   margin-top: 6px;
+  /* The overview sits inline on this row after the title and Rename/Pin; when
+     it is expanded (or at narrow widths) it wraps onto its own line under the
+     title, so the row must be able to wrap. */
+  flex-wrap: wrap;
 }
 
 .cr .crd-id-row3 {
@@ -220,20 +224,29 @@
   margin: 0;
   color: var(--text-primary);
   overflow-wrap: anywhere;
+  /* On the title row the title keeps its natural width but may shrink so the
+     inline overview has room; it never grows to crowd the overview out. */
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .cr .crd-goalline {
-  margin-top: 4px;
+  /* Secondary text on the SAME row as the title (after Rename/Pin), filling the
+     remaining width. ONE line at wide widths; a click expands it to wrap under
+     the title row. It used to be its own full-width band row. */
+  margin-top: 0;
   font-size: 13px;
   line-height: 1.4;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   overflow-wrap: anywhere;
+  flex: 1 1 auto;
+  min-width: 0;
   /* goal = the raw last prompt; after a compaction that's the whole multi-KB
-     summary. Clamp to 2 lines (the overview is a lead-in, not a reading pane);
-     click toggles .crd-goal-open (full text). */
+     summary. Clamp to ONE line (the overview is a lead-in on the title row, not
+     a reading pane); click toggles .crd-goal-open (full text). */
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
   overflow: hidden;
   cursor: pointer;
 }
@@ -248,6 +261,8 @@
 .cr .crd-goalline.crd-goal-open {
   display: block;
   -webkit-line-clamp: unset;
+  /* Expanded, the overview wraps onto its OWN line under the title row. */
+  flex-basis: 100%;
   max-height: 40vh;
   overflow-y: auto;
 }
@@ -985,13 +1000,15 @@
      conversation is no longer a large fixed-width pane with dead space beside
      a narrow side column. */
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  /* Row 1 is the full-width band (chips + overview), auto-sized. Row 2 is the
+  /* Row 1 is the full-width band (agent-map row + stat chips), auto-sized. The
+     session overview no longer takes a band row -- it rides inline on the
+     header's title row. Row 2 is the
      rest of the space, but never below a usable floor: a tall overview would
      otherwise squeeze both columns to 0px, and `overflow: hidden` made the
      clipped part unreachable. The grid scrolls instead, so both columns keep a
      floor and are always reachable. */
   grid-template-rows: auto minmax(min(320px, 55vh), 1fr);
-  /* Tight VERTICALLY only: the band is chips -> overview and nothing else, so
+  /* Tight VERTICALLY only: the band is just the chip row now, so
      the columns (and the conversation with them) start as high on the page as
      possible. The column gutter keeps its own 18px, so State and Conversation
      do not crowd each other sideways. */
@@ -1004,8 +1021,8 @@
 }
 
 /* The full-width band spans BOTH columns above them: the agent-map + stat-chip
-   row, then the clamped overview directly under it. (The heartbeat/spine row
-   lives at the top of the LEFT column, not here.) */
+   row. (The session overview now rides inline on the title row in the header,
+   and the heartbeat/spine row lives at the top of the LEFT column, not here.) */
 .cr .crd-band {
   grid-column: 1 / -1;
   grid-row: 1;
@@ -1026,8 +1043,6 @@
 /* The stat chips are flex-chips; beside the map button they take the rest of
    the row instead of forcing width:100% / their own top margin. */
 .cr .crd-bandrow .crd-statchips { width: auto; margin-top: 0; flex: 1 1 auto; min-width: 0; }
-.cr .crd-band > .crd-goalline { margin-top: 0; }
-/* Chips first, overview under them: the band's own order is DOM order. */
 
 /* P2: the side column (State + Evidence, stacked) sits in grid-column 1, the
    conversation in grid-column 2; both in row 2, below the full-width band.
@@ -1998,6 +2013,9 @@
   .cr .crd-col-convo .crd-timeline-scroll { max-height: 62vh; flex: 0 1 auto; }
   .cr .crd-header { flex-direction: column; }
   .cr .crd-row1-actions { width: 100%; margin-left: 0; }
+  /* Narrow: the inline overview drops onto its own line under the title, clamped
+     to TWO lines (the single-column layout has the width to spare). */
+  .cr .crd-goalline { flex-basis: 100%; -webkit-line-clamp: 2; margin-top: 6px; }
 }
 
 /* 901-1300: the <=900px rule below drops Search/Flag/Rename/Pin's own labels,
@@ -2505,7 +2523,8 @@
 
 /* Session switch: hide the previous session's panels until the new one paints (cache hit or fetch).
    The per-session regions are NOT all `.crd-col-body`/`.crd-header` any more: the
-   band holds the stat chips, agent-map row and overview, the heartbeat/spine and
+   band holds the stat chips and agent-map row (the overview rides on the
+   header's title row), the heartbeat/spine and
    the State/Evidence bodies live in `.crd-col-side` (`.crd-rail-group`), and the
    Now card leads the conversation column. Hide every one of them; the backline
    (the user's way back) stays visible. */

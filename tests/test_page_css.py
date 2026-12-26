@@ -445,11 +445,11 @@ class TestPageCSS(unittest.TestCase):
         self.assertRegex(panes, r"min-height\s*:\s*0")
 
     def test_band_overview_clamp_and_heartbeat_fit_the_half_column(self):
-        """Layout follow-up: the overview is a two-line lead-in directly under
-        the chips (chips-first order is asserted in test_render_smoke), the gaps
-        between the band and the columns are tight so the conversation starts
-        high, and the heartbeat -- which now leads the LEFT column -- wraps its
-        summary instead of overflowing a half-width pane."""
+        """Layout follow-up 2: the overview is a ONE-line lead-in INLINE on the
+        header's title row (not a standalone band row), the gaps between the band
+        and the columns are tight so the conversation starts high, and the
+        heartbeat -- which leads the LEFT column -- wraps its summary instead of
+        overflowing a half-width pane."""
         css = _extract_style_content(_read_page())
 
         def body(sel):
@@ -457,10 +457,27 @@ class TestPageCSS(unittest.TestCase):
             self.assertIsNotNone(m, sel)
             return m.group(1)
 
-        # Overview: clamped to two lines (three was one screenful of lead-in).
+        # Overview: clamped to ONE line at wide widths (it shares the title row).
         goal = body(r"\.cr\s+\.crd-goalline")
-        self.assertRegex(goal, r"-webkit-line-clamp\s*:\s*2\b",
-                         "the band overview must clamp to 2 lines")
+        self.assertRegex(goal, r"-webkit-line-clamp\s*:\s*1\b",
+                         "the inline overview must clamp to 1 line at wide widths")
+        # It fills the remaining width of the title row and is secondary text.
+        self.assertRegex(goal, r"color\s*:\s*var\(--text-muted\)")
+        self.assertRegex(goal, r"flex\s*:\s*1\s+1\s+auto")
+        # The title row wraps so the overview can drop under the title when expanded.
+        self.assertRegex(body(r"\.cr\s+\.crd-id-row2"), r"flex-wrap\s*:\s*wrap")
+        # Narrow (<=1024px): the overview drops to its own line, clamped to 2 lines.
+        narrow_goal = None
+        for blk in re.findall(r"@media\s*\(max-width:\s*1024px\)\s*\{(.*?)\n\}", css, re.S):
+            m = re.search(r"\.cr\s+\.crd-goalline\s*\{([^}]*)\}", blk)
+            if m:
+                narrow_goal = m.group(1)
+                break
+        self.assertIsNotNone(narrow_goal, "the narrow block must restyle the overview")
+        self.assertRegex(narrow_goal, r"-webkit-line-clamp\s*:\s*2\b",
+                         "the overview must clamp to 2 lines at <=1024px")
+        self.assertRegex(narrow_goal, r"flex-basis\s*:\s*100%",
+                         "the overview must drop onto its own line at <=1024px")
         # Tight vertical rhythm: band gap and the band-to-columns gap. `px` reads
         # BOTH values of the `gap` shorthand -- row first, then column.
         def gaps(v):

@@ -19,7 +19,7 @@ class GoalLineClamp(unittest.TestCase):
     def test_css_clamps_and_open_unclamps(self):
         css = _read("ext_cr_detail.css")
         base = re.search(r"\.cr \.crd-goalline \{([^}]*)\}", css).group(1)
-        self.assertIn("-webkit-line-clamp: 3", base)
+        self.assertIn("-webkit-line-clamp: 1", base)
         self.assertIn("overflow: hidden", base)
         opened = re.search(r"\.cr \.crd-goalline\.crd-goal-open \{([^}]*)\}", css).group(1)
         self.assertIn("-webkit-line-clamp: unset", opened)
@@ -34,6 +34,12 @@ class GoalLineClamp(unittest.TestCase):
         # no goal (fresh session / Auggie without a prompt) -> line hidden, no empty clamp box
         self.assertIn("goalEl.hidden = !goalText;", _read("ext_cr_detail.js"))
 
+    def test_hover_title_carries_the_full_text(self):
+        # The row is clamped to one line at wide widths; the full text must be
+        # reachable on hover via the title attribute.
+        js = _read("ext_cr_detail.js")
+        self.assertIn('goalEl.title = (goalText ? goalText + "\\n\\n" : "")', js)
+
     def test_served_page_carries_clamp_ungated(self):
         # eval: the page the server actually serves (built from web/*) has the clamp + toggle,
         # and nothing gates the goal line by host or viewport.
@@ -41,7 +47,7 @@ class GoalLineClamp(unittest.TestCase):
         sys.path.insert(0, os.path.dirname(os.path.dirname(_WEB)))
         from aitracker.page import build_page
         page = build_page()
-        self.assertIn("-webkit-line-clamp: 3", page)
+        self.assertIn("-webkit-line-clamp: 1", page)
         self.assertIn('case "toggle-goal":', page)
         self.assertNotRegex(page, r"\.remote[^{]*\.crd-goalline|\.crd-goalline\s*\{\s*display:\s*none")
 

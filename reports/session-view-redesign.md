@@ -207,3 +207,40 @@ m2's spine moved back into the band → `test_render_smoke` red (`bandHasSpine`)
 M1 checked live at 1100px and 1280px with the session rail expanded (300px): the cache/span pieces are
 `display:none`, the visible "out · in · calls · incl. N agents" fits (scrollWidth ≤ clientWidth) at both widths,
 and `.crd-panel-count.title` equals the full summary text.
+
+## Follow-up 2 — overview inline on the session-name row
+
+Contract, verbatim (2026-12-26):
+
+> "I hope you are keeping the overview inline with the session name itself and lifting it upwards, such that conversation/narration feed get more of the space"
+
+### Discharge ledger
+
+| # | Clause | Verdict |
+|---|--------|---------|
+| F2.1 | Overview moves OUT of its own band row and INLINE onto the session-name row | **discharged** — `.crd-goalline` is now a child of `.crd-id-row2` (title, then Rename/Pin, then the overview), not a `.crd-band` row; `test_render_smoke.test_p2_layout_places_every_region` (`titleRowHasGoalline` true, `bandHasGoalline` false, `titleRowOrder.goal < overview`) |
+| F2.2 | Fills the remaining width of that row, clamped to ONE line with an ellipsis, keeping the existing expand toggle | **discharged** — `flex: 1 1 auto; min-width: 0; -webkit-line-clamp: 1`; the existing `.crd-goal-open` toggle is unchanged and lays out with `flex-basis: 100%`; `test_page_css.test_band_overview_clamp_and_heartbeat_fit_the_half_column` (clamp 1, flex 1 1 auto, row wraps) |
+| F2.3 | Expanded, it may wrap under the title row | **discharged** — `.crd-goal-open { flex-basis: 100% }` on the wrapping `.crd-id-row2`; live at 1280 the expanded line spans the header width below the title |
+| F2.4 | Rendered as secondary text (the muted token) so the title stays dominant; full text on hover (`title`) | **discharged** — `color: var(--text-muted)`; `paintGoalLine` sets `goalEl.title` to the full `goalText` followed by the click hint; `test_goalline_clamp.test_hover_title_carries_the_full_text` |
+| F2.5 | The chip row then follows directly under the title row, and the two columns start right after the chips; the now-empty overview row and its gap are gone | **discharged** — `.crd-band` now holds only `.crd-bandrow`; the old `.crd-band > .crd-goalline` margin rule is deleted; `test_cr_detail_latest_and_now.test_overview_on_title_row_then_narration_conversation_label_timeline` |
+| F2.6 | Narrow (≤1024px): the overview drops onto its own line under the title, clamped to 2 lines; rest of the order unchanged | **discharged** — `@media (max-width:1024px) { .crd-goalline { flex-basis: 100%; -webkit-line-clamp: 2; margin-top: 6px } }`; `test_page_css` (narrow block assertions); live at 900px |
+| F2.7 | Every control in the control-inventory test still renders and works | **discharged** — `test_ui_control_classes` and `test_render_smoke.test_every_detail_control_still_renders` green on both fixtures |
+| F2.8 | Conversation label y-position at 1280×800 moves up | **discharged** — measured with headless Chrome (CDP, 1280×800, same session): conversation label top **619px → 571px** (48px higher); the band shrank 71px → 26px (the overview row left it) while the header grew 141px → 170px (the overview moved into it) |
+| F2.9 | Help, README and comments describe the new placement | **discharged** — `help_content.py` `view:detail` body ("inline on the title row"), README session-detail paragraph (inline, one line wide / two narrow), and the CSS/JS placement comments; `test_help_content.test_session_detail_help_tracks_the_left_column_placement` now asserts the help text |
+
+### Red-proof log (each proved red by a scoped revert, then restored)
+
+- `test_render_smoke.test_p2_layout_places_every_region` — RED with the overview moved back into the band
+  (`overview not in the header`).
+- `test_cr_detail_latest_and_now.test_overview_on_title_row_then_narration_conversation_label_timeline` — RED
+  with the overview moved back into the band (`the overview must sit on the title row, before the band`).
+- `test_page_css.test_band_overview_clamp_and_heartbeat_fit_the_half_column` — RED with the clamp back at 2 lines,
+  and RED again with the ≤1024px rule removed (`the narrow block must restyle the overview`).
+- `test_help_content.test_session_detail_help_tracks_the_left_column_placement` — RED with the help body reverted
+  to "below the chip band".
+
+### Notes
+
+- Before-measure ran from a `git archive HEAD` snapshot on a second worktree-less server (8842); after on the
+  worktree server (8841). Both hit the same session and the same 1280×800 CDP viewport.
+- Screenshots re-captured at 1280×800 (light, dark) and 900px (one column): `reports/session-view-shots/`.

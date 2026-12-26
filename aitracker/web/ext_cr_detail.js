@@ -1406,7 +1406,10 @@
     goalEl.innerHTML = (hl.label ? '<span class="crd-hl-band crd-hl-' + esc(hl.band || "") +
       (hl.state === "failed" ? " crd-hl-failed" : "") + '">' + esc(hl.label) + "</span> " : "") + body;
     goalEl.setAttribute("data-act", "toggle-goal");
-    goalEl.title = "Click to expand / collapse" + (hl.label ? " \u00b7 " + hl.label : "");
+    // Hover shows the FULL text (the row is clamped to one line at wide widths);
+    // the click hint follows it.
+    goalEl.title = (goalText ? goalText + "\n\n" : "") +
+      "Click to expand / collapse" + (hl.label ? " \u00b7 " + hl.label : "");
   }
 
   function paintTitleNote(node, session) {
@@ -1583,6 +1586,11 @@
             // exactly like 'cr:rename'/'cr:flag-create'/'cr:note-push' already are
             // (this file's own contract rule 5: no fetch() calls here).
             '<button class="crd-pin" data-act="toggle-pin" type="button" aria-pressed="false"><span class="crd-ico"></span><span class="crd-btn-label"></span></button>' +
+            // The session overview sits INLINE on the title row, after the title and
+            // its Rename/Pin siblings, filling the rest of that same row. Clamped to
+            // ONE line at wide widths (secondary text); a click expands it under the
+            // title row. It used to be its own full-width band row below the chips.
+            '<div class="crd-goalline" hidden></div>' +
           "</div>" +
           // title-local-only nudge (model-update-nudge sibling gap-close): tells the
           // user a tracker-side rename didn't reach the tool's own session name.
@@ -1635,8 +1643,11 @@
         }, 'data-act="note-queue-send"') +
       "</div>" +
       // The detail is a full-width BAND above two EQUAL columns (50/50).
-      //  - The band (the agent-map + stat-chip row, then the overview) spans
-      //    BOTH halves: it is the first grid item and takes grid-column 1 / -1.
+      //  - The band (the agent-map + stat-chip row) spans BOTH halves: it is the
+      //    first grid item and takes grid-column 1 / -1.
+      //  - The session overview (the narration paragraph) lives up on the title
+      //    row inside the header, NOT as its own band row -- that keeps the
+      //    conversation/narration feed higher on the page.
       //  - LEFT column: the collapsed Heartbeat/Progress-spine row, then State,
       //    then Evidence, all stacked (the old State|Evidence|Images segmented
       //    rail is gone); Images is a collapsible card inside Evidence (appended
@@ -1655,10 +1666,6 @@
             "</div>" +
             '<div class="crd-statchips"></div>' +
           "</div>" +
-          // The session overview (the narration paragraph) directly under the
-          // chips, full width, above both the state/evidence stack and the
-          // conversation. Clamped to two lines; click expands it.
-          '<div class="crd-goalline" hidden></div>' +
         "</div>" +
         // ---- RIGHT column: narration -> CONVERSATION label -> timeline ----
         '<div class="crd-col crd-col-convo">' +
@@ -2650,9 +2657,9 @@
     run("backline", function () { renderBackline(node, session, state); }, qs(node, ".crd-backline"));
     run("header", function () { renderHeader(node, ctx, session, nowSec); }, qs(node, ".crd-header"));
     run("stat chips", function () { renderStatChips(node, session); }, qs(node, ".crd-statchips"));
-    // P2: .crd-goalline now sits second in the full-width band (under the chip
-    // row, ahead of both columns), so the narration paragraph gets its own step
-    // (a render error paints the error box on the band, not the header).
+    // The overview now lives inline on the title row inside the header (it was a
+    // full-width band row). Its own render step so a render error paints the
+    // error box on the header, not the band.
     run("narration", function () { paintGoalLine(node, session); }, qs(node, ".crd-goalline"));
     run("phone head", function () { renderPhoneHead(node, session); });
     run("phone presence", function () { renderPhonePresence(node, session, nowSec); });
@@ -2934,14 +2941,14 @@
     // The h1 is the session's NAME now (see the TASK 1 FIX note above) — doc
     // 03's row 2 is "the goal, ... If there is no goal, fall back to the
     // session title", but the goal here is the raw last prompt, not a title
-    // substitute, so it's demoted to its own line (.crd-goalline) below the
-    // name rather than ever occupying the name's slot. Hidden (not "—") when
-    // there's nothing to show, same honest-degrade convention as the rest of
-    // this header.
+    // substitute, so it rides INLINE on this title row (.crd-goalline) as muted
+    // secondary text after the name and Rename/Pin rather than ever occupying
+    // the name's slot. Hidden (not "—") when there's nothing to show, same
+    // honest-degrade convention as the rest of this header.
     qs(node, ".crd-goal").textContent = sessionName;
     // paintGoalLine moved to its own run("narration", …) step: .crd-goalline sits
-    // in the full-width band's second slot (under the chip row), not in
-    // .crd-header, so a render error must paint the error box on that band.
+    // inline on this same title row (after Rename/Pin), so a render error must
+    // paint the error box on the header, not the band.
     paintTitleNote(node, session);
     paintJobGateway(qs(node, ".crd-job-gateway"), meta.job_gateway);
     qs(node, ".crd-rename .crd-ico").innerHTML = svgIcon(ctx, "edit");

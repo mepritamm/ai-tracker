@@ -363,9 +363,11 @@ function __rsObsCR(node) {
       headerHasGoal: !!__rsQ(node, ".crd-header .crd-goal"),
       headerHasStatchips: !!__rsQ(node, ".crd-header .crd-statchips"),
       headerHasGoalline: !!__rsQ(node, ".crd-header .crd-goalline"),
+      // The overview rides INLINE on the title row (after title/Rename/Pin).
+      titleRowHasGoalline: !!__rsQ(node, ".crd-id-row2 .crd-goalline"),
       headerHasIdRow3: !!__rsQ(node, ".crd-header .crd-id-row3"),
-      // The full-width band carries the agent-map row, the chips and the
-      // overview -- chips FIRST, the overview directly under them.
+      // The band carries ONLY the agent-map + stat-chip row now: the overview is
+      // no longer a standalone band row.
       bandHasGoalline: !!__rsQ(node, ".crd-band .crd-goalline"),
       bandHasStatchips: !!__rsQ(node, ".crd-band .crd-statchips"),
       bandHasIdRow3: !!__rsQ(node, ".crd-band .crd-id-row3"),
@@ -375,17 +377,17 @@ function __rsObsCR(node) {
       // The spine LEAVES the band too: it shares the heartbeat's slot at the
       // top of the left column (Config -> Progress view picks which shows).
       bandHasSpine: !!__rsQ(node, ".crd-band [data-panel=spine]"),
-      // Band reading order: the chip row (agent map + stat chips) precedes the
-      // overview paragraph.
-      bandChildOrder: (function () {
-        var kids = __rsAll(node, ".crd-band > *");
-        var row = -1, goal = -1;
+      // Title-row reading order: the title (h1) precedes the inline overview;
+      // Rename/Pin sit between them.
+      titleRowOrder: (function () {
+        var kids = __rsAll(node, ".crd-id-row2 > *");
+        var goal = -1, overview = -1;
         for (var i = 0; i < kids.length; i++) {
           var c = String(kids[i].className || "");
-          if (c.indexOf("crd-bandrow") >= 0) row = i;
-          if (c.indexOf("crd-goalline") >= 0) goal = i;
+          if (c.indexOf("crd-goal") >= 0 && c.indexOf("crd-goalline") < 0) goal = i;
+          if (c.indexOf("crd-goalline") >= 0) overview = i;
         }
-        return { row: row, goal: goal };
+        return { goal: goal, overview: overview };
       })(),
       // Left column reading order: the heartbeat panel, then the progress
       // spine (same slot, one shown), then State, then Evidence.
@@ -877,8 +879,9 @@ class TestRenderSmoke(unittest.TestCase):
                     self.assertIn("pull/9", cr["heartbeat"]["links"])
 
     def test_p2_layout_places_every_region(self):
-        """Final layout: a full-width band (agent-map + stat chips, then the
-        overview) above two EQUAL columns; the left column leads with the
+        """Final layout: a full-width band (agent-map + stat chips) above two
+        EQUAL columns; the session overview lives INLINE on the title row in the
+        header (not a standalone band row); the left column leads with the
         collapsed heartbeat, then State, then Evidence; the right column is
         narration (Now) -> CONVERSATION label -> timeline; Images sit inside
         Evidence; there is no segmented rail control."""
@@ -888,18 +891,21 @@ class TestRenderSmoke(unittest.TestCase):
                 self.assertTrue(p2["headerHasRow1Actions"], "%s/%s: header lost row1-actions" % (theme, provider))
                 self.assertTrue(p2["headerHasGoal"], "%s/%s: header lost the title" % (theme, provider))
                 self.assertFalse(p2["headerHasStatchips"], "%s/%s: stat chips still in header" % (theme, provider))
-                self.assertFalse(p2["headerHasGoalline"], "%s/%s: narration still in header" % (theme, provider))
+                # The overview is now INSIDE the header's title row, no longer a
+                # standalone band row.
+                self.assertTrue(p2["headerHasGoalline"], "%s/%s: overview not in the header" % (theme, provider))
+                self.assertTrue(p2["titleRowHasGoalline"], "%s/%s: overview not on the title row" % (theme, provider))
                 self.assertFalse(p2["headerHasIdRow3"], "%s/%s: agent-map row still in header" % (theme, provider))
-                # The full-width band carries the agent-map row, the chips and
-                # the overview, and sits above both columns.
-                self.assertTrue(p2["bandHasGoalline"], "%s/%s: band missing the overview" % (theme, provider))
+                # The full-width band carries ONLY the agent-map row + stat chips.
+                self.assertFalse(p2["bandHasGoalline"], "%s/%s: band still has a standalone overview row" % (theme, provider))
                 self.assertTrue(p2["bandHasStatchips"], "%s/%s: band missing stat chips" % (theme, provider))
                 self.assertTrue(p2["bandHasIdRow3"], "%s/%s: band missing the agent-map row" % (theme, provider))
                 self.assertTrue(p2["bandBeforeColumns"], "%s/%s: the band must sit ABOVE both columns" % (theme, provider))
-                # Chips first, the overview directly under them.
-                border = p2["bandChildOrder"]
-                self.assertLess(border["row"], border["goal"],
-                                "%s/%s: the overview must sit UNDER the chip row, got %r" % (theme, provider, border))
+                # Title row: the title precedes the inline overview.
+                torder = p2["titleRowOrder"]
+                self.assertLess(torder["goal"], torder["overview"],
+                                "%s/%s: the overview must follow the title on the title row, got %r"
+                                % (theme, provider, torder))
                 # The heartbeat is NOT in the band; it leads the left column,
                 # above the progress spine, above State, above Evidence.
                 self.assertFalse(p2["bandHasHeartbeat"], "%s/%s: heartbeat still in the band" % (theme, provider))

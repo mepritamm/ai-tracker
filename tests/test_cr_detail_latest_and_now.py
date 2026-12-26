@@ -206,14 +206,14 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         """The Now card sits inside .crd-col-convo, before the conversation body
         (the timeline). The heartbeat and progress-spine panels LEAD the left
         column (.crd-col-side): heartbeat, then spine, then State. Neither is in
-        the full-width band, which carries only the chip row and the overview."""
+        the full-width band, which carries only the chip row (the overview rides
+        inline on the header's title row)."""
         now_card = self.js.index('<div class="crd-now" hidden></div>')
         convo_open = self.js.index('<div class="crd-col crd-col-convo">')
         convo_body = self.js.index('<div class="crd-col-body"></div>', convo_open)
         columns_open = self.js.index('<div class="crd-columns">')
         band_open = self.js.index('<div class="crd-band">')
         bandrow_open = self.js.index('<div class="crd-bandrow">', band_open)
-        goalline = self.js.index('<div class="crd-goalline" hidden></div>', band_open)
         side_open = self.js.index('<div class="crd-col crd-col-side">')
         heartbeat_open = self.js.index('<section class="crd-panel crd-hb" data-panel="heartbeat">')
         spine_open = self.js.index('<div class="crd-spine" role="group"')
@@ -224,12 +224,10 @@ class TestNowCardRelocatedSource(unittest.TestCase):
                          "'.crd-now' must come BEFORE the conversation body (the timeline)")
         self.assertLess(columns_open, band_open,
                          "the band must open inside .crd-columns")
-        # The heartbeat LEAVES the band: it comes after the band's chip row and
-        # overview, and leads the left column, above the spine and State.
+        # The heartbeat LEAVES the band: it comes after the band's chip row, and
+        # leads the left column, above the spine and State.
         self.assertLess(bandrow_open, heartbeat_open,
                          "the heartbeat must come after the band's chip row")
-        self.assertLess(goalline, heartbeat_open,
-                         "the heartbeat must come after the band's overview")
         self.assertLess(side_open, heartbeat_open,
                          "the heartbeat panel must sit inside the left column, not the band")
         self.assertLess(heartbeat_open, spine_open,
@@ -237,22 +235,23 @@ class TestNowCardRelocatedSource(unittest.TestCase):
         self.assertLess(spine_open, state_sec,
                          "the progress spine must sit ABOVE State, inside the left column")
 
-    def test_overview_in_band_then_narration_conversation_label_timeline(self):
-        """The session overview (.crd-goalline) sits in the full-width band ABOVE
-        both columns. In the right column the order is narration (the Now card),
-        then the CONVERSATION label, then the timeline body — the final spec:
-        the conversation stays on the right with narration above the label."""
-        columns_open = self.js.index('<div class="crd-columns">')
+    def test_overview_on_title_row_then_narration_conversation_label_timeline(self):
+        """The session overview (.crd-goalline) sits INLINE on the header's title
+        row (after the title and Rename/Pin), NOT a standalone band row. In the
+        right column the order is narration (the Now card), then the CONVERSATION
+        label, then the timeline body — the final spec: the conversation stays on
+        the right with narration above the label."""
+        title_row = self.js.index('<div class="crd-id-row2">')
+        goalline = self.js.index('<div class="crd-goalline" hidden></div>', title_row)
         band_open = self.js.index('<div class="crd-band">')
-        goalline = self.js.index('<div class="crd-goalline" hidden></div>', band_open)
         convo_open = self.js.index('<div class="crd-col crd-col-convo">')
         side_open = self.js.index('<div class="crd-col crd-col-side">')
         now_card = self.js.index('<div class="crd-now" hidden></div>', convo_open)
         eyebrow = self.js.index('<div class="crd-col-eyebrow">Conversation', convo_open)
         convo_body = self.js.index('<div class="crd-col-body"></div>', convo_open)
-        # The overview is in the band, above both columns.
-        self.assertLess(columns_open, band_open)
-        self.assertLess(band_open, goalline)
+        # The overview is on the title row, before the band (no standalone row).
+        self.assertLess(title_row, goalline)
+        self.assertLess(goalline, band_open, "the overview must sit on the title row, before the band")
         self.assertLess(goalline, convo_open, "the overview must sit above the conversation column")
         self.assertLess(goalline, side_open, "the overview must sit above the state/evidence column")
         # Right column: narration -> conversation label -> timeline.

@@ -545,9 +545,11 @@ TOPICS = [
      "settings": ["LIVE_WINDOW", "HEADER_LINE"]},
     {"id": "view:detail", "group": "Views", "title": "Session detail",
      "summary": "What one session did: files, commands, agents, narration and decisions.",
-     "body": "The detail view reads the session's own transcript. A full-width band across the "
-             "top holds the agent map beside the stat chips, then the session overview — clamped "
-             "to two lines, click to expand — directly under them. Below the band sit two equal "
+     "body": "The detail view reads the session's own transcript. The session overview sits "
+             "inline on the title row — one line of muted text after the title and its Rename/Pin "
+             "controls, click to expand — so it never costs the conversation its space. A full-width "
+             "band across the top then holds the agent map beside the stat chips. Below the band sit "
+             "two equal "
              "columns: the left column leads with the collapsed Heartbeat (or progress spine, per "
              "Config → Interface → Progress view), whose one-line summary stays visible, then "
              "stacks State and Evidence (Images is a collapsible card inside Evidence), and the "

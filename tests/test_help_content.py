@@ -63,6 +63,9 @@ class HelpContentTests(unittest.TestCase):
         Without this, a revert of the help text would pass every help test."""
         body = next(t["body"] for t in help_content.TOPICS if t["id"] == "view:detail")
         self.assertIn("left column leads with the collapsed Heartbeat", body)
+        # Follow-up 2: the overview now rides inline on the title row, no longer a
+        # band row; the help text must say so.
+        self.assertIn("inline on the title row", body)
         self.assertNotIn("collapsed rows under them", body)
 
     def test_every_config_section_has_topic(self):
