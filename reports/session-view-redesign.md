@@ -185,3 +185,25 @@ Contract, verbatim (2026-12-26):
   they are one slot, and leaving the spine in the band would have re-opened the same row when a user picks it.
 - Screenshots: `reports/session-view-shots/detail-light.png`, `detail-dark.png` (1280×713 viewport) and
   `detail-900.png` (900px, one column) — worktree server on 8833, base 39cd621 server on 8834 for the before-measure.
+
+## Follow-up 1: review reconciliation
+
+Source: `reports/session-view-2-review.md` (branch `session-view-2`, head 14fa6e0, base 39cd621). All six findings
+were judged confirmed by the orchestrator and applied as written, none widened.
+
+- **M1** — confirmed, accepted — fixing commit `7273d72`.
+- **m1** — confirmed, accepted — fixing commit `7273d72`.
+- **m2** — confirmed, accepted — fixing commit `7273d72`.
+- **m3** — confirmed, accepted — fixing commit `7273d72`.
+- **m4** — confirmed, accepted — fixing commit `7273d72`.
+- **m5** — confirmed, accepted — fixing commit `7273d72`.
+
+Red-proofs (each by a scoped Edit, then restored): M1's `@container`/`container-type` removed → `test_page_css`
+red; M1's `title` line removed → `test_cr_heartbeat_ui` red; m1's side-column rule removed → `test_page_css` red;
+m2's spine moved back into the band → `test_render_smoke` red (`bandHasSpine`); m3's heartbeat moved before
+`.crd-col-side` → `test_cr_detail_latest_and_now` red; m4's `help_content.py` and `ext_cr_dialogs.js` reverted to
+39cd621 → `test_help_content` and `test_cr_board_gateway` red; m5's `gap: 12px` → `test_page_css` red.
+
+M1 checked live at 1100px and 1280px with the session rail expanded (300px): the cache/span pieces are
+`display:none`, the visible "out · in · calls · incl. N agents" fits (scrollWidth ≤ clientWidth) at both widths,
+and `.crd-panel-count.title` equals the full summary text.
