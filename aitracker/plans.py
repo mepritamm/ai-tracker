@@ -601,8 +601,7 @@ def _usage_acc():
     """The usage rollup module, or None where it is absent (the standalone bundle). Loaded
     lazily so importing plans never requires the SQLite cache module."""
     try:
-        from . import usage_acc
-        return usage_acc
+        return importlib.import_module(".usage_acc", __package__)
     except Exception:
         return None
 

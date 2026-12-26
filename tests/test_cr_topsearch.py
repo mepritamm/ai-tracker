@@ -181,7 +181,7 @@ console.log('===PERSISTED==='+JSON.stringify(requested));
         script = preamble + _extract_script_content(_read_page()) + _DOM_MID + tail
         rc, stdout, stderr = _run_node(script)
         self.assertEqual(rc, 0, stderr)
-        self.assertEqual(_extract_marker_json(stdout, '===PERSISTED==='), ['/api/search?q=remembered'])
+        self.assertEqual(_extract_marker_json(stdout, '===PERSISTED==='), ['/api/plans/counts', '/api/search?q=remembered'])
 
     def test_old_response_cannot_overwrite_new_query_or_a_clear(self):
         tail = r'''

@@ -254,7 +254,7 @@ class TestResumeButtons(unittest.TestCase):
         self.assertEqual(pre["popup"], "menu")
         self.assertEqual([i["act"] for i in pre["items"]], ["open", "resumeOn"])
         self.assertEqual(self.O["heroSmall"], 0)
-        self.assertEqual(self.O["probeFetches"], ["/api/term/open"])
+        self.assertEqual(self.O["probeFetches"], ["/api/plans/counts", "/api/term/open"])
 
     def test_probe_resolving_adds_external_on_the_same_node(self):
         post = self.O["heroPost"]
