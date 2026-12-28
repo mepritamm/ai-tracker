@@ -906,15 +906,11 @@ class Handler(BaseHTTPRequestHandler):
             qs = parse_qs(p.query)
             sid = qs.get("id", [""])[0]
             ref = qs.get("ref", [""])[0]
-            if ref:
-                fp, err = resolve_ref(sid, "file", ref)
-                if err:
-                    return self._deeplink_api_error(err, sid)
-            else:
-                # Deprecated: the SPA's pre-deep-link caller still sends the raw
-                # path. Leg 2 moves shared.js/ext_cr_boot.js to &ref= and this
-                # branch goes away.
-                fp = qs.get("file", [""])[0]
+            # No filesystem path is accepted in a URL any more: the only
+            # selector is the session-salted opaque ref.
+            fp, err = resolve_ref(sid, "file", ref)
+            if err:
+                return self._deeplink_api_error(err, sid)
             ops = drill(sid, "diff", fp)          # provider seam, not one source's lookup
             if ops is None:
                 self._json({"error": "session not found", "id": sid}, 404)
@@ -926,14 +922,12 @@ class Handler(BaseHTTPRequestHandler):
             if not self._tunnel_route_ok():   # DNS-rebinding page: config.json may hold a typed key
                 return self._json({"error": "refused: Host is not loopback or cross-origin", "content": ""}, 403)
             qs = parse_qs(p.query)
+            sid = qs.get("id", [""])[0]
             ref = qs.get("ref", [""])[0]
-            if ref:
-                fp, err = resolve_ref(qs.get("id", [""])[0], "file", ref)
-                if err:
-                    return self._deeplink_api_error(err, qs.get("id", [""])[0])
-            else:
-                # Deprecated raw-path parameter; see /api/diff above.
-                fp = qs.get("path", [""])[0]
+            # Same contract as /api/diff: no raw path parameter exists.
+            fp, err = resolve_ref(sid, "file", ref)
+            if err:
+                return self._deeplink_api_error(err, sid)
             try:
                 if not fp or not os.path.isfile(fp):
                     self._json({"error": "not found", "content": ""}, 404)

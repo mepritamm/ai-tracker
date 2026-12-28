@@ -776,7 +776,7 @@ class TestDirectoryPicker(unittest.TestCase):
     def test_success_reuses_the_existing_standalone_tab_path(self):
         # Reuses ext_vt.js's own ?tty= standalone route (see ext_vt.js's openNewTab/
         # bootStandalone) instead of duplicating its terminal renderer in this file.
-        self.assertIn('"?tty=" + encodeURIComponent(res.j.tty)', self.src)
+        self.assertIn('"/?tty=" + encodeURIComponent(res.j.tty)', self.src)
         self.assertIn("window.open(url", self.src)
 
 

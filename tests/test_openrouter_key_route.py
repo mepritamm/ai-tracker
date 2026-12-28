@@ -157,7 +157,7 @@ class KeyRouteTests(_ServerCase):
         self.post_key()
         paths = ("/api/config", "/api/tunnel", "/api/usage/claude", "/api/usage/openrouter",
                  "/api/usage/openrouter?peek=1", "/api/usage/openrouter?fresh=1", "/api/usage/auggie", "/api/auggie/auth",
-                 "/api/claude/auth", "/api/agents", "/api/file?path=" + config.CONFIG_FILE)
+                 "/api/claude/auth", "/api/agents", "/api/file?id=s1&ref=" + "a" * 16)
         for p in paths:
             with self.subTest(p):
                 st, raw = self.call("GET", p)
@@ -167,28 +167,33 @@ class KeyRouteTests(_ServerCase):
 
     def test_api_file_refuses_a_rebinding_host(self):
         self.post_key()
-        q = "/api/file?path=" + config.CONFIG_FILE
+        q = "/api/file?id=s1&ref=" + "a" * 16
         st, raw = self.call("GET", q, headers={"Host": "rebind.example:%d" % self.port})
         self.assertEqual(st, 403)
         self.assertNotIn(KEY.encode(), raw)
 
     def test_api_file_refuses_config_json_to_every_caller(self):
         self.post_key()
-        q = "/api/file?path=" + config.CONFIG_FILE
+        q = "/api/file?id=s1&ref=" + "a" * 16
         b64 = base64.b64encode(b"tu:tp").decode()
         tun = {"Cf-Ray": "abc", "Cf-Connecting-Ip": "203.0.113.9", "Host": "x.trycloudflare.com",
                "Authorization": "Basic " + b64}
-        cases = [("local", {}, None), ("tunnel visitor", tun, None)]
         d, b = os.path.split(config.CONFIG_FILE)
         upper = os.path.join(d, b.upper())
+        # A ref is the only selector now. Even when it resolves to config.json
+        # (or a case/alias of it), the route's own guard refuses it.
+        cases = [("local", {}, config.CONFIG_FILE), ("tunnel visitor", tun, config.CONFIG_FILE)]
         if os.path.exists(upper):                        # case-insensitive disk only
-            cases.append(("upper-case variant", {}, "/api/file?path=" + upper))
-        for name, h, path in cases:
-            with self.subTest(name), mock.patch.object(_server.tunnel, "cred", return_value="tu:tp"):
-                st, raw = self.call("GET", path or q, headers=h)
+            cases.append(("upper-case variant", {}, upper))
+        for name, h, target in cases:
+            with self.subTest(name), \
+                 mock.patch.object(_server.tunnel, "cred", return_value="tu:tp"), \
+                 mock.patch.object(_server, "resolve_ref", return_value=(target, None)):
+                st, raw = self.call("GET", q, headers=h)
                 self.assertEqual(st, 403)
                 self.assertNotIn(KEY.encode(), raw)
-        with mock.patch.object(config, "AUTH", "u:p"):
+        with mock.patch.object(config, "AUTH", "u:p"), \
+             mock.patch.object(_server, "resolve_ref", return_value=(config.CONFIG_FILE, None)):
             st, raw = self.call("GET", q, headers={"Authorization": "Basic " + base64.b64encode(b"u:p").decode(),
                                                    "Host": "mybox.lan:%d" % self.remote.server_address[1]},
                                 port=self.remote.server_address[1])
@@ -197,7 +202,8 @@ class KeyRouteTests(_ServerCase):
         other = os.path.join(d, "other.txt")             # every other file still reads
         with open(other, "w") as fh:
             fh.write("hello")
-        st, raw = self.call("GET", "/api/file?path=" + other)
+        with mock.patch.object(_server, "resolve_ref", return_value=(other, None)):
+            st, raw = self.call("GET", q)
         self.assertEqual((st, json.loads(raw)["content"]), (200, "hello"))
 
     def test_key_never_reaches_environ_or_plist(self):

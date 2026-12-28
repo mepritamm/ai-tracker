@@ -1184,6 +1184,15 @@ window.chooseView = chooseView;
 /* ---- diff (lifted verbatim from app.js, S4) ---- */
 
 const isMd=p=>/\.(md|markdown|mdx)$/i.test(p||"");
+function _diffError(code){
+  curDiffOps=[]; curDiffText=null;
+  const body=$("diffbody"); if(!body)return;
+  body.innerHTML="";
+  if(window.UI&&UI.route&&typeof UI.route.errorState==="function"){
+    body.appendChild(UI.route.errorState(code||"DL-FILE",
+      {label:"this session",route:{name:"session",sid:cur}}));
+  } else body.textContent=code||"error";
+}
 async function openDiff(i){
   const f=curFiles[i]; if(!f||!cur)return;
   _setNav(openDiff,i,curFiles.length);
@@ -1195,11 +1204,14 @@ async function openDiff(i){
   $("diffbody").innerHTML="<div class=empty>loading…</div>";
   _openModal($("diffmodal"),"lg");
   $("diffmodal").style.display="flex";
-  try{const d=await sessJSON(`/api/diff?id=${encodeURIComponent(cur)}&file=${encodeURIComponent(f.path)}`);
+  const ref=f.ref||"";
+  if(!ref){ _diffError("DL-TOKEN"); return; }
+  try{const d=await sessJSON(`/api/diff?id=${encodeURIComponent(cur)}&ref=${encodeURIComponent(ref)}`);
       if(d===STALE)return;
+      if(d&&d.code){ _diffError(d.code); return; }
       curDiffOps=(d.ops||[]).reverse();}   // newest edit first
   catch(e){curDiffOps=[];}
-  try{const r=await sessJSON("/api/file?path="+encodeURIComponent(f.path));
+  try{const r=await sessJSON(`/api/file?id=${encodeURIComponent(cur)}&ref=${encodeURIComponent(ref)}`);
       if(r===STALE)return;
       if(!r.error) curDiffText=r.content||"";}catch(e){}   // full file → GitHub-style context expansion
   renderDiffView();

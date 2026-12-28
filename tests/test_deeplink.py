@@ -254,7 +254,7 @@ class DeeplinkServerTests(_ServerCase):
                 self.assertEqual(_post(self.port, "/api/deeplink-error", payload, proxied)[0], 403)
                 self.assertEqual(_post(self.port, "/api/deeplink-errors/clear", {}, proxied)[0], 403)
 
-    def test_api_file_and_diff_ref_and_legacy_params(self):
+    def test_api_file_and_diff_ref_only(self):
         with tempfile.TemporaryDirectory() as d:
             fp = os.path.join(d, "note.txt")
             with open(fp, "w") as fh:
@@ -267,10 +267,12 @@ class DeeplinkServerTests(_ServerCase):
                 st, raw, _h = _get(self.port, "/api/file?id=s1&ref=" + "a" * 16)
                 self.assertEqual(st, 404)
                 self.assertEqual(json.loads(raw)["code"], "DL-FILE")
-            # The pre-deep-link path param still works until leg 2 moves the client.
+            # The pre-deep-link raw-path params are gone: neither is read, and a
+            # request with no ref is refused before any filesystem access.
             st, raw, _h = _get(self.port, "/api/file?path=" + fp)
-            self.assertEqual(st, 200)
-            self.assertEqual(json.loads(raw)["content"], "hello")
+            self.assertEqual(st, 400)
+            self.assertEqual(json.loads(raw)["code"], "DL-TOKEN")
+            self.assertNotIn(b"hello", raw)
         with mock.patch.object(_server, "resolve_ref", return_value=("/x/f.py", None)), \
              mock.patch.object(_server, "drill", return_value=[{"kind": "edited"}]) as dr:
             st, raw, _h = _get(self.port, "/api/diff?id=s1&ref=" + "b" * 16)
@@ -278,9 +280,10 @@ class DeeplinkServerTests(_ServerCase):
             self.assertEqual(json.loads(raw)["file"], "/x/f.py")
             dr.assert_called_once_with("s1", "diff", "/x/f.py")
         with mock.patch.object(_server, "drill", return_value=[]) as dr:
-            st, _raw, _h = _get(self.port, "/api/diff?id=s1&file=/x/old.py")
-            self.assertEqual(st, 200)
-            dr.assert_called_once_with("s1", "diff", "/x/old.py")
+            st, raw, _h = _get(self.port, "/api/diff?id=s1&file=/x/old.py")
+            self.assertEqual(st, 400)
+            self.assertEqual(json.loads(raw)["code"], "DL-TOKEN")
+            dr.assert_not_called()
 
     def test_page_carries_server_owned_policy(self):
         page = build_page()

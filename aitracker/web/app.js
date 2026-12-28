@@ -749,6 +749,10 @@ function sideMarkActive(id){
 function pick(id){$("sid").value=id;track();sideMarkActive(id)||renderSide();closeDrawer();
   const classic=document.querySelector(".app");
   if(classic&&!classic.hidden&&typeof window.scheduleSeen==="function")window.scheduleSeen(id,()=>cur===id&&!classic.hidden);
+  // A user pick is a view change, so it gets a history entry. Router-driven
+  // picks are suppressed by UI.route, and a non-root deep link already owns
+  // the URL, so this never fights the initial route.
+  if(typeof window!=="undefined"&&window.UI&&UI.route&&typeof UI.route.sync==="function")UI.route.sync({name:"session",sid:id});
 }   // renderSide auto-expands the selected agent's container; closeDrawer no-ops off-phone
 // mobile Sessions drawer (phones only; CSS gates the affordances to ≤600px)
 function toggleDrawer(){document.querySelector(".app").classList.toggle("draweropen");}
@@ -875,11 +879,17 @@ async function togglePin(e,id){
 async function start(){
   const _hl=$("hostlbl");if(_hl)_hl.textContent=location.host;   // real host, not the baked "localhost:8790" (matters on phone/tunnel)
   await loadSide();
-  // fall back to the newest session if nothing is stored or the stored id is stale
-  if((!cur||!sessions.some(s=>s.id===cur))&&sessions[0])cur=sessions[0].id;
-  if(cur){$("sid").value=cur;track();renderSide(); if(!document.querySelector(".app").hidden)scheduleSeen(cur,()=>cur=== $("sid").value&&!document.querySelector(".app").hidden);}
-  const savedQ=uiState.get('query','');   // resume a search started from the other view
-  if(savedQ){ $("q").value=savedQ; doSearch(); }
+  // A real-path deep link owns the selection: the URL wins over localStorage.sid.
+  // Only the bare "/" restores the stored session/search (plan §3, app.js:6).
+  let onRoot = true;
+  try { onRoot = (location.pathname || "/") === "/"; } catch(e) { onRoot = true; }
+  if(onRoot){
+    // fall back to the newest session if nothing is stored or the stored id is stale
+    if((!cur||!sessions.some(s=>s.id===cur))&&sessions[0])cur=sessions[0].id;
+    if(cur){$("sid").value=cur;track();renderSide(); if(!document.querySelector(".app").hidden)scheduleSeen(cur,()=>cur=== $("sid").value&&!document.querySelector(".app").hidden);}
+    const savedQ=uiState.get('query','');   // resume a search started from the other view
+    if(savedQ){ $("q").value=savedQ; doSearch(); }
+  }
   lastListTick=Date.now();
   sideTimer=setInterval(sideTick,eventStreamOpen?LIST_STREAM_POLL_MS:LIST_POLL_MS);
 }

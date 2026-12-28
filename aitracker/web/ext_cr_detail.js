@@ -2342,7 +2342,11 @@
           copyEvidence(t);
           break;
         case "file-row":
-          ctx.dialog("file-diff", { sessionId: sid, path: t.getAttribute("data-path") });
+          ctx.dialog("file-diff", {
+            sessionId: sid,
+            ref: t.getAttribute("data-ref") || "",
+            path: t.getAttribute("data-path")
+          });
           break;
         case "command-row":
           ctx.dialog("command-output", { sessionId: sid, cmdId: t.getAttribute("data-id") });
@@ -3747,7 +3751,7 @@
       if (mode === "folder" && f.dir && rel.indexOf(prefix) === 0) label = rel.slice(prefix.length);
       var absolute = f.absolute || "";
       return '<div class="crd-file-row' + (f.agent ? " crd-agent-row" : "") + '" data-act="file-row" data-path="' +
-        esc(path) + '"' + (f.alive === false ? ' style="opacity:.5" title="No longer on disk"' : "") + '>' +
+        esc(path) + '" data-ref="' + esc(f.ref || "") + '"' + (f.alive === false ? ' style="opacity:.5" title="No longer on disk"' : "") + '>' +
         '<span class="crd-file-path mono">' + esc(label) + '</span>' + copyButton(absolute, "Copy absolute path") +
         (f.created ? '<span class="crd-file-created">+' + (f.ops || 1) + "</span>" : '<span class="crd-file-edited">−' + (f.ops || 1) + "</span>") +
         (f.agent ? '<span class="crd-tag-agent">agent</span>' : "") +

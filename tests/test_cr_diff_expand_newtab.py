@@ -305,7 +305,9 @@ class TestDrillHandlerFeedsFile(unittest.TestCase):
 
     def test_drill_handler_feeds_file_and_diff(self):
         handler = self._handler()
-        self.assertIn("/api/file?path=", handler)
+        self.assertIn("/api/file?id=", handler)
+        self.assertIn("&ref=", handler)
+        self.assertNotIn("/api/file?path=", handler)
         self.assertIn("fileText", handler)
         self.assertIn("diff: lastOp ? lastOp.diff : ''", handler)
         self.assertNotIn("expandAboveLabel: false", handler)

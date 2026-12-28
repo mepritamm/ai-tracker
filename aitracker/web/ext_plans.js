@@ -823,6 +823,9 @@ window.CR.plans = (function () {
   function showTab(tab, opts) {
     if (tab !== 'plans' && tab !== 'artifacts') return;
     activeTab = tab;
+    if (window.UI && UI.route && typeof UI.route.sync === 'function') {
+      UI.route.sync({ name: tab === 'artifacts' ? 'plans.artifacts' : 'plans' });
+    }
     try {
       if (typeof uiState !== 'undefined' && uiState && uiState.set) uiState.set('plansTab', tab);
     } catch (e) {}

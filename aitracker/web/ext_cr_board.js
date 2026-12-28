@@ -2367,7 +2367,9 @@ window.CR = window.CR || {};
         return;
       }
       if (!entry.href) return;
-      try { window.location.hash = entry.href; } catch (e) {}
+      if (window.UI && UI.route && typeof UI.route.goHref === 'function' && UI.route.goHref(entry.href)) {
+        return;
+      }
       if (window.CR && CR.help && typeof CR.help.route === 'function') CR.help.route();
     }
     function paletteRows(query) {

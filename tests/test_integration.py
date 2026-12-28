@@ -2107,7 +2107,7 @@ class TestBundle(unittest.TestCase):
             self.assertNotIn("X-Read-Only", hdrs)
             pst, _h = req("POST", "/api/pin", json.dumps({"session": "bundle-ro-probe", "pinned": False}))
             self.assertEqual(pst, 200)
-            self.assertEqual(req("GET", "/api/file?path=/etc/hosts")[0], 200)
+            self.assertEqual(req("GET", "/api/list")[0], 200)
             # the stub, not a real browser, was reached (webbrowser launches it asynchronously)
             t_end = time.time() + 5
             while not os.path.exists(marker) and time.time() < t_end:

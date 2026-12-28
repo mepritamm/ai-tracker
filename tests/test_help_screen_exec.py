@@ -176,7 +176,8 @@ window.CR.dialogs.close();
 opened = [];
 window.CR.boot.showView('detail');
 press('?', { tagName: 'BODY' });
-out.detailHash = window.location.hash;
+out.detailPath = (window.UI && UI.route && UI.route.current())
+  ? UI.route.format(UI.route.current()) : null;
 out.detailOpened = opened.slice();
 
 // --- `?` in an input does nothing ------------------------------------------
@@ -265,10 +266,10 @@ class TestHelpScreen(unittest.TestCase):
 
     def test_question_mark_over_config_opens_the_named_second_tab(self):
         self.assertEqual(self.out["configQuestion"],
-                         [["#help/topic/config:terminal", "aitracker-help"]])
+                         [["/help/topic/config%3Aterminal", "aitracker-help"]])
 
     def test_question_mark_on_a_view_opens_in_place(self):
-        self.assertEqual(self.out["detailHash"], "#help/topic/view:detail")
+        self.assertEqual(self.out["detailPath"], "/help/topic/view%3Adetail")
         self.assertEqual(self.out["detailOpened"], [])
 
     def test_question_mark_in_an_input_does_nothing(self):

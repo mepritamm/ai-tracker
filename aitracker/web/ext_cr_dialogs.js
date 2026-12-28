@@ -32,6 +32,10 @@
   var _stack = [];        // [{name, el, backdrop, opener, trapCleanup, onClose}]
   var _idSeq = 0;
   var _cfgChannel = null;
+  // The Config section names are UI structure (not server policy); the deep-link
+  // router reads this one list to validate /config/<Section> instead of keeping
+  // a second copy that could drift.
+  var CONFIG_SECTIONS = ['Interface', 'Board', 'Terminal', 'Agents', 'Usage', 'Models', 'Notifications', 'Server', 'Tunnel', 'Data files'];
 
   // ---------------------------------------------------------------------------
   // Shared UI adapters (S3/CR4)
@@ -579,6 +583,17 @@
   // dialog updates it in place (via the builder's own `update`) instead of
   // stacking a second copy on top of itself.
   function open(name, payload) {
+    // Config is a global dialog; its section is a real-path route. Router-driven
+    // opens are suppressed, so this only records user-initiated navigation.
+    if (name === 'config' && window.UI && UI.route && typeof UI.route.sync === 'function') {
+      var cfgRoute = {
+        name: 'config',
+        section: (payload && payload.section) || 'Interface',
+        show: (payload && payload.show) || ''
+      };
+      // `show` is a filter/anchor on the section, not a new history entry.
+      UI.route.sync(cfgRoute, { replace: !!cfgRoute.show });
+    }
     var top = topEntry();
     if (top && top.name === name && typeof top.update === 'function') {
       if (payload && payload.sessionId) top.sid = payload.sessionId;
@@ -3985,7 +4000,9 @@
   // open()'s same-name update path upgrades in place. See REQUIRED ADDITION.
   // ---------------------------------------------------------------------------
 
-  var DRILL_ID_KEY = { diff: 'path', output: 'cmdId', agent: 'agentId', shell: 'shellId' };
+  // diff travels as an opaque ref (never the file path); the path stays in the
+  // payload only for display. output/agent/shell ids are already opaque.
+  var DRILL_ID_KEY = { diff: 'ref', output: 'cmdId', agent: 'agentId', shell: 'shellId' };
   var DRILL_TITLE = { diff: 'diff', output: 'output', agent: 'agent transcript', shell: 'shell' };
 
   function renderDrillPopout(kind) {
@@ -3997,15 +4014,19 @@
         var merged = {}; for (var k in payload) merged[k] = payload[k]; merged.mode = mode;
         return renderDiffPopout(merged);
       }
-      var idVal = payload[DRILL_ID_KEY[kind]];
-      var chrome = buildChrome(kind, DRILL_TITLE[kind] + (idVal ? ': ' + idVal : ''), null, payload.sessionId || '', true);
+      var idVal = payload[DRILL_ID_KEY[kind]] || '';
+      var label = kind === 'diff' ? (payload.path || '') : idVal;
+      var chrome = buildChrome(kind, DRILL_TITLE[kind] + (label ? ': ' + label : ''), null, payload.sessionId || '', true);
       chrome.panel.classList.add('cr-dialog-popout');
       chrome.body.appendChild(emptyState({
         title: 'Loading ' + DRILL_TITLE[kind] + '…',
         body: 'Fetching the content for this pop-out.',
       }));
       if (_ctx && typeof _ctx.emit === 'function') {
-        _ctx.emit('cr:drill-request', { kind: kind, sessionId: payload.sessionId, arg: idVal });
+        _ctx.emit('cr:drill-request', {
+          kind: kind, sessionId: payload.sessionId, arg: idVal,
+          path: payload.path || ''
+        });
       }
       return {
         backdrop: chrome.backdrop, panel: chrome.panel,
@@ -4499,9 +4520,11 @@
     'agent-map': renderAgentMap,
   };
 
+  window.CR.configSections = CONFIG_SECTIONS;
   window.CR.dialogs = {
     mount: mount,
     open: open,
+    configSections: CONFIG_SECTIONS,
     close: close,
     closeSession: closeSession,
     update: update,

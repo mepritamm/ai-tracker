@@ -3508,7 +3508,7 @@
     // the new tab can display the same fork chip and advisory notice as the opening modal.
     // F9: per-tab hostname (termTabOrigin) -- NOT location.origin -- so this tab gets its own
     // Chrome per-host connection budget instead of sharing localhost's with every other tab.
-    var url = termTabOrigin(activeTty) + location.pathname + "?tty=" + encodeURIComponent(activeTty) +
+    var url = termTabOrigin(activeTty) + "/?tty=" + encodeURIComponent(activeTty) +
       "&sid=" + encodeURIComponent(ttySession(activeTty) !== null ? ttySession(activeTty) : (activeSid || "")) + "&mode=" + encodeURIComponent(activeMode || "") +
       "&renderer=" + encodeURIComponent(activeRenderer || "grid") +
       "&forked=" + (activeForked ? "1" : "0") +
@@ -3859,7 +3859,7 @@
   function peekUrl(t) {
     var verifiedSid = arguments[1];
     // F9: per-tab hostname (termTabOrigin) -- see openNewTab's comment above.
-    return termTabOrigin(t.tty) + location.pathname + "?tty=" + encodeURIComponent(t.tty) +
+    return termTabOrigin(t.tty) + "/?tty=" + encodeURIComponent(t.tty) +
       "&sid=" + encodeURIComponent(verifiedSid || (t.fg && t.fg.session) || t.session || "") +
       "&mode=" + encodeURIComponent(t.mode || "") +
       "&forked=" + (t.forked ? "1" : "0");

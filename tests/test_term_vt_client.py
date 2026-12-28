@@ -2572,7 +2572,7 @@ class TestTerminalManagerPanel(unittest.TestCase):
         """Peek opens the standalone ?tty= tab. Now that the list carries `session` and `mode`,
         both ride along so the peeked terminal gets its full context bar, not a degraded one."""
         peek = _body_until(self.js, "function peekTerm(", ["function closeTty("])
-        self.assertIn('"?tty=" + encodeURIComponent(t.tty)', peek)
+        self.assertIn('"/?tty=" + encodeURIComponent(t.tty)', peek)
         self.assertIn('"&sid=" + encodeURIComponent(verifiedSid || (t.fg && t.fg.session) || t.session || "")', peek)
         self.assertIn('"&mode=" + encodeURIComponent(t.mode || "")', peek)
         # The query-string builder moved into peekUrl() (still inside this slice) so the Control

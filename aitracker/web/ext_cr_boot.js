@@ -259,7 +259,41 @@ window.CR = window.CR || {};
     // second navigation.
     hintView(view);
     if (window.CR && CR.help) CR.help.onData = rehintCurrent;
+    // The URL follows the view. Router-driven renders are suppressed, so this
+    // only fires for real navigation (a click, UI.nav, a view switch).
+    if (window.UI && UI.route && typeof UI.route.sync === 'function') {
+      var route = null;
+      if (view === 'board') route = { name: 'board' };
+      else if (view === 'sessions') {
+        var q = '';
+        try { q = (typeof uiState !== 'undefined' && uiState.get) ? (uiState.get('query', '') || '') : ''; } catch (e) {}
+        route = { name: 'sessions' };
+        if (q) route.q = q;
+      } else if (view === 'detail') {
+        if (state.sid) route = { name: 'session', sid: state.sid };
+      } else if (view === 'insights') route = { name: 'insights' };
+      else if (view === 'plans') {
+        var tab = 'plans';
+        try { tab = (typeof uiState !== 'undefined' && uiState.get) ? (uiState.get('plansTab', 'plans') || 'plans') : 'plans'; } catch (e2) {}
+        route = { name: tab === 'artifacts' ? 'plans.artifacts' : 'plans' };
+      } else if (view === 'help') route = { name: 'help' };
+      if (route) UI.route.sync(route);
+    }
   }
+
+  // A sessions search is a filter: it replaces the current entry rather than
+  // adding one per keystroke-settled query. Other views keep their own URL.
+  try {
+    if (typeof uiState !== 'undefined' && uiState && typeof uiState.subscribe === 'function') {
+      uiState.subscribe(function (key, value) {
+        if (key !== 'query' || state.view !== 'sessions') return;
+        if (!(window.UI && UI.route && typeof UI.route.sync === 'function')) return;
+        var route = { name: 'sessions' };
+        if (value) route.q = value;
+        UI.route.sync(route, { replace: true });
+      });
+    }
+  } catch (e) {}
 
   function go(view, sessionId) {
     if (sessionId) {
@@ -604,7 +638,7 @@ window.CR = window.CR || {};
   // ----------------------------------------------------------------------
   var DRILL_DIALOG_NAME = { diff: 'file-diff', output: 'command-output', agent: 'agent-transcript', shell: 'shell-tail' };
   var DRILL_URL = {
-    diff: function (sid, arg) { return '/api/diff?id=' + encodeURIComponent(sid) + '&file=' + encodeURIComponent(arg || ''); },
+    diff: function (sid, arg) { return '/api/diff?id=' + encodeURIComponent(sid) + '&ref=' + encodeURIComponent(arg || ''); },
     output: function (sid, arg) { return '/api/output?id=' + encodeURIComponent(sid) + '&cmd=' + encodeURIComponent(arg || ''); },
     agent: function (sid, arg) { return '/api/agent?id=' + encodeURIComponent(sid) + '&agent=' + encodeURIComponent(arg || ''); },
     shell: function (sid, arg) { return '/api/shell?id=' + encodeURIComponent(sid) + '&shell=' + encodeURIComponent(arg || ''); },
@@ -659,7 +693,7 @@ window.CR = window.CR || {};
         // expansion, exactly like classic openDiff (app.js). The file is a bonus:
         // a tunnel 403 / error / stale selection still opens the diff, without bars.
         var diffPayload = {
-          path: d.file || arg, lines: lines, additions: adds, deletions: dels,
+          path: d.file || payload.path || '', lines: lines, additions: adds, deletions: dels,
           diff: lastOp ? lastOp.diff : '', fileText: null, sessionId: sid,
         };
         function openDiffPopout(ft) {
@@ -668,7 +702,7 @@ window.CR = window.CR || {};
           dialog(name, p);
         }
         try {
-          sessJSON('/api/file?path=' + encodeURIComponent(d.file || arg)).then(function (r) {
+          sessJSON('/api/file?id=' + encodeURIComponent(sid) + '&ref=' + encodeURIComponent(arg || '')).then(function (r) {
             if (r === STALE) return;
             openDiffPopout(r && !r.error ? (r.content || '') : null);
           }).catch(function () { openDiffPopout(null); });
@@ -1348,6 +1382,11 @@ window.CR = window.CR || {};
         CR.detail.revealPanel(args.id, args.panel);
       }
       if (window.CR && typeof window.CR.openSession === 'function') window.CR.openSession(args && args.id);
+      // The panel is a section change: it gets its own URL after the session
+      // route openSession just wrote.
+      if (args && args.panel && window.UI && UI.route && typeof UI.route.sync === 'function') {
+        UI.route.sync({ name: 'session.panel', sid: args.id, panel: args.panel });
+      }
       return true;
     });
     UI.nav.on('config', function (args) {
@@ -1408,8 +1447,7 @@ window.CR = window.CR || {};
     return { section: section || 'Interface', show: show };
   }
 
-  function routeFromHash() {
-    var hash = String((window.location && window.location.hash) || '');
+  function routeFromHashLegacy(hash) {
     var cfgRoute = parseConfigHash(hash);
     if (cfgRoute) {
       if (getUiMode() !== 'next') {
@@ -1438,7 +1476,195 @@ window.CR = window.CR || {};
     if (state.view === 'help') go(lastNonHelpView || 'board');
     return false;
   }
+
+  function routeFromHash() {
+    var hash = String((window.location && window.location.hash) || '');
+    var migrated = null;
+    if (window.UI && UI.route && typeof UI.route.fromHash === 'function') {
+      migrated = UI.route.fromHash(hash);
+    }
+    if (migrated && migrated.name !== 'error' && window.UI && UI.route &&
+        typeof UI.route.suppress === 'function') {
+      // Move a legacy hash link onto its real path (replace, never a new
+      // entry) and run the old handler for this page load. Both are inside
+      // suppress(), so the fallback's own view writes cannot overwrite the
+      // migrated URL (e.g. showView('help') after a #help/topic link).
+      var result;
+      UI.route.suppress(function () {
+        UI.route.replace(migrated);
+        result = routeFromHashLegacy(hash);
+      });
+      return result;
+    }
+    return routeFromHashLegacy(hash);
+  }
   try { window.addEventListener('hashchange', routeFromHash); } catch (e) {}
+
+  // ----------------------------------------------------------------------
+  // Real-path router (UI.route in ui.js). The router owns parse/format/history;
+  // this is the one renderer that maps a route onto the existing views. Deep
+  // links to a view only the Control Room has switch to it for this page load,
+  // exactly like the old #help/#config links did; a bare "/" stays in whatever
+  // UI_VIEW the server selected. Dialog routes (leg 3) are parsed but not
+  // rendered here.
+  // ----------------------------------------------------------------------
+  function clearRouteNotices() {
+    try {
+      var nodes = document.querySelectorAll('[data-route-notice]');
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        if (n.parentNode) n.parentNode.removeChild(n);
+        else if (typeof n.remove === 'function') n.remove();
+      }
+    } catch (e) {}
+  }
+  function mountRouteNotice(host, code, back) {
+    if (!host || !(window.UI && UI.route && typeof UI.route.mountError === 'function')) return null;
+    return UI.route.mountError(host, code, back);
+  }
+  function reportRoute(code, kind, opts) {
+    if (window.UI && UI.route && typeof UI.route.report === 'function') UI.route.report(code, kind, opts);
+  }
+  function routeUrl(route) {
+    return (window.UI && UI.route && typeof UI.route.format === 'function') ? UI.route.format(route) : '';
+  }
+  function renderRoute(route) {
+    if (!route) return;
+    clearRouteNotices();
+    if (route.name === 'error') {
+      setView('cr');
+      ensureMounted();
+      go('board');
+      mountRouteNotice(els.viewBoard, route.code || 'DL-ROUTE',
+        { label: 'board', route: { name: 'board' } });
+      reportRoute(route.code || 'DL-ROUTE', 'route', { view: 'board', resolver: 'route' });
+      return;
+    }
+    if (route.name === 'board') {
+      if (route.root) {
+        // Bare "/": the server-selected UI mode owns the page, and app.js's
+        // start() restores localStorage.sid.
+        if (getUiMode() === 'next') { ensureMounted(); go('board'); }
+        return;
+      }
+      setView('cr');
+      ensureMounted();
+      go('board');
+      return;
+    }
+    if (route.name === 'sessions') {
+      setView('cr');
+      ensureMounted();
+      if (route.q) { try { uiState.set('query', route.q); } catch (e) {} }
+      go('sessions');
+      return;
+    }
+    if (route.name === 'session' || route.name === 'session.panel') {
+      var sid = route.sid || '';
+      var token = route;
+      var check = (window.UI && UI.route && typeof UI.route.checkSession === 'function')
+        ? UI.route.checkSession(sid) : Promise.resolve(true);
+      Promise.resolve(check).then(function (ok) {
+        // The URL may have moved while the existence check was in flight.
+        if (window.UI && UI.route && typeof UI.route.same === 'function' &&
+            !UI.route.same(UI.route.current(), token)) return;
+        // The async continuation is still part of the router's render: keep the
+        // deep-linked URL (a panel route must not collapse to its session).
+        var apply = function () {
+          if (!ok) {
+            setView('cr');
+            ensureMounted();
+            go('sessions');
+            mountRouteNotice(els.viewSessions, 'DL-SESSION',
+              { label: 'sessions', route: { name: 'sessions' } });
+            reportRoute('DL-SESSION', 'session',
+              { sid: sid, view: 'sessions', resolver: 'session' });
+            return;
+          }
+          if (route.name === 'session.panel') {
+            setView('cr');
+            ensureMounted();
+            if (!(window.UI && UI.route && UI.route.validPanel(route.panel))) {
+              go('detail', sid);
+              mountRouteNotice(els.viewDetail, 'DL-ROUTE',
+                { label: 'this session', route: { name: 'session', sid: sid } });
+              reportRoute('DL-ROUTE', 'panel',
+                { sid: sid, view: 'session.detail', resolver: 'panel' });
+              return;
+            }
+            if (window.CR && CR.detail && typeof CR.detail.revealPanel === 'function') {
+              CR.detail.revealPanel(sid, route.panel);
+            }
+            go('detail', sid);
+            return;
+          }
+          if (getUiMode() === 'next') {
+            ensureMounted();
+            go('detail', sid);
+          } else if (typeof pick === 'function') {
+            pick(sid);
+          }
+        };
+        if (window.UI && UI.route && typeof UI.route.suppress === 'function') UI.route.suppress(apply);
+        else apply();
+      });
+      return;
+    }
+    if (route.name === 'insights') {
+      setView('cr');
+      ensureMounted();
+      go('insights');
+      return;
+    }
+    if (route.name === 'plans' || route.name === 'plans.artifacts') {
+      setView('cr');
+      ensureMounted();
+      if (window.CR && CR.plans && typeof CR.plans.showTab === 'function') {
+        CR.plans.showTab(route.name === 'plans.artifacts' ? 'artifacts' : 'plans');
+      }
+      go('plans');
+      return;
+    }
+    if (route.name === 'config' || route.name === 'config.catalog') {
+      setView('cr');
+      ensureMounted();
+      go('board');
+      if (route.name === 'config.catalog') {
+        // The catalog dialog itself is leg 3; its parent section is Models.
+        if (window.CR && typeof window.CR.openConfigSection === 'function') {
+          window.CR.openConfigSection('Models', {});
+        }
+        return;
+      }
+      var section = route.section || 'Interface';
+      var valid = !(window.UI && UI.route && typeof UI.route.validSection === 'function') ||
+        UI.route.validSection(section);
+      if (!valid) {
+        if (window.CR && typeof window.CR.openConfigSection === 'function') {
+          window.CR.openConfigSection('Interface', { show: route.show || '' });
+        }
+        var panel = (window.CR && CR.dialogs && typeof CR.dialogs.topPanel === 'function')
+          ? CR.dialogs.topPanel() : null;
+        mountRouteNotice(panel, 'DL-SECTION',
+          { label: 'Config', route: { name: 'config', section: 'Interface' } });
+        reportRoute('DL-SECTION', 'section', { view: 'config', resolver: 'section' });
+        return;
+      }
+      if (window.CR && typeof window.CR.openConfigSection === 'function') {
+        window.CR.openConfigSection(section, { show: route.show || '' });
+      }
+      return;
+    }
+    if (route.view === 'help') {
+      setView('cr');
+      ensureMounted();
+      go('help');
+      if (window.CR && CR.help && typeof CR.help.route === 'function') CR.help.route();
+      return;
+    }
+    // Global/dialog routes (flags, terminals, term, new, pending, session
+    // dialogs) are parsed here and rendered by leg 3.
+  }
 
   // Exposed for the Node harness: drive the router/view without a real
   // browser's hashchange and layout.
@@ -1524,9 +1750,16 @@ window.CR = window.CR || {};
     buildRoots();
     registerNav();
     migrateUiView();
-    applyQueryOverride();
     if (getUiMode() === 'next') setView('cr'); // mounts, themes, refreshes, shows
-    routeFromHash(); // a #help link opened in classic lands in Setup and Help
+    if (window.UI && UI.route && typeof UI.route.start === 'function') {
+      // One renderer, one popstate listener (inside UI.route). start() also
+      // migrates #help/#config to real paths before the first route render.
+      UI.route.on(renderRoute);
+      UI.route.start();
+    } else {
+      applyQueryOverride();
+      routeFromHash(); // a #help link opened in classic lands in Setup and Help
+    }
   }
   setTimeout(init, 0);
 })();

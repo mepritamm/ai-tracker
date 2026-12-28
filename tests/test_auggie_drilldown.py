@@ -490,7 +490,10 @@ class TestDrillDownRoutes(_AuggieEnv):
         self.assertIn("return-code", d["out"])
 
     def test_diff_route(self):
-        st, d = self._get("/api/diff?id=auggie:s1&file=%2Fabs%2Fnew.py")
+        st, d = self._get("/api/session?id=auggie:s1")
+        self.assertEqual(st, 200)
+        ref = next(f["ref"] for f in d["files"] if f["path"] == "/abs/new.py")
+        st, d = self._get("/api/diff?id=auggie:s1&ref=" + ref)
         self.assertEqual(st, 200)
         self.assertEqual([o["kind"] for o in d["ops"]], ["created"])
 
@@ -500,10 +503,11 @@ class TestDrillDownRoutes(_AuggieEnv):
             self.assertEqual(st, 200, path)
 
     def test_missing_session_still_404s(self):
-        for path in ("/api/output?id=auggie:nope&cmd=c1", "/api/diff?id=auggie:nope&file=/a.py"):
+        for path in ("/api/output?id=auggie:nope&cmd=c1", "/api/diff?id=auggie:nope&ref=" + "a" * 16):
             st, d = self._get(path)
             self.assertEqual(st, 404, path)
-            self.assertEqual(d["error"], "session not found")
+        st, d = self._get("/api/diff?id=auggie:nope&ref=" + "a" * 16)
+        self.assertEqual(d["code"], "DL-SESSION")
 
 
 if __name__ == "__main__":

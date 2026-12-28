@@ -671,6 +671,13 @@
       if (typeof layer.onClose === "function") {
         try { layer.onClose(); } catch (e) {}
       }
+      if (layer.route && window.UI && UI.route) {
+        if (typeof UI.route.pushed === "function" && UI.route.pushed(layer.route)) {
+          if (typeof UI.route.back === "function") UI.route.back();
+        } else if (layer.parent && typeof UI.route.replace === "function") {
+          UI.route.replace(layer.parent);
+        }
+      }
     }
 
     function raiseLayer(layer){
@@ -697,7 +704,11 @@
       var layer = {
         onClose: opts.onClose,
         previousFocus: d && d.activeElement,
-        adopted: false
+        adopted: false,
+        // Deep-link dialog route (leg 3): opening pushes it; closing goes back
+        // when this app pushed it, else replaces to the parent route.
+        route: opts.route || null,
+        parent: opts.parent || null
       };
       if (opts.adopt) {
         var root = opts.adopt;
@@ -768,6 +779,10 @@
       syncScrollLock();
       if (layer.el && layer.el.focus) {
         try { layer.el.focus(); } catch (e2) {}
+      }
+      if (layer.route && opts.routePush !== false && window.UI && UI.route &&
+          typeof UI.route.go === "function") {
+        UI.route.go(layer.route);
       }
       return layer;
     }
@@ -1113,6 +1128,491 @@
       }
     };
 
+    // ---- deep-link router -------------------------------------------------
+    // One route table for the real-path URLs. The server owns the shell roots
+    // and error-code registry (window.DEEPLINK); this owns parsing, formatting
+    // and history. Segments are encodeURIComponent-ed on the way out and
+    // decoded in try/catch on the way in: a bad escape is DL-ESCAPE, never a
+    // throw, and a segment is always ONE segment (an encoded slash stays data).
+    var routeApi = (function(){
+      var listeners = [];
+      var current = null;
+      var started = false;
+      var standalone = false;
+      var suppressed = 0;
+      var lastPushed = null;
+      var reportBlocked = false;
+      var reported = {};
+      var PANEL_NAMES = ["decisions", "agentplan", "prs", "links", "summary",
+        "plan", "files", "commands", "agents", "run", "terminal", "images",
+        "timeline", "heartbeat", "spine"];
+      var CONFIG_SECTIONS = ["Interface", "Board", "Terminal", "Agents", "Usage",
+        "Models", "Notifications", "Server", "Tunnel", "Data files"];
+
+      function deeplinkCodes(){
+        try { return (window.DEEPLINK && window.DEEPLINK.codes) || {}; } catch (e) { return {}; }
+      }
+      function enc(value){ return encodeURIComponent(String(value)); }
+      function dec(value){ return decodeURIComponent(value); }
+      function route(name, props){
+        var r = { name: name, view: String(name).split(".")[0] };
+        if (props) Object.keys(props).forEach(function(k){ r[k] = props[k]; });
+        return r;
+      }
+      function parseQuery(search){
+        var out = {};
+        var s = String(search || "");
+        if (s.charAt(0) === "?") s = s.slice(1);
+        if (!s) return out;
+        var bad = false;
+        s.split("&").forEach(function(pair){
+          if (!pair) return;
+          var i = pair.indexOf("=");
+          var k = i < 0 ? pair : pair.slice(0, i);
+          var v = i < 0 ? "" : pair.slice(i + 1);
+          try {
+            k = dec(k.replace(/\+/g, " "));
+            v = dec(v.replace(/\+/g, " "));
+          } catch (e) { bad = true; return; }
+          out[k] = v;
+        });
+        if (bad) out.__bad = true;
+        return out;
+      }
+      function parse(pathname, search){
+        var raw = pathname;
+        if (raw === undefined || raw === null) {
+          try { raw = window.location ? window.location.pathname : "/"; } catch (e) { raw = "/"; }
+        }
+        raw = String(raw || "/");
+        var q = parseQuery(search !== undefined ? search : (function(){
+          try { return window.location ? window.location.search : ""; } catch (e2) { return ""; }
+        })());
+        if (q.__bad) return route("error", { code: "DL-ESCAPE" });
+        if (raw.charAt(0) !== "/") raw = "/" + raw;
+        if (raw.slice(0, 2) === "//") return route("error", { code: "DL-ROUTE" });
+        var parts = raw.split("/"), segs = [];
+        for (var i = 1; i < parts.length; i++) {
+          if (parts[i] === "") continue;
+          try { segs.push(dec(parts[i])); }
+          catch (e3) { return route("error", { code: "DL-ESCAPE" }); }
+        }
+        var n = segs.length, first = segs[0] || "";
+        if (n === 0) return route("board", { root: true });
+        if (first === "board" && n === 1) return route("board");
+        if (first === "sessions" && n === 1) return route("sessions", { q: q.q || "" });
+        if (first === "session") {
+          if (n === 2) return route("session", { sid: segs[1] });
+          if (n === 4 && segs[2] === "panel") return route("session.panel", { sid: segs[1], panel: segs[3] });
+          if (n === 3) {
+            var bare = {
+              artifacts: "session.artifacts", agents: "session.agents",
+              lineage: "session.lineage", cost: "session.cost",
+              rename: "session.rename", model: "session.model", effort: "session.effort"
+            };
+            if (bare[segs[2]]) return route(bare[segs[2]], { sid: segs[1] });
+            return route("error", { code: "DL-ROUTE" });
+          }
+          if (n === 4) {
+            var one = {
+              diff: "session.diff", cmd: "session.cmd", agent: "session.agent",
+              shell: "session.shell", msg: "session.msg", prompt: "session.prompt",
+              task: "session.task", plan: "session.plan", diagram: "session.diagram",
+              image: "session.image", run: "session.run"
+            };
+            if (one[segs[2]]) {
+              var oneRoute = route(one[segs[2]], { sid: segs[1], value: segs[3] });
+              if (segs[2] === "plan" && q.rev) oneRoute.rev = q.rev;
+              return oneRoute;
+            }
+          }
+          return route("error", { code: "DL-ROUTE" });
+        }
+        if (first === "insights" && n === 1) return route("insights");
+        if (first === "plans") {
+          if (n === 1) return route("plans");
+          if (n === 2 && segs[1] === "artifacts") return route("plans.artifacts");
+          return route("error", { code: "DL-ROUTE" });
+        }
+        if (first === "config") {
+          if (n === 1) return route("config", { section: "Interface", show: q.show || "" });
+          if (n === 2) return route("config", { section: segs[1], show: q.show || "" });
+          if (n === 3 && segs[1] === "Models" && segs[2] === "catalog") {
+            return route("config.catalog", { section: "Models" });
+          }
+          return route("error", { code: "DL-ROUTE" });
+        }
+        if (first === "help") {
+          if (n === 1) return route("help", { help: { kind: "home" } });
+          if (n === 2 && segs[1] === "search") {
+            return route("help.search", { q: q.q || "", help: { kind: "search", q: q.q || "" } });
+          }
+          if (n === 3 && segs[1] === "topic") {
+            return route("help.topic", { topic: segs[2], help: { kind: "topic", id: segs[2] } });
+          }
+          if (n === 3 && segs[1] === "guide") {
+            return route("help.guide", { guide: segs[2], step: "",
+              help: { kind: "guide", id: segs[2], step: "" } });
+          }
+          if (n === 4 && segs[1] === "guide") {
+            return route("help.guide", { guide: segs[2], step: segs[3],
+              help: { kind: "guide", id: segs[2], step: segs[3] } });
+          }
+          return route("error", { code: "DL-ROUTE" });
+        }
+        if (first === "flags" && n === 1) return route("flags");
+        if (first === "terminals" && n === 1) return route("terminals");
+        if (first === "term" && n === 2) return route("term", { tty: segs[1] });
+        if (first === "new") {
+          if (n === 1) return route("new");
+          if (n === 2 && segs[1] === "folder") return route("new.folder");
+          return route("error", { code: "DL-ROUTE" });
+        }
+        if (first === "pending") {
+          if (n === 1) return route("pending");
+          if (n === 2) return route("pending.item", { id: segs[1] });
+          return route("error", { code: "DL-ROUTE" });
+        }
+        return route("error", { code: "DL-ROUTE" });
+      }
+      function format(r){
+        if (!r) return "/";
+        var name = r.name, segs = [], query = [];
+        function add(value){ segs.push(enc(value === undefined || value === null ? "" : value)); }
+        function sid(){ return r.sid === undefined || r.sid === null ? "" : r.sid; }
+        function value(){ return r.value === undefined || r.value === null ? "" : r.value; }
+        switch (name) {
+          case "board": return r.root ? "/" : "/board";
+          case "sessions":
+            if (r.q) query.push("q=" + enc(r.q));
+            return "/sessions" + (query.length ? "?" + query.join("&") : "");
+          case "session": add("session"); add(sid()); break;
+          case "session.panel": add("session"); add(sid()); add("panel"); add(r.panel || ""); break;
+          case "session.artifacts": add("session"); add(sid()); add("artifacts"); break;
+          case "session.agents": add("session"); add(sid()); add("agents"); break;
+          case "session.lineage": add("session"); add(sid()); add("lineage"); break;
+          case "session.cost": add("session"); add(sid()); add("cost"); break;
+          case "session.rename": add("session"); add(sid()); add("rename"); break;
+          case "session.model": add("session"); add(sid()); add("model"); break;
+          case "session.effort": add("session"); add(sid()); add("effort"); break;
+          case "session.diff": add("session"); add(sid()); add("diff"); add(value()); break;
+          case "session.cmd": add("session"); add(sid()); add("cmd"); add(value()); break;
+          case "session.agent": add("session"); add(sid()); add("agent"); add(value()); break;
+          case "session.shell": add("session"); add(sid()); add("shell"); add(value()); break;
+          case "session.msg": add("session"); add(sid()); add("msg"); add(value()); break;
+          case "session.prompt": add("session"); add(sid()); add("prompt"); add(value()); break;
+          case "session.task": add("session"); add(sid()); add("task"); add(value()); break;
+          case "session.plan":
+            add("session"); add(sid()); add("plan"); add(value());
+            if (r.rev) query.push("rev=" + enc(r.rev));
+            break;
+          case "session.diagram": add("session"); add(sid()); add("diagram"); add(value()); break;
+          case "session.image": add("session"); add(sid()); add("image"); add(value()); break;
+          case "session.run": add("session"); add(sid()); add("run"); add(value()); break;
+          case "insights": return "/insights";
+          case "plans": return "/plans";
+          case "plans.artifacts": return "/plans/artifacts";
+          case "config":
+            add("config"); add(r.section || "Interface");
+            if (r.show) query.push("show=" + enc(r.show));
+            break;
+          case "config.catalog": return "/config/Models/catalog";
+          case "help": return "/help";
+          case "help.topic":
+            add("help"); add("topic");
+            add(r.topic !== undefined ? r.topic : (r.help && r.help.id) || "");
+            break;
+          case "help.guide":
+            add("help"); add("guide");
+            add(r.guide !== undefined ? r.guide : (r.help && r.help.id) || "");
+            var step = r.step !== undefined ? r.step : (r.help && r.help.step) || "";
+            if (step) add(step);
+            break;
+          case "help.search":
+            if (r.q) query.push("q=" + enc(r.q));
+            return "/help/search" + (query.length ? "?" + query.join("&") : "");
+          case "flags": return "/flags";
+          case "terminals": return "/terminals";
+          case "term": add("term"); add(r.tty || ""); break;
+          case "new": return "/new";
+          case "new.folder": return "/new/folder";
+          case "pending": return "/pending";
+          case "pending.item": add("pending"); add(r.id || ""); break;
+          default: return "/";
+        }
+        var url = "/" + segs.join("/");
+        if (query.length) url += "?" + query.join("&");
+        return url;
+      }
+      function currentUrl(){
+        try {
+          return String(window.location ? window.location.pathname || "/" : "/") +
+            String(window.location ? window.location.search || "" : "");
+        } catch (e) { return "/"; }
+      }
+      function writeHistory(replace, url){
+        try {
+          var h = window.history;
+          if (!h) return;
+          var fn = replace ? h.replaceState : h.pushState;
+          if (typeof fn === "function") fn.call(h, { route: current && current.name }, "", url);
+        } catch (e) {}
+      }
+      function fromHash(hash){
+        var h = String(hash || "");
+        var path = "";
+        if (h.indexOf("#help") === 0) {
+          var rest = h.slice(5);
+          if (rest && rest.charAt(0) !== "/") rest = "/" + rest;
+          path = "/help" + rest;
+        } else if (h.indexOf("#config") === 0) {
+          var rest2 = h.slice(7);
+          if (rest2 && rest2.charAt(0) !== "/") rest2 = "/" + rest2;
+          path = "/config" + rest2;
+        } else {
+          return null;
+        }
+        var search = "";
+        var qi = path.indexOf("?");
+        if (qi >= 0) { search = path.slice(qi); path = path.slice(0, qi); }
+        return parse(path, search);
+      }
+      function fromHref(href){
+        var h = String(href || "");
+        if (h.charAt(0) === "#") return fromHash(h);
+        if (h.charAt(0) === "/") {
+          var qi = h.indexOf("?");
+          return parse(qi < 0 ? h : h.slice(0, qi), qi < 0 ? "" : h.slice(qi));
+        }
+        return null;
+      }
+      function validPanel(panel){
+        return PANEL_NAMES.indexOf(String(panel)) >= 0;
+      }
+      function sectionList(){
+        try {
+          var cr = window["CR"];
+          if (cr && cr.configSections && cr.configSections.length) {
+            return cr.configSections;
+          }
+        } catch (e) {}
+        return CONFIG_SECTIONS;
+      }
+      function validSection(section){
+        return sectionList().indexOf(String(section)) >= 0;
+      }
+      function same(a, b){
+        if (a === b) return true;
+        if (!a || !b) return false;
+        return format(a) === format(b);
+      }
+      function on(fn){
+        if (typeof fn !== "function") return function(){};
+        listeners.push(fn);
+        return function(){ listeners = listeners.filter(function(x){ return x !== fn; }); };
+      }
+      function dispatch(r, meta){
+        current = r;
+        suppressed++;
+        try {
+          listeners.slice().forEach(function(fn){
+            try { fn(r, meta || {}); }
+            catch (e) {
+              try { if (typeof console !== "undefined" && console.error) console.error("route listener", e); } catch (e2) {}
+            }
+          });
+          try {
+            var d = doc();
+            if (d && d.dispatchEvent && typeof CustomEvent !== "undefined") {
+              d.dispatchEvent(new CustomEvent("ui:route", { detail: { route: r, meta: meta || {} } }));
+            }
+          } catch (e3) {}
+        } finally {
+          suppressed--;
+        }
+      }
+      function go(r, opts){
+        if (typeof r === "string") r = parse(r);
+        if (!r) return null;
+        opts = opts || {};
+        var url = format(r);
+        writeHistory(!!opts.replace, url);
+        lastPushed = opts.replace ? null : r;
+        dispatch(r, { initial: false });
+        return r;
+      }
+      function replace(r){ return go(r, { replace: true }); }
+      function sync(r, opts){
+        if (!r || suppressed || !started || standalone) return;
+        var url = format(r);
+        if (url === currentUrl()) { current = r; return; }
+        var replaceIt = !!(opts && opts.replace);
+        writeHistory(replaceIt, url);
+        lastPushed = replaceIt ? null : r;
+        current = r;
+      }
+      function back(){
+        try {
+          if (window.history && typeof window.history.back === "function") {
+            window.history.back();
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+      function pushed(r){
+        return !!(lastPushed && r && same(lastPushed, r));
+      }
+      function suppress(fn){
+        suppressed++;
+        try { return fn(); } finally { suppressed--; }
+      }
+      function migrateHash(){
+        var hash = "";
+        try { hash = String(window.location ? window.location.hash || "" : ""); } catch (e) {}
+        if (!/^#(help|config)(\/|$|\?)/.test(hash)) return null;
+        var r = fromHash(hash);
+        if (!r || r.name === "error") return null;
+        writeHistory(true, format(r));
+        return r;
+      }
+      function start(){
+        if (started) return current;
+        started = true;
+        try {
+          window.addEventListener("popstate", function(){
+            var loc2 = window.location || {};
+            lastPushed = null;
+            dispatch(parse(loc2.pathname, loc2.search), { initial: false, pop: true });
+          });
+        } catch (e) {}
+        var loc = window.location || {};
+        var qs = "";
+        var hash = "";
+        try { qs = String(loc.search || ""); hash = String(loc.hash || ""); } catch (e2) {}
+        // The standalone terminal tab owns its own query/hash contract.
+        if (/[?&]tty=/.test(qs) || /[?&#]tty=/.test(hash)) {
+          standalone = true;
+          return null;
+        }
+        var migrated = migrateHash();
+        var r = migrated || parse(loc.pathname, loc.search);
+        if (!migrated) writeHistory(true, r.name === "error" ? currentUrl() : format(r));
+        lastPushed = null;
+        dispatch(r, { initial: true });
+        return r;
+      }
+      function report(code, kind, opts){
+        opts = opts || {};
+        var sid = opts.sid || "";
+        var view = opts.view || "app";
+        var resolver = opts.resolver || kind;
+        var key = [code, kind, sid, view, resolver].join("|");
+        if (reported[key]) return;
+        reported[key] = true;
+        if (reportBlocked) return;
+        try { if (typeof trackerReadOnly !== "undefined" && trackerReadOnly) return; } catch (e) {}
+        // The server only accepts a local caller; a tunnel/LAN page would 403.
+        try {
+          var host = String(window.location ? window.location.hostname || "" : "");
+          if (host && host !== "localhost" && host !== "127.0.0.1" && host !== "::1") return;
+        } catch (e2) {}
+        if (!/^[a-z][a-z0-9_.-]{0,40}$/.test(view)) return;
+        if (!/^[a-z][a-z0-9_.-]{0,40}$/.test(resolver)) return;
+        if (sid && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(sid)) sid = "";
+        var body = { code: code, kind: kind, view: view, resolver: resolver };
+        if (sid) body.sid = sid;
+        try {
+          if (typeof fetch !== "function") return;
+          fetch("/api/deeplink-error", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+            credentials: "same-origin"
+          }).then(function(r){
+            if (r && r.status === 403) reportBlocked = true;
+          }).catch(function(){});
+        } catch (e3) {}
+      }
+      function checkSession(sid){
+        try {
+          if (typeof sessions !== "undefined" && Array.isArray(sessions)) {
+            for (var i = 0; i < sessions.length; i++) {
+              if (sessions[i] && sessions[i].id === sid) return Promise.resolve(true);
+            }
+          }
+        } catch (e) {}
+        var url = "/api/session?id=" + enc(sid);
+        try {
+          if (typeof cachedJSON === "function") {
+            return cachedJSON(url).then(function(r){ return !!(r && r.ok); }, function(){ return false; });
+          }
+          if (typeof fetch === "function") {
+            return fetch(url, { credentials: "same-origin" }).then(function(r){ return !!(r && r.ok); }, function(){ return false; });
+          }
+        } catch (e2) {}
+        return Promise.resolve(true);
+      }
+      function errorState(code, back){
+        var msg = deeplinkCodes()[code] || "";
+        var label = (back && back.label) || "tracker";
+        var target = (back && back.route) || { name: "board" };
+        var el = banner({
+          kind: "error",
+          text: code + (msg ? " — " + msg : ""),
+          actions: [{
+            label: "Back to " + label,
+            kind: "outline",
+            onClick: function(){ go(target); }
+          }]
+        });
+        try { el.setAttribute("data-code", code); } catch (e) {}
+        return el;
+      }
+      function mountError(host, code, back){
+        var el = errorState(code, back);
+        try { el.setAttribute("data-route-notice", "1"); } catch (e) {}
+        if (host) {
+          if (host.firstChild) host.insertBefore(el, host.firstChild);
+          else if (host.appendChild) host.appendChild(el);
+        }
+        return el;
+      }
+
+      return {
+        parse: parse,
+        format: format,
+        go: go,
+        replace: replace,
+        sync: sync,
+        back: back,
+        pushed: pushed,
+        suppress: suppress,
+        start: start,
+        migrateHash: migrateHash,
+        fromHash: fromHash,
+        fromHref: fromHref,
+        goHref: function(href, opts){
+          var r = fromHref(href);
+          if (!r) return false;
+          go(r, opts);
+          return true;
+        },
+        current: function(){ return current; },
+        same: same,
+        on: on,
+        isRouting: function(){ return suppressed > 0; },
+        validPanel: validPanel,
+        validSection: validSection,
+        sections: sectionList,
+        panels: PANEL_NAMES.slice(),
+        report: report,
+        checkSession: checkSession,
+        errorState: errorState,
+        mountError: mountError
+      };
+    })();
+
     // ---- view switcher (S4) -----------------------------------------------
     // One cross-view switch. index.html marks the two views with
     // data-region="classic"|"cr"; host chrome (data-region="host") is never
@@ -1231,6 +1731,7 @@
       spark: spark,
       copy: copy,
       nav: nav,
+      route: routeApi,
       view: view
     };
     return uiApi;

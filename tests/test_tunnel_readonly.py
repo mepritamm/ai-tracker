@@ -143,7 +143,7 @@ class TestPostDenied(_RO):
 class TestGetAllowList(_RO):
     def test_file_route_blocked_and_secret_absent(self):
         self.ro()
-        st, data, _h = self.get("/api/file?path=" + self.secret_file)
+        st, data, _h = self.get("/api/file?id=s1&ref=" + "a" * 16)
         self.assertEqual(st, 403)
         self.assertNotIn(b"TOP-SECRET-CONTENT", data)
 
@@ -321,7 +321,10 @@ class TestGuards(_RO):
 
     def test_localhost_file_ok_when_on(self):
         self.ro()
-        st, data, _h = self.get("/api/file?path=" + self.secret_file, proxied=False)
+        # The only file selector is the session-salted ref; the server resolves
+        # it before the route's own local/read-only checks.
+        with mock.patch.object(_server, "resolve_ref", return_value=(self.secret_file, None)):
+            st, data, _h = self.get("/api/file?id=s1&ref=" + "a" * 16, proxied=False)
         self.assertEqual(st, 200)
         self.assertIn(b"TOP-SECRET-CONTENT", data)
 

@@ -543,7 +543,10 @@
       form.addEventListener('submit', function (e) {
         if (e && e.preventDefault) e.preventDefault();
         var value = input.value || '';
-        try { window.location.hash = '#help/search?q=' + encodeURIComponent(value); } catch (err) {}
+        if (window.UI && UI.route && typeof UI.route.go === 'function') {
+          UI.route.go({ name: 'help.search', q: value, help: { kind: 'search', q: value } });
+          return;
+        }
         HELP.route();
       });
       return form;
@@ -1633,7 +1636,9 @@
         return true;
       }
       if (!entry.href) return false;
-      try { window.location.hash = entry.href; } catch (e) {}
+      if (window.UI && UI.route && typeof UI.route.goHref === 'function' && UI.route.goHref(entry.href)) {
+        return true;
+      }
       HELP.route();
       return true;
     };
@@ -1986,7 +1991,23 @@
       return null;
     };
 
+    function helpRouteFrom(route) {
+      route = route || {};
+      if (route.topic) return { name: 'help.topic', topic: route.topic, help: { kind: 'topic', id: route.topic } };
+      if (route.guide) return {
+        name: 'help.guide', guide: route.guide, step: route.step || '',
+        help: { kind: 'guide', id: route.guide, step: route.step || '' }
+      };
+      if (route.q != null) return {
+        name: 'help.search', q: route.q, help: { kind: 'search', q: route.q }
+      };
+      return { name: 'help', help: { kind: 'home' } };
+    }
+
     HELP.helpHref = function (route) {
+      if (window.UI && UI.route && typeof UI.route.format === 'function') {
+        return UI.route.format(helpRouteFrom(route));
+      }
       if (!route) return '#help';
       if (route.topic) return '#help/topic/' + route.topic;
       if (route.guide) return '#help/guide/' + route.guide + (route.step ? '/' + route.step : '');
@@ -1996,18 +2017,30 @@
 
     HELP.open = function (p) {
       p = p || {};
+      var route = helpRouteFrom(p);
       var href = HELP.helpHref(p);
       if (p.newTab) {
         try { window.open(href, 'aitracker-help'); } catch (e) {}
         return;
       }
-      try { window.location.hash = href; } catch (e) {}
+      if (window.UI && UI.route && typeof UI.route.go === 'function') {
+        UI.route.go(route);
+        return;
+      }
       HELP.route();
     };
 
     HELP.route = function () {
       if (!HELP.slot) return false;
-      var r = HELP.parseHelpHash(window.location && window.location.hash);
+      var hash = String((window.location && window.location.hash) || '');
+      // A legacy hash is still honoured (old bookmarks, and the hashchange
+      // fallback). Otherwise the real-path router owns the help route.
+      var r = /^#help/.test(hash) ? HELP.parseHelpHash(hash) : null;
+      if (!r && window.UI && UI.route && typeof UI.route.current === 'function') {
+        var cur = UI.route.current();
+        if (cur && cur.view === 'help') r = cur.help || { kind: 'home' };
+      }
+      if (!r) r = HELP.parseHelpHash(hash);
       if (!r) { HELP.renderHome(); return true; }
       if (r.kind === 'home') HELP.renderHome();
       else if (r.kind === 'topic') {
