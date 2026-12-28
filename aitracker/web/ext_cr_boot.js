@@ -582,11 +582,16 @@ window.CR = window.CR || {};
     var payload = { server: { terminalEnabled: termEnabled, maxTerms: termsMax } };
     if (p && p.section) payload.section = p.section;
     if (p && p.show) payload.show = String(p.show);
+    payload.route = { name: 'config', section: payload.section || 'Interface', show: payload.show || '' };
+    payload.parent = { name: 'board' };
     dialog('config', payload);
   });
 
   on('open:flags', function () {
-    dialog('flags', buildFlagsPayload());
+    var payload = buildFlagsPayload();
+    payload.route = { name: 'flags' };
+    payload.parent = { name: 'board' };
+    dialog('flags', payload);
   });
 
   on('toggle:notifications', function () {
@@ -680,7 +685,7 @@ window.CR = window.CR || {};
     }
     sessJSON(urlFn(sid, arg)).then(function (d) {
       if (d === STALE) return;
-      if (!d || d.error) { out({ error: (d && d.error) || 'not found' }); return; }
+      if (!d || d.error) { out({ error: (d && d.error) || 'not found', code: d && d.code }); return; }
       if (toMap) { out({ detail: d }); return; }
       if (kind === 'diff') {
         var ops = d.ops || [];
@@ -896,7 +901,9 @@ window.CR = window.CR || {};
       }
       emit('notify', { text: 'Running: ' + argv });
       currentJob = res.j.job;
-      dialog('run-output', { sessionId: sid, cmd: argv, jobId: res.j.job });
+      dialog('run-output', { sessionId: sid, cmd: argv, jobId: res.j.job,
+        route: { name: 'session.run', sid: sid, value: String(res.j.job) },
+        parent: { name: 'session', sid: sid } });
       if (typeof EventSource !== 'function') return;
       var es = new EventSource('/api/term/stream?job=' + encodeURIComponent(res.j.job));
       es.addEventListener('end', function (ev) {
@@ -978,6 +985,10 @@ window.CR = window.CR || {};
     setView('cr');
     var payload = { section: section };
     if (opts && opts.show) payload.show = String(opts.show);
+    if (opts && opts.openCatalog) payload.openCatalog = true;
+    if (opts && opts.route) payload.route = opts.route;
+    if (opts && opts.parent) payload.parent = opts.parent;
+    if (opts && opts.routePush !== undefined) payload.routePush = opts.routePush;
     dialog('config', payload);
   };
   window.CR.openInsights = function () { setView('cr'); go('insights'); };
@@ -1528,9 +1539,499 @@ window.CR = window.CR || {};
   function routeUrl(route) {
     return (window.UI && UI.route && typeof UI.route.format === 'function') ? UI.route.format(route) : '';
   }
+
+  // ---- dialog deep links (leg 3) ------------------------------------------
+  // A dialog route draws its parent view first, then opens the dialog with
+  // routePush:false so the deep-linked URL is kept. Failures show the
+  // server-registered code (DEEPLINK.codes) in a dialog over the parent, keep
+  // the URL, and report once. Text is only ever set through textContent.
+  function waitForRoute(pred, fn, left) {
+    if (left === undefined) left = 60;
+    var ok = false;
+    try { ok = !!pred(); } catch (e) { ok = false; }
+    if (ok) { fn(true); return; }
+    if (left <= 0) { fn(false); return; }
+    setTimeout(function () { waitForRoute(pred, fn, left - 1); }, 50);
+  }
+  function sessionData(sid) {
+    try {
+      return (typeof lastData !== 'undefined' && lastData && lastData.id === sid) ? lastData : null;
+    } catch (e) { return null; }
+  }
+  function openSessionParent(sid) {
+    var apply = function () {
+      if (getUiMode() === 'next') { ensureMounted(); go('detail', sid); }
+      else if (typeof pick === 'function') pick(sid);
+    };
+    // The deep link already owns the URL; the parent's own navigation writes
+    // must not collapse it to /session/<sid>.
+    if (window.UI && UI.route && typeof UI.route.suppress === 'function') UI.route.suppress(apply);
+    else apply();
+  }
+  function parseIndex(value) {
+    var s = String(value === undefined || value === null ? '' : value);
+    if (!/^\d+$/.test(s)) return null;
+    var n = parseInt(s, 10);
+    return isFinite(n) && n >= 0 ? n : null;
+  }
+  function dialogError(code, kind, opts) {
+    opts = opts || {};
+    var parent = opts.parent || { name: 'board' };
+    var back = opts.back || { label: opts.backLabel || 'this session', route: parent };
+    if (window.UI && UI.route && typeof UI.route.errorState === 'function' &&
+        window.UI.modals && typeof UI.modals.open === 'function') {
+      UI.modals.open({
+        title: opts.title || 'Not found',
+        body: UI.route.errorState(code, back),
+        size: 'md',
+        route: opts.route || null,
+        parent: parent,
+        routePush: false
+      });
+    } else {
+      mountRouteNotice(opts.host || els.viewBoard || document.body, code, back);
+    }
+    reportRoute(code, kind, {
+      sid: opts.sid || '',
+      view: opts.view || 'session.dialog',
+      resolver: opts.resolver || kind
+    });
+  }
+  function resolveNarrationIndex(sid, idx) {
+    var items = [];
+    try {
+      var d = sessionData(sid);
+      if (d && Array.isArray(d.narrative)) items = d.narrative.slice();
+    } catch (e) {}
+    function more() {
+      if (idx < items.length) return Promise.resolve({ item: items[idx], index: idx });
+      var req;
+      if (typeof sessJSON === 'function') {
+        req = sessJSON('/api/narration?id=' + encodeURIComponent(sid) + '&offset=' + items.length + '&limit=60');
+      } else {
+        req = fetch('/api/narration' + '?id=' + encodeURIComponent(sid) + '&offset=' + items.length + '&limit=60',
+            { credentials: 'same-origin' })
+          .then(function (r) { return r.ok ? r.json() : null; });
+      }
+      return req.then(function (j) {
+          if (typeof STALE !== 'undefined' && j === STALE) return null;
+          var page = (j && j.items) || [];
+          if (!page.length) return null;
+          items = items.concat(page);
+          return more();
+        }).catch(function () { return null; });
+    }
+    return Promise.resolve(more());
+  }
+  function diagramEntriesFor(d) {
+    var out = [];
+    try {
+      var all = (window.CR && CR.detail && CR.detail._internal && CR.detail._internal.mergeTimeline)
+        ? CR.detail._internal.mergeTimeline(d) : [];
+      var extract = (window.CR && CR.detail && CR.detail._internal && CR.detail._internal.extractDiagram);
+      all.forEach(function (e) {
+        if (e.kind !== 'narration' || !extract) return;
+        var dg = extract(e.text);
+        if (dg) out.push({ key: e.key, t: e.t, family: dg.family, nodes: dg.nodes, src: dg.src });
+      });
+      out.sort(function (a, b) { return a.t - b.t; });
+    } catch (e) {}
+    return out;
+  }
+  function openDiagramAt(sid, idx, route, parent) {
+    var entries = diagramEntriesFor(sessionData(sid) || {});
+    var entry = entries[idx];
+    if (!entry) {
+      dialogError('DL-ITEM', 'diagram', { sid: sid, route: route, parent: parent,
+        title: 'Diagram', view: 'session.dialog', resolver: 'diagram' });
+      return;
+    }
+    setView('cr');
+    ensureMounted();
+    function step(i) {
+      return function () {
+        UI.route.go({ name: 'session.diagram', sid: sid, value: String(i) });
+      };
+    }
+    CR.dialogs.open('narration-diagram', {
+      sessionId: sid,
+      time: entry.t ? new Date(entry.t).toLocaleTimeString() : '',
+      nodes: entry.nodes,
+      family: entry.family,
+      src: entry.src,
+      route: route,
+      parent: parent,
+      routePush: false,
+      onPrev: idx > 0 ? step(idx - 1) : null,
+      onNext: idx < entries.length - 1 ? step(idx + 1) : null,
+      onLatest: entries.length ? step(entries.length - 1) : null
+    });
+  }
+  function openSessionDialog(route) {
+    var sid = route.sid || '';
+    var parent = { name: 'session', sid: sid };
+    var crOnly = {
+      'session.agents': 1, 'session.diagram': 1, 'session.lineage': 1,
+      'session.rename': 1, 'session.model': 1, 'session.effort': 1, 'session.run': 1
+    };
+    if (crOnly[route.name]) setView('cr');
+    openSessionParent(sid);
+    waitForRoute(function () { return !!sessionData(sid); }, function (ok) {
+      var d = sessionData(sid);
+      if (!ok || !d) {
+        dialogError('DL-SESSION', 'session', {
+          sid: sid, route: route, parent: { name: 'sessions' },
+          back: { label: 'sessions', route: { name: 'sessions' } },
+          view: 'sessions', resolver: 'session'
+        });
+        return;
+      }
+      var mode = getUiMode();
+      var idx, hits, item, meta;
+      function err(code, kind, title, resolver) {
+        dialogError(code, kind, {
+          sid: sid, route: route, parent: parent, title: title || 'Not found',
+          view: 'session.dialog', resolver: resolver || kind
+        });
+      }
+      switch (route.name) {
+        case 'session.diff': {
+          var ref = route.value || '';
+          if (!/^[0-9a-f]{16}$/.test(ref)) return err('DL-TOKEN', 'diff', 'Diff', 'diff');
+          hits = (d.files || []).filter(function (f) { return f.ref === ref; });
+          if (hits.length > 1) return err('DL-AMBIGUOUS', 'diff', 'Diff', 'diff');
+          if (!hits.length) return err('DL-FILE', 'diff', 'Diff', 'diff');
+          if (mode === 'next') {
+            CR.dialogs.open('file-diff', { sessionId: sid, ref: ref, path: hits[0].path,
+              route: route, parent: parent, routePush: false });
+          } else {
+            openDiff((d.files || []).indexOf(hits[0]), { route: route, parent: parent, routePush: false });
+          }
+          return;
+        }
+        case 'session.cmd': {
+          var cmdId = route.value || '';
+          if (!cmdId) return err('DL-TOKEN', 'cmd', 'Command', 'cmd');
+          hits = (d.commands || []).filter(function (c) { return String(c.id) === cmdId; });
+          if (!hits.length) return err('DL-ITEM', 'cmd', 'Command', 'cmd');
+          if (mode === 'next') {
+            CR.dialogs.open('command-output', { sessionId: sid, cmdId: cmdId,
+              route: route, parent: parent, routePush: false });
+          } else {
+            openCmd((d.commands || []).indexOf(hits[0]), { route: route, parent: parent, routePush: false });
+          }
+          return;
+        }
+        case 'session.agent': {
+          var aid = route.value || '';
+          if (!aid) return err('DL-TOKEN', 'agent', 'Agent', 'agent');
+          hits = (d.agents_bg || []).filter(function (a) { return String(a.aid || a.id) === aid; });
+          if (!hits.length) return err('DL-ITEM', 'agent', 'Agent', 'agent');
+          if (mode === 'next') {
+            CR.dialogs.open('agent-transcript', { sessionId: sid, agentId: aid,
+              route: route, parent: parent, routePush: false });
+          } else {
+            openAgent((d.agents_bg || []).indexOf(hits[0]), false, { route: route, parent: parent, routePush: false });
+          }
+          return;
+        }
+        case 'session.shell': {
+          var shid = route.value || '';
+          if (!shid) return err('DL-TOKEN', 'shell', 'Shell', 'shell');
+          hits = (d.shells || []).filter(function (s) { return String(s.id || s.cmd) === shid; });
+          if (!hits.length) return err('DL-ITEM', 'shell', 'Shell', 'shell');
+          if (mode === 'next') {
+            CR.dialogs.open('shell-tail', { sessionId: sid, shellId: shid,
+              route: route, parent: parent, routePush: false });
+          } else {
+            openShell((d.shells || []).indexOf(hits[0]), false, { route: route, parent: parent, routePush: false });
+          }
+          return;
+        }
+        case 'session.msg': {
+          var key = route.value || '';
+          var m = /^n(\d+)$/.exec(key);
+          if (!m) return err('DL-TOKEN', 'msg', 'Narration', 'msg');
+          idx = parseInt(m[1], 10);
+          resolveNarrationIndex(sid, idx).then(function (found) {
+            if (!found || !found.item) {
+              err('DL-ITEM', 'msg', 'Narration', 'msg');
+              return;
+            }
+            var n = found.item;
+            if (typeof curModal !== 'undefined') curModal = null;
+            openText(n.from_agent ? 'Message from ' + (n.from_agent.name || 'agent') : 'Narration',
+              n.t ? tago(n.t) : '', n.text || '', { route: route, parent: parent, routePush: false });
+          });
+          return;
+        }
+        case 'session.prompt': {
+          idx = parseIndex(route.value);
+          if (idx === null) return err('DL-TOKEN', 'prompt', 'Prompt', 'prompt');
+          if (idx >= curReqs.length) { openMoved('prompt', idx, curReqs[idx]); return; }
+          openReq(idx, { route: route, parent: parent, routePush: false });
+          return;
+        }
+        case 'session.task': {
+          idx = parseIndex(route.value);
+          if (idx === null) return err('DL-TOKEN', 'task', 'Task', 'task');
+          if (idx >= curTodos.length) { openMoved('task', idx, curTodos[idx]); return; }
+          openTodo(idx, { route: route, parent: parent, routePush: false });
+          return;
+        }
+        case 'session.plan': {
+          var pref = route.value || '';
+          if (!/^[0-9a-f]{16}$/.test(pref)) return err('DL-TOKEN', 'plan', 'Plan', 'plan');
+          var plan = d.plan;
+          if (!plan || plan.ref !== pref) return err('DL-PLAN', 'plan', 'Plan', 'plan');
+          var rev = route.rev ? parseIndex(route.rev) : 0;
+          var revs = (window.PlanReader && PlanReader.revisions) ? PlanReader.revisions(plan) : [];
+          if (route.rev && rev !== 0 && (rev === null || !revs.some(function (r) { return r && r.n === rev; }))) {
+            if (window.PlanReader && PlanReader.openWide) {
+              PlanReader.openWide(0, { sid: sid, plan: plan, owner: 'deeplink',
+                route: route, parent: parent, routePush: false, errorCode: 'DL-REV' });
+            }
+            reportRoute('DL-REV', 'plan', { sid: sid, view: 'session.dialog', resolver: 'plan' });
+            return;
+          }
+          if (window.PlanReader && PlanReader.openWide) {
+            PlanReader.openWide(rev, { sid: sid, plan: plan, owner: 'deeplink',
+              route: route, parent: parent, routePush: false });
+          }
+          return;
+        }
+        case 'session.artifacts': {
+          var arts = d.artifacts || [];
+          if (!arts.length) return err('DL-ITEM', 'artifacts', 'Artifacts', 'artifacts');
+          openArtifacts(arts, { route: route, parent: parent, routePush: false, forceList: true });
+          return;
+        }
+        case 'session.agents': {
+          var hasAgents = (d.agents_bg && d.agents_bg.length) || (d.agent_sessions && d.agent_sessions.length);
+          if (!hasAgents) return err('DL-ITEM', 'agents', 'Agent map', 'agents');
+          setView('cr');
+          ensureMounted();
+          CR.dialogs.open('agent-map', {
+            sessionId: sid, session: d, focus: '',
+            onOpenSession: function (id) { go('detail', id); },
+            route: route, parent: parent, routePush: false
+          });
+          return;
+        }
+        case 'session.diagram': {
+          idx = parseIndex(route.value);
+          if (idx === null) return err('DL-TOKEN', 'diagram', 'Diagram', 'diagram');
+          openDiagramAt(sid, idx, route, parent);
+          return;
+        }
+        case 'session.lineage': {
+          fetch('/api/lineage?id=' + encodeURIComponent(sid), { credentials: 'same-origin' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (graph) {
+              if (!graph || graph.error) {
+                err('DL-ITEM', 'lineage', 'Fork lineage', 'lineage');
+                return;
+              }
+              setView('cr');
+              ensureMounted();
+              CR.dialogs.open('fork-lineage', {
+                sid: sid, lineage: graph,
+                onOpen: function (target) { go('detail', target); },
+                route: route, parent: parent, routePush: false
+              });
+            }).catch(function () {
+              err('DL-ITEM', 'lineage', 'Fork lineage', 'lineage');
+            });
+          return;
+        }
+        case 'session.image': {
+          var val = route.value || '';
+          if (!val) return err('DL-TOKEN', 'image', 'Image', 'image');
+          var imgs = d.images || [];
+          hits = imgs.filter(function (im) { return String(im.ref) === val; });
+          if (!hits.length) {
+            var prefix = String(val).split(':')[0];
+            hits = imgs.filter(function (im) { return String(im.ref).split(':')[0] === prefix; });
+          }
+          if (hits.length > 1) return err('DL-AMBIGUOUS', 'image', 'Image', 'image');
+          if (!hits.length) return err('DL-ITEM', 'image', 'Image', 'image');
+          item = hits[0];
+          openImageLightbox('/api/image?id=' + encodeURIComponent(sid) + '&ref=' + encodeURIComponent(item.ref),
+            imgs.indexOf(item) + 1, item.ref, { route: route, parent: parent, routePush: false });
+          return;
+        }
+        case 'session.cost': {
+          if (!d.cost) return err('DL-ITEM', 'cost', 'Cost', 'cost');
+          openCostModal(d.cost, d.usage_mix, { route: route, parent: parent, routePush: false });
+          return;
+        }
+        case 'session.rename': {
+          setView('cr');
+          ensureMounted();
+          CR.dialogs.open('rename', {
+            sessionId: sid,
+            currentTitle: (d.meta && d.meta.title) || '',
+            readOnly: (typeof trackerReadOnly !== 'undefined' && !!trackerReadOnly),
+            route: route, parent: parent, routePush: false
+          });
+          return;
+        }
+        case 'session.model': {
+          setView('cr');
+          ensureMounted();
+          meta = d.meta || {};
+          CR.dialogs.open('model', {
+            current: meta.model_slot || null,
+            currentLabel: meta.model_label || null,
+            update: meta.model_update || null,
+            sessionId: sid,
+            ladder: meta.model_ladder || (window.ExtVT && window.ExtVT.MODEL_LADDER) || ['haiku', 'sonnet', 'opus', 'fable'],
+            hints: meta.model_hints || null,
+            route: route, parent: parent, routePush: false
+          });
+          return;
+        }
+        case 'session.effort': {
+          setView('cr');
+          ensureMounted();
+          meta = d.meta || {};
+          CR.dialogs.open('effort', {
+            current: meta.effort || null,
+            ladder: (window.ExtVT && window.ExtVT.EFFORT_LADDER) || ['low', 'medium', 'high', 'xhigh', 'max'],
+            route: route, parent: parent, routePush: false
+          });
+          return;
+        }
+        case 'session.run': {
+          if (!route.value) return err('DL-TOKEN', 'run', 'Command', 'run');
+          setView('cr');
+          ensureMounted();
+          CR.dialogs.open('run-output', {
+            sessionId: sid, cmd: '', jobId: route.value,
+            route: route, parent: parent, routePush: false
+          });
+          return;
+        }
+        default:
+          return;
+      }
+    });
+  }
+  function openBoardForGlobal() {
+    var apply = function () {
+      setView('cr');
+      ensureMounted();
+      go('board');
+    };
+    // Keep a global dialog's deep-linked URL: go('board') would sync /board.
+    if (window.UI && UI.route && typeof UI.route.suppress === 'function') UI.route.suppress(apply);
+    else apply();
+  }
+  function openFlagsRoute() {
+    openBoardForGlobal();
+    var open = function () {
+      var payload = buildFlagsPayload();
+      payload.route = { name: 'flags' };
+      payload.parent = { name: 'board' };
+      payload.routePush = false;
+      dialog('flags', payload);
+    };
+    if (typeof loadFlags === 'function') Promise.resolve(loadFlags()).then(open, open);
+    else open();
+  }
+  function openTerminalsRoute() {
+    openBoardForGlobal();
+    if (window.CR && CR.term && typeof CR.term.openManage === 'function') {
+      CR.term.openManage({ route: { name: 'terminals' }, parent: { name: 'board' }, routePush: false });
+    }
+  }
+  function openTermRoute(route) {
+    openBoardForGlobal();
+    var tty = route.tty || '';
+    var fail = function () {
+      dialogError('DL-ENDED', 'term', {
+        route: { name: 'term', tty: tty }, parent: { name: 'board' }, title: 'Terminal',
+        back: { label: 'terminals', route: { name: 'terminals' } },
+        view: 'terminals', resolver: 'tty'
+      });
+    };
+    if (!tty) { fail(); return; }
+    fetch('/api/term/list', { credentials: 'same-origin' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        var terms = (j && j.terminals) || [];
+        var hit = null;
+        for (var i = 0; i < terms.length; i++) {
+          if (String(terms[i].tty) === String(tty)) { hit = terms[i]; break; }
+        }
+        if (!hit) { fail(); return; }
+        if (window.CR && CR.term && typeof CR.term.openManage === 'function') {
+          CR.term.openManage({ route: { name: 'term', tty: tty }, parent: { name: 'board' }, routePush: false });
+        }
+      }).catch(fail);
+  }
+  function openNewRoute(route) {
+    openBoardForGlobal();
+    var isFolder = route.name === 'new.folder';
+    var opts = {
+      route: { name: isFolder ? 'new.folder' : 'new' },
+      parent: { name: 'board' },
+      routePush: false
+    };
+    if (getUiMode() === 'next' && window.CR && CR.term && typeof CR.term.openPicker === 'function') {
+      CR.term.openPicker(isFolder ? 'cwd' : 'new', opts);
+      return;
+    }
+    if (window.ExtLaunch && typeof window.ExtLaunch.openPicker === 'function') {
+      window.ExtLaunch.openPicker(isFolder ? 'cwd' : 'new', opts);
+      return;
+    }
+    if (window.CR && CR.term && typeof CR.term.openPicker === 'function') {
+      CR.term.openPicker(isFolder ? 'cwd' : 'new', opts);
+    }
+  }
+  function openPendingRoute(route) {
+    openBoardForGlobal();
+    var item = route.name === 'pending.item';
+    var opts = item
+      ? { route: { name: 'pending.item', id: route.id || '' }, parent: { name: 'pending' }, routePush: false }
+      : { route: { name: 'pending' }, parent: { name: 'board' }, routePush: false };
+    var open = function () {
+      if (item) {
+        if (typeof openPendingItem === 'function') openPendingItem(route.id || '', opts);
+        return;
+      }
+      if (typeof openPendingList !== 'function') return;
+      if (!pendingCache) {
+        dialogError('DL-PENDING', 'pending', {
+          route: { name: 'pending' }, parent: { name: 'board' }, title: 'Pending work',
+          back: { label: 'board', route: { name: 'board' } },
+          view: 'pending', resolver: 'pending'
+        });
+        return;
+      }
+      openPendingList(pendingCache, opts);
+    };
+    if (typeof loadPending === 'function') Promise.resolve(loadPending()).then(open, open);
+    else open();
+  }
   function renderRoute(route) {
     if (!route) return;
     clearRouteNotices();
+    // A routed dialog belongs to the URL that opened it. Leaving that URL
+    // (Back/Forward, or a different dialog route) closes it silently; the
+    // route render below draws the new parent/dialog. A route that is being
+    // opened right now has already updated its layer's route, so same() holds
+    // and the dialog stays.
+    try {
+      var frontLayer = (window.UI && UI.modals && typeof UI.modals.front === 'function')
+        ? UI.modals.front() : null;
+      if (frontLayer && frontLayer.route && window.UI && UI.route &&
+          typeof UI.route.same === 'function') {
+        if (UI.route.same(frontLayer.route, route)) return; // already showing it
+        if (typeof UI.modals.closeAll === 'function') UI.modals.closeAll({ silent: true });
+      }
+    } catch (e) {}
     if (route.name === 'error') {
       setView('cr');
       ensureMounted();
@@ -1559,7 +2060,7 @@ window.CR = window.CR || {};
       go('sessions');
       return;
     }
-    if (route.name === 'session' || route.name === 'session.panel') {
+    if (route.name === 'session' || route.name.indexOf('session.') === 0) {
       var sid = route.sid || '';
       var token = route;
       var check = (window.UI && UI.route && typeof UI.route.checkSession === 'function')
@@ -1598,6 +2099,10 @@ window.CR = window.CR || {};
             go('detail', sid);
             return;
           }
+          if (route.name !== 'session') {
+            openSessionDialog(route);
+            return;
+          }
           if (getUiMode() === 'next') {
             ensureMounted();
             go('detail', sid);
@@ -1628,11 +2133,25 @@ window.CR = window.CR || {};
     if (route.name === 'config' || route.name === 'config.catalog') {
       setView('cr');
       ensureMounted();
-      go('board');
+      // Config is a dialog over the board; the deep-linked /config/... URL must
+      // survive drawing that parent.
+      if (window.UI && UI.route && typeof UI.route.suppress === 'function') {
+        UI.route.suppress(function () { go('board'); });
+      } else {
+        go('board');
+      }
+      // Login is not routable (it opens a terminal); the plan maps it to the
+      // Config Server section with the login button highlighted.
+      var show = route.show || '';
+      if (show === 'claude-login') show = 'blk:claude-login';
       if (route.name === 'config.catalog') {
-        // The catalog dialog itself is leg 3; its parent section is Models.
         if (window.CR && typeof window.CR.openConfigSection === 'function') {
-          window.CR.openConfigSection('Models', {});
+          window.CR.openConfigSection('Models', {
+            openCatalog: true,
+            route: { name: 'config', section: 'Models' },
+            parent: { name: 'board' },
+            routePush: false
+          });
         }
         return;
       }
@@ -1641,7 +2160,12 @@ window.CR = window.CR || {};
         UI.route.validSection(section);
       if (!valid) {
         if (window.CR && typeof window.CR.openConfigSection === 'function') {
-          window.CR.openConfigSection('Interface', { show: route.show || '' });
+          window.CR.openConfigSection('Interface', {
+            show: show,
+            route: { name: 'config', section: 'Interface', show: show },
+            parent: { name: 'board' },
+            routePush: false
+          });
         }
         var panel = (window.CR && CR.dialogs && typeof CR.dialogs.topPanel === 'function')
           ? CR.dialogs.topPanel() : null;
@@ -1651,8 +2175,33 @@ window.CR = window.CR || {};
         return;
       }
       if (window.CR && typeof window.CR.openConfigSection === 'function') {
-        window.CR.openConfigSection(section, { show: route.show || '' });
+        window.CR.openConfigSection(section, {
+          show: show,
+          route: { name: 'config', section: section, show: show },
+          parent: { name: 'board' },
+          routePush: false
+        });
       }
+      return;
+    }
+    if (route.name === 'flags') {
+      openFlagsRoute();
+      return;
+    }
+    if (route.name === 'terminals') {
+      openTerminalsRoute();
+      return;
+    }
+    if (route.name === 'term') {
+      openTermRoute(route);
+      return;
+    }
+    if (route.name === 'new' || route.name === 'new.folder') {
+      openNewRoute(route);
+      return;
+    }
+    if (route.name === 'pending' || route.name === 'pending.item') {
+      openPendingRoute(route);
       return;
     }
     if (route.view === 'help') {
@@ -1672,6 +2221,8 @@ window.CR = window.CR || {};
     showView: showView,
     go: go,
     ensureMounted: ensureMounted,
+    renderRoute: renderRoute,
+    openSessionDialog: openSessionDialog,
     routeFromHash: routeFromHash,
     parseConfigHash: parseConfigHash,
     applyQueryOverride: applyQueryOverride,

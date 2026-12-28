@@ -2112,7 +2112,8 @@ window.CR = window.CR || {};
           title: 'Rename', 'aria-label': 'Rename this session',
           onclick: function (e) {
             e.stopPropagation();
-            if (ctx && typeof ctx.dialog === 'function') ctx.dialog('rename', { sessionId: s.id, currentTitle: s.title || '' });
+            if (ctx && typeof ctx.dialog === 'function') ctx.dialog('rename', { sessionId: s.id, currentTitle: s.title || '',
+              route: { name: 'session.rename', sid: s.id }, parent: { name: 'session', sid: s.id } });
           }
         }, [glyph('edit', '')]),
         (rich && !isReadOnly()) ? removeBtn(s, 'cr-rail-remove') : null,
@@ -2295,7 +2296,9 @@ window.CR = window.CR || {};
       if (ctxArg && typeof ctxArg.dialog === 'function') {
         ctxArg.dialog('agent-map', {
           sessionId: s.id, session: null,
-          onOpenSession: function (id) { if (ctxArg && typeof ctxArg.go === 'function') ctxArg.go('detail', id); }
+          onOpenSession: function (id) { if (ctxArg && typeof ctxArg.go === 'function') ctxArg.go('detail', id); },
+          route: { name: 'session.agents', sid: s.id },
+          parent: { name: 'session', sid: s.id }
         });
       }
     }

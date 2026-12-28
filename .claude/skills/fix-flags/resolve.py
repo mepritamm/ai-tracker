@@ -2,12 +2,15 @@
 """Flag helper for the fix-flags skill.
 
 Usage:
-  resolve.py list              # print open (unresolved) flags
+  resolve.py list              # print open flags + recorded link errors
   resolve.py resolve <id>...   # mark flag id(s) resolved
+  resolve.py links             # print recorded deep-link errors
+  resolve.py clear-links       # clear the link-error records
   resolve.py selfcheck         # self-test
 
 Locates flags.json from $FLAGS_FILE, then ./flags.json, then the
-claude-tracker project root relative to this script.
+claude-tracker project root relative to this script. Link errors live in
+aitracker/deeplink_errors.json ($DEEPLINK_ERRORS_FILE overrides).
 """
 import json
 import os
@@ -35,6 +38,43 @@ def load(path):
         return []
 
 
+def deeplink_path():
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = (
+        os.environ.get("DEEPLINK_ERRORS_FILE"),
+        os.path.join("aitracker", "deeplink_errors.json"),
+        os.path.normpath(os.path.join(here, "..", "..", "..", "aitracker", "deeplink_errors.json")),
+    )
+    for p in candidates:
+        if p and os.path.exists(p):
+            return p
+    return os.path.join("aitracker", "deeplink_errors.json")
+
+
+def load_links(path):
+    data = load(path)
+    rows = data.get("errors") if isinstance(data, dict) else None
+    if not isinstance(rows, dict):
+        return []
+    out = [r for r in rows.values() if isinstance(r, dict)]
+    out.sort(key=lambda r: r.get("last") or 0, reverse=True)
+    return out
+
+
+def print_links(rows, path):
+    if not rows:
+        print("no link errors (%s)" % path)
+        return
+    print("%d link error(s) in %s:\n" % (len(rows), path))
+    for r in rows:
+        print("code:%s  kind:%s  view:%s  resolver:%s  count:%s" % (
+            r.get("code"), r.get("kind"), r.get("view"),
+            r.get("resolver"), r.get("count")))
+        if r.get("sids"):
+            print("  sessions:", ", ".join(str(s)[:8] for s in r["sids"]))
+        print()
+
+
 def save(path, flags):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -52,6 +92,7 @@ def main(argv):
         openf = [f for f in flags if not f.get("resolved")]
         if not openf:
             print("no open flags (%s)" % path)
+            print_links(load_links(deeplink_path()), deeplink_path())
             return 0
         print("%d open flag(s) in %s:\n" % (len(openf), path))
         for f in openf:
@@ -60,6 +101,16 @@ def main(argv):
             if f.get("context"):
                 print("  context:", f["context"].strip())
             print()
+        print_links(load_links(deeplink_path()), deeplink_path())
+        return 0
+    if cmd == "links":
+        p = deeplink_path()
+        print_links(load_links(p), p)
+        return 0
+    if cmd == "clear-links":
+        p = deeplink_path()
+        save(p, {"errors": {}})
+        print("cleared link errors in %s" % p)
         return 0
     if cmd == "resolve":
         try:

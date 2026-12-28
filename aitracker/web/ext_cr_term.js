@@ -688,11 +688,20 @@
   }
 
   // ===== + New terminal / + New Claude session — directory picker dialog, then open a tab =====
-  function _openDirectoryPicker(mode) {
+  function _pickerRoute(mode, opts) {
+    return {
+      route: (opts && opts.route) || { name: mode === "new" ? "new" : "new.folder" },
+      parent: (opts && opts.parent) || { name: "board" },
+      routePush: opts && opts.routePush,
+    };
+  }
+  function _openDirectoryPicker(mode, opts) {
+    var rt = _pickerRoute(mode, opts);
     ctx.dialog("directory-picker", {
       mode: mode,
       title: (mode === "new" ? "New Claude session" : "New terminal") + " — choose a directory",
       loading: true,
+      route: rt.route, parent: rt.parent, routePush: rt.routePush,
       // RETURN the promise: the picker keeps itself open and disabled until the spawn settles,
       // and can only do that if it gets something to await (see renderDirectoryPicker's submit()).
       onPick: function (path, mix) { return _pickDirectory(path, mode, mix); },
@@ -709,6 +718,7 @@
         title: (mode === "new" ? "New Claude session" : "New terminal") + " — choose a directory",
         cwds: (res.j && res.j.cwds) || [],
         note: note,
+        route: rt.route, parent: rt.parent, routePush: rt.routePush,
         // RETURN the promise: the picker keeps itself open and disabled until the spawn settles,
       // and can only do that if it gets something to await (see renderDirectoryPicker's submit()).
       onPick: function (path, mix) { return _pickDirectory(path, mode, mix); },
@@ -719,6 +729,7 @@
         title: (mode === "new" ? "New Claude session" : "New terminal") + " — choose a directory",
         cwds: [],
         note: "couldn't load recent directories — type a path below",
+        route: rt.route, parent: rt.parent, routePush: rt.routePush,
         // RETURN the promise: the picker keeps itself open and disabled until the spawn settles,
       // and can only do that if it gets something to await (see renderDirectoryPicker's submit()).
       onPick: function (path, mix) { return _pickDirectory(path, mode, mix); },
@@ -801,6 +812,7 @@
       ctx.dialog("manage-terminals", {
         terminals: st.running,
         max: st.maxRunning,
+        route: { name: "terminals" }, parent: { name: "board" },
         onPeek: _peekTerminal,
         onKill: function (t) {
           return _killTerminal(t).then(function () {
@@ -832,7 +844,12 @@
   }
 
   // ===== ☰ Manage terminals — dialog owned by CR.dialogs; this file supplies data + actions ===
-  function _openManageDialog() {
+  function _openManageDialog(opts) {
+    var rt = {
+      route: (opts && opts.route) || { name: "terminals" },
+      parent: (opts && opts.parent) || { name: "board" },
+      routePush: opts && opts.routePush,
+    };
     fetch("/api/term/list").then(j).then(function (res) {
       if (!res.ok) {
         ctx.dialog("manage-terminals", {
@@ -840,6 +857,7 @@
             (res.status === 403 ? "in-browser terminal is disabled" :
              res.status === 404 ? "managing terminals isn't available on this server yet" :
              "couldn't list the running terminals"),
+          route: rt.route, parent: rt.parent, routePush: rt.routePush,
         });
         return;
       }
@@ -850,6 +868,7 @@
       ctx.dialog("manage-terminals", {
         terminals: st.running,
         max: st.maxRunning,
+        route: rt.route, parent: rt.parent, routePush: rt.routePush,
         onPeek: _peekTerminal,
         // NOT the bare _killTerminal: that only refreshes st.running and the badge, so the killed
         // row stayed visibly in the OPEN dialog until it was closed and reopened, and a failed
@@ -870,7 +889,8 @@
         onRefresh: _repaintManage,
       });
     }).catch(function (e) {
-      ctx.dialog("manage-terminals", { error: "failed to reach the server: " + e });
+      ctx.dialog("manage-terminals", { error: "failed to reach the server: " + e,
+        route: rt.route, parent: rt.parent, routePush: rt.routePush });
     });
   }
   // ===== every terminal ACTION below runs on window.ExtVT.term ==============================
@@ -1085,6 +1105,8 @@
       sessionId: st.sessionId,
       ladder: st.modelLadder || modelLadder(),
       hints: st.modelHints,
+      route: st.sessionId ? { name: "session.model", sid: st.sessionId } : null,
+      parent: st.sessionId ? { name: "session", sid: st.sessionId } : { name: "board" },
       onPick: function (name) { _injectSlash("/model " + name, "Couldn't switch model"); },
     });
   }
@@ -1092,6 +1114,8 @@
     ctx.dialog("effort", {
       current: st.effort,
       ladder: effortLadder(),
+      route: st.sessionId ? { name: "session.effort", sid: st.sessionId } : null,
+      parent: st.sessionId ? { name: "session", sid: st.sessionId } : { name: "board" },
       onPick: function (level) { _injectSlash("/effort " + level, "Couldn't switch effort"); },
     });
   }
@@ -1191,6 +1215,8 @@
       if (ctx && typeof ctx.dialog === 'function') ctx.dialog("fork-lineage", {
         sid: sid, lineage: d,
         onOpen: function (targetSid) { if (ctx && typeof ctx.go === 'function') ctx.go("detail", targetSid); },
+        route: { name: "session.lineage", sid: sid },
+        parent: { name: "session", sid: sid },
       });
     }).catch(function (e) {
       showToast("Couldn’t load session lineage — " + e);
@@ -1391,8 +1417,8 @@
     // (cr_board.js emits 'nav:terminals' / 'session:new'; ext_cr_boot.js bridges those bus
     // events to these two methods). Thin wrappers over the same private handlers the
     // toolbar's own ☰/+ buttons already call.
-    openManage: function () { _openManageDialog(); },
-    openPicker: function (mode) { _openDirectoryPicker(mode === "new" ? "new" : "cwd"); },
+    openManage: function (opts) { _openManageDialog(opts); },
+    openPicker: function (mode, opts) { _openDirectoryPicker(mode === "new" ? "new" : "cwd", opts); },
     // Cheap, idempotent — called on the host's 2s poll. NOTE: the exact shape of the host-level
     // `state` object isn't specified by the shared contract beyond "cheap, idempotent"; this
     // module treats it defensively as an OPTIONAL supplement (e.g. a fresh session-list array for

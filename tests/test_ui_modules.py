@@ -90,7 +90,8 @@ RUNTIME_BRIDGE = frozenset(
      "md mdSafe mdBlock mermaidSvg renderMermaid upgradeMermaidIn termSplit termSplitSet "
      "termSplitOn termSplitClose termSplitSnapshot termSplitRestore scheduleSeen "
      "markSessionUnread modelChipHtml renderImageGallery openDiff closeDiff openText "
-     "contextSeriesHtml contextPeakHtml openCostModal esc "
+     "contextSeriesHtml contextPeakHtml openCostModal openImageLightbox _openModal "
+     "openMoved openTodo openPendingItem errorState esc "
      "_afterLines _anchorIdx _ctxWindow _hunkHeader _mermaidSvgFlow _mmdEncodeSrc "
      "diffExpBarHTML reconstructAfter renderMdView renderOpDiff").split()
 )

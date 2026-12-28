@@ -135,7 +135,7 @@ class TestClassicAgentNarration(unittest.TestCase):
         harness = r'''
 var curAgents=[{aid:'a',running:false}], cur='s', STALE={}, curNarr=[{from_agent:{name:'worker'},text:'message'}];
 var nodes={}; function $(id){return nodes[id]||(nodes[id]={style:{},scrollTop:0});}
-function _setNav(){} function tago(){return ''} function esc(x){return x} function mdBlock(x){return x}
+function _setNav(){} function _openModal(){} function tago(){return ''} function esc(x){return x} function mdBlock(x){return x}
 function md(x){return x} function looksLikeBlockMd(){return false} function upgradeMermaidIn(){}
 function openText(title){globalThis.title=title}
 async function sessJSON(){return {report:'long-report',report_index:1,messages:[{text:'intro'},{text:'long-report'}]}}

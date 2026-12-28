@@ -137,7 +137,7 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
         self.assertIn("fetchRevision(sid,n,plan.updated_at,wideState.raw)", wide)
         # Through UI.modals (its one Escape router), opened before it is shown so
         # an Escape close restores the hidden overlay.
-        self.assertLess(wide.index('_openModal(root,"lg")'), wide.index('root.style.display="flex"'))
+        self.assertLess(wide.index('_openModal(root,"lg"'), wide.index('root.style.display="flex"'))
         fetch_src = _extract_function(shared, "fetchRevision")
         self.assertIn("raw", fetch_src)
         self.assertIn("fetch(url)", fetch_src)

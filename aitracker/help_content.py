@@ -675,6 +675,15 @@ TOPICS = [
      "body": "Flags are app-owned state, not transcript edits. They are recorded from any "
              "device and resolved where the work happens.",
      "caps": [7, 9], "keys": [], "settings": [], "see": ["view:board"]},
+    {"id": "concept:deep-links", "group": "Concepts", "title": "Links and link errors",
+     "summary": "Every view and dialog has a copyable URL; a stale one is recorded.",
+     "body": "Copy the address of any view, panel or dialog and open it in another tab. Session "
+             "dialogs use the session's own opaque refs, never a filesystem path. When a link "
+             "no longer resolves — a pruned session, a file that left the session, a prompt "
+             "that moved — the app keeps the URL, shows a DL- code and records it under "
+             "Config → Data files → Link errors. The /fix-flags skill lists the same records "
+             "next to the flags; triage them there or clear them from Config.",
+     "caps": [], "keys": [], "settings": [], "see": ["view:detail", "config:data-files"]},
     {"id": "concept:wrappers", "group": "Concepts", "title": "Wrappers and gateways",
      "summary": "Plain Claude, the OpenRouter launcher, and LiteLLM mix wrappers.",
      "body": "A wrapper is the executable the tracker launches. The model picker can create "

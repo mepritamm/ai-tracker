@@ -1142,14 +1142,17 @@ function renderImageGallery(container, sid, images, opts){
     const button=document.createElement('button');button.type='button';button.className='image-gallery-item';
     button.setAttribute('aria-label','Open image '+(i+1));
     const thumb=document.createElement('img');thumb.loading='lazy';thumb.src=url;thumb.alt='Image '+(i+1);
-    button.appendChild(thumb);button.onclick=()=>openImageLightbox(url,i+1);grid.appendChild(button);
+    button.appendChild(thumb);button.onclick=()=>openImageLightbox(url,i+1,image.ref);grid.appendChild(button);
   });
   container.append(grid);
 }
-function openImageLightbox(url,index){
+function openImageLightbox(url,index,ref,opts){
   if(typeof window!=="undefined"&&window.UI&&window.UI.modals&&typeof window.UI.modals.open==="function"){
     const image=document.createElement('img');image.src=url;image.alt='Image '+index;
-    window.UI.modals.open({size:'media',title:'Image '+index,body:image});
+    const sid=(typeof lastData!=="undefined"&&lastData&&lastData.id)||(typeof cur!=="undefined"?cur:"");
+    const ro=opts||((sid&&ref)?{route:{name:"session.image",sid:sid,value:String(ref)},parent:{name:"session",sid:sid}}:{});
+    window.UI.modals.open({size:'media',title:'Image '+index,body:image,
+      route:ro.route,parent:ro.parent,routePush:ro.routePush});
     return;
   }
 }
@@ -1193,7 +1196,7 @@ function _diffError(code){
       {label:"this session",route:{name:"session",sid:cur}}));
   } else body.textContent=code||"error";
 }
-async function openDiff(i){
+async function openDiff(i,opts){
   const f=curFiles[i]; if(!f||!cur)return;
   _setNav(openDiff,i,curFiles.length);
   curDiffFile=f; curDiffOps=[]; diffExpand=[]; curDiffText=null; diffAllExpanded=false;
@@ -1202,7 +1205,8 @@ async function openDiff(i){
   $("diffpath").textContent=f.path;
   updateMdToggle();
   $("diffbody").innerHTML="<div class=empty>loading…</div>";
-  _openModal($("diffmodal"),"lg");
+  const ro=opts||(f.ref?{route:{name:"session.diff",sid:cur,value:f.ref},parent:{name:"session",sid:cur}}:{});
+  _openModal($("diffmodal"),"lg",ro);
   $("diffmodal").style.display="flex";
   const ref=f.ref||"";
   if(!ref){ _diffError("DL-TOKEN"); return; }
@@ -1341,11 +1345,13 @@ function closeDiff(){_closeModal($("diffmodal"));}
 
 // Shared overlays open through the UI modal router so Escape, the stack and
 // focus come from one place; the markup ids stay for the classic/CR callers.
-function _openModal(root,size){
+function _openModal(root,size,opts){
   if(!root)return null;
   try{
     if(typeof window!=="undefined"&&window.UI&&window.UI.modals&&typeof window.UI.modals.open==="function"){
-      const layer=window.UI.modals.open({size:size||"md",adopt:root});
+      const o={size:size||"md",adopt:root};
+      if(opts&&opts.route){ o.route=opts.route; o.parent=opts.parent||null; o.routePush=opts.routePush; }
+      const layer=window.UI.modals.open(o);
       root._uiModalLayer=layer;
       return layer;
     }
@@ -1362,13 +1368,13 @@ function _closeModal(root){
   root.style.display="none";
 }
 // generic readable modal: title + optional time + markdown body
-function openText(title,when,text){
+function openText(title,when,text,opts){
   $("msgtitle").textContent=title;
   $("msgwhen").textContent=when||"";
   $("msgbody").className="msgbody mdmode";
   $("msgbody").innerHTML=mdBlock(text)||"<span class=muted>(empty)</span>";
   upgradeMermaidIn($("msgbody"));
-  _openModal($("msgmodal"),"md");
+  _openModal($("msgmodal"),"md",opts);
   $("msgmodal").style.display="flex";
 }
 // ---- cost chip + modal (the server owns every number; this only formats and lays out) ----
@@ -1435,14 +1441,19 @@ function usageMixHtml(m){
   }
   return `<div class="usage-mix ui-card" data-kind="section"><h2>Token composition</h2>${m.cache_hit_pct==null?"":"<p>Cache hit: "+esc(String(m.cache_hit_pct))+"%</p>"}${bar("Input",m.input_segments,m.input_total)}${bar("Output",m.output_segments,m.out_total)}${m.note?"<p>"+esc(m.note)+"</p>":""}</div>`;
 }
-function openCostModal(c,mix){
-  openText("Cost",(c&&c.basis)||"",costModalMd(c));
+function openCostModal(c,mix,opts){
+  const sid=(typeof lastData!=="undefined"&&lastData&&lastData.id)||(typeof cur!=="undefined"?cur:"");
+  const ro=opts||(sid?{route:{name:"session.cost",sid:sid},parent:{name:"session",sid:sid}}:{});
+  openText("Cost",(c&&c.basis)||"",costModalMd(c),ro);
   if(mix) document.getElementById("msgbody").insertAdjacentHTML("beforeend",usageMixHtml(mix));
 }
 
 /* ---- openMsg (lifted verbatim from app.js, S4) ---- */
 
-function openMsg(i){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text);}
+// The narration key the Control Room timeline uses ("n<index>" in the full
+// newest-first narrative). Older paginated entries fall back to their index in
+// the accumulator, which is still a stable key for the session being read.
+ function openMsg(i,opts){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); let key="n"+i; try{const arr=(typeof lastData!=="undefined"&&lastData&&lastData.narrative)||[]; const at=arr.indexOf(n); if(at>=0)key="n"+at;}catch(e){} const ro=opts||{route:{name:"session.msg",sid:cur,value:key},parent:{name:"session",sid:cur}}; openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text,ro);}
 
 /* ---- closeMsg (lifted verbatim from app.js, S4) ---- */
 
@@ -1779,25 +1790,33 @@ window.PlanReader=(function(){
       onChange:function(v){ showWide(v); }
     }));
   }
+  function paintWideError(body){
+    if(!wideState.errorCode||!body||!window.UI||!UI.route||!UI.route.errorState)return;
+    body.insertBefore(UI.route.errorState(wideState.errorCode,
+      {label:"this plan",route:{name:"session.plan",sid:wideState.sid,value:wideState.planRef||""}}),
+      body.firstChild);
+  }
   function showWide(tab){
     if(!wideState.open)return;
     wideState.tab=tab==="diff"?"diff":"body";
     var body=document.getElementById("planwidebody"); if(!body)return;
     body.scrollTop=0;
     var d=wideState.data;
-    if(!d){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>loading…</div>'; return; }
-    if(d.error){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>'+esc(d.error)+'</div>'; return; }
+    if(!d){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>loading…</div>'; paintWideError(body); return; }
+    if(d.error){ body.className="msgbody mdmode"; body.innerHTML='<div class=empty>'+esc(d.error)+'</div>'; paintWideError(body); return; }
     if(wideState.tab==="diff"){
       body.className="msgbody mdmode plan-wide-diffbody";
       body.innerHTML=diffHtml(d.diff);
+      paintWideError(body);
       return;
     }
     body.className="msgbody mdmode";
-    if(d.body==null){ body.innerHTML='<div class=empty>Body unavailable for this revision.</div>'; return; }
+    if(d.body==null){ body.innerHTML='<div class=empty>Body unavailable for this revision.</div>'; paintWideError(body); return; }
     try{
       body.innerHTML=mdBlock(String(d.body))||'<div class=empty>(empty)</div>';
       upgradeMermaidIn(body);
     }catch(e){ body.textContent=String(d.body); }
+    paintWideError(body);
   }
   // rev null/0 opens the CURRENT FILE (the body the card shows, file wins); a
   // revision chip asks for that revision. src = {sid, plan, owner, raw}.
@@ -1811,14 +1830,17 @@ window.PlanReader=(function(){
     var root=ensureWide();
     if(wideState.open) _closeModal(root);
     var seq=wideState.seq+1;
-    wideState={open:true,sid:sid,rev:n,tab:"body",data:null,owner:src.owner||"",raw:!!src.raw,seq:seq};
+    wideState={open:true,sid:sid,rev:n,tab:"body",data:null,owner:src.owner||"",raw:!!src.raw,seq:seq,
+      errorCode:src.errorCode||"",planRef:(plan&&plan.ref)||""};
     var titleEl=document.getElementById("planwidetitle"), metaEl=document.getElementById("planwidemeta");
     if(titleEl)titleEl.textContent=plan.title!=null?String(plan.title):"";
     if(metaEl)metaEl.textContent=n?"v"+n+" of "+revs.length:"current file";
     wideTabs();
     // Open first, then show: adopt records the display to restore on close, so an
     // Escape close through the router must find the hidden value, not "flex".
-    var layer=_openModal(root,"lg");
+    var route=src.route?Object.assign({},src.route):((plan&&plan.ref)?{name:"session.plan",sid:sid,value:plan.ref}:{name:"session.plan",sid:sid,value:""});
+    if(n) route.rev=String(n);
+    var layer=_openModal(root,"lg",{route:route,parent:src.parent||{name:"session",sid:sid},routePush:src.routePush});
     root.style.display="flex";
     if(layer) layer.onClose=function(){ if(wideState.seq===seq) wideState.open=false; };
     if(!n){

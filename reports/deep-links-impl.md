@@ -232,4 +232,75 @@ router itself opened the dialog from a deep link); closing calls
   (`test_ui_routes`, `test_help_screen_exec`) with no load-time throw.
 
 ### Commit
-- Pending (leg 2 commit follows the green gate).
+- `849f396` on branch `deep-links`.
+
+## Leg 3 (dialogs + /fix-flags)
+
+### Dialog routes wired
+- Session dialogs: `diff` (ref), `cmd` (id), `agent` (aid), `shell` (id),
+  `msg` (narration key), `prompt` (index), `task` (index), `plan` (ref +
+  optional `rev`), `artifacts`, `agents` (agent map), `diagram` (index),
+  `lineage`, `image` (ref), `cost`, `rename`, `model`, `effort`, `run` (job).
+- Global dialogs: `config.catalog`, `flags`, `terminals`, `term/<tty>`, `new`,
+  `new/folder`, `pending`, `pending/<id>`. Login maps to
+  `/config/Server?show=claude-login` (the route handler translates the anchor
+  to `blk:claude-login`; no login terminal is opened).
+- Every dialog opens through `UI.modals.open({route, parent, routePush})`: the
+  CR hosted dialogs pass the payload route through `openHosted`, classic
+  `_openModal` passes it, and `openModal` dedupes a re-rendered adopted overlay
+  so a 2s poll cannot push the same route twice. A route change closes the
+  dialog that belongs to the old URL (`closeAll({silent:true})`); opening the
+  same route is a no-op.
+- Classic command/shell/agent modals now open through `_openModal` instead of
+  setting `#msgmodal` display directly.
+- File and plan URLs carry only the server-issued `ref`; prompt/task use their
+  index and the `DL-MOVED` state (identity captured at open, checked on the
+  next poll). Action dialogs open their form only: model/effort have no
+  `onPick`, rename is disabled on a read-only page, `/new` only opens the
+  picker, and `/run/<jobId>` only views an existing job.
+- Stale handling: malformed refs `DL-TOKEN`; missing file/plan/item
+  `DL-FILE`/`DL-PLAN`/`DL-ITEM`; collision `DL-AMBIGUOUS`; missing plan rev
+  `DL-REV`; prompt/task index changed `DL-MOVED`; terminal/job gone
+  `DL-ENDED`; pending item gone `DL-PENDING`; missing session `DL-SESSION`;
+  unknown Config section `DL-SECTION`. The URL is kept, the code renders in
+  the dialog or parent, and `UI.route.report` records it once (skipped for
+  read-only/non-loopback pages).
+
+### /fix-flags
+- `resolve.py list` now prints open flags plus `aitracker/deeplink_errors.json`
+  records; new `links` and `clear-links` commands. `SKILL.md` documents the
+  triage (stale target vs router bug) and the local API equivalents.
+
+### Config / Help
+- Config → Data files has a "Link errors" block (local-only
+  `GET /api/deeplink-errors`, clear via `POST /api/deeplink-errors/clear`).
+- `help_content.py` gains a `concept:deep-links` topic; the existing help
+  drift tests cover it.
+
+### Tests
+- New `tests/test_ui_dialog_routes.py` (Node fake-DOM harness): 18 session
+  dialog routes + 8 global dialog routes open with the route, keep the URL and
+  close to the parent; stale ref/index cases assert `DL-FILE`, `DL-MOVED`,
+  `DL-PLAN`, `DL-REV`, `DL-ENDED`, `DL-PENDING`; in-app open pushes and close
+  goes back; no action POST is made; source scans assert no dialog route is
+  built from a filesystem path.
+- Red-proof rounds (reverted, watched fail, restored):
+  1. `openSessionDialog` disabled -> 18 dialog-route failures.
+  2. `DL-MOVED` changed to `DL-NOPE` -> stale prompt/task failure.
+  3. `dialogError` code changed to `DL-NOPE` -> stale diff failure.
+  4. `closeLayer` route handling disabled -> 18 close-to-parent failures.
+- Green: `tests.test_ui_dialog_routes tests.test_ui_routes tests.test_ui_modules
+  tests.test_cr_modal_stack tests.test_help_content tests.test_deeplink
+  tests.test_help_screen_exec tests.test_plan_control_room
+  tests.test_cr_dialogs_config_exec tests.test_cr_agent_map_ui
+  tests.test_ui_primitives tests.test_classic_markdown_and_links
+  tests.test_session_isolation` (257 + 53).
+- Load check: `node --check` on all nine touched `web/*.js` files; the
+  assembled bundle executes under the Node fake-DOM harness with no load-time
+  throw (`test_ui_routes`, `test_ui_dialog_routes`, `test_help_screen_exec`).
+
+### Contract verdict
+- Every dialog in the plan's list is routed (26 route shapes). Login is
+  intentionally not routed (terminal side effect) and resolves to Config
+  Server with the button highlighted. No clause of the leg-3 scope is left
+  undischarged.

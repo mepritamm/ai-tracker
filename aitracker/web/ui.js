@@ -654,6 +654,7 @@
     function closeLayer(layer){
       var index = modalStack.indexOf(layer);
       if (index < 0) return;
+      layer._closed = true;
       modalStack.splice(index, 1);
       if (layer.adopted) {
         if (layer.scrim && layer.scrim.classList && layer.scrim.classList.remove) layer.scrim.classList.remove("ui-scrim");
@@ -671,7 +672,7 @@
       if (typeof layer.onClose === "function") {
         try { layer.onClose(); } catch (e) {}
       }
-      if (layer.route && window.UI && UI.route) {
+      if (!layer._silent && layer.route && window.UI && UI.route) {
         if (typeof UI.route.pushed === "function" && UI.route.pushed(layer.route)) {
           if (typeof UI.route.back === "function") UI.route.back();
         } else if (layer.parent && typeof UI.route.replace === "function") {
@@ -712,6 +713,26 @@
       };
       if (opts.adopt) {
         var root = opts.adopt;
+        // A live re-render of the same adopted overlay (the 2s poll refreshes
+        // an open classic modal this way) must not stack a second layer or push
+        // the same route again. Reuse the open layer; a genuinely different
+        // dialog route is a new history entry.
+        for (var mi = 0; mi < modalStack.length; mi++) {
+          var open = modalStack[mi];
+          if (open && open.adopted && open.root === root && !open._closed) {
+            if (opts.onClose) open.onClose = opts.onClose;
+            if (opts.route) {
+              var sameRoute = !!(open.route && window.UI && UI.route &&
+                typeof UI.route.same === "function" && UI.route.same(open.route, opts.route));
+              open.route = opts.route;
+              open.parent = opts.parent || open.parent;
+              if (!sameRoute && opts.routePush !== false && window.UI && UI.route &&
+                  typeof UI.route.go === "function") UI.route.go(open.route);
+            }
+            raiseLayer(open);
+            return open;
+          }
+        }
         var inner = null;
         try { inner = root.querySelector ? root.querySelector(".modal") : null; } catch (e) {}
         layer.adopted = true;
@@ -790,8 +811,11 @@
     var modals = {
       open: openModal,
       front: function(){ return modalTop(); },
-      closeAll: function(){
-        modalStack.slice().forEach(function(layer){ layer.close(); });
+      closeAll: function(opts){
+        modalStack.slice().forEach(function(layer){
+          if (opts && opts.silent) layer._silent = true;
+          layer.close();
+        });
         modalStack.length = 0;
         syncScrollLock();
       }

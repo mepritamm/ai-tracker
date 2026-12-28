@@ -272,6 +272,11 @@ function makeReal(tag) {
   el.insertBefore = function (c) { if (c) { el._children.push(c); c.parentNode = el; } return c; };
   el.removeChild = function (c) { var idx = el._children.indexOf(c); if (idx >= 0) el._children.splice(idx, 1); return c; };
   el.remove = function () { if (el.parentNode) el.parentNode.removeChild(el); };
+  el.replaceChildren = function () {
+    el._children.forEach(function (c) { c.parentNode = null; });
+    el._children = [];
+    for (var i = 0; i < arguments.length; i++) el.appendChild(arguments[i]);
+  };
   // Records the handler (single slot per event type) so a driver can invoke
   // it directly -- same extension test_cr_rail_row_parity.py made for its
   // badge-click tests.

@@ -1866,7 +1866,8 @@ let narrState={id:null,items:[],total:0};   // accumulator for server-paginated 
 let curModal=null;
 function _setNav(open,i,n,opts){
   opts=opts||{};
-  curModal={open:open,i:i,n:n,fromEnd:n-1-i,len:opts.len||(()=>n),live:!!opts.live,refresh:opts.refresh};
+  curModal={open:open,i:i,n:n,fromEnd:n-1-i,len:opts.len||(()=>n),live:!!opts.live,refresh:opts.refresh,
+    key:opts.key||null,expect:opts.expect,kind:opts.kind||"",routeIndex:opts.routeIndex===undefined?i:opts.routeIndex};
   const pos=n>1?(i+1)+" / "+n:"";
   const a=$("msgnav"), b=$("diffnav");
   if(a)a.textContent=pos; if(b)b.textContent=pos;
@@ -1881,7 +1882,17 @@ function navFirst(){ if(curModal&&curModal.i>0) curModal.open(0); }   // jump to
 function syncModal(){
   if(!curModal||!curModal.live)return;
   if($("msgmodal").style.display!=="flex")return;
+  if(curModal.moved)return;                         // already showing the moved state
   if(curModal.refresh){curModal.refresh();return;}   // fetch-based (agent/shell): re-fetch quietly
+  if(curModal.key){
+    const now=curModal.key();
+    if(now!==curModal.expect){
+      curModal.moved=true;
+      const item=curModal.kind==="task"?curTodos[curModal.routeIndex]:curReqs[curModal.routeIndex];
+      openMoved(curModal.kind,curModal.routeIndex,item);
+      return;
+    }
+  }
   const newN=curModal.len();
   if(!newN){closeMsg();return;}                    // the list emptied out
   const newI=curModal.i===0?0:Math.max(0,Math.min(newN-1,newN-1-curModal.fromEnd));
@@ -1889,6 +1900,30 @@ function syncModal(){
   curModal.open(newI);
   if(body)body.scrollTop=st;                        // don't jump the reader mid-entry
 }
+// Index-route dialogs (prompt/task): the item at the linked index is no longer
+// the one that was there. Show the code and what is at that index now; the URL
+// stays, and the failure is reported once.
+function openMoved(kind,i,item){
+  curModal=null;
+  const sid=cur||"";
+  const route={name:kind==="task"?"session.task":"session.prompt",sid:sid,value:String(i)};
+  const parent={name:"session",sid:sid};
+  if(kind==="task"){
+    openText("Task",(item&&item.status)||"","**"+((item&&item.content)||"(no task at this index)")+"**"+
+      (item&&item.desc?"\n\n"+item.desc:""),{route:route,parent:parent,routePush:false});
+  }else{
+    openText("Prompt",item?tago(item.t):"",(item&&item.text)||"(no prompt at this index)",
+      {route:route,parent:parent,routePush:false});
+  }
+  const body=$("msgbody");
+  if(body&&window.UI&&UI.route&&UI.route.errorState){
+    body.insertBefore(UI.route.errorState("DL-MOVED",{label:"this session",route:parent}),body.firstChild);
+  }
+  if(window.UI&&UI.route&&UI.route.report){
+    UI.route.report("DL-MOVED",kind,{sid:sid,view:"session.dialog",resolver:kind});
+  }
+}
+window.openMoved=openMoved;
 const tago=t=>t?ago(Date.now()/1000-Date.parse(t)/1000):"";
 function contextSeriesOpen(root){
   const b=root && typeof root.querySelector==="function" && root.querySelector(".ctx-toggle");
@@ -1906,10 +1941,13 @@ function costChipText(c){
   return un?"unpriced":"";
 }
 // Published artifacts (server owns the list: d.artifacts): one opens directly, several list as links.
-function openArtifacts(list){
+function openArtifacts(list,opts){
   list=list||[]; if(!list.length)return;
-  if(list.length===1){window.open(list[0].url,"_blank","noopener");return;}
-  openText("Artifacts",list.length+" published",list.map(a=>"- ["+String(a.title||a.slug).replace(/[\[\]]/g,"")+"]("+a.url+")").join("\n"));
+  const sid=(typeof lastData!=="undefined"&&lastData&&lastData.id)||(typeof cur!=="undefined"?cur:"");
+  const ro=opts||(sid?{route:{name:"session.artifacts",sid:sid},parent:{name:"session",sid:sid}}:{});
+  if(list.length===1&&!(opts&&opts.forceList)){window.open(list[0].url,"_blank","noopener");return;}
+  curModal=null;
+  openText("Artifacts",list.length+" published",list.map(a=>"- ["+String(a.title||a.slug).replace(/[\[\]]/g,"")+"]("+a.url+")").join("\n"),ro);
 }
 window.openArtifacts=openArtifacts;
 window.costChipText=costChipText;
@@ -1951,11 +1989,12 @@ function renderPendingSide(){
 function pendingListShown(){ return $("msgmodal").style.display==="flex"&&$("msgtitle").textContent==="Pending work"; }
 function _pendBtn(label,fn){ const b=document.createElement("button"); b.type="button"; b.className="mdbtn pendbtn"; b.textContent=label; b.onclick=fn; return b; }
 function _pendBodyReset(){ curModal=null;const n=$("msgnav"); if(n)n.textContent=""; }   // else syncModal's live re-render overwrites our body
-function openPendingList(p){
+function openPendingList(p,opts){
   p=p||pendingCache; if(!p||trackerReadOnly)return;
   _pendBodyReset();
   const c=p.card||{};
-  openText("Pending work",c.summary||"","");
+  const ro=opts||{route:{name:"pending"},parent:{name:"board"}};
+  openText("Pending work",c.summary||"","",ro);
   const body=$("msgbody"); body.innerHTML="";
   const bar=document.createElement("div"); bar.className="pendbar";
   const scan=_pendBtn(p.running?"scanning…":"Scan now",()=>{
@@ -1999,13 +2038,27 @@ function pendingCopyPrompt(text,btn){
   const fb=()=>{const t=document.createElement("textarea");t.value=text;fallbackCopy(t,done);};
   if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done).catch(fb);}else{fb();}
 }
-async function openPendingItem(id){
+async function openPendingItem(id,opts){
   if(trackerReadOnly)return;
+  const route={name:"pending.item",id:String(id)};
+  const parent={name:"pending"};
+  const ro=opts||{route:route,parent:parent};
   let d=null;
   try{ const res=await fetch("/api/pending/item?id="+encodeURIComponent(id)); if(res&&res.ok)d=await res.json(); }catch(e){}
   _pendBodyReset();
-  if(!d){openText("Pending work","","Could not load this item (it may be gone — Scan now to refresh).");return;}
-  openText(d.title||"Pending work",d.when||"",d.md||"");
+  if(!d){
+    openText("Pending work","","",ro);
+    const body=$("msgbody");
+    if(body&&window.UI&&UI.route&&UI.route.errorState){
+      body.innerHTML="";
+      body.appendChild(UI.route.errorState("DL-PENDING",{label:"pending work",route:parent}));
+    }
+    if(window.UI&&UI.route&&UI.route.report){
+      UI.route.report("DL-PENDING","pending.item",{view:"pending",resolver:"pending.item"});
+    }
+    return;
+  }
+  openText(d.title||"Pending work",d.when||"",d.md||"",ro);
   const body=$("msgbody"), r=d.resume||{}, bar=document.createElement("div"); bar.className="pendbar";
   const msg=document.createElement("span"); msg.className="muted pendmsg";
   bar.appendChild(_pendBtn("Resume",()=>pendingResume(r,t=>{msg.textContent=t;})));
@@ -2141,14 +2194,24 @@ function openLastFile(e){
           setTimeout(()=>el.classList.remove("flash"), 1500); }
   openDiff(0);                          // curFiles[0] = most recently updated file
 }
-function openReq(i){const r=curReqs[i]; if(!r)return; _setNav(openReq,i,curReqs.length,{len:()=>curReqs.length,live:true}); openText("Prompt",tago(r.t),r.text);}
-async function openCmd(i){
+function _reqKey(i){const r=curReqs[i];return r?(String(r.t||"")+"."+String(r.text||"")):null;}
+function openReq(i,opts){
+  const r=curReqs[i]; if(!r)return;
+  const key=_reqKey(i);
+  if(opts&&opts.expect!==undefined&&opts.expect!==key){openMoved("prompt",i,r);return;}
+  const ro=opts&&opts.route?opts:{route:{name:"session.prompt",sid:cur,value:String(i)},parent:{name:"session",sid:cur}};
+  _setNav(openReq,i,curReqs.length,{len:()=>curReqs.length,live:true,key:()=>_reqKey(i),expect:key,kind:"prompt",routeIndex:i});
+  openText("Prompt",tago(r.t),r.text,ro);
+}
+async function openCmd(i,opts){
   const x=curCmds[i]; if(!x||!cur)return;
   _setNav(openCmd,i,curCmds.length);
   $("msgtitle").textContent="Command";
   $("msgwhen").textContent=tago(x.t);
   $("msgbody").className="msgbody cmdmode";
   $("msgbody").innerHTML=`<div class=cmdcode><span class="${x.ok?'ok':'bad'}">${x.ok?ico('check'):ico('x')}</span> ${esc(x.cmd)}</div><div class=empty>loading output…</div>`;
+  const ro=opts||{route:{name:"session.cmd",sid:cur,value:String(x.id)},parent:{name:"session",sid:cur}};
+  _openModal($("msgmodal"),"md",ro);
   $("msgmodal").style.display="flex";
   let d;
   try{d=await sessJSON(`/api/output?id=${encodeURIComponent(cur)}&cmd=${encodeURIComponent(x.id)}`)}
@@ -2162,19 +2225,25 @@ let showAgentsDone=false, showShellsDone=false, showAgentSessDone=false;
 function toggleAgentsDone(){showAgentsDone=!showAgentsDone; if(lastData)render(lastData);}
 function toggleShellsDone(){showShellsDone=!showShellsDone; if(lastData)render(lastData);}
 function toggleAgentSessDone(){showAgentSessDone=!showAgentSessDone; if(lastData)render(lastData);}
-function openTodo(i){
+function _todoKey(i){const t=curTodos[i];return t?(String(t.content||"")+"."+String(t.status||"")):null;}
+function openTodo(i,opts){
   const t=curTodos[i]; if(!t)return;
-  _setNav(openTodo,i,curTodos.length);
-  openText("Task",t.status,"**"+(t.content||"")+"**"+(t.desc?"\n\n"+t.desc:""));
+  const key=_todoKey(i);
+  if(opts&&opts.expect!==undefined&&opts.expect!==key){openMoved("task",i,t);return;}
+  const ro=opts&&opts.route?opts:{route:{name:"session.task",sid:cur,value:String(i)},parent:{name:"session",sid:cur}};
+  _setNav(openTodo,i,curTodos.length,{key:()=>_todoKey(i),expect:key,kind:"task",routeIndex:i});
+  openText("Task",t.status,"**"+(t.content||"")+"**"+(t.desc?"\n\n"+t.desc:""),ro);
 }
-async function openShell(i,quiet){
+async function openShell(i,quiet,opts){
   const s=curShells[i]; if(!s||!cur)return;
-  _setNav(openShell,i,curShells.length,{live:!!s.running,refresh:()=>openShell(i,true)});
+  _setNav(openShell,i,curShells.length,{live:!!s.running,refresh:()=>openShell(i,true,opts)});
   const body=$("msgbody"), st=quiet?body.scrollTop:0;
   $("msgtitle").textContent="Shell · "+s.id;
   $("msgwhen").textContent=(s.running?"running":"done")+(s.ts?" · "+tago(s.ts):"");
   $("msgbody").className="msgbody cmdmode";
   if(!quiet)$("msgbody").innerHTML=`<div class=cmdcode>${esc(s.cmd)}</div><div class=empty>loading output…</div>`;
+  const ro=opts||{route:{name:"session.shell",sid:cur,value:String(s.id||s.cmd)},parent:{name:"session",sid:cur}};
+  _openModal($("msgmodal"),"md",ro);
   $("msgmodal").style.display="flex";
   let d;try{d=await sessJSON(`/api/shell?id=${encodeURIComponent(cur)}&shell=${encodeURIComponent(s.id)}`)}catch(e){d={}}
   if(d===STALE)return;
@@ -2182,14 +2251,16 @@ async function openShell(i,quiet){
     (d.out?`<pre class=cmdout>${esc(d.out)}</pre>`:"<div class=empty>no output yet</div>");
   if(quiet)body.scrollTop=st;
 }
-async function openAgent(i,quiet){
+async function openAgent(i,quiet,opts){
   const a=curAgents[i]; if(!a||!cur)return;
-  _setNav(openAgent,i,curAgents.length,{live:!!a.running,refresh:()=>openAgent(i,true)});
+  _setNav(openAgent,i,curAgents.length,{live:!!a.running,refresh:()=>openAgent(i,true,opts)});
   const body=$("msgbody"), st=quiet?body.scrollTop:0;
   $("msgtitle").textContent="Agent";
   $("msgwhen").textContent=(a.running?"running":"done")+(a.ts?" · "+tago(a.ts):"");
   $("msgbody").className="msgbody";
   if(!quiet)$("msgbody").innerHTML="<div class=empty>loading…</div>";
+  const ro=opts||{route:{name:"session.agent",sid:cur,value:String(a.aid||a.id)},parent:{name:"session",sid:cur}};
+  _openModal($("msgmodal"),"md",ro);
   $("msgmodal").style.display="flex";
   let d;try{d=await sessJSON(`/api/agent?id=${encodeURIComponent(cur)}&agent=${encodeURIComponent(a.aid||a.id)}`)}catch(e){d={}}
   if(d===STALE)return;

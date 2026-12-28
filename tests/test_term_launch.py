@@ -727,7 +727,7 @@ class TestDirectoryPicker(unittest.TestCase):
         # still-open drawer would sit on top of it and hide it entirely. openPicker() must close
         # the drawer before showing the overlay -- checked by requiring the closeDrawer() call to
         # appear before pkOverlay.style.display is set to "flex" inside the function body.
-        start = self.src.index("function openPicker(mode)")
+        start = self.src.index("function openPicker(mode")
         end = self.src.index("function showPickerBusy()")
         body = self.src[start:end]
         self.assertIn("closeDrawer()", body)

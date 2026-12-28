@@ -271,7 +271,7 @@
     });
   }
 
-  function openPicker(mode) {
+  function openPicker(mode, opts) {
     // On a phone, these buttons only exist INSIDE the open sidebar drawer (.side, the modal
     // layer minus 3) -- the picker's own overlay reuses app.css's shared .overlay class (the
     // modal layer), same as every other modal in this app, so left open the drawer would sit ON
@@ -286,7 +286,14 @@
     // picker still opens in shells that load ext_launch.js without ui.js.
     if (window.UI && UI.modals) {
       if (pkLayer) { pkLayer.close(); pkLayer = null; }
-      pkLayer = UI.modals.open({ adopt: pkOverlay, size: "md", onClose: function () { pkLayer = null; } });
+      var rt = {
+        route: (opts && opts.route) || { name: mode === "new" ? "new" : "new.folder" },
+        parent: (opts && opts.parent) || { name: "board" },
+        routePush: opts && opts.routePush,
+      };
+      pkLayer = UI.modals.open({ adopt: pkOverlay, size: "md", route: rt.route,
+        parent: rt.parent, routePush: rt.routePush,
+        onClose: function () { pkLayer = null; } });
     }
     pkOverlay.style.display = "flex";
     // Server-owned (conventions rule 5): the list of recent directories, already de-duplicated,
@@ -420,6 +427,7 @@
   // cwd (session-less, or resuming opts.session), optionally with a first prompt. Resolves {ok, error}; never rejects.
   window.ExtLaunch = {
     openAt: function (p, m, pr, o) { return pickDirectory(p, m, pr, o); },
+    openPicker: function (mode, opts) { openPicker(mode === "new" ? "new" : "cwd", opts); },
     resumeHandlers: resumeHandlers,
   };
 

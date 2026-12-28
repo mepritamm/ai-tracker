@@ -532,10 +532,15 @@
       sid: (payload && payload.sessionId) || '',
       wantsSession: !!built.wantsSession,
       onEscape: built.onEscape, onClose: built.onClose,
+      route: (payload && payload.route) || null,
+      parent: (payload && payload.parent) || null,
       hosted: true,
     };
     var layer = modals.open({
       adopt: wrap,
+      route: entry.route,
+      parent: entry.parent,
+      routePush: payload && payload.routePush,
       onClose: function () {
         var i = _stack.indexOf(entry);
         if (i >= 0) _stack.splice(i, 1);
@@ -583,20 +588,35 @@
   // dialog updates it in place (via the builder's own `update`) instead of
   // stacking a second copy on top of itself.
   function open(name, payload) {
-    // Config is a global dialog; its section is a real-path route. Router-driven
-    // opens are suppressed, so this only records user-initiated navigation.
-    if (name === 'config' && window.UI && UI.route && typeof UI.route.sync === 'function') {
+    // Config is a global dialog; its section is a real-path route. A caller that
+    // already supplied a route (a deep link) keeps it; otherwise the section is
+    // the route, so closing the dialog returns to the board.
+    if (name === 'config' && window.UI && UI.route) {
       var cfgRoute = {
         name: 'config',
         section: (payload && payload.section) || 'Interface',
         show: (payload && payload.show) || ''
       };
-      // `show` is a filter/anchor on the section, not a new history entry.
-      UI.route.sync(cfgRoute, { replace: !!cfgRoute.show });
+      var routed = window.UI.modals && typeof window.UI.modals.open === 'function';
+      if (routed) {
+        payload = Object.assign({}, payload, {
+          route: (payload && payload.route) || cfgRoute,
+          parent: (payload && payload.parent) || { name: 'board' }
+        });
+      } else if (typeof UI.route.sync === 'function') {
+        // Standalone harness without UI.modals: keep the old URL sync.
+        UI.route.sync(cfgRoute, { replace: !!cfgRoute.show });
+      }
     }
     var top = topEntry();
     if (top && top.name === name && typeof top.update === 'function') {
       if (payload && payload.sessionId) top.sid = payload.sessionId;
+      if (payload && payload.route && window.UI && UI.route) {
+        var sameTop = !!(top.route && typeof UI.route.same === 'function' && UI.route.same(top.route, payload.route));
+        top.route = payload.route;
+        top.parent = payload.parent || top.parent;
+        if (!sameTop && payload.routePush !== false && typeof UI.route.go === 'function') UI.route.go(payload.route);
+      }
       top.update(payload || {});
       return;
     }
@@ -2167,6 +2187,9 @@
     // Last failed read-only toggle's error. Kept in section state (not on the status element) so the
     // renderSection() that follows the POST rebuilds the row with it instead of wiping it.
     var roError = null;
+    // Deep-link error records (Config → Data files). Local-only route: a tunnel
+    // or read-only caller gets a 403 and the block says so, never a fake empty.
+    var linkErrors = { loaded: false, denied: false, rows: [] };
 
     // --- P8: "Show me" -----------------------------------------------------
     // A `#config/<Section>?show=<anchor>` link opens Config and, only because
@@ -2488,7 +2511,10 @@
         };
       }
       var mcb = h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Model catalog' });
-      mcb.addEventListener('click', function () { open('model-catalog', { d: d, ctx: catalogCtx() }); });
+      mcb.addEventListener('click', function () {
+        open('model-catalog', { d: d, ctx: catalogCtx(),
+          route: { name: 'config.catalog' }, parent: { name: 'config', section: 'Models' } });
+      });
       var catRow = cfgRow('Model catalog', null, 'Browse your OpenRouter key\u2019s models with their details, add them to the catalog and set a role for each.', [mcb]);
       // P8: the guide step points at the Models section's own catalog entry.
       // The Sync models button lives one dialog deeper, so Show me stops here
@@ -2498,7 +2524,7 @@
       body.appendChild(catRow);
       // after a save from the catalog, refresh it in place with the reloaded /api/models body (open() on the topmost
       // same name calls update()); only the catalog's own repaint sets the flag, so the 3 s job repaint never wipes it
-      if (mdlCatRefresh) { mdlCatRefresh = false; if (topEntry() && topEntry().name === 'model-catalog') open('model-catalog', { d: d, ctx: catalogCtx() }); }
+      if (mdlCatRefresh) { mdlCatRefresh = false; if (topEntry() && topEntry().name === 'model-catalog') open('model-catalog', { d: d, ctx: catalogCtx(), route: { name: 'config.catalog' }, parent: { name: 'config', section: 'Models' }, routePush: false }); }
       if (d.litellm && d.litellm.job && d.litellm.job.state === 'running') {
         clearTimeout(mdlTimer);
         mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);
@@ -2989,6 +3015,45 @@
           body.appendChild(cfgRow(k[0].toUpperCase() + k.slice(1), null, 'Read live — edits outside the app are picked up on the next poll.',
             readonlyField(df[k] || (k + '.json'))));
         });
+        var leWrap = h('div', { class: 'cr-cfg-row' });
+        leWrap.appendChild(h('div', { class: 'cr-cfg-row-label' }, [
+          h('div', { class: 'cr-cfg-row-name' }, ['Link errors']),
+          h('div', { class: 'cr-cfg-row-sub' }, ['Failed deep links recorded by this server (code, where, count, last seen). Local only.']),
+        ]));
+        var leCtl = h('div', { class: 'cr-cfg-row-control' });
+        if (!linkErrors.loaded) {
+          linkErrors.loaded = true;
+          leCtl.appendChild(h('div', { class: 'cr-help-note', text: 'Loading…' }));
+          crCall('/api/deeplink-errors').then(function (r) {
+            linkErrors.denied = !r.ok;
+            linkErrors.rows = (r.ok && r.body && r.body.errors) || [];
+            if (active === 'Data files') renderSection();
+          });
+        } else if (linkErrors.denied) {
+          leCtl.appendChild(h('div', { class: 'cr-help-note', text: 'Not available from this page (local callers only).' }));
+        } else if (!linkErrors.rows.length) {
+          leCtl.appendChild(h('div', { class: 'cr-help-note', text: 'No link errors recorded.' }));
+        } else {
+          var leList = h('div', { class: 'cr-flag-list' });
+          linkErrors.rows.forEach(function (row) {
+            var when = row.last ? new Date(row.last * 1000).toLocaleString() : '';
+            leList.appendChild(h('div', { class: 'cr-flag-row' }, [
+              h('span', { class: 'cr-mono', text: row.code || '' }),
+              h('span', { text: ' ' + [row.kind, row.view, row.resolver].filter(Boolean).join(' · ') }),
+              h('span', { class: 'cr-help-note', text: ' ×' + (row.count || 1) + (when ? ' · ' + when : '') }),
+            ]));
+          });
+          leCtl.appendChild(leList);
+          leCtl.appendChild(crBtn('Clear', function () {
+            crCall('/api/deeplink-errors/clear', 'POST', {}).then(function (r) {
+              if (!r.ok) return;
+              linkErrors.rows = [];
+              renderSection();
+            });
+          }));
+        }
+        leWrap.appendChild(leCtl);
+        body.appendChild(leWrap);
       }
       // A section re-render replaces the anchored node; re-apply the ring.
       if (showMeState && showMeState.anchor) applyShowMe();
@@ -3063,6 +3128,42 @@
     // `payload.show` is the opt-in Show me request from `#config/<Section>?show=…`.
     // Nothing is highlighted without it.
     if (payload && payload.show) showMe(String(payload.show));
+    function openCatalogRoute() {
+      var d = mdlData || {};
+      var ctx = {
+        catalog: d.catalog || [], roles: d.roles || [],
+        roleDefaults: (d.defaults && d.defaults.roles) || {},
+        modelsText: function () { var m = srv.cfg && srv.cfg.MIX_MODELS; return m ? (m.value || '') : null; },
+        setModels: function (t, cb) {
+          postConfigValue('MIX_MODELS', t, function (ok, resp) {
+            if (ok && srv.cfg && srv.cfg.MIX_MODELS) srv.cfg.MIX_MODELS.value = resp.value;
+            cb(ok, resp);
+          });
+        },
+        setRoles: function (t, cb) {
+          postConfigValue('MIX_ROLES', t, function (ok, resp) {
+            if (ok && srv.cfg && srv.cfg.MIX_ROLES) srv.cfg.MIX_ROLES.value = resp.value;
+            cb(ok, resp);
+          });
+        },
+        repaint: function () { mdlCatRefresh = true; if (active === 'Models') renderSection(); },
+      };
+      open('model-catalog', { d: d, ctx: ctx,
+        route: { name: 'config.catalog' }, parent: { name: 'config', section: 'Models' },
+        routePush: false });
+    }
+    if (payload && payload.openCatalog) {
+      // Deep link /config/Models/catalog: Config is the parent, so open the
+      // catalog after Config itself is on the modal stack.
+      setTimeout(function () {
+        if (!topEntry() || topEntry().name !== 'config') return;
+        if (!mdlData && window.ExtModels && typeof window.ExtModels.load === 'function') {
+          window.ExtModels.load(function (r) { mdlData = r || {}; openCatalogRoute(); }, true, false);
+        } else {
+          openCatalogRoute();
+        }
+      }, 0);
+    }
     return {
       backdrop: chrome.backdrop,
       panel: chrome.panel,
@@ -3368,6 +3469,22 @@
       es.onerror = function () {
         if (ended) return;
         setState('connection lost', 'is-fail');
+        // A deep-linked job that no longer exists (reaped, or the server
+        // restarted) answers 404 and the EventSource closes without one byte.
+        // Show the registered code in the dialog, keep the URL, report once.
+        if (!buf && es && es.readyState === 2 && payload.route &&
+            window.UI && UI.route && typeof UI.route.errorState === 'function') {
+          chrome.body.innerHTML = '';
+          chrome.body.appendChild(UI.route.errorState('DL-ENDED', {
+            label: 'this session',
+            route: { name: 'session', sid: payload.sessionId || '' }
+          }));
+          if (typeof UI.route.report === 'function') {
+            UI.route.report('DL-ENDED', 'run', {
+              sid: payload.sessionId || '', view: 'session.dialog', resolver: 'run'
+            });
+          }
+        }
       };
     }
     killBtn.addEventListener('click', function () {
@@ -3972,17 +4089,24 @@
     payload = payload || {};
     var chrome = buildChrome('rename', 'Rename session', 'edit', payload.sessionId || '', false);
     var input = h('input', { class: 'cr-textfield', type: 'text', value: payload.currentTitle || '' });
+    if (payload.readOnly) input.setAttribute('disabled', 'disabled');
     chrome.body.appendChild(input);
+    var saveBtn = h('button', {
+      class: 'cr-btn cr-btn-solid', type: 'button', text: 'Save',
+      onclick: function () {
+        if (payload.readOnly) return;
+        var title = input.value.trim();
+        if (_ctx && typeof _ctx.emit === 'function') _ctx.emit('cr:rename', { sessionId: payload.sessionId, title: title });
+        close();
+      },
+    });
+    if (payload.readOnly) {
+      saveBtn.setAttribute('disabled', 'disabled');
+      chrome.body.appendChild(h('p', { class: 'cr-help-note', text: 'This page is read-only — renaming is not available here.' }));
+    }
     chrome.body.appendChild(h('div', { class: 'cr-cfg-actions', style: 'margin-top:12px' }, [
       h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Cancel', onclick: close }),
-      h('button', {
-        class: 'cr-btn cr-btn-solid', type: 'button', text: 'Save',
-        onclick: function () {
-          var title = input.value.trim();
-          if (_ctx && typeof _ctx.emit === 'function') _ctx.emit('cr:rename', { sessionId: payload.sessionId, title: title });
-          close();
-        },
-      }),
+      saveBtn,
     ]));
     return { backdrop: chrome.backdrop, panel: chrome.panel };
   }
@@ -4035,10 +4159,22 @@
           if (richer.error) {
             var oldBodyErr = chrome.panel.querySelector('.cr-dialog-body');
             oldBodyErr.innerHTML = '';
-            oldBodyErr.appendChild(errorState({
-              title: "Couldn't load this " + DRILL_TITLE[kind],
-              body: String(richer.error),
-            }));
+            if (richer.code && window.UI && UI.route && typeof UI.route.errorState === 'function') {
+              oldBodyErr.appendChild(UI.route.errorState(richer.code, {
+                label: 'this session',
+                route: { name: 'session', sid: payload.sessionId || '' }
+              }));
+              if (typeof UI.route.report === 'function') {
+                UI.route.report(richer.code, kind, {
+                  sid: payload.sessionId || '', view: 'session.dialog', resolver: kind
+                });
+              }
+            } else {
+              oldBodyErr.appendChild(errorState({
+                title: "Couldn't load this " + DRILL_TITLE[kind],
+                body: String(richer.error),
+              }));
+            }
             return;
           }
           var richHas = kind === 'diff' ? Array.isArray(richer.lines) : (typeof richer.text === 'string');

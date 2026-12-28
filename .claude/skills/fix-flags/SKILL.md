@@ -9,13 +9,25 @@ Resolve the open issues the user raised with the 🚩 Flag button in the session
 
 ## Workflow
 
-1. **List open flags.** Run the helper from the project root:
+1. **List open flags and link errors.** Run the helper from the project root:
    ```
    python3 .claude/skills/fix-flags/resolve.py list
    ```
    Each flag's `note` is the issue; `context` is what Claude was doing when it was raised (a hint, not gospel).
+   The same command lists the deep-link failures the server recorded in
+   `aitracker/deeplink_errors.json` (`resolve.py links` lists just those). A record is
+   `{code, kind, view, resolver, count, first, last, sids}` — the route that failed and
+   the registered `DL-` code, never a path or token. On a running server the same data is
+   `GET /api/deeplink-errors` (local only).
 
-2. **For each open flag, in order:**
+2. **Triage link errors.** `DL-SESSION`/`DL-FILE`/`DL-PLAN`/`DL-ITEM`/`DL-MOVED` usually
+   mean the linked thing was pruned, renamed or moved — the URL is doing its job, so fix
+   the stale link or leave it. `DL-ROUTE`/`DL-SECTION`/`DL-TOKEN`/`DL-AMBIGUOUS` point at
+   a bad link or a real bug in the router; reproduce the URL, then fix the route table or
+   the resolver. Clear records once handled (`resolve.py clear-links`, or Config → Data
+   files → Link errors → Clear) so the next failure is visible.
+
+3. **For each open flag, in order:**
    a. **Understand** the note. Restate the concrete ask in one line. If it bundles a bug *and* a feature, handle both.
    b. **Investigate against real data first — never guess the JSONL schema.** Inspect actual session files (`~/.claude/projects/*/*.jsonl`) and background-agent transcripts (`<session-id>/**/agent-*.jsonl`) to confirm field names, shapes, and where data lives before editing parser logic. Prior flags were caused by exactly this: titles in `aiTitle`/`customTitle`, background work under the session subdir, liveness from file mtime.
    c. **Fix** in `aitracker/` (the right module/provider). Match the existing style; stdlib only, no new dependencies unless the user opts in. Prefer the smallest change that holds.
@@ -25,7 +37,8 @@ Resolve the open issues the user raised with the 🚩 Flag button in the session
       python3 .claude/skills/fix-flags/resolve.py resolve <id>
       ```
 
-3. **Report** per flag: the ask, the root cause, the fix (file:line), and the verification result.
+4. **Report** per flag: the ask, the root cause, the fix (file:line), and the verification result.
+   Mention any link errors you triaged or cleared separately.
 
 ## Rules
 

@@ -2132,7 +2132,8 @@
           // NOTE: dialog name/shape follows the lowercase-hyphenated convention already
           // established by aitracker/web/cr_term.js (ctx.dialog("model", …), ("effort", …),
           // ("fork-lineage", …)) rather than the camelCase names this file first guessed.
-          ctx.dialog("rename", { sessionId: sid, currentTitle: ui.lastTitle || "" });
+          ctx.dialog("rename", { sessionId: sid, currentTitle: ui.lastTitle || "",
+            route: { name: "session.rename", sid: sid }, parent: { name: "session", sid: sid } });
           break;
         case "toggle-pin": {
           // Same "intent only, never fetch()" contract as every other case here
@@ -2345,17 +2346,23 @@
           ctx.dialog("file-diff", {
             sessionId: sid,
             ref: t.getAttribute("data-ref") || "",
-            path: t.getAttribute("data-path")
+            path: t.getAttribute("data-path"),
+            route: { name: "session.diff", sid: sid, value: t.getAttribute("data-ref") || "" },
+            parent: { name: "session", sid: sid }
           });
           break;
         case "command-row":
-          ctx.dialog("command-output", { sessionId: sid, cmdId: t.getAttribute("data-id") });
+          ctx.dialog("command-output", { sessionId: sid, cmdId: t.getAttribute("data-id"),
+            route: { name: "session.cmd", sid: sid, value: t.getAttribute("data-id") || "" },
+            parent: { name: "session", sid: sid } });
           break;
         case "agent-map":
           ctx.dialog("agent-map", {
             sessionId: sid || ui.sid, session: ui.lastSession,
             focus: t.getAttribute("data-focus") || "",
-            onOpenSession: function (id) { ctx.go("detail", id); }
+            onOpenSession: function (id) { ctx.go("detail", id); },
+            route: { name: "session.agents", sid: sid || ui.sid },
+            parent: { name: "session", sid: sid || ui.sid }
           });
           break;
         case "agent-session-open":
@@ -2370,10 +2377,14 @@
           renderAgentsPanel(ui.panels.agents, ctx, ui, ui.lastSession);
           break;
         case "agent-open":
-          ctx.dialog("agent-transcript", { sessionId: sid, agentId: t.getAttribute("data-id") });
+          ctx.dialog("agent-transcript", { sessionId: sid, agentId: t.getAttribute("data-id"),
+            route: { name: "session.agent", sid: sid, value: t.getAttribute("data-id") || "" },
+            parent: { name: "session", sid: sid } });
           break;
         case "shell-open":
-          ctx.dialog("shell-tail", { sessionId: sid, shellId: t.getAttribute("data-id") });
+          ctx.dialog("shell-tail", { sessionId: sid, shellId: t.getAttribute("data-id"),
+            route: { name: "session.shell", sid: sid, value: t.getAttribute("data-id") || "" },
+            parent: { name: "session", sid: sid } });
           break;
         case "run-submit": {
           var argvInput = qs(node, ".crd-run-input");
@@ -2401,6 +2412,8 @@
           var meta2 = ui.lastSession.meta || {};
           ctx.dialog(isModel ? "model" : "effort", {
             current: isModel ? (meta2.model_slot || (meta2.gateway === "openrouter" ? null : shortModel(meta2.model))) : (meta2.effort || null),
+            route: { name: isModel ? "session.model" : "session.effort", sid: sid },
+            parent: { name: "session", sid: sid },
             // model-update-nudge: server-owned display label + update notice (meta.model_label/
             // meta.model_update, providers/*.py) — this file never derives either itself, just
             // hands them through to the shared picker (ext_cr_dialogs.js renderLadderPicker).
@@ -4603,10 +4616,33 @@
     var list = ui.timelineEntries || [];
     var e = list[idx];
     if (!e) return;
-    _setNav(function (i) { openTimelineEntry(ui, i); }, idx, list.length,
-      { len: function () { return (ui.timelineEntries || []).length; }, live: true });
+    var navOpts = { len: function () { return (ui.timelineEntries || []).length; }, live: true };
     var payload = timelineEntryModalPayload(e);
-    openText(payload.title, payload.when, payload.text);
+    var parent = { name: "session", sid: ui.sid };
+    var route = null;
+    if (e.kind === "narration") route = { name: "session.msg", sid: ui.sid, value: e.key };
+    else if (e.kind === "prompt") {
+      var pi = parseInt(String(e.key).slice(1), 10);
+      var reqs = (typeof curReqs !== "undefined" && curReqs) || [];
+      var ri = reqs.length - 1 - pi;
+      if (ri >= 0 && ri < reqs.length) route = { name: "session.prompt", sid: ui.sid, value: String(ri) };
+    } else if (e.kind === "command" || e.kind === "command-fail") {
+      if (e.cmd && e.cmd.id) route = { name: "session.cmd", sid: ui.sid, value: String(e.cmd.id) };
+    }
+    if (route && route.name === "session.prompt") {
+      var pidx = parseInt(route.value, 10);
+      var pkey = function () {
+        var r = (typeof curReqs !== "undefined") ? curReqs[pidx] : null;
+        return r ? (String(r.t || "") + "." + String(r.text || "")) : null;
+      };
+      navOpts.key = pkey;
+      navOpts.expect = pkey();
+      navOpts.kind = "prompt";
+      navOpts.routeIndex = pidx;
+    }
+    _setNav(function (i) { openTimelineEntry(ui, i); }, idx, list.length, navOpts);
+    openText(payload.title, payload.when, payload.text,
+      route ? { route: route, parent: parent } : null);
   }
 
   function openTimelineEntryByKey(ui, key) {
@@ -4642,6 +4678,8 @@
       nodes: entry.nodes,
       family: entry.family,
       src: entry.src,
+      route: { name: "session.diagram", sid: ui.sid, value: String(idx) },
+      parent: { name: "session", sid: ui.sid },
       onPrev: idx > 0 ? function () { openNarrationDiagram(ctx, ui, idx - 1); } : null,
       onNext: idx < list.length - 1 ? function () { openNarrationDiagram(ctx, ui, idx + 1); } : null,
       onLatest: list.length ? function () { openNarrationDiagram(ctx, ui, list.length - 1); } : null
