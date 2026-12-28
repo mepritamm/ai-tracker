@@ -898,7 +898,7 @@ class RepoPlanTests(_Env):
         return p
 
     def test_name_rule(self):
-        for name in ("PLAN-silent-build.md", "aio-4946-plan.md", "plan.md",
+        for name in ("PLAN-silent-build.md", "proj-4946-plan.md", "plan.md",
                      "MigrationPlan.md", "x-plan-v2.md", "FIX-PLAN-walkthrough.md"):
             self.assertTrue(plans.is_plan_name(name), name)
         for name in ("plan-view-decisions.md", "plan-artifacts-review-A.md",
