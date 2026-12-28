@@ -9,8 +9,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, tindex
-from aitracker.providers.base import Provider
+from bob import config, tindex
+from bob.providers.base import Provider
 
 INDEX_DB = config.INDEX_DB   # before any test repoints it
 
@@ -54,7 +54,7 @@ class IndexAvailabilityTest(unittest.TestCase):
     def test_index_lives_beside_the_package_and_out_of_git(self):
         # Beside the package an update finds it again; ignored, it never enters a commit or a wheel.
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.assertEqual(os.path.join(here, 'aitracker', 'index.db'), INDEX_DB)
+        self.assertEqual(os.path.join(here, 'bob', 'index.db'), INDEX_DB)
         with open(os.path.join(here, '.gitignore')) as f:
             self.assertIn('index.db*', f.read().split())
 
@@ -141,7 +141,7 @@ class IndexTest(unittest.TestCase):
         self.patch_db = mock.patch.object(config, 'INDEX_DB', self.db)
         self.patch_db.start()
         self.provider = FixtureProvider(self.root)
-        self.patch_providers = mock.patch('aitracker.registry.PROVIDERS', [self.provider])
+        self.patch_providers = mock.patch('bob.registry.PROVIDERS', [self.provider])
         self.patch_providers.start()
 
     def tearDown(self):
@@ -254,7 +254,7 @@ class IndexTest(unittest.TestCase):
                 with open(path, 'rb') as f:
                     calls.append(len(f.read(max_bytes)))
                 raise ValueError('malformed')
-        with mock.patch('aitracker.registry.PROVIDERS', [Broken(self.root)]):
+        with mock.patch('bob.registry.PROVIDERS', [Broken(self.root)]):
             tindex.sweep(budget_bytes=100)
         self.assertEqual([100], calls)
 
@@ -271,7 +271,7 @@ class IndexTest(unittest.TestCase):
                 if path.endswith('01-bad.txt'):
                     raise ValueError('malformed exchange')
                 return FixtureProvider.index_text(self, path, offset, ino, max_bytes, deadline)
-        with mock.patch('aitracker.registry.PROVIDERS', [OneBad(self.root)]):
+        with mock.patch('bob.registry.PROVIDERS', [OneBad(self.root)]):
             result = tindex.sweep()
             self.assertEqual(('ready', 0), (result['state'], result['pending']))
             self.assertEqual(2, self._complete_of('fixture:01-bad.txt'))  # always scanned directly
@@ -284,7 +284,7 @@ class IndexTest(unittest.TestCase):
                 with open(p, 'ab') as fh:
                     fh.write(b'more\n')  # a rewrite in progress
                 raise ValueError('malformed exchange')
-        with mock.patch('aitracker.registry.PROVIDERS', [Growing(self.root)]):
+        with mock.patch('bob.registry.PROVIDERS', [Growing(self.root)]):
             result = tindex.sweep()
         self.assertEqual('building', result['state'])
         self.assertIsNone(self._complete_of('fixture:01-bad.txt'))
@@ -392,7 +392,7 @@ class IndexTest(unittest.TestCase):
                 clock['now'] = 10.0  # the deadline passes while a is read
                 return FixtureProvider.index_text(self, path, offset, ino, max_bytes, deadline)
 
-        with mock.patch('aitracker.registry.PROVIDERS', [ClockProvider(self.root)]), \
+        with mock.patch('bob.registry.PROVIDERS', [ClockProvider(self.root)]), \
              mock.patch.object(tindex.time, 'monotonic', side_effect=lambda: clock['now']):
             result = tindex.sweep(budget_s=2)
         self.assertEqual('ready', result['state'])
@@ -517,7 +517,7 @@ class IndexTest(unittest.TestCase):
     def line_provider(self):
         self.patch_providers.stop()              # tearDown stops the replacement
         self.provider = LineProvider(self.root)
-        self.patch_providers = mock.patch('aitracker.registry.PROVIDERS', [self.provider])
+        self.patch_providers = mock.patch('bob.registry.PROVIDERS', [self.provider])
         self.patch_providers.start()
 
     def test_chunk_positions_point_at_source_lines(self):
@@ -587,7 +587,7 @@ class IndexTest(unittest.TestCase):
         self.line_provider()
         self.file('one.txt', b'alpha\n')
         tindex.sweep()
-        with mock.patch.dict(os.environ, {'TRACKER_SEARCH_LINE_READS': '0'}):
+        with mock.patch.dict(os.environ, {'BOB_SEARCH_LINE_READS': '0'}):
             self.assertEqual(({'fixture:one.txt'}, {}), tuple(tindex.plan('fixture:', ['alpha'])))
 
     def test_shortlist_does_not_run_the_position_query(self):
@@ -743,7 +743,7 @@ class IndexTest(unittest.TestCase):
         child = '''
 import os, signal, sys
 from unittest import mock
-from aitracker import config, tindex
+from bob import config, tindex
 from tests.test_tindex import FixtureProvider
 class Killer(FixtureProvider):
     def index_text(self, *a):
@@ -753,7 +753,7 @@ class Killer(FixtureProvider):
             os.kill(os.getpid(), signal.SIGKILL)     # the row is written, its text only half
         return end, die(), restart
 config.INDEX_DB = sys.argv[2]
-with mock.patch('aitracker.registry.PROVIDERS', [Killer(sys.argv[1])]):
+with mock.patch('bob.registry.PROVIDERS', [Killer(sys.argv[1])]):
     tindex.sweep()
 '''
         done = subprocess.run([sys.executable, '-c', child, self.root, self.db], capture_output=True, timeout=120,
@@ -771,7 +771,7 @@ with mock.patch('aitracker.registry.PROVIDERS', [Killer(sys.argv[1])]):
                 end, items, restart = super().index_text(*args)
                 return end, [('cut \ud83d' + t, p, n) for t, p, n in items], restart
         self.file('one.txt', b'first\nalpha\n')
-        with mock.patch('aitracker.registry.PROVIDERS', [Provider(self.root)]):
+        with mock.patch('bob.registry.PROVIDERS', [Provider(self.root)]):
             tindex.sweep()
             self.assertEqual(((6, 6),), tindex.plan('fixture:', ['alpha']).reads['fixture:one.txt'].lines)
 

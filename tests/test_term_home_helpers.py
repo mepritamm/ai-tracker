@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import term_gate, util
+from bob import term_gate, util
 
 
 def _w(path, text):
@@ -130,7 +130,7 @@ class TestDeletedWorktreeRoot(_Base):
 
 class TestPlace(_Base):
     def _raw(self, raw):
-        return mock.patch("aitracker.registry.term_home", return_value=(raw, ""))
+        return mock.patch("bob.registry.term_home", return_value=(raw, ""))
 
     def test_live_worktree(self):
         top = self.linked("a")
@@ -188,7 +188,7 @@ class TestPlace(_Base):
             self.assertEqual(term_gate.home_note("s", self.root), "")
 
     def test_meta_never_reenters_parse_any(self):
-        with mock.patch("aitracker.registry.parse_any", side_effect=AssertionError):
+        with mock.patch("bob.registry.parse_any", side_effect=AssertionError):
             pl = term_gate.place("s", self.tmp, "resume", meta={"cwd": self.tmp})
         self.assertEqual(pl["shell"], self.tmp)
 

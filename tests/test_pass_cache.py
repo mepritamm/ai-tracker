@@ -16,10 +16,10 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, util
-from aitracker.providers import claude
-from aitracker.providers.claude import parse_session, parse_shells
-from aitracker.registry import parse_any
+from bob import config, util
+from bob.providers import claude
+from bob.providers.claude import parse_session, parse_shells
+from bob.registry import parse_any
 from tests.test_agent_cache import _asst, _res, _tu, _write, make_fixture
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,8 +57,8 @@ class _Env(unittest.TestCase):
         _clear()
         self._env = mock.patch.dict(os.environ)
         self._env.start()
-        os.environ.pop("AITRACKER_NO_PASS_CACHE", None)
-        os.environ['TRACKER_FOLD_VERIFY'] = '1'
+        os.environ.pop("BOB_NO_PASS_CACHE", None)
+        os.environ['BOB_FOLD_VERIFY'] = '1'
 
     def tearDown(self):
         self._env.stop()
@@ -74,11 +74,11 @@ class _Env(unittest.TestCase):
 
 class TestTranscriptProfile(_Env):
     def test_profile_environment_flag_is_opt_in(self):
-        command = [sys.executable, '-c', 'from aitracker import config; print(config.TRACKER_PROFILE_PASS)']
+        command = [sys.executable, '-c', 'from bob import config; print(config.BOB_PROFILE_PASS)']
         for value, expected in (('1', 'True'), ('0', 'False')):
             with self.subTest(value=value):
                 env = os.environ.copy()
-                env['TRACKER_PROFILE_PASS'] = value
+                env['BOB_PROFILE_PASS'] = value
                 result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=10)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(expected, result.stdout.strip())
@@ -87,7 +87,7 @@ class TestTranscriptProfile(_Env):
         row = _asst('2026-07-13T12:00:00Z', [{'type': 'text', 'text': 'hello'}])
         path = self._file(text=json.dumps(row) + '\n')
         output = io.StringIO()
-        with mock.patch.object(config, 'TRACKER_PROFILE_PASS', True), contextlib.redirect_stderr(output):
+        with mock.patch.object(config, 'BOB_PROFILE_PASS', True), contextlib.redirect_stderr(output):
             claude._profiled_transcript(path)
             claude._profiled_transcript(path)
             _append(path)
@@ -104,7 +104,7 @@ class TestTranscriptProfile(_Env):
         row = _asst('2026-07-13T12:00:00Z', [{'type': 'text', 'text': 'hello'}])
         path = self._file(text=json.dumps(row) + '\n')
         output = io.StringIO()
-        with mock.patch.object(config, 'TRACKER_PROFILE_PASS', False), contextlib.redirect_stderr(output):
+        with mock.patch.object(config, 'BOB_PROFILE_PASS', False), contextlib.redirect_stderr(output):
             claude._profiled_transcript(path)
         self.assertEqual('', output.getvalue())
 
@@ -150,7 +150,7 @@ class TestFilePass(_Env):
     def test_kill_switch_runs_every_time(self):
         p = self._file()
         fn, calls = self._counting()
-        os.environ["AITRACKER_NO_PASS_CACHE"] = "1"
+        os.environ["BOB_NO_PASS_CACHE"] = "1"
         util.file_pass("k", p, fn)
         util.file_pass("k", p, fn)
         self.assertEqual(len(calls), 2)
@@ -344,16 +344,16 @@ class TestParseSessionCache(_Env):
         def counting(path, *a, **k):
             opened.append(str(path))
             return real_open(path, *a, **k)
-        with mock.patch("aitracker.util.open", counting, create=True):
+        with mock.patch("bob.util.open", counting, create=True):
             self._detail()
         self.assertNotIn(self.main, opened)
 
     def test_cold_equals_warm_with_agent_merges(self):
         """red when file_pass returns the stored object: the assembly's `e["ops"] += ae["ops"]` would
         then compound on every call."""
-        os.environ["AITRACKER_NO_PASS_CACHE"] = "1"
+        os.environ["BOB_NO_PASS_CACHE"] = "1"
         cold = self._detail()
-        del os.environ["AITRACKER_NO_PASS_CACHE"]
+        del os.environ["BOB_NO_PASS_CACHE"]
         warm1 = self._detail()
         warm2 = self._detail()
         warm3 = self._detail()
@@ -364,7 +364,7 @@ class TestParseSessionCache(_Env):
         self.assertGreater(len(util._PASS_CACHE), 0)
 
     def test_cold_equals_warm_across_pass_names(self):
-        os.environ["AITRACKER_NO_PASS_CACHE"] = "1"
+        os.environ["BOB_NO_PASS_CACHE"] = "1"
         a = claude._transcript_pass(self.main)
         self.assertEqual(sorted(a), sorted(claude._PASS_NAMES))
         self.assertEqual(a, util.file_pass("claude.transcript", self.main, claude._transcript_pass))
@@ -480,8 +480,8 @@ class TestBundle(unittest.TestCase):
             self.skipTest("no bundler")
         r = subprocess.run([sys.executable, bundler], capture_output=True, text=True, timeout=60, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stderr)
-        dist = os.path.join(ROOT, "dist", "tracker.py")
-        ns = runpy.run_path(dist, run_name="tracker_bundle_pass_cache")
+        dist = os.path.join(ROOT, "dist", "bob.py")
+        ns = runpy.run_path(dist, run_name="bob_bundle_pass_cache")
         d = tempfile.mkdtemp()
         try:
             p = os.path.join(d, "a.jsonl")

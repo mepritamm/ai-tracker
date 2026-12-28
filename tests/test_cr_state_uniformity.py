@@ -28,8 +28,8 @@ import os
 import re
 import unittest
 
-_AITRACKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
-_WEB = os.path.join(_AITRACKER, "web")
+_BOB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
+_WEB = os.path.join(_BOB, "web")
 
 
 def _read(name):

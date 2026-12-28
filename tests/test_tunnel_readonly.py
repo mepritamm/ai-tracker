@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tunnel read-only mode (TUNNEL_READONLY / TRACKER_TUNNEL_READONLY): server.Handler's single
+"""Tunnel read-only mode (TUNNEL_READONLY / BOB_TUNNEL_READONLY): server.Handler's single
 choke point. Remote = any non-local caller (a proxy header OR a non-loopback peer); a local
 caller is never read-only. When on: every POST is denied (right after auth, before the body is
 parsed) and only an exact GET allow-list is served.
@@ -13,9 +13,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import server as _server
-from aitracker.store import _save_json
+import bob.config as config
+from bob import server as _server
+from bob.store import _save_json
 from tests.test_tunnel import _ServerCase, _get, _post
 
 PROXIED = {"Cf-Connecting-Ip": "1.2.3.4"}
@@ -66,7 +66,7 @@ class _RO(_ServerCase):
         self._env = mock.patch.dict(os.environ)
         self._env.start()
         self.addCleanup(self._env.stop)
-        os.environ.pop("TRACKER_TUNNEL_READONLY", None)
+        os.environ.pop("BOB_TUNNEL_READONLY", None)
         self._saved = {k: getattr(config, k) for k in _STATE if hasattr(config, k)}
         self.state = tempfile.mkdtemp()
         for k in self._saved:
@@ -258,7 +258,7 @@ class TestFailClosed(_RO):
 
     def test_env_floor_beats_config_false(self):
         self.ro(False)
-        os.environ["TRACKER_TUNNEL_READONLY"] = "1"
+        os.environ["BOB_TUNNEL_READONLY"] = "1"
         self.assertEqual(self.post("/api/pin", {"session": "s"})[0], 403)
 
     def test_missing_config_file_is_not_readonly(self):
@@ -298,7 +298,7 @@ class TestCallerIdentity(_RO):
 
     def test_loopback_without_headers_never_readonly(self):
         self.ro()
-        os.environ["TRACKER_TUNNEL_READONLY"] = "1"
+        os.environ["BOB_TUNNEL_READONLY"] = "1"
         self.assertFalse(_server.Handler._readonly(self._Stub("127.0.0.1")))
 
     def test_loopback_with_proxy_header_is_readonly(self):
@@ -306,7 +306,7 @@ class TestCallerIdentity(_RO):
         self.assertTrue(_server.Handler._readonly(self._Stub("127.0.0.1", {"X-Forwarded-For": "9.9.9.9"})))
 
     def test_local_caller_lives_in_server_and_is_aliased_in_term_launch(self):
-        from aitracker import term_launch
+        from bob import term_launch
         self.assertIs(term_launch._local_caller, _server._local_caller)
         self.assertIs(term_launch._PROXY_HEADERS, _server._PROXY_HEADERS)
 
@@ -345,7 +345,7 @@ class TestGuards(_RO):
         self.assertIs(j["restart"], False)
 
     def test_env_lock_reported_and_value_cannot_be_lowered(self):
-        os.environ["TRACKER_TUNNEL_READONLY"] = "1"
+        os.environ["BOB_TUNNEL_READONLY"] = "1"
         st, d, _h = self.post("/api/tunnel", {"key": "TUNNEL_READONLY", "value": False}, proxied=False)
         self.assertEqual(st, 200)
         j = json.loads(d)
@@ -356,7 +356,7 @@ class TestGuards(_RO):
         d = json.loads(self.get("/api/tunnel", proxied=False)[1])
         self.assertIs(d["readonly"], False)
         self.assertIs(d["readonly_env"], False)
-        os.environ["TRACKER_TUNNEL_READONLY"] = "1"
+        os.environ["BOB_TUNNEL_READONLY"] = "1"
         d = json.loads(self.get("/api/tunnel", proxied=False)[1])
         self.assertIs(d["readonly"], True)
         self.assertIs(d["readonly_env"], True)

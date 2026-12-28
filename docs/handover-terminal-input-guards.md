@@ -5,7 +5,7 @@ Status: open, deliberately left out of the reuse change (`docs/folder-terminal-r
 Facts below were true at 3b7fb05 on Claude Code 2.1.318. Re-check them: the CLI auto-updates, and line numbers drift, so locate by symbol.
 
 ## Gap 1: typing over half-typed input
-**Defect.** `open_pty` → `_inject_argv` (`aitracker/term_vt.py`) types `claude --resume <sid>` into an idle folder shell. Idle is judged by `_fg_pgid(p) == p.pid` and `_wait_for_quiescence`, and neither sees text sitting unsent at the prompt.
+**Defect.** `open_pty` → `_inject_argv` (`bob/term_vt.py`) types `claude --resume <sid>` into an idle folder shell. Idle is judged by `_fg_pgid(p) == p.pid` and `_wait_for_quiescence`, and neither sees text sitting unsent at the prompt.
 
 **Repro.**
 1. In a folder terminal, type `ls ` and do not press Enter.
@@ -49,5 +49,5 @@ To include it later: infer the session from `~/.claude/sessions/<pid>.json` (`se
 ## Dropped: reusing spare shells
 Not worth doing: 0 live overflow rows, and spares come from a picker tab that already has a viewer. Making them `folder=True` also regresses hand-typed Claude matching (`_session_ptys`' folder branch ignores `spawned`, so `registry._attached_pty` loses it). Don't revive this without new evidence.
 
-## Pointer prompt (paste into a fresh session in ai-tracker)
-> Read `docs/handover-terminal-input-guards.md`. Start with Gap 1 (half-typed input) using `/tracker-gap`. First step: in a new worktree off the latest `personal/main`, write the RED test for the repro in `tests/test_folder_terminal.py`, then have an opus agent plan the fix without repeating the refuted `line_dirty` design, and ask me to choose a direction before implementing.
+## Pointer prompt (paste into a fresh session in bob)
+> Read `docs/handover-terminal-input-guards.md`. Start with Gap 1 (half-typed input) using `/bob-gap`. First step: in a new worktree off the latest `personal/main`, write the RED test for the repro in `tests/test_folder_terminal.py`, then have an opus agent plan the fix without repeating the refuted `line_dirty` design, and ask me to choose a direction before implementing.

@@ -12,8 +12,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, pending
-from aitracker import server as _server
+from bob import config, pending
+from bob import server as _server
 from tests.pending_fixture import make_fixture, requires_git
 from tests.test_cr_routes import _ServerCase
 
@@ -141,7 +141,7 @@ class RouteTests(_Base):
         branch = src[a:src.index("elif p.path ==", a + 10)]
         for word in ("pending", "load_report", "update_", "sched", "run_async", "autoinstall"):
             self.assertNotIn(word, branch)
-        from aitracker import registry
+        from bob import registry
         self.assertIsNone(re.search(r"(?m)^\s*(from|import)\s.*\b(pending|schedule|update)\b",
                                     inspect.getsource(registry)))
 

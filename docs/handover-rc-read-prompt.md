@@ -6,7 +6,7 @@ after that branch lands on `personal/main`.
 
 ## The defect
 When the tracker opens a session in a **folder terminal** whose shell was just spawned,
-`aitracker/term_vt.py` starts it in the background: `open_pty` → `_deferred_folder_start` →
+`bob/term_vt.py` starts it in the background: `open_pty` → `_deferred_folder_start` →
 `_folder_settled` (waits until the shell holds its OWN foreground continuously for
 `INJECT_QUIET_WINDOW`) → `_inject_argv(fp, argv, deferred=True)`, which types
 `claude --resume <sid>` + Enter.
@@ -39,7 +39,7 @@ Signals the current code has, and why each fails here:
   typed, so a stray prompt is at least visible. This is a UX mitigation, not a fix.
 
 ## Files / symbols
-- `aitracker/term_vt.py`: `_folder_settled`, `_deferred_folder_start`, `_inject_argv`
+- `bob/term_vt.py`: `_folder_settled`, `_deferred_folder_start`, `_inject_argv`
   (`deferred=` path), `Pty.starting`, `Screen` (cursor row).
 - `tests/test_folder_terminal.py`: `_timeline_pgid`, `TestFreshFolderShellQueuesInsteadOfOverflow`
   (fixture style for a fake fresh shell).
@@ -48,10 +48,10 @@ Signals the current code has, and why each fails here:
 - A test that is RED today: a fake fresh folder shell whose screen cursor line is `continue? [y/N] `
   with fg == shell and quiet ⇒ the resume line must NOT be typed, and the pane is made visible.
 - No regression in `tests.test_folder_terminal` / `tests.test_term_vt` (run one module per process
-  with `unset TRACKER_AUTH;`).
-- Work in a new worktree off the latest `main`; `/branch-sync` before pushing; `/tracker-push`.
+  with `unset BOB_AUTH;`).
+- Work in a new worktree off the latest `main`; `/branch-sync` before pushing; `/bob-push`.
 
-## Pointer prompt (paste into a fresh session in ai-tracker)
-> Read `docs/handover-rc-read-prompt.md` and fix F1b with `/tracker-gap`. First step: in a new
+## Pointer prompt (paste into a fresh session in bob)
+> Read `docs/handover-rc-read-prompt.md` and fix F1b with `/bob-gap`. First step: in a new
 > worktree off latest main, add the RED test described under "Done means" to
 > `tests/test_folder_terminal.py`, then ask me which candidate direction to take before implementing.

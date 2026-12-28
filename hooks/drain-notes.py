@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code hook — deliver one ai-tracker note into a session.
+"""Claude Code hook — deliver one bob note into a session.
 
 Wire all three up in ~/.claude/settings.json, pointing at this same file:
 
@@ -22,15 +22,17 @@ Anything unexpected — no tracker, no notes, bad stdin, an unknown event — ex
 A queued note must never be able to break the session it was meant to help.
 
 Finding the tracker: PORT env if set, else the port the server wrote at startup
-(`aitracker/port` — it falls back past 8790 when something else already holds it), else 8790.
-If the tracker requires a login, it also writes `aitracker/token` and this hook presents it —
-a hook is spawned by the AI tool, so it never inherits TRACKER_AUTH from your shell.
+(`bob/port`, falling back to the pre-rename `aitracker/port` — it falls back past 8790 when
+something else already holds it), else 8790. If the tracker requires a login, it also writes
+`bob/token` (or the legacy `aitracker/token`) and this hook presents it — a hook is spawned by
+the AI tool, so it never inherits BOB_AUTH from your shell.
 
-Delivery is silent by design, but a *failed* attempt is written to `aitracker/drain.log` —
-otherwise a misconfigured hook is indistinguishable from an empty queue. Read that file first
-when a note stays stuck at "queued".
+Delivery is silent by design, but a *failed* attempt is written to `bob/drain.log` (or the
+legacy `aitracker/drain.log`) — otherwise a misconfigured hook is indistinguishable from an
+empty queue. Read that file first when a note stays stuck at "queued".
 
-Env: PORT (override), TRACKER_AUTH ("user:pass", overrides the published token).
+Env: PORT (override), BOB_AUTH ("user:pass", overrides the published token), with the
+deprecated TRACKER_AUTH read as a fallback.
 """
 import base64
 import json
@@ -56,13 +58,20 @@ if not sid or event not in ("Stop", "UserPromptSubmit", "SessionStart"):
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _data_paths(name):
+    """The current bob/ path first, then the pre-rename aitracker/ fallback."""
+    return [os.path.join(HERE, "bob", name), os.path.join(HERE, "aitracker", name)]
+
+
 def _published(name, default=""):
     """Read a file the server writes at startup next to its own data (port, token)."""
-    try:
-        with open(os.path.join(HERE, "aitracker", name)) as fh:
-            return fh.read().strip()
-    except OSError:
-        return default
+    for p in _data_paths(name):
+        try:
+            with open(p) as fh:
+                return fh.read().strip()
+        except OSError:
+            continue
+    return default
 
 
 def _note(msg):
@@ -72,7 +81,8 @@ def _note(msg):
     (no hook, wrong event, wrong port) each went unnoticed. Only failures land here, never the
     ordinary 'nothing queued', or it would write on every turn."""
     try:
-        p = os.path.join(HERE, "aitracker", "drain.log")
+        p = next((p for p in _data_paths("drain.log") if os.path.isdir(os.path.dirname(p))),
+                 _data_paths("drain.log")[0])
         old = ""
         if os.path.exists(p) and os.path.getsize(p) < 64000:
             with open(p) as fh:
@@ -88,13 +98,13 @@ url = "http://127.0.0.1:%s/api/notes/next" % port
 req = urllib.request.Request(url, data=json.dumps({"session": sid, "event": event}).encode(),
                              headers={"Content-Type": "application/json"})
 
-cred = os.environ.get("TRACKER_AUTH", "")
+cred = os.environ.get("BOB_AUTH", "") or os.environ.get("TRACKER_AUTH", "")
 token = _published("token")
 if cred:
     req.add_header("Authorization", "Basic " + base64.b64encode(cred.encode()).decode())
 elif token:
     # The server hands local callers this when a login is configured — a hook is spawned by the
-    # AI tool, so it never inherits TRACKER_AUTH from your shell.
+    # AI tool, so it never inherits BOB_AUTH from your shell.
     req.add_header("Cookie", "ai_auth=" + token)
 
 try:
@@ -107,12 +117,12 @@ except Exception as e:
     code = getattr(e, "code", None)
     if code == 401:
         _note("%s: 401 from %s — the tracker wants a login and this hook has no usable "
-              "credential. Restart the tracker so it republishes aitracker/token, or set "
-              "TRACKER_AUTH for the hook." % (event, url))
+              "credential. Restart the tracker so it republishes bob/token, or set "
+              "BOB_AUTH for the hook." % (event, url))
     elif code:
         _note("%s: HTTP %s from %s" % (event, code, url))
     else:
-        _note("%s: cannot reach %s (%s) — is the tracker running, and is aitracker/port "
+        _note("%s: cannot reach %s (%s) — is the tracker running, and is bob/port "
               "current?" % (event, url, e))
     sys.exit(0)
 
@@ -128,5 +138,5 @@ else:
     # instruction from the dashboard rather than as something the user just typed.
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": event,
-        "additionalContext": "Queued note from the ai-tracker dashboard: " + note,
+        "additionalContext": "Queued note from the bob dashboard: " + note,
     }}))

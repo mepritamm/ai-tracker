@@ -1,7 +1,7 @@
-"""S3 of the agent-upgrade feature: the terminal-tier pieces in aitracker/term_vt.py
+"""S3 of the agent-upgrade feature: the terminal-tier pieces in bob/term_vt.py
 (`_with_prompt` in the resume arm, `upgrade_candidates`, `stop_for_upgrade`, `_agent_sweep`,
 `call_route`). Fake panes use made-up pids with `Pty.kill` stubbed; the real-pty tests only signal
-processes they spawned themselves. Run: unset TRACKER_AUTH; python3 -m unittest -q tests.test_term_vt_upgrade
+processes they spawned themselves. Run: unset BOB_AUTH; python3 -m unittest -q tests.test_term_vt_upgrade
 """
 import contextlib
 import os
@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, term_gate, term_vt
+from bob import config, gateway, term_gate, term_vt
 from tests import test_folder_terminal as tft
 
 _SID = "11111111-2222-3333-4444-555555555555"
@@ -69,7 +69,7 @@ class ResumePromptArgv(_Base):
         self.assertTrue(inj.called)
 
     def test_nf1_agent_resume_counts_typed_landing_as_resumed(self):
-        from aitracker import agent_cli as ac
+        from bob import agent_cli as ac
         pt = term_vt.Pty(tid="fo1", pid=42424, fd=99, cwd=self._tmpdir)
         pt.folder, pt.session, pt.mode, pt.shell_cmd, pt.startup_done = True, "", "cwd", "sh", True
         term_vt.PTYS["fo1"] = pt

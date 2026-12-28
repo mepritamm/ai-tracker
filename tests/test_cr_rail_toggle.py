@@ -1,5 +1,5 @@
 """Regression tests for: the "Expand session rail" toggle was a no-op in the
-detail view / 1025-1279px board tier (aitracker/web/ext_cr_board.js).
+detail view / 1025-1279px board tier (bob/web/ext_cr_board.js).
 
 THE BUG: applyRailMode() computed
 
@@ -27,7 +27,7 @@ see _extract_function() below):
     instead of staying stuck in orb mode.
 
 IDIOM: same "assemble the real page, pull the bundle out of its <script> tag"
-idiom as test_cr_logic.py (aitracker.page.build_page()). That file then runs
+idiom as test_cr_logic.py (bob.page.build_page()). That file then runs
 the WHOLE bundle under a full stub DOM to reach window.CR.board's EXPORTED
 pure functions — but applyRailMode()/toggleRail() are internal closures over
 `els`/`railMode`/`currentView` inside createBoard(), never exported, and that
@@ -78,7 +78,7 @@ sys.path.insert(0, _ROOT)
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

@@ -19,15 +19,15 @@ import time
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import server as _server
-from aitracker import gateway
-from aitracker.page import build_page
-from aitracker.registry import search_all
-from aitracker.overview import build_overview
-from aitracker.util import _first_line, _iso_epoch, TRACKER_LINE_PREFIX
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
+import bob.config as config
+from bob import server as _server
+from bob import gateway
+from bob.page import build_page
+from bob.registry import search_all
+from bob.overview import build_overview
+from bob.util import _first_line, _iso_epoch, TRACKER_LINE_PREFIX
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
 
 _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "FLAGS_FILE", "TITLES_FILE", "PINS_FILE", "TASKS_DIR", "NOTES_FILE", "PORT_FILE", "TOKEN_FILE")
 
@@ -72,7 +72,7 @@ def _write_auggie(sid, title, req="the request", resp="the reply"):
 def _mk_augment_task(root, ws_hash, folder, uuid, description):
     """Minimal Augment.vscode-augment workspace + one task — matches the real
     layout (augment-user-assets/task-storage/tasks/<uuid>.json + workspace.json)
-    that aitracker.providers.augment_ext._scan_workspaces()/_iter_tasks() read."""
+    that bob.providers.augment_ext._scan_workspaces()/_iter_tasks() read."""
     ws_dir = os.path.join(root, ws_hash)
     tasks_dir = os.path.join(ws_dir, "Augment.vscode-augment",
                               "augment-user-assets", "task-storage", "tasks")
@@ -107,7 +107,7 @@ class TestBuildPage(unittest.TestCase):
         self.assertNotIn("__JS__", p)
         self.assertIn(".side{", p)              # a CSS rule made it in
         self.assertIn("function render", p)     # the JS made it in
-        self.assertIn("AI Session Tracker", p)
+        self.assertIn("Bob - The Builder", p)
         # sidebar header: renamed to cover the terminal-manager panel it now also opens
         self.assertIn("class=ttl>Sessions and Terminals<", p)
         self.assertNotIn("class=ttl>Sessions<", p)
@@ -344,7 +344,7 @@ class TestServerEndToEnd(unittest.TestCase):
         st, body = self._get("/")
         self.assertEqual(st, 200)
         self.assertIn(b"<!doctype", body.lower())
-        self.assertIn(b"AI Session Tracker", body)
+        self.assertIn(b"Bob - The Builder", body)
 
     def test_served_page_includes_unified_header_search(self):
         st, body = self._get('/')
@@ -469,7 +469,7 @@ class TestServerEndToEnd(unittest.TestCase):
         self.assertEqual(_texts(j), ["one"])
 
     def test_queued_note_and_claimed_hook_drain(self):
-        from aitracker import store
+        from bob import store
         st, j = self._post("/api/notes", {"session": "claim-test", "text": "one", "pushed": True})
         self.assertEqual(st, 200)
         self.assertTrue(j["notes"][0]["pushed"])
@@ -503,7 +503,7 @@ class TestServerEndToEnd(unittest.TestCase):
         self.assertEqual([(n["text"], n["pushed"]) for n in j["notes"]], [("n", False)])
 
     def test_route_accepts_note_id_and_refuses_sending(self):
-        from aitracker import store
+        from bob import store
         sid = "note-id-route"
         store.save_notes({sid: ["legacy"]})
         for route in ("/api/notes/push", "/api/notes/delete"):
@@ -527,7 +527,7 @@ class TestServerEndToEnd(unittest.TestCase):
         """Run the real Stop hook against this test server, exactly as Claude Code would:
         hook JSON on stdin, decision JSON on stdout."""
         env = dict(os.environ, PORT=str(port if port is not None else self.port))
-        env.pop("TRACKER_AUTH", None)
+        env.pop("BOB_AUTH", None)
         script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                               "hooks", "drain-notes.py")
         p = subprocess.run([sys.executable, script], input=json.dumps(payload).encode(),
@@ -562,7 +562,7 @@ class TestServerEndToEnd(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads(out), {"hookSpecificOutput": {
                 "hookEventName": event,
-                "additionalContext": "Queued note from the ai-tracker dashboard: look at %s" % event}})
+                "additionalContext": "Queued note from the bob dashboard: look at %s" % event}})
             # one drain per wake — the note is gone, not re-injected on the next prompt
             self.assertEqual(self._hook({"session_id": "idle", "hook_event_name": event}), (0, ""))
 
@@ -579,13 +579,13 @@ class TestServerEndToEnd(unittest.TestCase):
         # no PORT env at all — discovery has to come from the published file
         script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                               "hooks", "drain-notes.py")
-        real = os.path.join(os.path.dirname(script), "..", "aitracker", "port")
+        real = os.path.join(os.path.dirname(script), "..", "bob", "port")
         os.makedirs(os.path.dirname(real), exist_ok=True)
         had = os.path.exists(real)
         prev = open(real).read() if had else None
         try:
             open(real, "w").write(str(self.port))
-            env = {k: v for k, v in os.environ.items() if k not in ("PORT", "TRACKER_AUTH")}
+            env = {k: v for k, v in os.environ.items() if k not in ("PORT", "BOB_AUTH")}
             p = subprocess.run([sys.executable, script],
                                input=json.dumps({"session_id": "moved",
                                                  "hook_event_name": "Stop"}).encode(),
@@ -609,7 +609,7 @@ class TestServerEndToEnd(unittest.TestCase):
         separate faults each look like 'nothing queued'. A failed attempt must say why."""
         script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                               "hooks", "drain-notes.py")
-        log = os.path.join(os.path.dirname(script), "..", "aitracker", "drain.log")
+        log = os.path.join(os.path.dirname(script), "..", "bob", "drain.log")
         before = open(log).read() if os.path.exists(log) else None
         dead = socket.socket(); dead.bind(("127.0.0.1", 0))
         port = dead.getsockname()[1]; dead.close()
@@ -617,7 +617,7 @@ class TestServerEndToEnd(unittest.TestCase):
             if os.path.exists(log):
                 os.remove(log)
             env = dict(os.environ, PORT=str(port))
-            env.pop("TRACKER_AUTH", None)
+            env.pop("BOB_AUTH", None)
             p = subprocess.run([sys.executable, script],
                                input=json.dumps({"session_id": "s", "hook_event_name": "Stop"}).encode(),
                                capture_output=True, env=env, timeout=20)
@@ -647,7 +647,7 @@ class TestServerEndToEnd(unittest.TestCase):
                 ({}, "empty payload")):
             self.assertEqual(self._hook(payload), (0, ""), why)
 
-    def test_stop_hook_never_stalls_a_turn_when_tracker_is_down(self):
+    def test_stop_hook_never_stalls_a_turn_when_bob_is_down(self):
         # closed port: the hook must fail open (exit 0, no output), not hang or error the turn
         dead = socket.socket()
         dead.bind(("127.0.0.1", 0))
@@ -832,7 +832,7 @@ class TestServerEndToEnd(unittest.TestCase):
         """POST /api/term/pty accepts {cwd, mode} with NO `session` at all -- proven end-to-end
         over a real HTTP round trip, not just the unit-level _FakeHandler calls in
         test_term_vt.py: the spawned shell's own `Pty.cwd` is exactly the directory asked for."""
-        from aitracker import term_vt
+        from bob import term_vt
         d = tempfile.mkdtemp()
         st, j = self._post("/api/term/pty", {"cwd": d, "cols": 40, "rows": 10, "mode": "cwd"})
         self.assertEqual(st, 200)
@@ -845,7 +845,7 @@ class TestServerEndToEnd(unittest.TestCase):
                 pt.kill()          # real spawned shell -- don't leak the process
 
     def test_open_pty_cwd_form_live_rejects_bad_paths_and_bare_resume(self):
-        st, j = self._post("/api/term/pty", {"cwd": "/no/such/ai-tracker-test-dir", "mode": "cwd"})
+        st, j = self._post("/api/term/pty", {"cwd": "/no/such/bob-test-dir", "mode": "cwd"})
         self.assertEqual(st, 400)
 
         f = tempfile.mktemp()
@@ -863,7 +863,7 @@ class TestServerEndToEnd(unittest.TestCase):
         tmp HOME and no ENV, so `/bin/sh -l` sources nobody's profile; the "claude" typed into the
         root shell is a sleeping python."""
         import uuid
-        from aitracker import term_gate, term_vt
+        from bob import term_gate, term_vt
         root = os.path.realpath(tempfile.mkdtemp())
         home = os.path.realpath(tempfile.mkdtemp())
         sid = str(uuid.uuid4())
@@ -923,10 +923,10 @@ class TestServerEndToEnd(unittest.TestCase):
 
 
 class TestTermCountBadge(unittest.TestCase):
-    """The sidebar's "☰ Manage terminals" badge (aitracker/web/ext_launch.js) folds the live
+    """The sidebar's "☰ Manage terminals" badge (bob/web/ext_launch.js) folds the live
     terminal count into /api/list's response as an X-Term-Count header -- the same
     header-not-body trick X-Server-Now uses (see test_liveness_clock.py and the comment at the
-    /api/list route + server._term_count() in aitracker/server.py), so the sidebar reads it off
+    /api/list route + server._term_count() in bob/server.py), so the sidebar reads it off
     the poll it already makes instead of a second timer hitting GET /api/term/list. Real HTTP,
     real spawned PTYs -- not a stubbed count."""
 
@@ -969,7 +969,7 @@ class TestTermCountBadge(unittest.TestCase):
         self.assertEqual(h.get("X-Term-Count"), "0")
 
     def test_count_reflects_real_live_terminals_and_excludes_finished(self):
-        from aitracker import term_vt
+        from bob import term_vt
         d1, d2 = tempfile.mkdtemp(), tempfile.mkdtemp()
         st, j1 = self._post("/api/term/pty", {"cwd": d1, "cols": 40, "rows": 10, "mode": "cwd"})
         self.assertEqual(st, 200)
@@ -1015,7 +1015,7 @@ class TestTermCountBadge(unittest.TestCase):
 class TestTermCountGating(unittest.TestCase):
     """server._term_count()'s degrade-to-None branches, exercised directly rather than over full
     HTTP (TestTermCountBadge above already proves the header round-trips) -- this is the branch
-    that will silently rot if nothing pins it: reachable beyond loopback with no TRACKER_AUTH
+    that will silently rot if nothing pins it: reachable beyond loopback with no BOB_AUTH
     must degrade exactly like GET /api/term/list's own term_gate.guard() does, since a count
     promising a working "Manage terminals" panel that then 403s on click would be worse than no
     badge at all."""
@@ -1069,7 +1069,7 @@ class TestTermCountGating(unittest.TestCase):
         # the CONTRACT: swap in an instrumented lock standing in for term_vt._LOCK and assert
         # _term_count() actually acquires it. Removing the `with term_vt._LOCK:` wrapper around
         # the call makes this go red even though the underlying race stays silent.
-        from aitracker import term_vt
+        from bob import term_vt
         config.TERMINAL = True
         config.BIND_HOST = "127.0.0.1"
         config.AUTH = ""
@@ -1140,7 +1140,7 @@ class TestBasicAuth(unittest.TestCase):
     def test_basic_reaches_dashboard(self):
         st, body = self._get("/", "alice:s3cret")     # curl -u path still works
         self.assertEqual(st, 200)
-        self.assertIn(b"AI Session Tracker", body)
+        self.assertIn(b"Bob - The Builder", body)
         self.assertNotIn(b"Unlock dashboard", body)   # the app, not the login page
 
     def test_login_cookie_flow(self):
@@ -1154,7 +1154,7 @@ class TestBasicAuth(unittest.TestCase):
         c.request("GET", "/", headers={"Cookie": setc.split(";")[0]})
         r = c.getresponse(); body = r.read(); st = r.status; c.close()
         self.assertEqual(st, 200)
-        self.assertIn(b"AI Session Tracker", body)
+        self.assertIn(b"Bob - The Builder", body)
         self.assertNotIn(b"Unlock dashboard", body)
 
     def test_login_bad_creds_401_no_cookie(self):
@@ -1178,7 +1178,7 @@ class TestBasicAuth(unittest.TestCase):
         self.assertEqual(self._get("/api/list", "alice:s3cret")[0], 200)
 
     def test_default_off_lets_all_through(self):
-        config.AUTH = ""                        # simulate no TRACKER_AUTH set (the default)
+        config.AUTH = ""                        # simulate no BOB_AUTH set (the default)
         self.assertEqual(self._get("/api/list")[0], 200)   # no creds, still served
 
     def _auth_off(self):
@@ -1203,7 +1203,7 @@ class TestBasicAuth(unittest.TestCase):
 
     def test_drain_hook_authenticates_with_the_published_token(self):
         """The failure that made push look broken: with a login configured, the hook 401s —
-        it's spawned by the AI tool, so it never inherits TRACKER_AUTH from a shell. The server
+        it's spawned by the AI tool, so it never inherits BOB_AUTH from a shell. The server
         publishes a token for exactly this caller."""
         config.PORT_FILE, config.TOKEN_FILE = tempfile.mktemp(), tempfile.mktemp()
         _server.publish_endpoint(self.port)
@@ -1251,14 +1251,14 @@ class TestHostEnv(unittest.TestCase):
     against accidentally exposing the server; the env is what LAN/Tailscale setup relies on."""
 
     def _run_main_capturing_host(self, host_env):
-        import aitracker.cli as cli
+        import bob.cli as cli
         cap, orig, old_argv = {}, cli.run, sys.argv
         old_host = os.environ.pop("HOST", None)
         if host_env is not None:
             os.environ["HOST"] = host_env
         cli.run = lambda **kw: cap.update(kw)      # don't actually serve_forever
         try:
-            sys.argv = ["ai-tracker"]              # no flags -> the serve path
+            sys.argv = ["bob"]              # no flags -> the serve path
             cli.main()
         finally:
             cli.run, sys.argv = orig, old_argv
@@ -1503,7 +1503,7 @@ class TestPinnedSessions(unittest.TestCase):
         _auggie._AUGGIE_LIST_CACHE.clear()
 
     def test_pinned_sorts_first(self):
-        from aitracker.registry import all_sessions
+        from bob.registry import all_sessions
         self._wr("old", "2026-07-16T10:00:00Z")
         self._wr("new", "2026-07-16T11:00:00Z")
         ids = [s["id"] for s in all_sessions()]
@@ -1842,7 +1842,7 @@ class TestTermIdleTtlEndToEnd(unittest.TestCase):
     def test_client_pane_reaped_local_repl_kept(self):
         """A Claude CLIENT's redrawing body is not work and is reaped; a local REPL's is, and stays listed
         with a fresh idle clock. Over the real /api/term/list."""
-        from aitracker import term_vt
+        from bob import term_vt
         from tests.test_term_vt import _CLAUDE_LAYOUT_CHILD
         sessions = os.path.join(self._tmpdir, "sessions")
         os.makedirs(sessions)
@@ -1880,7 +1880,7 @@ class TestTermIdleTtlEndToEnd(unittest.TestCase):
     def test_live_session_terminal_survives_ttl_until_quiet(self):
         """I1: a viewer-less Claude pty whose session transcript keeps being written (another terminal
         drives it) survives the idle TTL; once the transcript goes quiet it is reaped."""
-        from aitracker import term_vt
+        from bob import term_vt
         sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         config.TERMINAL = True
         config.LIVE_WINDOW = 60
@@ -1931,7 +1931,7 @@ class TestTermIdleTtlEndToEnd(unittest.TestCase):
 class TestBundle(unittest.TestCase):
     """`make bundle` produces a valid, standalone single-file build that actually RUNS.
 
-    A syntax check alone let a broken bundle ship: `python3 dist/tracker.py --selfcheck` raised
+    A syntax check alone let a broken bundle ship: `python3 dist/bob.py --selfcheck` raised
     `NameError: AugmentVscodeProvider` because scripts/bundle.py's ORDER omitted
     `providers/augment_ext.py`, which registry.py's PROVIDERS list references. Fixing that
     surfaced a second, independent bug -- server.py's terminal-tier loader does
@@ -1958,7 +1958,7 @@ class TestBundle(unittest.TestCase):
             self.skipTest("no bundler")
         runpy.run_path(bundler, run_name="__main__")
         self.root = root
-        self.dist = os.path.join(root, "dist", "tracker.py")
+        self.dist = os.path.join(root, "dist", "bob.py")
 
     def _run(self, *args):
         return subprocess.run([sys.executable, self.dist, *args],
@@ -1974,7 +1974,7 @@ class TestBundle(unittest.TestCase):
     def test_bundle_version_runs(self):
         r = self._run("--version")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("ai-tracker", r.stdout)
+        self.assertIn("bob", r.stdout)
 
     def test_bundle_help_runs(self):
         r = self._run("--help")
@@ -1997,7 +1997,7 @@ class TestBundle(unittest.TestCase):
                    "_AGENT_JOB_LOCK", "running_sessions", "session_state", "user_line_has", "transcript_size", "resume_cmd"):
             self.assertEqual(names.get(nm), 1, nm)
         # every top-level name of agent_cli.py is flattened into the same namespace: none may collide (M4, N2)
-        mod = ast.parse(open(os.path.join(self.root, "aitracker", "agent_cli.py")).read())
+        mod = ast.parse(open(os.path.join(self.root, "bob", "agent_cli.py")).read())
         for n in mod.body:
             for nm in ([n.name] if isinstance(n, (ast.FunctionDef, ast.ClassDef)) else
                        [t.id for tg in n.targets for t in ast.walk(tg) if isinstance(t, ast.Name)]
@@ -2019,19 +2019,19 @@ class TestBundle(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         home = os.path.join(tmp, "home")
         os.makedirs(home)
-        script = os.path.join(tmp, "tracker.py")
+        script = os.path.join(tmp, "bob.py")
         shutil.copy(self.dist, script)
         driver = ("import runpy,sys; ns = runpy.run_path(%r, run_name='bundle_pending'); "
                   "ns['cli_main'].__globals__['SCRATCH_ROOT'] = None; sys.argv = [%r] + sys.argv[1:]; ns['main']()" % (script, script))
-        env = dict(os.environ, HOME=home, USERPROFILE=home, TRACKER_PENDING_INTERVAL="off")
-        env.pop("TRACKER_AUTH", None)
+        env = dict(os.environ, HOME=home, USERPROFILE=home, BOB_PENDING_INTERVAL="off")
+        env.pop("BOB_AUTH", None)
         for args, needle in ((("--pending", "--dry-run"), "pending-work [dry-run]"),
                              (("--pending", "--scheduler-status"), '"installed"'),
                              (("--pending", "--if-due"), "off")):
             r = subprocess.run([sys.executable, "-c", driver, *args], capture_output=True, text=True, timeout=60, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(needle, r.stdout)
-        self.assertEqual(os.listdir(os.path.join(home)), [".ai-tracker-pending.lock"])   # nothing else written under HOME
+        self.assertEqual(os.listdir(os.path.join(home)), [".bob-pending.lock"])   # nothing else written under HOME
 
     def test_bundle_selfcheck_runs_without_crashing(self):
         # Neutered to a one-line print by bundle.py (see the class docstring) -- not the full
@@ -2044,7 +2044,7 @@ class TestBundle(unittest.TestCase):
         # Load the bundle as a plain module (run_name != "__main__", so its own
         # `if __name__ == "__main__": main()` doesn't try to start a server) and exercise the
         # shared seam for real, the way registry.all_sessions() is exercised in the live app.
-        ns = runpy.run_path(self.dist, run_name="tracker_bundle_smoke")
+        ns = runpy.run_path(self.dist, run_name="bob_bundle_smoke")
         names = {type(p).__name__ for p in ns["PROVIDERS"]}
         self.assertEqual(
             names,
@@ -2055,14 +2055,14 @@ class TestBundle(unittest.TestCase):
     def test_bundle_resume_cmd_and_meta_without_models(self):
         """The model picker (models.py) is terminal tier and not bundled: registry's resume_cmd must degrade to
         today's text, not NameError."""
-        ns = runpy.run_path(self.dist, run_name="tracker_bundle_smoke2")
+        ns = runpy.run_path(self.dist, run_name="bob_bundle_smoke2")
         self.assertEqual(ns["resume_cmd"]("sid-x", "claude-opus-5-5"), "claude --resume sid-x " + gateway.ALLOW_BYPASS)
         self.assertIsNone(ns["_models"]())
 
     def test_bundle_readonly_gate_does_not_break_local_callers(self):
         """The read-only gate's caller-identity helpers must live at module level in server.py:
         bundle.py strips only top-level imports and does not bundle term_launch, so a late
-        relative import would raise inside dist/tracker.py and fail closed for LOCALHOST too.
+        relative import would raise inside dist/bob.py and fail closed for LOCALHOST too.
         Run the real bundle with the env floor on: a local POST is 200 and /api/list carries no
         X-Read-Only. Copied into a tempdir so its app-owned json files never touch dist/."""
         with socket.socket() as s:
@@ -2070,12 +2070,12 @@ class TestBundle(unittest.TestCase):
             port = s.getsockname()[1]
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        script = os.path.join(tmp, "tracker.py")
+        script = os.path.join(tmp, "bob.py")
         shutil.copy(self.dist, script)
-        env = dict(os.environ, TRACKER_TUNNEL_READONLY="1", PORT=str(port), HOST="127.0.0.1")
-        env.pop("TRACKER_AUTH", None)
-        env.pop("TRACKER_NO_BROWSER", None)   # leaks in when the gate runs from a tracker terminal/service; cli.main() would skip the browser launch
-        env.pop("AITRACKER_SERVICE_PID", None)
+        env = dict(os.environ, BOB_TUNNEL_READONLY="1", PORT=str(port), HOST="127.0.0.1")
+        env.pop("BOB_AUTH", None)
+        env.pop("BOB_NO_BROWSER", None)   # leaks in when the gate runs from a tracker terminal/service; cli.main() would skip the browser launch
+        env.pop("BOB_SERVICE_PID", None)
         # run() opens a browser tab; python's webbrowser honours $BROWSER first, so point it at a
         # recorder that drops a marker instead of launching a real browser during the gate.
         marker = os.path.join(tmp, "browser_called")
@@ -2114,7 +2114,7 @@ class TestBundle(unittest.TestCase):
                 time.sleep(0.1)
             self.assertTrue(os.path.exists(marker), "BROWSER stub never called")
         finally:
-            proc.terminate()                 # by PID only -- never pkill -f aitracker
+            proc.terminate()                 # by PID only -- never pkill -f bob
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -2126,7 +2126,7 @@ class TestBundle(unittest.TestCase):
         # config.json write, including tunnel.py's) raised NameError as soon as it was actually
         # called, invisible to test_bundle_selfcheck_runs_without_crashing since that path
         # never calls it. Load the bundle as a plain module and call it for real.
-        ns = runpy.run_path(self.dist, run_name="tracker_bundle_smoke_save_json")
+        ns = runpy.run_path(self.dist, run_name="bob_bundle_smoke_save_json")
         p = os.path.join(tempfile.mkdtemp(), "d.json")
         ns["_save_json"](p, {"a": 1})
         self.assertTrue(os.path.exists(p))
@@ -2141,7 +2141,7 @@ class TestBundle(unittest.TestCase):
         slot_file = os.path.join(d, "slots.env")
         with open(slot_file, "w") as f:
             f.write("OR_MODEL_HIGH=acme/high-1\nOR_MODEL_MID=acme/mid-1\nOR_MODEL_LOW=acme/low-1\n")
-        ns = runpy.run_path(self.dist, run_name="tracker_bundle_smoke_gw")
+        ns = runpy.run_path(self.dist, run_name="bob_bundle_smoke_gw")
         ns["slots"].__globals__["OPENROUTER_SLOTS_FILE"] = slot_file
         with mock.patch.dict(os.environ):
             for k in ("OR_MODEL_HIGH", "OR_MODEL_MID", "OR_MODEL_LOW"):
@@ -2173,7 +2173,7 @@ class TestBundle(unittest.TestCase):
             header_names |= bound(line)
         missing = []
         for rel in ns["ORDER"]:
-            with open(os.path.join(self.root, "aitracker", rel)) as f:
+            with open(os.path.join(self.root, "bob", rel)) as f:
                 for line in f.read().splitlines():
                     if re.match(r'^(import |from (?!\.))', line):
                         for name in sorted(bound(line) - header_names):
@@ -2200,7 +2200,7 @@ class TestCoverageGaps(unittest.TestCase):
 
     def test_broken_provider_isolated(self):
         # one provider raising in list() must not sink the whole session list
-        from aitracker.registry import all_sessions, PROVIDERS
+        from bob.registry import all_sessions, PROVIDERS
         _write_auggie("ok1", "Good one")
 
         class _Boom:
@@ -2215,7 +2215,7 @@ class TestCoverageGaps(unittest.TestCase):
             PROVIDERS[:] = saved
 
     def test_multiple_pins_keep_recency(self):
-        from aitracker.registry import all_sessions
+        from bob.registry import all_sessions
         config.PINS_FILE = os.path.join(tempfile.mkdtemp(), "pins.json")
         for sid, mod in [("a", "2026-07-16T10:00:00Z"), ("b", "2026-07-16T11:00:00Z"), ("c", "2026-07-16T12:00:00Z")]:
             json.dump({"sessionId": sid, "modified": mod, "customTitle": sid,
@@ -2228,7 +2228,7 @@ class TestCoverageGaps(unittest.TestCase):
         self.assertLess(ids.index("auggie:a"), ids.index("auggie:b"))   # both pinned above the unpinned one
 
     def test_store_roundtrip_and_corrupt_tolerance(self):
-        from aitracker.store import _save_json, _load_json
+        from bob.store import _save_json, _load_json
         p = os.path.join(tempfile.mkdtemp(), "d.json")
         _save_json(p, {"x": [1, 2]})
         self.assertEqual(_load_json(p, None), {"x": [1, 2]})
@@ -2237,7 +2237,7 @@ class TestCoverageGaps(unittest.TestCase):
         self.assertEqual(_load_json(p, "DEFAULT"), "DEFAULT")   # corrupt file -> default, never throws
 
     def test_claude_search_and_semantics(self):
-        from aitracker.registry import search_all
+        from bob.registry import search_all
         d = os.path.join(config.PROJECTS, "p"); os.makedirs(d)
         def _wr(name, text):
             open(os.path.join(d, name + ".jsonl"), "w").write(json.dumps(
@@ -2264,7 +2264,7 @@ class TestPollerInFlightGuard(unittest.TestCase):
 
     def setUp(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "aitracker", "web", "app.js"), encoding="utf-8") as fh:
+        with open(os.path.join(root, "bob", "web", "app.js"), encoding="utf-8") as fh:
             self.src = fh.read()
 
     def test_loadSide_has_its_own_inflight_flag(self):
@@ -2357,7 +2357,7 @@ class TestPollerInFlightGuardExecuted(unittest.TestCase):
     confirm the SHAPE of the fix but not that it actually stops a second call from starting while
     the first is still pending, or that a rejected fetch truly unwedges the flag -- both are
     timing/control-flow properties that only show up by running the real functions. Extracted
-    verbatim (by source-text slicing, not retyped) out of aitracker/web/app.js and executed under
+    verbatim (by source-text slicing, not retyped) out of bob/web/app.js and executed under
     Node with mocked fetch/DOM globals, following the same pattern as
     tests/test_term_vt_exec.py (owned by another agent in this session; not modified here).
 
@@ -2371,7 +2371,7 @@ class TestPollerInFlightGuardExecuted(unittest.TestCase):
         if not cls._HAS_NODE:
             return
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, "aitracker", "web", "app.js"), encoding="utf-8") as fh:
+        with open(os.path.join(root, "bob", "web", "app.js"), encoding="utf-8") as fh:
             src = fh.read()
         cls._loadside_src = _extract_js_block(src, "let sideBusy=false;", "async function loadSide(){")
         # marker deliberately omits the trailing ";" -- pollBusy's declaration now shares its
@@ -2633,8 +2633,8 @@ main().catch(function (e) { console.error(e.stack || String(e)); process.exit(1)
 import contextlib as _contextlib
 import hashlib as _hashlib
 import io as _io
-from aitracker import pending as _pending
-from aitracker import registry as _registry
+from bob import pending as _pending
+from bob import registry as _registry
 from tests.pending_fixture import make_fixture as _make_fixture, requires_git as _requires_git
 from tests.test_cr_routes import _ServerCase as _CrServerCase
 
@@ -2861,9 +2861,9 @@ class TestMakeServeEnv(unittest.TestCase):
     @unittest.skipUnless(shutil.which("make"), "make not on PATH")
     def test_port_only_passed_when_caller_set_it(self):
         out = self._dry()
-        self.assertIn("python3 -m aitracker --serve", out)
+        self.assertIn("python3 -m bob --serve", out)
         self.assertNotIn("PORT=", out)
-        self.assertIn("PORT=9000 python3 -m aitracker --serve", self._dry("PORT=9000"))
+        self.assertIn("PORT=9000 python3 -m bob --serve", self._dry("PORT=9000"))
         self.assertIn("PORT=9001", self._dry(port="9001"))
 
 
@@ -2903,7 +2903,7 @@ class TestLastLoginEndToEnd(unittest.TestCase):
         st, body = self._get("/api/claude/auth")
         self.assertEqual(st, 200)
         self.assertIsNone(json.loads(body).get("last_login"))
-        from aitracker import store
+        from bob import store
         self.assertTrue(store.record_login("ok"))
         st, body = self._get("/api/claude/auth")
         ll = json.loads(body)["last_login"]

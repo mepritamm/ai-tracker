@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import tempfile
 
-WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "aitracker", "web")
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bob", "web")
 HAS_NODE = shutil.which("node") is not None
 
 

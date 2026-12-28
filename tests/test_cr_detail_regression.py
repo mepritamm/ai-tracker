@@ -18,10 +18,10 @@ import os
 import re
 import unittest
 
-from aitracker import page
+from bob import page
 from tests import test_render_smoke as rs
 
-_WEB = os.environ.get("AITRACKER_RENDER_SMOKE_WEB_DIR") or page._WEB
+_WEB = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
 
 # Appended after the bundle: wrap CR.detail.mount/update so the probe runs on
 # the real render path and reports through the harness's error channel

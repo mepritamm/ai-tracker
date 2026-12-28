@@ -23,11 +23,11 @@ import threading
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import registry
-from aitracker import server as _server
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
+import bob.config as config
+from bob import registry
+from bob import server as _server
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
 
 
 _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "VSCODE_WS_ROOT", "CURSOR_WS_ROOT",
@@ -114,7 +114,7 @@ class _SearchCase(unittest.TestCase):
         self.addCleanup(registry._RANKED_MEMO.clear)
         # search_shared() uses the trigram index when it is imported; an empty
         # temp index would hide the fixture sessions, so make it scan instead.
-        tindex_off = mock.patch.dict(sys.modules, {"aitracker.tindex": None})
+        tindex_off = mock.patch.dict(sys.modules, {"bob.tindex": None})
         tindex_off.start()
         self.addCleanup(tindex_off.stop)
         _write_claude("cs", "needle in claude")

@@ -12,7 +12,7 @@ client renders it... Liveness is one constant."
 
 The fix: /api/list now carries the server's own clock on an X-Server-Now response
 header (the response SHAPE gains the clock without reshaping the JSON body -- see the
-comment at the /api/list route in aitracker/server.py for why a header was chosen over
+comment at the /api/list route in bob/server.py for why a header was chosen over
 wrapping the array). The SPA's loadSide() reads it into a module-level `listNow` and
 renderSide() computes every live/done check from that value instead of Date.now().
 
@@ -28,11 +28,11 @@ import threading
 import time
 import unittest
 
-import aitracker.config as config
-from aitracker import server as _server
-from aitracker.page import build_page
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
+import bob.config as config
+from bob import server as _server
+from bob.page import build_page
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
 
 _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "FLAGS_FILE", "TITLES_FILE",
           "PINS_FILE", "TASKS_DIR", "NOTES_FILE", "PORT_FILE", "TOKEN_FILE")

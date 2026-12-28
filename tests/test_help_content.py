@@ -1,4 +1,4 @@
-"""Drift tests for aitracker/help_content.py (Setup and Help, checkpoint A / P1).
+"""Drift tests for bob/help_content.py (Setup and Help, checkpoint A / P1).
 
 These import the BUILT-IN content literals directly. They pin the content against the
 real surfaces it documents: the Control Room views, the Config section list, the
@@ -14,9 +14,9 @@ _ROOT = os.path.dirname(_TESTS_DIR)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from aitracker import config
-from aitracker import help_content
-from aitracker import term_vt
+from bob import config
+from bob import help_content
+from bob import term_vt
 
 
 def _read(*parts):
@@ -40,7 +40,7 @@ class HelpContentTests(unittest.TestCase):
 
     def test_every_view_has_topic_and_hint(self):
         """Every view showView can render has a view:<v> topic and a one-line hint."""
-        src = _read("aitracker", "web", "ext_cr_boot.js")
+        src = _read("bob", "web", "ext_cr_boot.js")
         start = src.index("function showView(view)")
         end = src.index("\n  function ", start)
         body = src[start:end]
@@ -77,7 +77,7 @@ class HelpContentTests(unittest.TestCase):
 
     def test_every_config_section_has_topic(self):
         """Every Config section in ext_cr_dialogs.js has a config:<slug> topic."""
-        src = _read("aitracker", "web", "ext_cr_dialogs.js")
+        src = _read("bob", "web", "ext_cr_dialogs.js")
         m = re.search(r"var sections\s*=\s*\[([^\]]*)\]", src)
         self.assertIsNotNone(m, "Config sections list not found")
         sections = re.findall(r"'([^']+)'", m.group(1))
@@ -98,7 +98,7 @@ class HelpContentTests(unittest.TestCase):
 
     def test_every_health_check_is_bound(self):
         """Every health.checks() id is read by a guide step, and no step invents one."""
-        src = _read("aitracker", "health.py")
+        src = _read("bob", "health.py")
         health_ids = set(re.findall(r"_item\('([a-z0-9-]+)'", src))
         loop = re.search(r"for aid, label in \(([^\n]*)\):", src)
         self.assertIsNotNone(loop, "agent version loop not found in health.py")
@@ -141,11 +141,11 @@ class HelpContentTests(unittest.TestCase):
         P7's whole point is that Help mounts Config's own factories: a block id
         with no export would silently fall back to "Open Config" in a step.
         """
-        dialogs = _read("aitracker", "web", "ext_cr_dialogs.js")
+        dialogs = _read("bob", "web", "ext_cr_dialogs.js")
         m = re.search(r"blocks:\s*\{(.*?)\n\s*\},", dialogs, re.S)
         self.assertIsNotNone(m, "CR.dialogs.blocks literal not found")
         exported = set(re.findall(r"(\w+)\s*:", m.group(1)))
-        models = _read("aitracker", "web", "ext_models.js")
+        models = _read("bob", "web", "ext_models.js")
         em = re.search(r"window\.ExtModels\s*=\s*\{(.*?)\};", models, re.S)
         self.assertIsNotNone(em, "window.ExtModels export not found")
         exported.update(re.findall(r"(\w+)\s*:", em.group(1)))
@@ -158,15 +158,15 @@ class HelpContentTests(unittest.TestCase):
         `blk:*` targets must be a literal `data-help-anchor` in the web source.
         Renaming either side turns this red.
         """
-        src = _read("aitracker", "web", "ext_cr_dialogs.js")
+        src = _read("bob", "web", "ext_cr_dialogs.js")
         m = re.search(r"var sections\s*=\s*\[([^\]]*)\]", src)
         self.assertIsNotNone(m, "Config sections list not found")
         sections = set(re.findall(r"'([^']+)'", m.group(1)))
-        web_dir = os.path.join(_ROOT, "aitracker", "web")
+        web_dir = os.path.join(_ROOT, "bob", "web")
         web = {}
         for name in os.listdir(web_dir):
             if name.endswith(".js"):
-                web[name] = _read("aitracker", "web", name)
+                web[name] = _read("bob", "web", name)
         seen = set()
         for guide in help_content.GUIDES:
             for step in guide["steps"]:

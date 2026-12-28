@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest import mock
 
-from aitracker import accounts
+from bob import accounts
 
 
 class AuggieAuthTests(unittest.TestCase):

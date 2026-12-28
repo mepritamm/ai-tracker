@@ -11,8 +11,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import accounts, config
-from aitracker.providers import auggie
+from bob import accounts, config
+from bob.providers import auggie
 
 UTC = datetime.timezone.utc
 

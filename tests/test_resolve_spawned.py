@@ -1,4 +1,4 @@
-"""Tests for aitracker.term_vt.resolve_spawned() -- the function that latches a session-less
+"""Tests for bob.term_vt.resolve_spawned() -- the function that latches a session-less
 `cwd`/`new` terminal onto the Claude session it later creates.
 
 An adversarial review found this function had ZERO coverage: every existing test in
@@ -6,15 +6,15 @@ tests/test_term_vt.py still passes with resolve_spawned()'s entire body deleted.
 defects were found and fixed there (a phase-3 re-derivation to close a double-latch race, and a
 narrow fork-guard) -- nothing previously locked either fix in. This file exists to do that.
 
-Every test stubs `aitracker.providers.claude.newest_session_in_cwd` (monkeypatched module
+Every test stubs `bob.providers.claude.newest_session_in_cwd` (monkeypatched module
 attribute, restored in tearDown) so no real filesystem/session data is needed, and uses `pid=0`
 placeholder Ptys (see tests/test_term_vt.py's own convention) so nothing real is spawned.
 """
 import threading
 import unittest
 
-from aitracker import term_vt
-from aitracker.providers import claude as claude_provider
+from bob import term_vt
+from bob.providers import claude as claude_provider
 
 
 class TestResolveSpawned(unittest.TestCase):

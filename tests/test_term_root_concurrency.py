@@ -1,14 +1,14 @@
 """L2c of terminal-at-root: K sessions of one repo opening/resuming at once never hold each other up.
 Counts are asserted (one shared root shell + K-1 dedicated terminals, each in its own worktree, none bare
 at the root), never which handler wins. Fake spawns sleep 0.5 s; `term_vt._LOCK` is instrumented so a
-spawn moved under it fails the hold-time bound. Run: unset TRACKER_AUTH first."""
+spawn moved under it fails the hold-time bound. Run: unset BOB_AUTH first."""
 import os
 import threading
 import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt
+from bob import config, term_vt
 from tests.test_open_pty_at_root import SHELL, _Base, _H, contextlib_stack
 
 K = 4

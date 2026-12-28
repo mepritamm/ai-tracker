@@ -1,4 +1,4 @@
-"""Tests for aitracker.term_launch — Tier 1 (launch Terminal/iTerm at a session's cwd).
+"""Tests for bob.term_launch — Tier 1 (launch Terminal/iTerm at a session's cwd).
 
 `build_script` is pure (bytes/strings in, AppleScript string out) so the quoting/escaping rules
 are tested directly with no subprocess involved. `open_terminal`'s gating (resume is Claude-only,
@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, term_gate, term_launch
+from bob import config, gateway, term_gate, term_launch
 
 
 def _iter_named_functions(src):
@@ -129,7 +129,7 @@ class TestBuildScriptResumeFallback(unittest.TestCase):
     command itself instead -- now a THREE-leg chain,
     `claude --resume <id> || claude attach <id[:8]> || claude --resume <id> --fork-session`
     -- so a refused resume tries to reattach to the REAL session before ever falling back
-    to a forked copy, with no ai-tracker process involved at all.
+    to a forked copy, with no bob process involved at all.
 
     `claude attach` was inserted in the middle of the existing two-leg chain because a
     bare `--fork-session` fallback only ever gave the user a COPY of the conversation --
@@ -484,7 +484,7 @@ class TestExternalResumeFollowsTheLiveJob(_TerminalEnabled):
         cwds = {self.O: "/tmp/o-folder", self.J: "/tmp/j-folder"}
         with mock.patch.object(term_gate, "session_cwd", lambda s, resume=False: cwds.get(s, "")), \
              mock.patch.object(term_launch, "_is_claude", return_value=True), \
-             mock.patch("aitracker.term_vt._resume_target", side_effect=lambda s: (
+             mock.patch("bob.term_vt._resume_target", side_effect=lambda s: (
                  {"action": "attach", "sid": self.J, "short": "abcdef12", "why": "live-job"}
                  if background(s) else {"action": "resume", "sid": s, "short": "", "why": "direct"})), \
              mock.patch.object(term_launch.subprocess, "run") as run:
@@ -507,11 +507,11 @@ class TestExternalResumeFollowsTheLiveJob(_TerminalEnabled):
         self.assertNotIn(self.J, script)
 
     def test_provider_failure_leaves_the_request_unchanged(self):
-        with mock.patch("aitracker.providers.claude.background_id", side_effect=RuntimeError("boom")):
+        with mock.patch("bob.providers.claude.background_id", side_effect=RuntimeError("boom")):
             self.assertEqual(term_launch._real_background_target(self.O), "")
 
     def test_the_real_seam_goes_through_background_id(self):
-        with mock.patch("aitracker.providers.claude.background_id", lambda s: self.J if s == self.O else ""):
+        with mock.patch("bob.providers.claude.background_id", lambda s: self.J if s == self.O else ""):
             self.assertEqual(term_launch._real_background_target(self.O), self.J)
             self.assertEqual(term_launch._real_background_target("other"), "")
 
@@ -559,9 +559,9 @@ class TestBodyShape(_TerminalEnabled):
 
 
 _EXT_LAUNCH_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                              "aitracker", "web", "ext_launch.js")
+                              "bob", "web", "ext_launch.js")
 _INDEX_HTML = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "aitracker", "web", "index.html")
+                            "bob", "web", "index.html")
 
 
 class TestButtonsFollowServerPolicy(unittest.TestCase):
@@ -781,7 +781,7 @@ class TestDirectoryPicker(unittest.TestCase):
 
 
 class TestOpenTerminalGuardFirst(unittest.TestCase):
-    """Rule 5: term_gate.guard() runs first. With TRACKER_TERMINAL unset, the route 403s before
+    """Rule 5: term_gate.guard() runs first. With BOB_TERMINAL unset, the route 403s before
     any of open_terminal's own checks (mode, session, client_address) even run."""
 
     def setUp(self):
@@ -834,14 +834,14 @@ class TestSidebarMount(unittest.TestCase):
 
 class TestRouteRegistered(unittest.TestCase):
     def test_open_terminal_registered_into_extra_post(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_POST.get("/api/term/open"), term_launch.open_terminal)
 
 
 _APP_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                       "aitracker", "web", "app.js")
+                       "bob", "web", "app.js")
 _SHARED_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                         "aitracker", "web", "shared.js")
+                         "bob", "web", "shared.js")
 
 
 class TestSidebarPollCarriesTermCount(unittest.TestCase):
@@ -901,7 +901,7 @@ class TestSidebarPollCarriesTermCount(unittest.TestCase):
 
         This is still a structural/source-text check, not an executing one -- app.js is the SPA's
         state/poll layer (not a pure DOM function), so it doesn't fit this repo's node/DOM-exec
-        harness pattern the way aitracker/web/ext_launch.js's renderTermBadge does (see
+        harness pattern the way bob/web/ext_launch.js's renderTermBadge does (see
         TestTermCountBadgeClientExecuted below). It is, however, a materially stronger structural
         check than a bare setInterval() count: it inspects what each function's body actually DOES
         (fetch + self-reschedule), not just which timer API name appears in the file.
@@ -928,7 +928,7 @@ class TestSidebarPollCarriesTermCount(unittest.TestCase):
 
 
 class TestTermCountBadgeClient(unittest.TestCase):
-    """The badge itself (aitracker/web/ext_launch.js): rendered from the SERVER's number,
+    """The badge itself (bob/web/ext_launch.js): rendered from the SERVER's number,
     absent (not "0") when the server omits it, rides the existing sidebar poll, and is never
     host-gated. Asserted against the asset's source, same as the classes above."""
 
@@ -997,7 +997,7 @@ class TestTermCountBadgeClient(unittest.TestCase):
         self.assertIn("renderTermBadge();", body)
 
 
-# ===== executing harness for renderTermBadge (aitracker/web/ext_launch.js) =====================
+# ===== executing harness for renderTermBadge (bob/web/ext_launch.js) =====================
 # TestTermCountBadgeClient above (and the classes before it) only ever `assertIn`/`assertNotIn`
 # against ext_launch.js's SOURCE TEXT -- it can confirm the shape of the fix (which literal guard
 # appears, which classList call is present) but it never actually RUNS renderTermBadge, so it
@@ -1170,7 +1170,7 @@ class TestTermCountBadgeExecuted(unittest.TestCase):
         self.assertIn("0 terminals running now", r["title"])
 
     def test_null_count_renders_no_badge_at_all(self):
-        # Server omitted X-Term-Count (feature off, or gated without TRACKER_AUTH) -> app.js's
+        # Server omitted X-Term-Count (feature off, or gated without BOB_AUTH) -> app.js's
         # loadSide() leaves termCount === null. No badge must exist -- not a "0" badge.
         r = self._run("null")
         self.assertFalse(r["badgeExists"])

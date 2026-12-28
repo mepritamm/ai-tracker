@@ -17,7 +17,7 @@ _ROOT = os.path.dirname(_TESTS_DIR)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from aitracker import help_content
+from bob import help_content
 from tests.test_cr_rail_cap_and_selection import (  # noqa: E402
     _DOM_MID,
     _HAS_NODE,
@@ -39,7 +39,7 @@ def _css_block(css, selector):
 
 
 def _bundle_js():
-    from aitracker import page
+    from bob import page
     html = page.build_page()
     matches = list(re.finditer(r"<script[^>]*>(.*?)</script>", html, re.DOTALL))
     if not matches:
@@ -130,7 +130,7 @@ out.blockedText = blocked.length ? allTextIn(blocked[0]) : '';
 // --- bad topic → home; every topic renders into the centre column -----------
 window.location.hash = '#help/topic/not-a-real-topic';
 window.CR.help.route();
-out.badTopicHome = allTextIn(queryAllReal(root, '.cr-help-main')[0]).indexOf('Learn ai-tracker by setting it up') >= 0;
+out.badTopicHome = allTextIn(queryAllReal(root, '.cr-help-main')[0]).indexOf('Learn Bob by setting it up') >= 0;
 out.topicFailures = [];
 manifest.topics.forEach(function (t) {
   window.location.hash = '#help/topic/' + t.id;
@@ -266,7 +266,7 @@ class TestHelpScreen(unittest.TestCase):
 
     def test_question_mark_over_config_opens_the_named_second_tab(self):
         self.assertEqual(self.out["configQuestion"],
-                         [["/help/topic/config%3Aterminal", "aitracker-help"]])
+                         [["/help/topic/config%3Aterminal", "bob-help"]])
 
     def test_question_mark_on_a_view_opens_in_place(self):
         self.assertEqual(self.out["detailPath"], "/help/topic/view%3Adetail")
@@ -886,7 +886,7 @@ class TestHelpDoItHereAndAskClaude(unittest.TestCase):
         })
 
     def test_channel_message_refetches_once_and_signal_names_the_change(self):
-        self.assertEqual(self.out["channelName"], "aitracker-help")
+        self.assertEqual(self.out["channelName"], "bob-help")
         self.assertEqual(self.out["channelStateFetches"], 1)
         self.assertEqual(self.out["signalMessage"]["type"], "state changed")
         self.assertEqual(self.out["signalMessage"]["text"], "state changed, re-read")
@@ -937,17 +937,17 @@ class TestHelpSourceContracts(unittest.TestCase):
 
     def test_exactly_one_question_mark_handler_across_boot_and_board(self):
         pattern = re.compile(r"e\.key\s*[!=]==\s*'\?'")
-        self.assertEqual(len(pattern.findall(_read("aitracker", "web", "ext_cr_boot.js"))), 1)
-        self.assertEqual(len(pattern.findall(_read("aitracker", "web", "ext_cr_board.js"))), 0)
+        self.assertEqual(len(pattern.findall(_read("bob", "web", "ext_cr_boot.js"))), 1)
+        self.assertEqual(len(pattern.findall(_read("bob", "web", "ext_cr_board.js"))), 0)
 
     def test_terminal_pill_is_setup_and_help_and_uses_a_second_tab(self):
-        src = _read("aitracker", "web", "ext_cr_term.js")
+        src = _read("bob", "web", "ext_cr_term.js")
         self.assertIn('mkAction("Setup and Help", "help"', src)
         self.assertNotIn('mkAction("Help", "help"', src)
         self.assertIn('ctx.emit("open:help", { topic: "concept:terminal", newTab: true })', src)
 
     def test_help_dialog_sources_are_deleted(self):
-        src = _read("aitracker", "web", "ext_cr_dialogs.js")
+        src = _read("bob", "web", "ext_cr_dialogs.js")
         self.assertNotIn("renderHelp", src)
         self.assertNotIn("HELP_TABS", src)
         self.assertNotIn("addHelpShortcuts", src)
@@ -957,7 +957,7 @@ class TestHelpSourceContracts(unittest.TestCase):
         """The help slot is .cr-view (overflow:hidden); the screen must be a
         bounded flex child and each column must own its scroll, or a long guide
         is clipped and can never reach its last item."""
-        css = _read("aitracker", "web", "ext_zzz_help.css")
+        css = _read("bob", "web", "ext_zzz_help.css")
         slot = _css_block(css, ".tracker-next .cr-view#cr-view-help:not([hidden])")
         self.assertIn("display: flex", slot)
         self.assertIn("flex-direction: column", slot)
@@ -971,20 +971,20 @@ class TestHelpSourceContracts(unittest.TestCase):
             self.assertIn("max-height: 100%", block, selector)
 
     def test_other_view_scroll_containers_are_untouched(self):
-        boot = _read("aitracker", "web", "ext_cr_boot.css")
+        boot = _read("bob", "web", "ext_cr_boot.css")
         self.assertIn("overflow: hidden", _css_block(boot, ".cr-view"))
-        board = _read("aitracker", "web", "ext_cr_board.css")
+        board = _read("bob", "web", "ext_cr_board.css")
         self.assertIn("overflow: hidden", _css_block(board, ".tracker-next .cr-sessions-view"))
         self.assertIn("overflow-y: auto", _css_block(board, ".tracker-next .cr-board-scroll"))
-        self.assertEqual(_read("aitracker", "web", "ext_zz_insights.css").splitlines()[0],
+        self.assertEqual(_read("bob", "web", "ext_zz_insights.css").splitlines()[0],
                          "#cr-view-insights { overflow:auto; }")
-        plans = _read("aitracker", "web", "ext_plans.css")
+        plans = _read("bob", "web", "ext_plans.css")
         self.assertIn("overflow-y: auto",
                       _css_block(plans, ".tracker-next .cr-view#cr-view-plans:not([hidden])"))
-        detail = _read("aitracker", "web", "ext_cr_detail.css")
+        detail = _read("bob", "web", "ext_cr_detail.css")
         self.assertIn("overflow-y: auto", detail)
         # the help fix is scoped to its own slot: no shared .cr-view override.
-        help_css = _read("aitracker", "web", "ext_zzz_help.css")
+        help_css = _read("bob", "web", "ext_zzz_help.css")
         self.assertNotIn("#cr-view-board", help_css)
         self.assertNotIn("#cr-view-sessions", help_css)
         self.assertNotIn("#cr-view-detail", help_css)
@@ -1114,7 +1114,7 @@ class TestHelpGoDoItAndShowMe(unittest.TestCase):
     def test_goto_step_opens_the_named_app_tab(self):
         self.assertIn("Go do it in the app", self.out["goText"])
         self.assertEqual(self.out["goOpen"], [
-            ["#config/Models?show=blk:model-sync", "aitracker-app"]
+            ["#config/Models?show=blk:model-sync", "bob-app"]
         ])
 
     def test_config_hash_parses_and_opens_the_section(self):

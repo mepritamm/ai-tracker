@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import re
 
-with open('aitracker/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
     content = f.read()
 
 # Fix 1: Add currentJob variable after bus declaration
@@ -42,7 +42,7 @@ replacement = """  on('cr:stop', function (payload) {
 # Use dotall flag to match across lines
 content = re.sub(pattern, replacement, content, flags=re.DOTALL)
 
-with open('aitracker/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
     f.write(content)
 
 print("All fixes applied successfully")

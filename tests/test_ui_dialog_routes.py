@@ -743,7 +743,7 @@ class UiDialogRouteTests(unittest.TestCase):
 
 class DialogRouteSourceTests(unittest.TestCase):
     def test_client_report_kinds_are_server_registered(self):
-        from aitracker import deeplink
+        from bob import deeplink
         kinds = set()
         patterns = [
             r'UI\.route\.report\(\s*["\'][^"\']+["\']\s*,\s*["\']([a-z0-9_.-]+)["\']',

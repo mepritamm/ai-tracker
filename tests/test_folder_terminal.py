@@ -15,9 +15,9 @@ restored around every test that touches it, and `config.TERMINAL`/`config.AUTH` 
 for the duration of any test that calls a route function directly (term_gate.guard() 403s
 otherwise). Run with:
 
-    env -u TRACKER_AUTH python3 -m unittest tests.test_folder_terminal -v
+    env -u BOB_AUTH python3 -m unittest tests.test_folder_terminal -v
 
-(TRACKER_AUTH must be UNSET in the real environment -- see test_term_vt.py's own tests for why a
+(BOB_AUTH must be UNSET in the real environment -- see test_term_vt.py's own tests for why a
 stray value there makes `allowed()` disagree with what setUp already forces via config.AUTH; this
 file works around it the same way every other terminal test file does, by writing config.AUTH
 directly rather than depending on the process environment at all.)
@@ -33,7 +33,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate, term_vt
+from bob import config, term_gate, term_vt
 
 _HAS_PTY_FORK = hasattr(os, "fork") and hasattr(pty, "fork")
 
@@ -1068,7 +1068,7 @@ class TestAttachedPtyForeground(unittest.TestCase):
         self.addCleanup(lambda: (term_vt.PTYS.clear(), term_vt.PTYS.update(self._ptys0)))
 
     def test_folder_shell_belongs_to_the_session_in_its_foreground(self):
-        from aitracker import registry
+        from bob import registry
         pt = term_vt.Pty(tid="af1", pid=42424, fd=99)
         pt.folder, pt.session = True, "A"
         pt.fg, pt.fg_pending = {"session": "B", "exact": "B", "started": time.time(), "mode": "resume"}, True
@@ -1079,7 +1079,7 @@ class TestAttachedPtyForeground(unittest.TestCase):
 
     def test_a_forked_folder_shell_still_reports_a_later_session_in_its_foreground(self):
         """S2: the sticky `pt.forked` of an earlier fork retry must not hide the folder shell."""
-        from aitracker import registry
+        from bob import registry
         pt = term_vt.Pty(tid="af3", pid=42424, fd=99)
         pt.folder, pt.session, pt.forked = True, "A", True
         pt.fg, pt.fg_pending = {"session": "A", "exact": "A", "started": time.time(), "mode": "resume"}, True
@@ -1088,7 +1088,7 @@ class TestAttachedPtyForeground(unittest.TestCase):
             self.assertIs(registry._attached_pty("A"), pt)
 
     def test_a_fork_tagged_claim_is_not_reported_as_the_session(self):
-        from aitracker import registry
+        from bob import registry
         pt = term_vt.Pty(tid="af4", pid=42424, fd=99)
         pt.folder, pt.session, pt.forked = True, "A", True
         pt.fg, pt.fg_pending = {"session": "A", "mode": "resume", "forked": True}, True
@@ -1110,7 +1110,7 @@ class TestAttachedPtyForeground(unittest.TestCase):
         self.assertTrue(seen["fg"].get("forked"))
 
     def test_a_dedicated_new_pty_is_not_its_opener_sessions_terminal(self):
-        from aitracker import registry
+        from bob import registry
         pt = term_vt.Pty(tid="af2", pid=42424, fd=99)
         pt.session, pt.mode = "A", "new"
         term_vt.PTYS["af2"] = pt
@@ -1436,7 +1436,7 @@ class TestSessionPtyIgnoresStaleFolderFg(_OpenFixtureBase):
                                side_effect=lambda pt, d: typed.append(d) or True), \
              mock.patch.object(term_vt, "_start_backstop", return_value=True), \
              mock.patch.object(term_vt, "INJECT_KEY_GAP", 0), \
-             mock.patch("aitracker.providers.claude.live_identities", return_value=(
+             mock.patch("bob.providers.claude.live_identities", return_value=(
                  ([{"sid": "S1", "pgid": tcgetpgrp, "tty": "ttys1", "parked": False}]
                   if tcgetpgrp != fixture.pid else []), {fixture.pid: "ttys1"})), \
              mock.patch.object(term_vt.os, "tcgetpgrp", return_value=tcgetpgrp):

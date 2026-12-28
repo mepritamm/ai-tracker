@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 

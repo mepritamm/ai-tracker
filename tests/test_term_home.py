@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate
-from aitracker.providers import claude
+from bob import config, term_gate
+from bob.providers import claude
 
 
 def _write(path, rows):
@@ -90,23 +90,23 @@ class TestTailMemoCopyAndKey(_Base):
 class TestSessionCwdFastPath(_Base):
     def test_tail_cwd_without_parse_any(self):
         self.transcript("s3", [{"cwd": self.tmp}])
-        with mock.patch("aitracker.registry.parse_any", side_effect=AssertionError):
+        with mock.patch("bob.registry.parse_any", side_effect=AssertionError):
             self.assertEqual(term_gate.session_cwd("s3"), self.tmp)
 
     def test_tail_empty_falls_back(self):
         self.transcript("s4", [{"cwd": self.tmp, "pad": "x" * 120000}])   # one 120 KB line
-        with mock.patch("aitracker.registry.parse_any", return_value={"meta": {"cwd": self.tmp}}) as pa:
+        with mock.patch("bob.registry.parse_any", return_value={"meta": {"cwd": self.tmp}}) as pa:
             self.assertEqual(term_gate.session_cwd("s4"), self.tmp)
         self.assertEqual(pa.call_count, 1)
 
     def test_no_transcript_falls_back(self):
-        with mock.patch("aitracker.registry.parse_any", return_value={"meta": {"cwd": self.tmp}}) as pa:
+        with mock.patch("bob.registry.parse_any", return_value={"meta": {"cwd": self.tmp}}) as pa:
             self.assertEqual(term_gate.session_cwd("nope"), self.tmp)
         self.assertEqual(pa.call_count, 1)
 
     def test_meta_arg_never_reenters_parse_any(self):
         self.transcript("s5", [{"cwd": "x", "pad": "y" * 120000}])
-        with mock.patch("aitracker.registry.parse_any", side_effect=AssertionError):
+        with mock.patch("bob.registry.parse_any", side_effect=AssertionError):
             raw, br = term_gate.recorded_run_dir("s5", meta={"cwd": self.tmp, "gitBranch": "HEAD"})
         self.assertEqual((raw, br), (self.tmp, ""))
 

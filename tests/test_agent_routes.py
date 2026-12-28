@@ -7,9 +7,9 @@ import json
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import agent_cli as ac
-from aitracker import server as _server
+import bob.config as config
+from bob import agent_cli as ac
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 
 _CAND = {"stoppable": True, "daemon": False, "target": "S1", "tty": "t1", "session": "S1", "title": "My work",

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / 'aitracker/web/ext_vt.js'
+SRC = ROOT / 'bob/web/ext_vt.js'
 
 DOM = r'''
 class Element {
@@ -170,7 +170,7 @@ Promise.resolve().then(()=>{ui.next.fire('click');
         self.assertIn('vtfindhit--current', result['html'])
 
     def test_served_page_wires_find_into_both_renderers(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn('_createFindBar(toolbarEl, pane, this, false)', page)
         self.assertIn('_createFindBar(toolbarEl, pane, this, true)', page)

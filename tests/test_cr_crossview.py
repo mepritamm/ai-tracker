@@ -1,10 +1,10 @@
-"""Pins the control room's migration onto window.uiState (aitracker/web/app.js's shared
+"""Pins the control room's migration onto window.uiState (bob/web/app.js's shared
 cross-view UI-state store) for the fields the user's ruling named: the triage filter, the
 rail's search query and "live only" toggle, expanded agent groups, and the board's cap +
 show-all toggle.
 
 Idiom copied from tests/test_cr_logic.py (itself copied from test_page_bundle.py): build the
-REAL assembled page (aitracker.page.build_page()), extract the inlined <script> bundle, execute
+REAL assembled page (bob.page.build_page()), extract the inlined <script> bundle, execute
 it under a minimal stub DOM in Node, then reach into window.CR.board / window.uiState. Skips
 cleanly (not a failure) when node is unavailable.
 
@@ -35,7 +35,7 @@ NOW = 1_700_000_000  # fixed epoch seconds, matches tests/test_cr_logic.py's con
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

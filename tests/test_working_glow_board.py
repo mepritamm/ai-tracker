@@ -3,7 +3,7 @@ words: "for both sessions and the board have the glowing bulb always on for
 the working on the live sessions/board tile for those sessions such that
 that's easily identifiable").
 
-Scope: aitracker/web/ext_cr_board.css only (plus this test file) -- no JS
+Scope: bob/web/ext_cr_board.css only (plus this test file) -- no JS
 change was needed. The WORKING predicate itself
 (`isWorking(s, live) = live && (!s.ended || !!s.bg)`, ext_cr_board.js) and the
 class ext_cr_board.js already attaches for it were already correct and are
@@ -83,7 +83,7 @@ NOW = 1_700_000_000  # fixed epoch seconds, matches tests/test_cr_logic.py's own
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -413,7 +413,7 @@ class TestWorkingGlowCssDeclarations(unittest.TestCase):
         the orb pip AND the tile is completely invisible. This test resolves
         the token from the FULLY ASSEMBLED page (app.css + every ext_*.css
         concatenated into one <style>, exactly what a real browser parses --
-        see aitracker/page.py) and requires each definition to carry a
+        see bob/page.py) and requires each definition to carry a
         non-zero blur/spread radius AND a non-zero alpha channel, i.e. an
         actual box-shadow value, not a value that resolves to nothing."""
         # Strip comments first -- ext_cr.css's own --glow-working definitions

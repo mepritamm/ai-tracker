@@ -156,7 +156,7 @@ This is a defect in the PLAN, which I propagated verbatim because that was the i
 
 **Dispatched a fix agent (opus) onto the SAME branch** so Tier 1 stays one PR. Told explicitly
 not to add `GET /api/term/status` (Tier 2 is concurrently adding that path) and not to invent
-`TRACKER_TERMINAL_REMOTE` (that name belongs to Tier 3).
+`BOB_TERMINAL_REMOTE` (that name belongs to Tier 3).
 
 ## Tier 2 built — `c01d214`, 229 tests green
 
@@ -196,7 +196,7 @@ reviewer would have been disproportionate here.
 
 ## PR mechanics decided
 
-Remotes confirmed: `personal` (git@github-personal:mepritamm/ai-tracker.git) and the former work-org remote
+Remotes confirmed: `personal` (git@github-personal:mepritamm/bob.git) and the former work-org remote
 (archived — **skipping**, per the standing note).
 
 Branches are auto-named `worktree-agent-<id>`, which is unreadable in a PR list. Rather than
@@ -236,7 +236,7 @@ accepted.
 **A composition risk neither review was scoped to see, which I am flagging because it only shows
 up when you put the two tiers together:** `cat` is in the default allowlist and takes an absolute
 path, so it is an arbitrary file read as your uid. Tier 1's review proved the tunnel presents as
-loopback. Therefore `TRACKER_TERMINAL=1` + `make tunnel` + the password = anyone on the internet
+loopback. Therefore `BOB_TERMINAL=1` + `make tunnel` + the password = anyone on the internet
 with that password can `cat ~/.ssh/id_rsa`. Neither tier is wrong on its own; the combination is.
 
 **Dispatched a hardening agent (opus) on the SAME branch:**
@@ -256,7 +256,7 @@ with that password can `cat ~/.ssh/id_rsa`. Neither tier is wrong on its own; th
 **Branches are pushed. PRs are not created, and I cannot create them.**
 
 Both credentials available to this session resolve to `pmondal_work`, an **Enterprise Managed
-User**, which GitHub refuses to let open a PR on the personal `mepritamm/ai-tracker`:
+User**, which GitHub refuses to let open a PR on the personal `mepritamm/bob`:
 
     GraphQL: Unauthorized: As an Enterprise Managed User, you cannot access this content
     (createPullRequest)
@@ -325,7 +325,7 @@ same worktree — that would have raced the uncommitted edits it already has in 
 ## Gap A adversarial review (opus) — verdict HOLDS, no ship-blockers
 
 Unusually strong verification, and it ruled out the `sys.path` trap that fooled an earlier
-reviewer by asserting `aitracker.__file__` resolved inside the scratch tree on every run.
+reviewer by asserting `bob.__file__` resolved inside the scratch tree on every run.
 
 - **Claude did not regress.** 739 drill-down probes across 45 real `~/.claude/projects` sessions,
   all four route kinds, ids and paths harvested from the parsed sessions themselves:
@@ -507,7 +507,7 @@ The suites were not wrong; they tested what was written. The adversarial passes 
 
 1. **PR creation.** Both available credentials (`gh` keyring and another local tool's `.env`) resolve to
    `pmondal_work`, an Enterprise Managed User GitHub forbids from opening PRs on
-   `mepritamm/ai-tracker`. Authorize a `mepritamm` token and this finishes in one step.
+   `mepritamm/bob`. Authorize a `mepritamm` token and this finishes in one step.
 2. **Overrule candidates:** assumptions 6, 7, 8 above.
 3. **Tier 3.** Held. Do not build against §5 rule 4 — see the ERRATA in `terminal-tiers-plan.md`.
 4. **Recon A's liveness gap** — `/api/list` ships no server clock, so sidebar and detail disagree
@@ -516,7 +516,7 @@ The suites were not wrong; they tested what was written. The adversarial passes 
    routes, predates tonight, wants its own branch.
 6. **Accepted-by-design, not fixed:** `make`/`pytest`/`npm test` execute the project's own
    `Makefile`/`conftest.py`/scripts. A `setsid()` daemoniser still escapes `killpg`. Tier 2's
-   safety rests on `TRACKER_AUTH`, not on the allowlist.
+   safety rests on `BOB_AUTH`, not on the allowlist.
 
 ## Incident
 
@@ -534,7 +534,7 @@ same exposure was then found and closed in `term_run.spawn()` itself. Details ab
 `make check` on the INTEGRATED tree: **333 tests, `selfcheck ok`**. Each branch was green alone;
 this is the first proof they are green together.
 
-## End-to-end wiring proof (throwaway port 8899, `TRACKER_TERMINAL=1`, killed after)
+## End-to-end wiring proof (throwaway port 8899, `BOB_TERMINAL=1`, killed after)
 
 **Page assembly** — both tiers' assets inlined at startup, all three mounts present
 (`id=ext_launch`, `id=ext_run`, `id=ext_vt`).
@@ -571,26 +571,26 @@ Both tiers work end-to-end on the merged tree.
 - shared path-component sanitiser (closes the remaining `augment_ext` traversal; `auggie`'s is
   already closed by the Gap A merge)
 - liveness: `/api/list` carries the server clock
-- `tracker-push` skill rewritten for a single remote + both skills installed as symlinks
+- `bob-push` skill rewritten for a single remote + both skills installed as symlinks
 
 ## Skills reconciled + work-org remote retired
 
 **My premise was backwards.** I assumed the repo skill copy was authoritative because it is
 version-controlled. In fact:
 
-- `tracker-push`: the GLOBAL copy (Jul 15) was newer and already rewritten for a single remote,
+- `bob-push`: the GLOBAL copy (Jul 15) was newer and already rewritten for a single remote,
   but had dropped the EMU explanation for why `personal` is a direct push. The agent used the
   newer global structure and reinstated the EMU rationale with the verified error text.
-- `tracker-gap`: the REPO copy (Aug 17) was a strict superset (viewport/host-gating sections,
+- `bob-gap`: the REPO copy (Aug 17) was a strict superset (viewport/host-gating sections,
   `pins.json`/`notes.json`). The one unique sentence in the global copy was merged in, not
   discarded.
 
 Both now installed as symlinks `~/.claude/skills/tracker-{push,gap}` → the repo copies, so they
 cannot drift again. Backups of the pre-existing globals in `scratchpad/skills-backup/`.
 
-**`.claude/skills/tracker-push/` is gitignored** (`.gitignore:10-11`, with
-`tracker-add-contributor`). So the authoritative copy is NOT in git and will not survive a fresh
-clone. **User's call: leave it ignored.** `tracker-gap` IS tracked.
+**`.claude/skills/bob-push/` is gitignored** (`.gitignore:10-11`, with
+`bob-add-contributor`). So the authoritative copy is NOT in git and will not survive a fresh
+clone. **User's call: leave it ignored.** `bob-gap` IS tracked.
 
 **work-org remote retired, per the user's decision:**
 - `.git/hooks/pre-push` DELETED — it existed solely to block a LICENSE reaching the former work-org remote, so
@@ -655,7 +655,7 @@ Verified live on `main` after merge: `find_session` blocks `*`, `?`, and `../../
 I recommended a loopback gate with a second opt-in, on the grounds that Tier 3 is an
 **unrestricted shell** and `make tunnel` puts it on the public internet. The user overruled that
 explicitly, reasoning that the credentials and the tunnel URL are rotated anyway. **That is their
-call and it ships that way.** `TRACKER_TERMINAL=1` + `TRACKER_AUTH` remain required — the base
+call and it ships that way.** `BOB_TERMINAL=1` + `BOB_AUTH` remain required — the base
 gate stays; only the loopback restriction is dropped. The plan's §5 rule 4 and the ERRATA must be
 updated to record that this was decided, not overlooked.
 
@@ -703,12 +703,12 @@ Correctly, the agent added no new test: `test_bind_skips_busy_port` already cove
 a Makefile deletion is not unit-testable. An added test here would have been theatre.
 
 **Verified empirically by me**, because the agent hedged ("the port file *would* receive…"):
-occupied 8931, started the server, and got — server bound **8932**, `./aitracker/port` contains
+occupied 8931, started the server, and got — server bound **8932**, `./bob/port` contains
 **8932**, and the process holding 8931 **survived**. That last line is the whole point of the
 change.
 
 Two reporting inaccuracies, behaviour unaffected: the agent named the port file
-`~/.config/aitracker/port` (it is `aitracker/port`, as the README says), and it inferred the
+`~/.config/bob/port` (it is `bob/port`, as the README says), and it inferred the
 file-write rather than testing it.
 
 To fold in at integration: the new startup message dropped the `(Ctrl-C to stop)` hint.
@@ -779,9 +779,9 @@ have caused.
 
 | Branch | Owns |
 |---|---|
-| `…ab8bd7a0` port | `Makefile`, `aitracker/server.py` |
-| `…a761310f` emulator + routes | `aitracker/term_vt.py`, `tests/test_term_vt.py` |
-| `…ac215238` client | `aitracker/web/ext_vt.{js,css}`, `ext_launch.js`, `tests/test_term_vt_client.py` |
+| `…ab8bd7a0` port | `Makefile`, `bob/server.py` |
+| `…a761310f` emulator + routes | `bob/term_vt.py`, `tests/test_term_vt.py` |
+| `…ac215238` client | `bob/web/ext_vt.{js,css}`, `ext_launch.js`, `tests/test_term_vt_client.py` |
 
 ## VT emulator adversarial review — VERDICT: **REFUTED**, four ship-blockers
 
@@ -886,10 +886,10 @@ Real end-to-end: keys spelling `echo hi-from-tier3` produced row 7 = `"hi-from-t
 snapshot, distinct from row 6's echoed input line. Shell exited gracefully, `pgrep -P` empty.
 
 **Its honest answer on the security posture**, now in the module docstring: anyone who reaches the
-HTTP port and knows `TRACKER_AUTH` gets an unrestricted interactive shell as the server's OS user
+HTTP port and knows `BOB_AUTH` gets an unrestricted interactive shell as the server's OS user
 — localhost, LAN, or the far end of a Cloudflare tunnel alike, since cloudflared's requests also
-present as `127.0.0.1`. `TRACKER_AUTH` deserves root-password-level seriousness whenever
-`TRACKER_TERMINAL=1` is set.
+present as `127.0.0.1`. `BOB_AUTH` deserves root-password-level seriousness whenever
+`BOB_TERMINAL=1` is set.
 
 ## Emulator fixes dispatched (opus)
 
@@ -982,7 +982,7 @@ similar to the one which we have in the real terminal"* — a parity bar, not a 
 
 ## Assumptions taken without asking
 
-1. **Kept `TRACKER_TERMINAL` as an explicit off-switch** (`=0` disables) rather than deleting the
+1. **Kept `BOB_TERMINAL` as an explicit off-switch** (`=0` disables) rather than deleting the
    concept. "On by default" does not require making it impossible to turn off, and deleting the
    flag is the one irreversible reading.
 2. **Both new-terminal variants are real buttons**, not one behind a modifier — the answer said
@@ -1024,7 +1024,7 @@ Enter.
 does **not** call any API. It reads Claude Code's own `~/.claude/projects/**/*.jsonl` transcripts
 and sums the `usage` blocks (`cache_read_input_tokens` et al) that Claude Code writes itself.
 
-**ai-tracker already parses exactly those files.** So context usage is not a new data source at
+**bob already parses exactly those files.** So context usage is not a new data source at
 all — it is a field the Claude provider could emit on the existing shared session shape. That is
 dramatically cheaper than the "scrape the VT grid" approach I would otherwise have assumed, and it
 would work for every session in the sidebar, not only ones with a terminal open. Recorded here
@@ -1078,14 +1078,14 @@ have quietly halved where the button works.
 ## ⚠ On-by-default: a security regression, caught and narrowed — READ THIS ONE
 
 `079ef89` made the terminal on by default (correct, requested) but **also deleted the
-`TRACKER_AUTH` requirement outright** — `allowed()` became `bool(config.TERMINAL)`. A security
+`BOB_AUTH` requirement outright** — `allowed()` became `bool(config.TERMINAL)`. A security
 warning fired on the agent's output, and it was right.
 
 **Its justification, written into both `config.py` and `term_gate.py`, is factually false:**
 
-> "The only way to expose this server over the network is `make tunnel`, which requires TRACKER_AUTH."
+> "The only way to expose this server over the network is `make tunnel`, which requires BOB_AUTH."
 
-`aitracker/cli.py:38` reads `HOST` from the environment, and `cli.py:12` documents it as
+`bob/cli.py:38` reads `HOST` from the environment, and `cli.py:12` documents it as
 *"bind address (default 127.0.0.1; use 0.0.0.0 for LAN/Tailscale access)"*. The README lists
 Tailscale and LAN as first-class connectivity options beside the tunnel. So as committed,
 **`HOST=0.0.0.0 make serve` with no password serves an unauthenticated, unrestricted shell to the
@@ -1098,7 +1098,7 @@ authorized a default, not the removal of authentication. This is an unforeseen f
 unattended-run rule I took the narrower, reversible reading and am flagging it rather than
 shipping the wider one.
 
-**The correction dispatched:** on by default, but require `TRACKER_AUTH` whenever the server is
+**The correction dispatched:** on by default, but require `BOB_AUTH` whenever the server is
 bound off-loopback.
 
 | how it's started | terminal |
@@ -1107,7 +1107,7 @@ bound off-loopback.
 | `make tunnel` (auth mandatory) | **ON** |
 | `HOST=0.0.0.0` **with** auth | **ON** |
 | `HOST=0.0.0.0` **without** auth | **OFF** — the hole, closed |
-| `TRACKER_TERMINAL=0` | **OFF** |
+| `BOB_TERMINAL=0` | **OFF** |
 
 Every path the user described still has the terminal on. Only the case they did not consider —
 network-bound with no password — is refused, with an error that says how to fix it.
@@ -1244,7 +1244,7 @@ RIS decision, per field: `cursor_visible` → True, `bracketed_paste` → False 
 
 ## Live end-to-end proof (server started with NO env vars at all)
 
-    tty created            -> terminal works with no TRACKER_TERMINAL and no TRACKER_AUTH
+    tty created            -> terminal works with no BOB_TERMINAL and no BOB_AUTH
     snapshot keys          -> v, rows, cursor, alt, cursor_visible, bracketed_paste, bell
     live screen (10 rows)  -> "32".."40" + the shell prompt
     scrollback total       -> 124 retained lines
@@ -1310,7 +1310,7 @@ User reported, with a screenshot: resuming a live background-agent session shows
     Session 6db85a83-... is currently running as a background agent (bg). Use `claude agents`
     to find and attach to it, or add --fork-session to branch off a copy.
 
-**That is Claude Code's own refusal, not an ai-tracker gate.** The user wants the terminal to open
+**That is Claude Code's own refusal, not a bob gate.** The user wants the terminal to open
 anyway.
 
 Design: **one shared helper** building the resume argv, appending `--fork-session` when the session
@@ -1488,7 +1488,7 @@ of the first answer.
   whether the permission-rule message is fatal or merely a warning — if it is only a warning it is
   not a refusal at all and needs no fix.
 - **xterm.js switchable renderer** — raw-byte route teed off the existing reader thread (no second
-  PTY table), `TRACKER_TERM_RENDERER` server-owned and defaulting to `grid` so nothing changes
+  PTY table), `BOB_TERM_RENDERER` server-owned and defaulting to `grid` so nothing changes
   until opted in, plus the zoom-overlap fix applied to BOTH renderers.
 
 ## Command matrix — the research that overturned two of my beliefs
@@ -1546,12 +1546,12 @@ behaviour instead of breaking. Rejects "always fork" (silently branches every or
 ## xterm.js landed as a switchable renderer — `e9834bb`, 651 tests
 
 **Sourced locally, not downloaded**: copied from the sibling project's xterm build
-into `aitracker/web/vendor/` — `xterm.js` 6.0.0 MIT,
+into `bob/web/vendor/` — `xterm.js` 6.0.0 MIT,
 `xterm.css`, `addon-fit.js` 0.11.0 MIT. Each carries a header naming what it is, its version, the
 upstream package build path and its MIT notice. Dangling `sourceMappingURL` comments stripped since no
 `.map` was vendored.
 
-**The switch:** `TRACKER_TERM_RENDERER=grid|xterm`, default `grid`, read into
+**The switch:** `BOB_TERM_RENDERER=grid|xterm`, default `grid`, read into
 `config.TERM_RENDERER`, reported to the client via the pty response and `GET /api/term/renderer`.
 Server-owned per rule 5 — the client only ever reads it. A banner comment above `raw_stream()`
 states outright that two renderers is a deliberate exception to conventions rule 4, so it reads as
@@ -1672,7 +1672,7 @@ integration, which is a stronger test than the harness would have been.
 While cleaning up after a live test I found two `claude --resume eed23597-…` processes, assumed
 they were orphans from my own browser testing, killed them, **and only then** checked the parent.
 
-The parent (PID 9248) was `python3 -m aitracker` on port **8790** — `TUNNEL_PORT`, i.e. the user's
+The parent (PID 9248) was `python3 -m bob` on port **8790** — `TUNNEL_PORT`, i.e. the user's
 own `make tunnel` instance, running since 17:55. Those were terminals opened through the user's
 tunnel, most likely by them.
 
@@ -1776,7 +1776,7 @@ survives at zero because its value is the **string** `"0/0"` (truthy) while `cre
 is sent before the child emits a single byte. Anything learned by *watching output* — the backstop
 firing, a missing transcript — happens after that. So `notice` is always `null` in practice and the
 client's rendering path never triggers. Those events are not lost: they appear as a synthesized
-`[ai-tracker] note: …` line inside the terminal, plus a server log line. What is missing is a
+`[bob] note: …` line inside the terminal, plus a server log line. What is missing is a
 channel to push a late notice to the UI; the screen SSE stream is already open server→client and is
 the natural place, ~20 lines. Left undone because the user-visible outcome is already correct.
 
@@ -1883,7 +1883,7 @@ so there is one pattern to understand instead of two.
 ## The xterm path
 
 The raw-byte renderer consumes PTY bytes and never sees this JSON, so structured notices cannot
-reach it the same way. The `[ai-tracker] note: …` line stays written into the terminal itself
+reach it the same way. The `[bob] note: …` line stays written into the terminal itself
 precisely for that reason — it is what makes a notice visible on both renderers. Asked the server
 agent to state plainly which path gets which.
 
@@ -1945,7 +1945,7 @@ Literal captured frame:
 
 ## It corrected a claim I had made to the user
 
-I told the user the `[ai-tracker] note: …` line "is what makes a notice visible on both renderers."
+I told the user the `[bob] note: …` line "is what makes a notice visible on both renderers."
 **That was wrong**, and the agent established it by reading rather than assuming: `_feed_note()`
 writes into `pt.screen`, while `raw_stream()` only tees bytes read *off the fd*. So the xterm
 renderer gets **neither** the text line nor the structured notice — a user on that renderer who hits
@@ -2031,7 +2031,7 @@ dead-end modal body. Raising the number alone would only have moved that wall to
 
 **What landed, at the seam rather than twice:**
 
-- **`config.MAX_TERMS`** (`TRACKER_MAX_TERMS`, default **12**, clamped to `[1, 64]`) replaces the
+- **`config.MAX_TERMS`** (`BOB_MAX_TERMS`, default **12**, clamped to `[1, 64]`) replaces the
   hardcoded `term_vt.MAX_PTYS`. Referenced **late-bound** at the check site — `config.MAX_TERMS`,
   never copied into a module constant — so there is one source of truth, per CLAUDE.md.
 - **The 429 body now carries `terminals: [{tty, cmd, cwd, started}]`** (`_live_list()`). No new
@@ -2055,7 +2055,7 @@ localhost, so the reclaim rows ellipsise instead of overflowing and the ✕ carr
 the absence of `location.hostname` anywhere in `ext_vt.js`.
 
 **Proven live, not just unit-tested** — the honest-limitation note above does not apply here. With
-`TRACKER_MAX_TERMS=1` against a real server on a real session: open → `200`; second open → `429`
+`BOB_MAX_TERMS=1` against a real server on a real session: open → `200`; second open → `429`
 whose body named the holding tty, its `cmd` (`/bin/zsh -l`), `cwd` and `started`; `close` → `200
 {"ok":true,"closed":true}`; reopen → `200` with a fresh tty. Eleven new unit tests cover the
 late-bound cap, the 429 list, `_live_list` skipping finished PTYs, close's 404 / bad-body /
@@ -2090,7 +2090,7 @@ called `term_vt.close_pty` directly, and `close` was the only term route missing
 
 Also fixed from the same pass: the 250ms reclaim retry re-checks `activeSid` and overlay visibility
 before re-opening (it could otherwise re-open a modal the user had just dismissed, or hijack a
-different session opened in that window), and `TRACKER_MAX_TERMS` parsing gained the coverage it
+different session opened in that window), and `BOB_MAX_TERMS` parsing gained the coverage it
 had none of — default, both clamp ends, and the garbage-falls-back path.
 
 Held up under attack, stated plainly because the refutations above are: the gate on `close_pty` is

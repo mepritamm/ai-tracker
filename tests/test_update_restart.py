@@ -12,7 +12,7 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, pending, update
+from bob import config, pending, update
 
 
 class FlushLog(io.StringIO):
@@ -114,7 +114,7 @@ class RestartTests(unittest.TestCase):
             def remember_terminals(final=False):
                 order.append(("remember", final))
                 raise RuntimeError("boom")        # a failing recorder must not stop the exec
-        with mock.patch.dict(sys.modules, {"aitracker.term_vt": Rec}), \
+        with mock.patch.dict(sys.modules, {"bob.term_vt": Rec}), \
                 mock.patch.object(update, "_cloexec_all", lambda: order.append("cloexec")), \
                 mock.patch.object(update.os, "execv", side_effect=lambda *a: order.append("exec") or (_ for _ in ()).throw(OSError("x"))):
             update.restart_in_place(8790, held)
@@ -129,15 +129,15 @@ class RestartTests(unittest.TestCase):
             seen.update(path=path, argv=argv, text=out.getvalue(), flushes=out.flushes, locked=update._HELD is not None)
         with mock.patch.object(sys, "stdout", out), mock.patch.object(update.os, "execv", fake_exec), \
                 mock.patch.object(update, "_cloexec_all"), \
-                mock.patch.object(sys, "orig_argv", ["python3", "-m", "aitracker", "--x"], create=True):
+                mock.patch.object(sys, "orig_argv", ["python3", "-m", "bob", "--x"], create=True):
             update.restart_in_place(8791, held)
         self.assertEqual(seen["path"], sys.executable)
-        self.assertEqual(seen["argv"], ["python3", "-m", "aitracker", "--x"])
+        self.assertEqual(seen["argv"], ["python3", "-m", "bob", "--x"])
         self.assertIn("RECOVER ME", seen["text"])                       # printed before exec
         self.assertGreaterEqual(seen["flushes"], 2)                     # and flushed
         self.assertTrue(seen["locked"])                                 # locks held right up to exec
         self.assertEqual(os.environ["PORT"], "8791")
-        self.assertEqual(os.environ["TRACKER_NO_BROWSER"], "1")
+        self.assertEqual(os.environ["BOB_NO_BROWSER"], "1")
         self.m_stop.assert_called_once_with(keep_on=True)
 
     def test_fallback_argv_without_orig_argv(self):
@@ -154,7 +154,7 @@ class RestartTests(unittest.TestCase):
         finally:
             if had:
                 sys.orig_argv = saved
-        self.assertEqual(seen["argv"], [sys.executable, "-m", "aitracker", "--serve"])
+        self.assertEqual(seen["argv"], [sys.executable, "-m", "bob", "--serve"])
 
     def _assert_recovered(self, execv):                                         # E2-F4
         execv.assert_not_called()

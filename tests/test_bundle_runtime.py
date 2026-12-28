@@ -4,7 +4,7 @@
 The existing TestBundle proves the bundle runs (--version/--help/--selfcheck), but
 not that a ROUTE works. That gap let a real defect ship: server.py imported
 `CODES as DL_CODES`, bundle.py drops import lines, so /api/diff and /api/file
-raised NameError in dist/tracker.py while every bundle test stayed green.
+raised NameError in dist/bob.py while every bundle test stayed green.
 
 This module builds the bundle, loads it in-process, serves its Handler on an
 ephemeral port and exercises the deep-link routes end to end.
@@ -39,7 +39,7 @@ class BundleRuntimeTests(unittest.TestCase):
         if not os.path.exists(bundler):
             raise unittest.SkipTest("no bundler")
         runpy.run_path(bundler, run_name="__main__")
-        cls.dist = os.path.join(root, "dist", "tracker.py")
+        cls.dist = os.path.join(root, "dist", "bob.py")
         # exec into a real module dict: runpy.run_path returns a COPY, so the
         # flattened functions would not see the config globals we repoint below.
         mod = types.ModuleType("bundle_under_test")
@@ -52,7 +52,7 @@ class BundleRuntimeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         # Flattened config globals: point the app-owned error log at a temp file
-        # and force auth off (the developer's TRACKER_AUTH must not leak in).
+        # and force auth off (the developer's BOB_AUTH must not leak in).
         self.ns["DEEPLINK_ERRORS_FILE"] = os.path.join(self.tmp, "deeplink_errors.json")
         self.ns["AUTH"] = ""
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0),

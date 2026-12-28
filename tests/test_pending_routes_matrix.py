@@ -13,8 +13,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, pending
-from aitracker import server as _server
+from bob import config, pending
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 
 FWD = {"X-Forwarded-For": "203.0.113.9"}

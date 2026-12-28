@@ -10,8 +10,8 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import util
-from aitracker.providers import claude
+from bob import util
+from bob.providers import claude
 from tests.test_agent_cache import _asst, _tu
 from tests.test_narration import agent_report_rows
 
@@ -101,9 +101,9 @@ class TranscriptFoldIncremental(unittest.TestCase):
         self.path = os.path.join(self.tmp.name, 'session.jsonl')
         self.env = mock.patch.dict(os.environ)
         self.env.start(); self.addCleanup(self.env.stop)
-        os.environ.pop('AITRACKER_NO_PASS_CACHE', None)
-        os.environ.pop('TRACKER_FOLD', None)
-        os.environ['TRACKER_FOLD_VERIFY'] = '1'
+        os.environ.pop('BOB_NO_PASS_CACHE', None)
+        os.environ.pop('BOB_FOLD', None)
+        os.environ['BOB_FOLD_VERIFY'] = '1'
         with util._FOLD_LOCK:
             util._FOLD_CACHE.clear()
             util._FOLD_CACHE_BYTES = 0
@@ -194,7 +194,7 @@ class TranscriptFoldIncremental(unittest.TestCase):
                  mock.patch.object(claude, 'child_agent_sessions', return_value=[]), \
                  mock.patch('time.time', return_value=1800000000):
                 indexed = claude.parse_session(self.path)
-                with mock.patch.dict(os.environ, {'AITRACKER_NO_PASS_CACHE': '1'}):
+                with mock.patch.dict(os.environ, {'BOB_NO_PASS_CACHE': '1'}):
                     full = claude.parse_session(self.path)
                 self.assertEqual(full, indexed, seed)
         self.assertGreater(util.FOLD_STATS['inc'], 0)
@@ -293,7 +293,7 @@ class TranscriptFoldIncremental(unittest.TestCase):
     def test_kill_switch_keeps_hits_but_refolds_after_growth(self):
         self.write(b'{}\n')
         self.value()
-        with mock.patch.dict(os.environ, {'TRACKER_FOLD': '0'}):
+        with mock.patch.dict(os.environ, {'BOB_FOLD': '0'}):
             self.value()
             self.write(b'{}\n', 'ab')
             self.value()
@@ -352,7 +352,7 @@ class TranscriptFoldIncremental(unittest.TestCase):
                 return original(*args)
             finally:
                 done.set()
-        with mock.patch.dict(os.environ, {'TRACKER_FOLD_VERIFY': '0'}), mock.patch.object(util, '_fold_verify', side_effect=verified):
+        with mock.patch.dict(os.environ, {'BOB_FOLD_VERIFY': '0'}), mock.patch.object(util, '_fold_verify', side_effect=verified):
             self.write(b'{}\n'); self.value()
             self.write(b'{}\n', 'ab'); self.value()
             self.assertTrue(done.wait(10))
@@ -366,7 +366,7 @@ class TranscriptFoldIncremental(unittest.TestCase):
                 self.target = target
             def start(self):
                 self.target()
-        with mock.patch.dict(os.environ, {'TRACKER_FOLD_VERIFY': '0'}), \
+        with mock.patch.dict(os.environ, {'BOB_FOLD_VERIFY': '0'}), \
              mock.patch.object(util.threading, 'Thread', ImmediateThread):
             for i in range(9):
                 path = os.path.join(self.tmp.name, 'sample-%d' % i)
@@ -388,7 +388,7 @@ class TranscriptFoldIncremental(unittest.TestCase):
 
     def test_existing_disable_switch_refolds_every_call(self):
         self.write(b'{}\n')
-        with mock.patch.dict(os.environ, {'AITRACKER_NO_PASS_CACHE': '1'}):
+        with mock.patch.dict(os.environ, {'BOB_NO_PASS_CACHE': '1'}):
             self.value(); self.value()
         self.assertEqual(2, util.FOLD_STATS['full'])
         self.assertFalse(util._FOLD_CACHE)

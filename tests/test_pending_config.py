@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from aitracker import config
+from bob import config
 
 
 class IntervalParse(unittest.TestCase):
@@ -38,21 +38,21 @@ class KeysAndResolution(unittest.TestCase):
         self.assertFalse(config.VALIDATORS["PENDING_CLEAN"]("yes")[0])
 
     def test_defaults_and_precedence(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("TRACKER_PENDING_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BOB_PENDING_")}
         with mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(config.resolve_pending_interval({}), "90d")
             self.assertEqual(config.resolve_pending_clean({}), "dry-run")
-            os.environ["TRACKER_PENDING_INTERVAL"] = "2w"
-            os.environ["TRACKER_PENDING_CLEAN"] = "safe"
+            os.environ["BOB_PENDING_INTERVAL"] = "2w"
+            os.environ["BOB_PENDING_CLEAN"] = "safe"
             self.assertEqual(config.resolve_pending_interval({}), "2w")
             self.assertEqual(config.resolve_pending_clean({}), "safe")
             self.assertEqual(config.resolve_pending_interval({"PENDING_INTERVAL": "1m"}), "1m")
             self.assertEqual(config.resolve_pending_clean({"PENDING_CLEAN": "off"}), "off")
-            os.environ["TRACKER_PENDING_INTERVAL"] = "bogus"
-            os.environ["TRACKER_PENDING_CLEAN"] = "bogus"
+            os.environ["BOB_PENDING_INTERVAL"] = "bogus"
+            os.environ["BOB_PENDING_CLEAN"] = "bogus"
             self.assertEqual(config.resolve_pending_interval({"PENDING_INTERVAL": "7"}), "90d")
             self.assertEqual(config.resolve_pending_clean({}), "dry-run")
-            os.environ["TRACKER_PENDING_INTERVAL"] = "off"
+            os.environ["BOB_PENDING_INTERVAL"] = "off"
             self.assertEqual(config.resolve_pending_interval({}), "off")
 
     def test_apply_overrides_live(self):
@@ -67,7 +67,7 @@ class KeysAndResolution(unittest.TestCase):
     def test_paths(self):
         self.assertTrue(config.PENDING_FILE.endswith("pending.json"))
         self.assertTrue(config.PENDING_LOG.endswith("pending.log"))
-        self.assertEqual(config.PENDING_LOCK, os.path.join(os.path.expanduser("~"), ".ai-tracker-pending.lock"))
+        self.assertEqual(config.PENDING_LOCK, os.path.join(os.path.expanduser("~"), ".bob-pending.lock"))
         self.assertEqual(config.SCRATCH_ROOT, "/tmp/claude-%d" % os.getuid())
 
 

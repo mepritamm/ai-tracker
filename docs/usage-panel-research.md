@@ -148,7 +148,7 @@ Locally installed: Claude Code **2.1.326** (`~/.local/share/claude/versions/`) a
   - `--show-cost` (alias `--show-credits`): "Include cost/credit usage in print-mode output".
   - Probably computed locally (inferred).
 - **Local files:**
-  - `~/.augment/sessions/*.json` carry a per-exchange `billing_metadata` {`transaction_id`, `credits_consumed`, `cost_usd`, `usage_unit`, `effective_model_name`} (observed). ai-tracker already sums `cost_usd` at `aitracker/providers/auggie.py:607-610`.
+  - `~/.augment/sessions/*.json` carry a per-exchange `billing_metadata` {`transaction_id`, `credits_consumed`, `cost_usd`, `usage_unit`, `effective_model_name`} (observed). bob already sums `cost_usd` at `bob/providers/auggie.py:607-610`.
   - `~/.augment/session.json` is the login session (credentials). I did not inspect it, and no plan or usage file was found.
   - Nothing stores the account balance.
 - **APIs:**
@@ -196,5 +196,5 @@ Local evidence paths:
 - `/Users/pritammondal/.augment/sessions/1d6ef2cb-b1b4-4bea-83fa-b55c4a204cf5.json:111-117`: `billing_metadata` shape
 - `/Users/pritammondal/.claude/stats-cache.json`: key names
 - `/Users/pritammondal/.claude.json`: key names only
-- `/Users/pritammondal/Documents/Projects/AIengg/ai-tracker/.claude/worktrees/usage-panel/reports/claude-login-button-review.md:88`: observed `claude auth status` keys
-- `/Users/pritammondal/Documents/Projects/AIengg/ai-tracker/.claude/worktrees/usage-panel/aitracker/providers/auggie.py:607-610`: existing Auggie cost parsing
+- `/Users/pritammondal/Documents/Projects/AIengg/bob/.claude/worktrees/usage-panel/reports/claude-login-button-review.md:88`: observed `claude auth status` keys
+- `/Users/pritammondal/Documents/Projects/AIengg/bob/.claude/worktrees/usage-panel/bob/providers/auggie.py:607-610`: existing Auggie cost parsing

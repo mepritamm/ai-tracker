@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from aitracker import page
+from bob import page
 
 _WEB = os.path.join(os.path.dirname(page.__file__), "web")
 _HAS_NODE = shutil.which("node") is not None
@@ -163,7 +163,7 @@ realST(function () { console.log(JSON.stringify({scanning: last.scanning, n: las
         self.assertEqual(term.count("window.ExtModels.confirmRecreate("), 2)    # new-session spawn + external resume
 
     def test_plain_wrapper_label_is_server_owned_and_distinct(self):
-        from aitracker import models
+        from bob import models
         lab = models.plain_entry().get("label")
         self.assertTrue(lab and lab != "plain claude (no wrapper)" and lab != models.PLAIN)
         src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()

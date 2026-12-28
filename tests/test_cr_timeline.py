@@ -12,7 +12,7 @@
      — not a second, Control-Room-native dialog.
 
 Idiom copied from tests/test_cr_logic.py / tests/test_page_bundle.py: build the
-REAL assembled page (aitracker.page.build_page()), extract the inlined <script>
+REAL assembled page (bob.page.build_page()), extract the inlined <script>
 bundle, execute it in Node under a minimal stub DOM, then reach into
 window.CR.detail._internal for the exported pure derivations. Self-contained
 (does not import tests/test_cr_logic.py, which another session may be editing
@@ -37,7 +37,7 @@ sys.path.insert(0, _ROOT)
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -810,7 +810,7 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
         self.assertEqual(self.OUT["accLate"][0], self.OUT["accLate"][1])
 
     def test_classic_narration_resync_source_pin(self):
-        js = open(os.path.join(_ROOT, "aitracker", "web", "app.js"), encoding="utf-8").read()
+        js = open(os.path.join(_ROOT, "bob", "web", "app.js"), encoding="utf-8").read()
         self.assertIn("delta<0||delta>fresh.length", js)
         i = js.index("const moreNarr=async()=>{")
         self.assertIn("narrState!==st", js[i:i + 700])
@@ -818,7 +818,7 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
         self.assertNotIn("narrState.total=j.total", js[i:i + 900])
 
     def test_repaint_sites_wired_source_pins(self):
-        js = open(os.path.join(_ROOT, "aitracker", "web", "ext_cr_detail.js"), encoding="utf-8").read()
+        js = open(os.path.join(_ROOT, "bob", "web", "ext_cr_detail.js"), encoding="utf-8").read()
         tl = self._fn_slice(js, "function renderTimelineEntries")
         for needle in ("focusedQKey(scrollEl)", "refocusQ(scrollEl, fq)", "openAsks !== ui.timelineOpenAsks"):
             self.assertIn(needle, tl)
@@ -891,7 +891,7 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
         self.assertIn("→", a["a"])
         self.assertIn("<strong>x</strong>", a["a"])
         self.assertEqual(a["b"], "")
-        web = os.path.join(_ROOT, "aitracker", "web")
+        web = os.path.join(_ROOT, "bob", "web")
         dlg = open(os.path.join(web, "ext_cr_dialogs.css"), encoding="utf-8").read()
         self.assertRegex(dlg, r"\.cr \.cr-cfg-row-sub \{[^}]*11\.5px")
         css = open(os.path.join(web, "ext_cr_detail.css"), encoding="utf-8").read()
@@ -913,7 +913,7 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
         self.assertEqual(r["panel"].count('class="crd-answer cr-cfg-row-sub"'), 4)
 
     def test_pager_wired_on_click_key_and_state(self):
-        js = open(os.path.join(_ROOT, "aitracker", "web", "ext_cr_detail.js"), encoding="utf-8").read()
+        js = open(os.path.join(_ROOT, "bob", "web", "ext_cr_detail.js"), encoding="utf-8").read()
         for needle in ('case "qpage-go"', 'case "qpage-step"', "if (qPagerOnKey(ev, ui, node)) return;",
                        "qPage: {}", "ui.qPage = {}", "refocusQ(", "focusedQKey("):
             self.assertIn(needle, js)

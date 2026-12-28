@@ -5,7 +5,7 @@ import subprocess
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
-SCRIPT = os.path.join(ROOT, 'aitracker', 'web', 'ext_insights.js')
+SCRIPT = os.path.join(ROOT, 'bob', 'web', 'ext_insights.js')
 
 @unittest.skipUnless(shutil.which('node'), 'node required')
 class InsightsUiTests(unittest.TestCase):

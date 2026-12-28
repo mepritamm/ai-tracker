@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from aitracker import config, registry
+from bob import config, registry
 
 
 class LineageTests(unittest.TestCase):
@@ -147,7 +147,7 @@ class LineageRouteTests(unittest.TestCase):
     def test_authenticated_readonly_and_missing(self):
         import json
         from tests.test_tunnel_readonly import _RO
-        from aitracker import server
+        from bob import server
         fixture = _RO('runTest')
         fixture.setUp()
         try:
@@ -168,7 +168,7 @@ class LineageUITests(unittest.TestCase):
         import shutil
         import subprocess
         if not shutil.which('node'): self.skipTest('node unavailable')
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web', 'ext_cr_term.js')
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web', 'ext_cr_term.js')
         script = r'''
 const source = require('fs').readFileSync(process.argv[1], 'utf8');
 const fn = source.match(/  function _openLineageDialog\(\) \{[\s\S]*?\n  \}/)[0];
@@ -190,7 +190,7 @@ setTimeout(()=>{payload.onOpen('next'); console.log(JSON.stringify({url,count:pa
         import subprocess
         from tests.test_cr_dialogs_config_exec import _HARNESS
         if not shutil.which('node'): self.skipTest('node unavailable')
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web', 'ext_cr_dialogs.js')
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web', 'ext_cr_dialogs.js')
         head = _HARNESS.split('// server state')[0]
         script = head + r'''
 El.prototype.remove = function(){ if(this.parentNode) this.parentNode.removeChild(this); };

@@ -31,7 +31,7 @@ import subprocess
 import tempfile
 import unittest
 
-from aitracker import page
+from bob import page
 
 _HAS_NODE = shutil.which("node") is not None
 

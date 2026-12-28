@@ -244,7 +244,7 @@ class UsageTab(unittest.TestCase):
 
 @unittest.skipUnless(_HAS_NODE, "node not on PATH")
 class ServerTabBlocks(unittest.TestCase):
-    PEEK = {"key_set": True, "launcher_configured": False, "file": "/x/aitracker/config.json"}
+    PEEK = {"key_set": True, "launcher_configured": False, "file": "/x/bob/config.json"}
 
     def routes(self, **over):
         r = {"/api/usage/openrouter?peek=1": ok(self.PEEK), "/api/auggie/auth": ok({"available": True, "logged_in": True, "label": "Logged in · Augment", "error": "", "refreshing": False}),
@@ -258,7 +258,7 @@ class ServerTabBlocks(unittest.TestCase):
         self.assertNotIn("/api/usage/openrouter", r["gets"])
         self.assertNotIn("/api/usage/claude", r["gets"])
         self.assertIn("API key: set", r["text"])
-        self.assertIn("Saved to /x/aitracker/config.json (owner-only)", r["text"])
+        self.assertIn("Saved to /x/bob/config.json (owner-only)", r["text"])
         self.assertIn("Logged in · Augment", r["text"])
 
     def test_key_input_attributes_empty_and_cleared_after_success(self):

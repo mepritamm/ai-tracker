@@ -41,7 +41,7 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker.util import annotate_liveness, _local_path
+from bob.util import annotate_liveness, _local_path
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
@@ -73,7 +73,7 @@ class TestLocalPath(unittest.TestCase):
         # stored (providers/claude.py) -- without a session cwd to anchor it, judging
         # it against the SERVER PROCESS's cwd would be silently wrong, so it must come
         # back None (the same "can't judge it, don't probe it" answer as an http(s) URL).
-        self.assertIsNone(_local_path("aitracker/util.py"))
+        self.assertIsNone(_local_path("bob/util.py"))
         self.assertIsNone(_local_path("relative/sub/file.py"))
 
     def test_relative_path_is_anchored_to_the_given_cwd(self):
@@ -189,7 +189,7 @@ class TestAnnotateLiveness(unittest.TestCase):
             calls.append(p)
             return real_exists(p)
 
-        with mock.patch("aitracker.util.os.path.exists", side_effect=counting_exists):
+        with mock.patch("bob.util.os.path.exists", side_effect=counting_exists):
             out = annotate_liveness(files)
         self.assertEqual(sorted(calls), sorted([self.alive_path, self.dead_path]))  # exactly one each
         self.assertEqual(len(out), 2)  # both survive, deduped, neither dropped
@@ -293,9 +293,9 @@ class TestRegistrySeamDoesNotTouchCounts(unittest.TestCase):
     true created count and keep showing that file in the Files panel."""
 
     def setUp(self):
-        import aitracker.config as config
-        from aitracker import registry
-        from aitracker.providers import claude as C
+        import bob.config as config
+        from bob import registry
+        from bob.providers import claude as C
         self.config = config
         self.registry = registry
         self._snap = config.PROJECTS
@@ -353,9 +353,9 @@ class TestMalformedFilePathDoesNotBreakTheRoute(unittest.TestCase):
     function."""
 
     def setUp(self):
-        import aitracker.config as config
-        from aitracker import registry, server as _server
-        from aitracker.providers import claude as C
+        import bob.config as config
+        from bob import registry, server as _server
+        from bob.providers import claude as C
         self.config = config
         self.registry = registry
         self._C = C
@@ -473,7 +473,7 @@ class TestMalformedFilePathDoesNotBreakTheRoute(unittest.TestCase):
 # --------------------------------------------------------------------------------
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

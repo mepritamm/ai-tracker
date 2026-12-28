@@ -6,11 +6,11 @@ import os
 import tempfile
 import unittest
 
-import aitracker.config as config
-from aitracker.util import (collect_prs, prs_sorted, note_pr_states,
+import bob.config as config
+from bob.util import (collect_prs, prs_sorted, note_pr_states,
                             PR_CREATE_RE, PR_MERGED_RE, PR_CLOSED_RE)
-from aitracker.providers.claude import parse_session
-from aitracker.providers import auggie as _auggie
+from bob.providers.claude import parse_session
+from bob.providers import auggie as _auggie
 
 
 class TestCollectPrs(unittest.TestCase):

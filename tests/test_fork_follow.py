@@ -12,7 +12,7 @@ against real transcripts). What DOES link a fork to its parent: a forked session
 is a logical copy of the parent's message chain, so parent and child share the
 SAME `uuid` values on their early messages (an empirical scan of 1686 real
 transcripts across 3 repos found 8 genuine fork pairs, sharing 14-508 early uuids
-each, zero false positives at a >=3-shared-uuid threshold). See aitracker/store.py's
+each, zero false positives at a >=3-shared-uuid threshold). See bob/store.py's
 "fork lineage" section for the full rationale and the resolver itself.
 """
 import json
@@ -25,14 +25,14 @@ import unittest
 import uuid as uuidlib
 from unittest import mock
 
-from aitracker import config, term_vt
-from aitracker import store as store_mod
-from aitracker.store import record_fork, resolve_fork_child, fork_parent_of, _load_forks
-from aitracker.registry import all_sessions, parse_any
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import augment_ext as _augment_ext
-from aitracker.providers import claude as _claude
-from aitracker.term_vt import Screen
+from bob import config, term_vt
+from bob import store as store_mod
+from bob.store import record_fork, resolve_fork_child, fork_parent_of, _load_forks
+from bob.registry import all_sessions, parse_any
+from bob.providers import auggie as _auggie
+from bob.providers import augment_ext as _augment_ext
+from bob.providers import claude as _claude
+from bob.term_vt import Screen
 
 
 def _u():

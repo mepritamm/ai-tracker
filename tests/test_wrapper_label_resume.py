@@ -7,8 +7,8 @@ import shutil
 import tempfile
 from unittest import mock
 
-from aitracker import config, gateway, models, registry, term_gate
-from aitracker.providers import claude
+from bob import config, gateway, models, registry, term_gate
+from bob.providers import claude
 from tests.test_models import _Resume, SID, MIX_TEXT, OR_TEXT, YAML_TEXT
 
 
@@ -267,7 +267,7 @@ class TestWrapperResolver(_Resume):
         evil = self.wrapper("claude-evil", MIX_TEXT, where=evil_dir)
         with self.assertRaisesRegex(models.ModelError, "not found by the scan"):
             models.resume_plan(SID, choice=evil)
-        from aitracker import term_vt, term_launch
+        from bob import term_vt, term_launch
         from tests.test_folder_terminal import _FakeHandler
         body = {"session": SID, "mode": "resume", "resume_wrapper": evil}
         with mock.patch.object(term_gate, "guard", return_value=True), mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), mock.patch.object(term_gate, "place", return_value={"shell": self.tmp}), mock.patch.object(term_vt, "_background_target", return_value=""), mock.patch.object(term_launch, "_background_target", return_value=""), mock.patch.object(term_launch, "_local_caller", return_value=(True, "")), mock.patch.object(models, "spawn_gate") as gate, mock.patch.object(term_launch, "build_script") as script:
@@ -378,7 +378,7 @@ class TestWrapperResolver(_Resume):
         self.assertEqual(shlex.split(meta["resume_cmd"]), argv)
 
     def test_stale_gateway_path_refuses_before_launch(self):
-        from aitracker import term_vt, term_launch
+        from bob import term_vt, term_launch
         from tests.test_folder_terminal import _FakeHandler
         outside = os.path.join(self.tmp, "external")
         os.makedirs(outside)
@@ -450,7 +450,7 @@ class TestWrapperResolver(_Resume):
         self.assertEqual(registry.resume_cmd_or_plain(SID, "claude-opus-5-5"), "")
 
     def test_upgrade_restart_keeps_live_resolved_wrapper(self):
-        from aitracker import agent_cli, term_vt
+        from bob import agent_cli, term_vt
         other = self.two_mix()
         self.route(SID)
         pt = term_vt.Pty(tid="fake", pid=1234, fd=9, cwd=self.tmp)
@@ -480,7 +480,7 @@ class TestWrapperResolver(_Resume):
         """The proxy_cycle/agent-restart pre-check (term_vt upgrade_candidates -> term_gate.resume_plan -> _resume_argv):
         a blank role on a wrapper default the key no longer lists must make the pane NOT stoppable, so the cycle never
         stops a session it could not resume."""
-        from aitracker import accounts, term_vt
+        from bob import accounts, term_vt
         self.route(SID)
         models.record_session(SID, self.mix_path, {})
         pt = term_vt.Pty(tid="fake", pid=1234, fd=9, cwd=self.tmp)
@@ -505,7 +505,7 @@ class TestWrapperResolver(_Resume):
         self.assertEqual(row["command"], [])
 
     def test_every_resume_seam_uses_the_resolver(self):
-        from aitracker import term_vt, term_launch
+        from bob import term_vt, term_launch
         from tests.test_folder_terminal import _FakeHandler
         self.session(SID, "claude-opus-5-5")
         self.route(SID)
@@ -532,7 +532,7 @@ class TestWrapperResolver(_Resume):
             self.assertIn(expected, script.call_args.args[4])
 
     def test_daemon_row_uses_transcript_not_model_arg(self):
-        from aitracker import term_vt
+        from bob import term_vt
         p = self.wrapper("claude-or", OR_TEXT)
         config.OPENROUTER_LAUNCHER = p
         models.discover(refresh=True, wait=True)
@@ -771,12 +771,12 @@ class TestResumeChoiceTerminal(_Launch):
         models.record_session(SID, self.mix_path, {"main": "or-high"})
 
     def resume(self, **extra):
-        from aitracker import term_vt
+        from bob import term_vt
         with mock.patch.object(term_gate, "place", return_value={"shell": self._tmpdir}), mock.patch.object(term_vt, "_background_target", return_value=""):
             return self._open(dict({"session": SID, "mode": "resume"}, **extra))
 
     def test_resume_choice_overrides_once_and_writes_nothing(self):
-        from aitracker import term_vt
+        from bob import term_vt
         with open(config.MIX_FILE, "rb") as f:
             before = os.stat(config.MIX_FILE).st_mtime_ns, f.read()
         (body, code), injected = self.resume(resume_wrapper=self.mine)
@@ -875,7 +875,7 @@ class TestWrapperRoute(_ServerCase):
         self.assertIsNone(data["meta"]["wrapper"])
 
     def test_session_wrapper_route(self):
-        from aitracker import server
+        from bob import server
         path = _write_claude(SID)
         with open(path, "a") as f:
             f.write(json.dumps({"type": "api-request-route", "provider": "anthropic", "credential": "login"}) + "\n")
@@ -887,7 +887,7 @@ class TestWrapperRoute(_ServerCase):
         self.assertIsNone(self._get_json("/api/session/wrapper?id=auggie:unknown")[1]["wrapper"])
 
     def test_session_wrapper_carries_blocked_defaults_and_pending(self):
-        from aitracker import accounts
+        from bob import accounts
         self._mix_session()
         with mock.patch.object(accounts, "openrouter_listed", return_value=([], False)):
             status, cold = self._get_json("/api/session/wrapper?id=" + SID)
@@ -952,7 +952,7 @@ class TestWrapperRoute(_ServerCase):
         self.assertEqual(result["models_kind"], "mix")
 
     def test_session_models_route_saves_and_guards(self):
-        from aitracker import server as srv
+        from bob import server as srv
         path = self._mix_session()
         body = {"id": SID, "wrapper": path, "roles": {"main": "claude-opus-5-5"}}
         status, out = self._post("/api/session/models", body)

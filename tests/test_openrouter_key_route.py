@@ -11,8 +11,8 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import accounts, config, schedule
-from aitracker import server as _server
+from bob import accounts, config, schedule
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 from tests.test_pending_routes_matrix import _RemotePeer, FWD
 
@@ -131,7 +131,7 @@ class KeyRouteTests(_ServerCase):
     def test_openrouter_enabled_flag_and_no_key_models_route(self):
         """Revision 3: GET /api/config carries the server's OPENROUTER_ENABLED (no key -> False, after a save -> True),
         and GET /api/models with no key serves only plain claude, whatever the scan found."""
-        from aitracker import models
+        from bob import models
         _st, raw = self.call("GET", "/api/config")
         self.assertIs(json.loads(raw)["OPENROUTER_ENABLED"], False)
         mix = {"path": "/x/claude-mix", "name": "claude-mix", "kind": "mix", "aliases": [], "pickable": ["main"]}

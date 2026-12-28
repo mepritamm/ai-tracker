@@ -23,11 +23,11 @@ import unittest
 from unittest import mock
 import urllib.parse
 
-import aitracker.config as config
-from aitracker import server as _server
-from aitracker import gateway
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
+import bob.config as config
+from bob import server as _server
+from bob import gateway
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
 
 
 # ---------------------------------------------------------------------------
@@ -49,7 +49,7 @@ def _snap():
     s = {k: getattr(config, k) for k in _PATHS}
     s["AUTH"] = config.AUTH
     s["_cfg"] = {k: getattr(config, k) for k in _CFG_ATTRS}
-    s["_max_terms_env"] = os.environ.get("TRACKER_MAX_TERMS")
+    s["_max_terms_env"] = os.environ.get("BOB_MAX_TERMS")
     return s
 
 
@@ -60,9 +60,9 @@ def _restore(s):
     for k, v in s["_cfg"].items():
         setattr(config, k, v)
     if s["_max_terms_env"] is None:
-        os.environ.pop("TRACKER_MAX_TERMS", None)
+        os.environ.pop("BOB_MAX_TERMS", None)
     else:
-        os.environ["TRACKER_MAX_TERMS"] = s["_max_terms_env"]
+        os.environ["BOB_MAX_TERMS"] = s["_max_terms_env"]
     _auggie._AUGGIE_LIST_CACHE.clear()
     _claude._META_CACHE.clear()
 
@@ -71,7 +71,7 @@ def _empty_env():
     """Repoint every data path (and CONFIG_FILE) at fresh temp locations. CONFIG_FILE is
     a tempfile.mktemp() path -- deliberately never created here, so _load_json(CONFIG_FILE,
     {}) sees no pre-existing overrides and every test starts from the built-in defaults.
-    config.AUTH is force-cleared: TRACKER_AUTH is exported in the shell this runs in (a
+    config.AUTH is force-cleared: BOB_AUTH is exported in the shell this runs in (a
     real value a real developer set for their own dashboard), and config.AUTH is a plain
     module constant resolved once at import time -- so it does NOT pick up a later
     os.environ change. Every existing test class that needs unauthenticated routes
@@ -219,7 +219,7 @@ class TestApiConfigWrite(_ServerCase):
 
     def setUp(self):
         super().setUp()
-        os.environ.pop("TRACKER_MAX_TERMS", None)   # clean baseline for the precedence test
+        os.environ.pop("BOB_MAX_TERMS", None)   # clean baseline for the precedence test
 
     def test_bypass_permissions_round_trip_and_applies_live(self):
         self.addCleanup(setattr, config, "BYPASS_PERMISSIONS", config.BYPASS_PERMISSIONS)
@@ -305,18 +305,18 @@ class TestApiConfigWrite(_ServerCase):
         # never wrote a config.json at all for a rejected key
         self.assertFalse(os.path.exists(config.CONFIG_FILE))
 
-    def test_tracker_auth_is_rejected_even_though_its_not_a_typo(self):
-        """THE most important assertion in this file. TRACKER_AUTH gates every route with
+    def test_bob_auth_is_rejected_even_though_its_not_a_typo(self):
+        """THE most important assertion in this file. BOB_AUTH gates every route with
         HTTP Basic Auth (server.py's config.AUTH) -- but it is DELIBERATELY EXCLUDED from
         config.EDITABLE (see config.py's comment beside `AUTH = os.environ.get(...)`)
         because writing a password typed into a Config-dialog form into a plaintext
         config.json, on a server that may be reachable over a tunnel, is a real security
         regression, not a convenience. This must 400 exactly like any other unknown key --
         proving the dialog can never persist a credential to disk."""
-        st, j = self._post("/api/config", {"key": "TRACKER_AUTH", "value": "someone:newpass"})
+        st, j = self._post("/api/config", {"key": "BOB_AUTH", "value": "someone:newpass"})
         self.assertEqual(st, 400)
         self.assertEqual(j["error"], "unknown config key")
-        self.assertEqual(j["key"], "TRACKER_AUTH")
+        self.assertEqual(j["key"], "BOB_AUTH")
         # ...and no config.json was written with the attempted credential in it
         self.assertFalse(os.path.exists(config.CONFIG_FILE))
         # config.AUTH itself (the live gate) is completely unaffected by the rejected write
@@ -340,8 +340,8 @@ class TestApiConfigWrite(_ServerCase):
         st, j = self._get_json("/api/config")
         self.assertEqual(j["MAX_TERMS"], {"value": 12, "overridden": False, "restart": False})
 
-        # 2) TRACKER_MAX_TERMS set, still no config.json override -> env wins over default
-        os.environ["TRACKER_MAX_TERMS"] = "7"
+        # 2) BOB_MAX_TERMS set, still no config.json override -> env wins over default
+        os.environ["BOB_MAX_TERMS"] = "7"
         st, j = self._get_json("/api/config")
         self.assertEqual(j["MAX_TERMS"], {"value": 7, "overridden": False, "restart": False})
 
@@ -472,7 +472,7 @@ class TestApiConfigUiView(_ServerCase):
 
 class TestApiSearchWholeStack(_ServerCase):
     def test_search_hit_shape_matches_what_the_client_reads(self):
-        """ext_cr_board.js's search-hit handling (aitracker/web/ext_cr_board.js, the comment
+        """ext_cr_board.js's search-hit handling (bob/web/ext_cr_board.js, the comment
         above scheduleSessionsSearch's fetch) states the exact shape a raw /api/search hit
         carries: {id, project, title, agent, matches, snippet, inQuery, titleMatch, mtime}.
         Assert the real HTTP response carries exactly those fields, nothing more/less."""
@@ -840,7 +840,7 @@ class TestGatewayEndToEnd(_ServerCase):
     def test_pty_and_external_open_report_unconfigured(self):
         # With an OpenRouter key saved (the gateway choice exists); with none, new sessions run on Anthropic
         # (tests.test_pending_pty_prompt...test_no_key_openrouter_gateway_runs_plain_claude).
-        from aitracker import gateway
+        from bob import gateway
         p = mock.patch.object(gateway, "openrouter_enabled", return_value=True)
         p.start()
         self.addCleanup(p.stop)
@@ -876,7 +876,7 @@ class TestGatewayEndToEnd(_ServerCase):
 # Remove session (hidden.json, sticky)
 # =============================================================================
 
-from aitracker import registry as _registry
+from bob import registry as _registry
 
 
 class TestRemoveSession(_ServerCase):

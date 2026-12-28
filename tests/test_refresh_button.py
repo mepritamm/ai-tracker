@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 
 
 def _fn_body(src, name):
@@ -183,7 +183,7 @@ class RefreshBehaviourTest(unittest.TestCase):
     def test_help_lists_r_shortcut(self):
         # Setup and Help's shortcuts are server content now (GET /api/help),
         # not a literal in the served page.
-        from aitracker import help_content
+        from bob import help_content
         self.assertIn(["r", "Refresh now"], help_content.REFERENCE["shortcuts"])
         self.assertNotIn("['r', 'Refresh now']", self.page)
 

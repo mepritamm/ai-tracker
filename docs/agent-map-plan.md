@@ -30,7 +30,7 @@ Pipeline (global CLAUDE.md rule 3): plan (opus agent) → user agreement → imp
 
 ## Existing code (from Explore/haiku legs)
 
-- `aitracker/providers/claude.py:849-947` `parse_agents` → detail `agents_bg` rows `{id, aid, wf, task, last, ts, tools, running, model}`.
+- `bob/providers/claude.py:849-947` `parse_agents` → detail `agents_bg` rows `{id, aid, wf, task, last, ts, tools, running, model}`.
 - `claude.py:522-555` `child_agent_sessions` → detail `agent_sessions` `{id, title, wt, running, mtime, runs}`.
 - `claude.py:568-575` list dict `parentId`, `agent`.
 - `server.py:401-408` `/api/agent?id=&agent=` → `agent_detail`.
@@ -114,13 +114,13 @@ Both legs: **REFUTED as written**; design sound, defects below. Main thread re-c
 
 ### Reconciled clean plan (replaces "Technical" above)
 
-**Server — `aitracker/providers/claude.py`**
+**Server — `bob/providers/claude.py`**
 1. `_ctx_occupancy(u)` = input+cache_creation+cache_read (each `or 0`); root `context.current` (~1385) switches to it.
 2. `parse_agents` (952): per file read sidecar `af[:-6]+".meta.json"` (try → `{}`); in the loop, **before** the `message` check: SubagentStop attachment ⇒ `n_stop+=1; stop_after=True; seg close`; after a message row: `stop_after=False`, `first_ts`, segment open, last usage block, `spawned[tool_use.id]=aid` for `Agent`/`Task`. Row adds: `parent` (spawned lookup, guarded → ""), `depth` (spawnDepth → visited-set chain → 1), `desc` (sidecar description → `task[:80]`), `type`, `model_req`, `model_label`, `ctx_tok` (int|None), `started`, `ended`, `dur_s` (active segments), `state` ∈ {running, done}. `running`, `model`, sort, hb unchanged.
 3. `child_agent_sessions`: `model` (+ `model_label`) in both branches.
 4. Auggie: no code.
 
-**UI — `aitracker/web/`**
+**UI — `bob/web/`**
 5. `ext_cr_dialogs.js`: hoisted pure `agentMapModel(session)` → `{root, nodes(tree by parent), sessions, counts by model_label family, running}`; hoisted `renderAgentMap(payload)` = `buildChrome('agent-map','Agent map','agent',title,true)` + `.cr-dialog-map`; left root card (`meta.model_label`, `context.current`), right tree, "Agent sessions" group; click agent → `open('agent-transcript',{sessionId, agentId})`; click session → `onOpenSession(id)`+close; `applySession` (both payload shapes; sid mismatch ⇒ close; repaint preserving focused `data-aid` + scrollTop); "Hide finished" toggle; returns `{…, update: applySession, wantsSession:true}`. `open()` records `wantsSession`; `update()` refuses `kind:'session'` unless opted in. REGISTRY entry. CSS in `ext_cr_dialogs.css` (no globs in comments).
 6. `ext_cr_boot.js` (~1028): separate try → `CR.dialogs.update({kind:'session', sid: cur, session: d})`.
 7. `ext_cr_detail.js`: `.crd-id-row3` button under the title, painted in renderHeader (count span only); `CR.detail.fmt = {k: fmtK, durMs: fmtDurMs}`; `case "agent-map"` → `ctx.dialog('agent-map', {sessionId: cur||ui.sid, session: ui.lastSession, focus, onOpenSession})`; panel link after empty check + per-row `map` link.
@@ -208,7 +208,7 @@ Where they conflict, the later table wins. Field names fixed: agent row `parent,
 ## Build log
 
 **Wave 1 (3× sonnet, parallel, disjoint files) — 2026-11-02**
-- **S server** (`claude.py`, `auggie.py`, `augment_ext.py`): golden test frozen from base first (green before + after); `_ctx_occupancy`; 4d `("Task","Agent")` + `tool`; `_agent_file_pass` + `_AGENT_CACHE` (lock, pop-before-set, cap 2000, kill-switch `AITRACKER_NO_AGENT_CACHE=1`); new row fields (`started`/`ended` are ISO strings like `ts`; open segment ends at `now` if running else last message); `child_agent_sessions` model/model_label; `_mtime_bg_n` + `agent_files_n` (Auggie 0); `agent_detail.tail`. Tests: `test_agent_map.py` 22, `test_agent_cache.py` 8, selfcheck line. Red-proofs: aliasing, stop detection. **`parse_agents` 132-agent session: 3.554s cold → 0.002–0.003s warm.**
+- **S server** (`claude.py`, `auggie.py`, `augment_ext.py`): golden test frozen from base first (green before + after); `_ctx_occupancy`; 4d `("Task","Agent")` + `tool`; `_agent_file_pass` + `_AGENT_CACHE` (lock, pop-before-set, cap 2000, kill-switch `BOB_NO_AGENT_CACHE=1`); new row fields (`started`/`ended` are ISO strings like `ts`; open segment ends at `now` if running else last message); `child_agent_sessions` model/model_label; `_mtime_bg_n` + `agent_files_n` (Auggie 0); `agent_detail.tail`. Tests: `test_agent_map.py` 22, `test_agent_cache.py` 8, selfcheck line. Red-proofs: aliasing, stop detection. **`parse_agents` 132-agent session: 3.554s cold → 0.002–0.003s warm.**
 - **M dialog** (`ext_cr_dialogs.js/.css`): hoisted `agentMapModel`, `agentMapSubtitle`, `agentPaneModel`, `paneNeedsFetch`, `renderAgentMap`; seams `onDocKeydown`/`open`/`update`; REGISTRY `agent-map`; CSS. Test `test_cr_agent_map_ui.py` 12 (+ seam test 6 green), incl. `node --check` of the assembled script. Red-proof: update() guard. DOM rendering not exercised by tests.
 - **E entry points** (`ext_cr_boot.js`, `ext_cr_detail.js/.css`, `ext_cr_board.js/.css`): drill `toMap` gate on all 3 exits; session broadcast (sid = `meta.sessionId || d.id`); `.crd-id-row3` "Open agent map · N"; `CR.detail.fmt`; `case agent-map`; panel link + per-row map; Sessions group; timeline verb; j/k guard; board `openMap`, chip retarget, `cr-rail-map`, `cr-tile-map`. Test `test_cr_agent_map_entry.py` 8. Red-proof: `.catch` gate.
 
@@ -251,7 +251,7 @@ Where they conflict, the later table wins. Field names fixed: agent row `parent,
 - `agent_files_n` counts agent files only — a session whose only agents are SDK child sessions gets no tile/rail button (header button + panel still work).
 - Classic UI has no agent map (scope was the Control Room).
 
-## Follow-up round via /tracker-gap (user: "implement the plan with /tracker-gap and then /tracker-push")
+## Follow-up round via /bob-gap (user: "implement the plan with /bob-gap and then /bob-push")
 
 Plan (Plan agent / opus); integrator accepted as written; product call: tile/rail count includes grouped child sessions (matches header).
 - **G1** no-text label — client only: `agentPaneModel` gains `emptyText` = "No text output" when `node.state==='done' && !(detail&&detail.running)`, else "(no output yet)"; `paintPaneBody` uses `pm.lastOutput || pm.emptyText`. Real case: aid a7e85fae652a1bb54 (only text block is the prompt). Tests: pure `test_pane_empty_text_by_state` + fake-DOM `test_i_done_agent_without_text_says_no_text_output`.

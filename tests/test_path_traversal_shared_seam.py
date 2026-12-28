@@ -1,4 +1,4 @@
-"""Path-traversal guard, moved to the shared seam (aitracker.util.safe_path_component)
+"""Path-traversal guard, moved to the shared seam (bob.util.safe_path_component)
 and applied to every provider that joins a URL-sourced sid into a filesystem path or
 a glob pattern: Auggie (`auggie:<id>`), the Augment VSCode/Cursor extension
 (`augment-vscode:<ws>:<uuid>` / `augment-cursor:<ws>:<uuid>`), and Claude (bare sid,
@@ -15,10 +15,10 @@ import shutil
 import tempfile
 import unittest
 
-from aitracker import config, registry
-from aitracker.util import safe_path_component
-from aitracker.providers import auggie as A
-from aitracker.providers.augment_ext import AugmentVscodeProvider
+from bob import config, registry
+from bob.util import safe_path_component
+from bob.providers import auggie as A
+from bob.providers.augment_ext import AugmentVscodeProvider
 
 
 # --------------------------------------------------------------- the shared helper
@@ -177,16 +177,16 @@ class TestClaudeGlobSid(unittest.TestCase):
         config.PROJECTS = self._proj
 
     def test_star_sid_does_not_disclose_an_arbitrary_sibling_session(self):
-        from aitracker.providers.claude import find_session
+        from bob.providers.claude import find_session
         self.assertIsNone(find_session("*"))
 
     def test_glob_class_sid_is_rejected(self):
-        from aitracker.providers.claude import find_session
+        from bob.providers.claude import find_session
         self.assertIsNone(find_session("SECRET-sessio?"))
         self.assertIsNone(find_session("[S]ECRET-session"))
 
     def test_traversal_sid_cannot_escape_projects_root(self):
-        from aitracker.providers.claude import find_session
+        from bob.providers.claude import find_session
         outside = tempfile.mkdtemp()
         try:
             with open(os.path.join(outside, "outside.jsonl"), "w") as f:
@@ -197,11 +197,11 @@ class TestClaudeGlobSid(unittest.TestCase):
             shutil.rmtree(outside, ignore_errors=True)
 
     def test_legit_uuid_sid_still_resolves(self):
-        from aitracker.providers.claude import find_session
+        from bob.providers.claude import find_session
         self.assertIsNotNone(find_session("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"))
 
     def test_reaches_through_provider_and_registry(self):
-        from aitracker.providers.claude import ClaudeProvider
+        from bob.providers.claude import ClaudeProvider
         p = ClaudeProvider()
         self.assertIsNone(p.parse("*"))
         self.assertFalse(p.exists("*"))

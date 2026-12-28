@@ -1,4 +1,4 @@
-"""Tests for aitracker.term_run — Tier 2's allowlist, PTY capture, and the three caps.
+"""Tests for bob.term_run — Tier 2's allowlist, PTY capture, and the three caps.
 
 The load-bearing one is TestParseCmd.test_injection_semicolon: this feature is only defensible
 because there is no shell, and the allowlist is what keeps it that way.
@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 
-from aitracker import config, term_gate, term_run
+from bob import config, term_gate, term_run
 
 
 class _FakeHeaders:
@@ -78,12 +78,12 @@ class _NoInheritedGit:
 
 class TestParseCmd(unittest.TestCase):
     def setUp(self):
-        self._allow0 = os.environ.pop("TRACKER_TERM_ALLOW", None)
+        self._allow0 = os.environ.pop("BOB_TERM_ALLOW", None)
 
     def tearDown(self):
-        os.environ.pop("TRACKER_TERM_ALLOW", None)
+        os.environ.pop("BOB_TERM_ALLOW", None)
         if self._allow0 is not None:
-            os.environ["TRACKER_TERM_ALLOW"] = self._allow0
+            os.environ["BOB_TERM_ALLOW"] = self._allow0
 
     def test_allowlisted_two_word_prefix(self):
         self.assertEqual(_strip_c(term_run.parse_cmd("git status")), ["git", "status"])
@@ -146,10 +146,10 @@ class TestParseCmd(unittest.TestCase):
         # Without these two flags in argv the driver runs; see test_external_diff_driver_is_dead.
         self.assertEqual(_strip_c(term_run.parse_cmd("git diff")),
                          ["git", "diff", "--no-ext-diff", "--no-textconv"])
-        os.environ["TRACKER_TERM_ALLOW"] = "git show"      # not a shipped default; still hardened
+        os.environ["BOB_TERM_ALLOW"] = "git show"      # not a shipped default; still hardened
         self.assertEqual(_strip_c(term_run.parse_cmd("git show HEAD")),
                          ["git", "show", "--no-ext-diff", "--no-textconv", "HEAD"])
-        os.environ.pop("TRACKER_TERM_ALLOW")
+        os.environ.pop("BOB_TERM_ALLOW")
         # ... but only where git accepts them: `git status --no-ext-diff` is an unknown option.
         self.assertEqual(_strip_c(term_run.parse_cmd("git status")), ["git", "status"])
         self.assertEqual(_strip_c(term_run.parse_cmd("git branch")), ["git", "branch"])
@@ -206,14 +206,14 @@ class TestParseCmd(unittest.TestCase):
             term_run.parse_cmd('cat "unterminated')
 
     def test_env_override_replaces_default_set(self):
-        os.environ["TRACKER_TERM_ALLOW"] = "echo, uname -a"
+        os.environ["BOB_TERM_ALLOW"] = "echo, uname -a"
         self.assertEqual(term_run.parse_cmd("echo hi"), ["echo", "hi"])
         self.assertEqual(term_run.parse_cmd("uname -a"), ["uname", "-a"])
         with self.assertRaises(ValueError):      # the default set is replaced, not extended
             term_run.parse_cmd("git status")
 
     def test_env_override_newline_separated(self):
-        os.environ["TRACKER_TERM_ALLOW"] = "echo\nuname -a\n"
+        os.environ["BOB_TERM_ALLOW"] = "echo\nuname -a\n"
         self.assertEqual(term_run.allowlist(), ["echo", "uname -a"])
 
 
@@ -221,17 +221,17 @@ class TestSpawn(unittest.TestCase):
     """The Tier-2 equivalent of the feasibility spike: a real pty.fork + execvp round-trip."""
 
     def setUp(self):
-        self._allow0 = os.environ.pop("TRACKER_TERM_ALLOW", None)
+        self._allow0 = os.environ.pop("BOB_TERM_ALLOW", None)
 
     def tearDown(self):
-        os.environ.pop("TRACKER_TERM_ALLOW", None)
+        os.environ.pop("BOB_TERM_ALLOW", None)
         if self._allow0 is not None:
-            os.environ["TRACKER_TERM_ALLOW"] = self._allow0
+            os.environ["BOB_TERM_ALLOW"] = self._allow0
 
     def test_spawn_captures_output(self):
         # `echo` is deliberately NOT in the default allowlist -- widen it for this test via the
         # documented env override rather than weakening the shipped default.
-        os.environ["TRACKER_TERM_ALLOW"] = "echo"
+        os.environ["BOB_TERM_ALLOW"] = "echo"
         argv = term_run.parse_cmd("echo hi-from-pty")
         job = _drain(term_run.spawn(os.getcwd(), argv))
         self.assertTrue(job.done)
@@ -390,14 +390,14 @@ class TestSpawn(unittest.TestCase):
                              "inherited GIT_DIR retargeted the job: %r" % out[:200])
 
     def test_no_zombie_left_behind(self):
-        os.environ["TRACKER_TERM_ALLOW"] = "echo"
+        os.environ["BOB_TERM_ALLOW"] = "echo"
         job = _drain(term_run.spawn(os.getcwd(), term_run.parse_cmd("echo bye")))
         self.assertIsNotNone(job.rc)          # the reader thread reaped it
         with self.assertRaises(ChildProcessError):
             os.waitpid(job.pid, 0)            # ... so a second waitpid finds nothing
 
     def test_kill_stops_a_running_child(self):
-        os.environ["TRACKER_TERM_ALLOW"] = "sleep"
+        os.environ["BOB_TERM_ALLOW"] = "sleep"
         job = term_run.spawn(os.getcwd(), term_run.parse_cmd("sleep 30"))
         time.sleep(0.3)
         job.kill()
@@ -452,7 +452,7 @@ class TestRoutes(unittest.TestCase):
         term_run.JOBS.update(self._jobs0)
 
     def test_routes_are_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_POST["/api/term/run"], term_run.run)
         self.assertIs(server.EXTRA_POST["/api/term/kill"], term_run.kill)
         self.assertIs(server.EXTRA_GET["/api/term/stream"], term_run.stream)
@@ -549,7 +549,7 @@ class TestStreamAccounting(unittest.TestCase):
         self._jobs0 = dict(term_run.JOBS)
         term_run.JOBS.clear()
         term_run._STREAMS = 0
-        self._allow0 = os.environ.pop("TRACKER_TERM_ALLOW", None)
+        self._allow0 = os.environ.pop("BOB_TERM_ALLOW", None)
 
     def tearDown(self):
         config.TERMINAL, config.AUTH = self._terminal0, self._auth0
@@ -558,9 +558,9 @@ class TestStreamAccounting(unittest.TestCase):
         term_run.JOBS.clear()
         term_run.JOBS.update(self._jobs0)
         term_run._STREAMS = 0
-        os.environ.pop("TRACKER_TERM_ALLOW", None)
+        os.environ.pop("BOB_TERM_ALLOW", None)
         if self._allow0 is not None:
-            os.environ["TRACKER_TERM_ALLOW"] = self._allow0
+            os.environ["BOB_TERM_ALLOW"] = self._allow0
 
     class _Q:
         def __init__(self, q):
@@ -598,7 +598,7 @@ class TestStreamAccounting(unittest.TestCase):
     def test_one_viewer_leaving_does_not_end_the_other(self):
         # Deterministic reproduction of the premature-`end` bug: two viewers on one job, close
         # only the first, and the second used to be handed rc=-9 immediately.
-        os.environ["TRACKER_TERM_ALLOW"] = "sleep"
+        os.environ["BOB_TERM_ALLOW"] = "sleep"
         job = term_run.spawn(os.getcwd(), term_run.parse_cmd("sleep 30"))
         term_run.JOBS[job.id] = job
         a, b = _StreamHandler(), _StreamHandler()
@@ -632,12 +632,12 @@ class TestStreamAccounting(unittest.TestCase):
 
 class TestProcessGroupKill(unittest.TestCase):
     def setUp(self):
-        self._allow0 = os.environ.pop("TRACKER_TERM_ALLOW", None)
+        self._allow0 = os.environ.pop("BOB_TERM_ALLOW", None)
 
     def tearDown(self):
-        os.environ.pop("TRACKER_TERM_ALLOW", None)
+        os.environ.pop("BOB_TERM_ALLOW", None)
         if self._allow0 is not None:
-            os.environ["TRACKER_TERM_ALLOW"] = self._allow0
+            os.environ["BOB_TERM_ALLOW"] = self._allow0
 
     def test_kill_reaches_a_grandchild_that_ignores_sighup(self):
         """Signalling one pid was clean only by ACCIDENT.
@@ -660,7 +660,7 @@ class TestProcessGroupKill(unittest.TestCase):
                     "    time.sleep(60)\n"
                     "    os._exit(0)\n"
                     "time.sleep(60)\n" % pidfile)
-            os.environ["TRACKER_TERM_ALLOW"] = "python3"
+            os.environ["BOB_TERM_ALLOW"] = "python3"
             job = term_run.spawn(td, term_run.parse_cmd("python3 " + script))
             end = time.time() + 10
             # non-empty, not just present: open() creates the file before write() fills it
@@ -730,7 +730,7 @@ class TestEviction(unittest.TestCase):
 # SGR ranges, and assert every class it can emit has a matching `.runout .aXXX` rule in
 # ext_run.css. Node is NOT a dependency of this project (CLAUDE.md: "Stdlib only") -- this class is
 # skipped outright when `node` isn't on PATH, so `make check` stays green without it.
-_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 

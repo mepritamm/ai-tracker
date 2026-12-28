@@ -1,5 +1,5 @@
 """Regression tests for two board-tabs fixes (both scoped to
-aitracker/web/ext_cr_board.js / ext_cr_board.css):
+bob/web/ext_cr_board.js / ext_cr_board.css):
 
 TASK — owner ruling on board sort order: `boardTiles()`'s comparator used to
 tie-break on `pinned` before recency (`RANK` first, then pinned, then mtime).

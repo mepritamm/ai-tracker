@@ -7,8 +7,8 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker import server as _server
+from bob import config
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 from tests.test_pending_routes_matrix import _RemotePeer, FWD, CF
 

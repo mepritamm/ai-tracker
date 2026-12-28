@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import unittest
 
-from aitracker.providers.claude import parse_session, file_diffs
+from bob.providers.claude import parse_session, file_diffs
 
 
 def _write(path, lines):

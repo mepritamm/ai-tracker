@@ -4,7 +4,7 @@ import unittest
 
 from tests.test_cr_rail_polish import _HAS_NODE, _read_page, _extract_script_content, _run_node, make_session, NOW
 from tests.test_cr_rail_cap_and_selection import _dom_preamble, _DOM_MID, _extract_marker_json
-from aitracker import help_content
+from bob import help_content
 
 
 class TestTopSearchPage(unittest.TestCase):

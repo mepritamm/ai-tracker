@@ -7,12 +7,12 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, registry
-from aitracker import gateway
-from aitracker.providers import claude
-from aitracker.providers.base import Provider
-from aitracker.providers.auggie import AuggieProvider
-from aitracker.providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
+from bob import config, registry
+from bob import gateway
+from bob.providers import claude
+from bob.providers.base import Provider
+from bob.providers.auggie import AuggieProvider
+from bob.providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 
 
 def _dead_pid():

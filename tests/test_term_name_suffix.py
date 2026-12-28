@@ -3,22 +3,22 @@
 
 THE CHANGE UNDER TEST:
 
-  1. aitracker/term_vt.py -- `_MODE_SUFFIX = {"cwd": "-terminal", "new": "-new",
+  1. bob/term_vt.py -- `_MODE_SUFFIX = {"cwd": "-terminal", "new": "-new",
      "resume": "-resume"}` and every `_live_list()` row now carries `"suffix":
      _MODE_SUFFIX.get(p.mode, "")`, always present, "" for an unknown/empty mode.
 
-  2. aitracker/term_vt.py -- `Pty.spawned` latches the session a `cwd`/`new` terminal goes
+  2. bob/term_vt.py -- `Pty.spawned` latches the session a `cwd`/`new` terminal goes
      on to CREATE; `_live_list()` reports `p.spawned or p.session` so the row follows the
      real session once one exists.
 
-  3. aitracker/providers/claude.py -- `newest_session_in_cwd(cwd, after_ts, exclude=())`
+  3. bob/providers/claude.py -- `newest_session_in_cwd(cwd, after_ts, exclude=())`
      is the join `resolve_spawned()` uses to find that new session. THE POINT OF THIS FILE:
      it must match on the session's own START time (`sm["first"]`), never on file mtime --
      a session that started well before `after_ts` but is still being appended to (mtime ==
      now) must NOT be reported as "the session this terminal just spawned". Getting this
      wrong puts the wrong name on a live dashboard row.
 
-  4. aitracker/web/ext_cr_dialogs.js and aitracker/web/ext_vt.js both render `t.suffix`
+  4. bob/web/ext_cr_dialogs.js and bob/web/ext_vt.js both render `t.suffix`
      onto the terminal row name -- checked here as a source-text parity assertion, the same
      idiom tests/test_view_parity.py uses to keep a capability from landing in only one
      front-end.
@@ -38,8 +38,8 @@ import tempfile
 import time
 import unittest
 
-from aitracker import config, term_vt
-from aitracker.providers import claude as claude_provider
+from bob import config, term_vt
+from bob.providers import claude as claude_provider
 
 
 def _iso(epoch):
@@ -312,7 +312,7 @@ class TestSuffixRenderedInBothFrontEnds(unittest.TestCase):
     _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     def _read(self, name):
-        with open(os.path.join(self._ROOT, "aitracker", "web", name), encoding="utf-8") as fh:
+        with open(os.path.join(self._ROOT, "bob", "web", name), encoding="utf-8") as fh:
             return fh.read()
 
     def test_control_room_dialog_renders_suffix(self):

@@ -3,8 +3,8 @@ resumeAllWidget / agentsBlock read. Fake term_vt throughout: nothing is opened, 
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli as ac
-from aitracker import server as _server
+from bob import agent_cli as ac
+from bob import server as _server
 from tests.test_agent_routes import _Routes
 from tests.test_resume_all_jobs import Base, FakeTV, row
 

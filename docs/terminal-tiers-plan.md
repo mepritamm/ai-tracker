@@ -33,7 +33,7 @@ Stdlib only (`pty`, `os`, `select`, `fcntl`, `struct`, `termios`). **The server 
 The cost is entirely on the browser half, and that is what separates the three tiers.
 
 All three providers already emit `cwd` on the shared session shape
-(`aitracker/providers/claude.py`, `auggie.py`, `augment_ext.py`), so the seam the tiers need
+(`bob/providers/claude.py`, `auggie.py`, `augment_ext.py`), so the seam the tiers need
 already exists. Claude's session id **is** its `--resume` id (`claude -r, --resume [value]`,
 confirmed from `claude --help`).
 
@@ -48,16 +48,16 @@ After Step 0 the three tiers are **file-disjoint**: each creates only new files.
 
 ### Step 0 — shared pre-flight (land first, alone)
 
-**0a. `aitracker/config.py`** — add the opt-in flag:
+**0a. `bob/config.py`** — add the opt-in flag:
 
 ```python
 # Terminal features (Tiers 1-3) are OFF unless explicitly enabled. They turn the tracker from a
 # read-only viewer into something that can start processes, so they require BOTH this flag and a
-# configured TRACKER_AUTH — see term_gate.allowed().
-TERMINAL = os.environ.get("TRACKER_TERMINAL", "") == "1"
+# configured BOB_AUTH — see term_gate.allowed().
+TERMINAL = os.environ.get("BOB_TERMINAL", "") == "1"
 ```
 
-**0b. `aitracker/server.py`** — a route seam plus an optional-module loader.
+**0b. `bob/server.py`** — a route seam plus an optional-module loader.
 Near the top, after the imports:
 
 ```python
@@ -94,7 +94,7 @@ for _m in ("term_launch", "term_run", "term_vt"):
             raise
 ```
 
-**0c. `aitracker/page.py`** — inline any per-tier asset files:
+**0c. `bob/page.py`** — inline any per-tier asset files:
 
 ```python
 def build_page():
@@ -110,7 +110,7 @@ def build_page():
                 .replace("__JS__", read("app.js") + read_ext(".js")))
 ```
 
-**0d. `aitracker/web/index.html`** — three empty mounts inside `<div class=body>`, right after
+**0d. `bob/web/index.html`** — three empty mounts inside `<div class=body>`, right after
 the `#flagcard` div:
 
 ```html
@@ -119,7 +119,7 @@ the `#flagcard` div:
   <div id=ext_vt></div>
 ```
 
-**0e. `aitracker/web/app.js`** — a render hook. Near the other top-level consts:
+**0e. `bob/web/app.js`** — a render hook. Near the other top-level consts:
 
 ```javascript
 const EXT=[];   // feature modules (web/ext_*.js) push a fn(d); called at the end of every render
@@ -131,7 +131,7 @@ and as the **last statement inside `function render(d)`**:
   EXT.forEach(f=>{try{f(d)}catch(e){console.error("ext render",e)}});
 ```
 
-**0f. `aitracker/term_gate.py`** — the shared security gate, complete:
+**0f. `bob/term_gate.py`** — the shared security gate, complete:
 
 ```python
 """Shared gate for the terminal features (Tiers 1-3).
@@ -161,7 +161,7 @@ def guard(handler):
     """Call first in every terminal route. Returns True if the request may proceed;
     otherwise it has already written the response."""
     if not allowed():
-        handler._json({"error": "terminal disabled — set TRACKER_TERMINAL=1 and TRACKER_AUTH"}, 403)
+        handler._json({"error": "terminal disabled — set BOB_TERMINAL=1 and BOB_AUTH"}, 403)
         return False
     if not _origin_ok(handler):
         handler._json({"error": "cross-origin refused"}, 403)
@@ -200,9 +200,9 @@ the only tier that gets you back into a live Claude session in one click.
 
 | File | Role |
 |---|---|
-| `aitracker/term_launch.py` | route + AppleScript command construction |
-| `aitracker/web/ext_launch.js` | the two buttons, mounted into `#ext_launch` |
-| `aitracker/web/ext_launch.css` | button styling (reuse `.chip`/`.mini` tokens from `app.css`) |
+| `bob/term_launch.py` | route + AppleScript command construction |
+| `bob/web/ext_launch.js` | the two buttons, mounted into `#ext_launch` |
+| `bob/web/ext_launch.css` | button styling (reuse `.chip`/`.mini` tokens from `app.css`) |
 | `tests/test_term_launch.py` | quoting + provider-gating assertions |
 
 ### Route
@@ -232,7 +232,7 @@ def open_terminal(handler, parsed, body) -> None   # registered into server.EXTR
    *server's* Mac). `ext_launch.js` hides both buttons unless
    `location.hostname` is `localhost`/`127.0.0.1`; the route additionally refuses when
    `handler.client_address[0] != "127.0.0.1"`. State plainly in the UI copy that this is local-only.
-4. **Terminal app is configurable:** `TRACKER_TERM_APP` ∈ `Terminal` (default) | `iTerm`.
+4. **Terminal app is configurable:** `BOB_TERM_APP` ∈ `Terminal` (default) | `iTerm`.
    iTerm is installed on this machine; both use `do script`, with different AppleScript wrappers.
 
 ### Test (`tests/test_term_launch.py`)
@@ -241,7 +241,7 @@ def open_terminal(handler, parsed, body) -> None   # registered into server.EXTR
   unescaped `"`.
 - `mode="resume"` with `sid="abc-123"` produces `claude --resume abc-123`.
 - `mode="resume"` with `sid="auggie:xyz"` → raises/returns error (Claude-only).
-- `guard()` refuses when `TRACKER_TERMINAL` unset.
+- `guard()` refuses when `BOB_TERMINAL` unset.
 
 ### Effort
 
@@ -262,9 +262,9 @@ needs no VT emulator.
 
 | File | Role |
 |---|---|
-| `aitracker/term_run.py` | job table, PTY spawn, SSE stream, allowlist |
-| `aitracker/web/ext_run.js` | command input, ANSI-SGR→spans renderer |
-| `aitracker/web/ext_run.css` | output pane styling |
+| `bob/term_run.py` | job table, PTY spawn, SSE stream, allowlist |
+| `bob/web/ext_run.js` | command input, ANSI-SGR→spans renderer |
+| `bob/web/ext_run.css` | output pane styling |
 | `tests/test_term_run.py` | allowlist, output capture, byte cap |
 
 ### Routes
@@ -299,7 +299,7 @@ def stream(handler, parsed) -> None     # SSE; registered into server.EXTRA_GET
    makes the feature defensible at all. A PTY is still used so tools emit colour.
 2. **Allowlist by argv prefix, not by string matching.** Default set:
    `git status`, `git diff`, `git log`, `git branch`, `make check`, `make test`, `npm test`,
-   `pytest`, `ls`, `cat`. Overridable via `TRACKER_TERM_ALLOW` (newline- or comma-separated).
+   `pytest`, `ls`, `cat`. Overridable via `BOB_TERM_ALLOW` (newline- or comma-separated).
    Match on the joined first one-or-two argv elements, after `shlex.split`.
 3. **Bounded everywhere.** `MAX_BYTES` truncates with a visible `… output truncated` marker;
    `MAX_JOBS` rejects a 4th concurrent job with 429; `TIMEOUT` `SIGKILL`s. Each SSE stream holds
@@ -352,9 +352,9 @@ browser  ──POST /api/term/keys (base64)──►  PTY master fd  ──►  
 
 | File | Role |
 |---|---|
-| `aitracker/term_vt.py` | `Screen` emulator + PTY session table + routes |
-| `aitracker/web/ext_vt.js` | grid painter + key capture |
-| `aitracker/web/ext_vt.css` | terminal pane (JetBrains Mono is already loaded) |
+| `bob/term_vt.py` | `Screen` emulator + PTY session table + routes |
+| `bob/web/ext_vt.js` | grid painter + key capture |
+| `bob/web/ext_vt.css` | terminal pane (JetBrains Mono is already loaded) |
 | `tests/test_term_vt.py` | escape-sequence → grid assertions (the load-bearing test) |
 
 ### Routes
@@ -399,7 +399,7 @@ docstring so the next reader knows the gaps are chosen, not missed.
 4. **This is an unrestricted shell.** No allowlist is possible here — that is the point of the
    tier. It therefore inherits `term_gate.guard()` **and** should additionally refuse to start
    when the request did not arrive from `127.0.0.1`, unless a second explicit opt-in
-   (`TRACKER_TERMINAL_REMOTE=1`) is set. Combined with `make tunnel`, the default must never be
+   (`BOB_TERMINAL_REMOTE=1`) is set. Combined with `make tunnel`, the default must never be
    "internet-reachable shell".
 5. Same bounds as Tier 2: max concurrent PTYs, idle timeout, kill-on-disconnect.
 
@@ -427,11 +427,11 @@ budget the emulator separately from the plumbing.
    `personal` and the former work-org remote, and the former work-org remote is archived). No in-place edits on the primary
    checkout — concurrent sessions share it.
 2. **Restart to see anything.** `page.build_page()` bakes `web/*` at server start. After any
-   `aitracker/**` or `web/**` edit, `make serve`. Only `flags/titles/pins/notes.json` are live.
+   `bob/**` or `web/**` edit, `make serve`. Only `flags/titles/pins/notes.json` are live.
 3. **`make check` must print `selfcheck ok`.** Each tier adds its **own** `tests/test_term_*.py`
    file — `tests/test_selfcheck.py` is *not* edited, so there is no conflict there.
 4. **Stdlib only.** No new dependencies, in Python or JS. Vendoring `xterm.js` is not an option.
-5. **Don't touch `dist/tracker.py`** — it is generated by `make bundle`.
+5. **Don't touch `dist/bob.py`** — it is generated by `make bundle`.
 6. **Three sessions → three PRs.** This is a deliberate exception to the usual
    one-PR-per-repo-per-session rule, because you asked to build them in parallel. Land Step 0
    first, on its own, and branch all three off that commit.
@@ -450,10 +450,10 @@ After Step 0 there is **no shared file** between the three tiers. Merge order do
 
 | Control | Tier 1 | Tier 2 | Tier 3 |
 |---|---|---|---|
-| `TRACKER_TERMINAL=1` opt-in | ✅ | ✅ | ✅ |
-| `TRACKER_AUTH` must be set | ✅ | ✅ | ✅ |
+| `BOB_TERMINAL=1` opt-in | ✅ | ✅ | ✅ |
+| `BOB_AUTH` must be set | ✅ | ✅ | ✅ |
 | Origin check on POST | ✅ | ✅ | ✅ |
-| Loopback-only client | ✅ enforced | recommended | ✅ unless `TRACKER_TERMINAL_REMOTE=1` |
+| Loopback-only client | ✅ enforced | recommended | ✅ unless `BOB_TERMINAL_REMOTE=1` |
 | No shell (`execvp` on argv) | n/a | ✅ | n/a (shell is the feature) |
 | Command allowlist | n/a | ✅ | ✗ by design |
 | Resource caps (bytes/jobs/timeout) | n/a | ✅ | ✅ |
@@ -472,7 +472,7 @@ Read docs/terminal-tiers-plan.md in this repo, section "Step 0 — shared pre-fl
 
 Implement Step 0 exactly as specified: 0a config.py TERMINAL flag, 0b server.py EXTRA_GET/
 EXTRA_POST dispatch + the optional-module loader, 0c page.py ext_* inlining, 0d index.html
-three mount divs, 0e app.js EXT hook, 0f the complete aitracker/term_gate.py, 0g
+three mount divs, 0e app.js EXT hook, 0f the complete bob/term_gate.py, 0g
 tests/test_term_gate.py.
 
 Work in a git worktree off local HEAD (no origin remote). Do not implement any tier.
@@ -486,8 +486,8 @@ Acceptance: `make check` prints "selfcheck ok"; `make serve` starts; the page re
 Read docs/terminal-tiers-plan.md, section "3. Tier 1 — Launch the real terminal", and
 "6. Cross-cutting rules". Step 0 has already landed on main.
 
-Implement Tier 1 only: aitracker/term_launch.py, aitracker/web/ext_launch.js,
-aitracker/web/ext_launch.css, tests/test_term_launch.py. Register routes via
+Implement Tier 1 only: bob/term_launch.py, bob/web/ext_launch.js,
+bob/web/ext_launch.css, tests/test_term_launch.py. Register routes via
 server.EXTRA_POST at import time — do not edit server.py, page.py, index.html or app.js.
 
 Non-negotiable: shlex.quote the cwd then AppleScript-escape it (cwd comes from a log file and is
@@ -495,7 +495,7 @@ untrusted); resume mode is Claude-only (ids with no provider prefix); route refu
 clients and the buttons hide off-localhost; honour term_gate.guard().
 
 Work in a git worktree off local HEAD. `make check` must print "selfcheck ok". Verify by hand
-with TRACKER_TERMINAL=1 TRACKER_AUTH=u:p make serve and clicking both buttons. Report what you
+with BOB_TERMINAL=1 BOB_AUTH=u:p make serve and clicking both buttons. Report what you
 verified, including the quoting test.
 ```
 
@@ -505,12 +505,12 @@ verified, including the quoting test.
 Read docs/terminal-tiers-plan.md, section "4. Tier 2 — Embedded command runner", and
 "6. Cross-cutting rules". Step 0 has already landed on main.
 
-Implement Tier 2 only: aitracker/term_run.py, aitracker/web/ext_run.js,
-aitracker/web/ext_run.css, tests/test_term_run.py. Register routes via server.EXTRA_GET/
+Implement Tier 2 only: bob/term_run.py, bob/web/ext_run.js,
+bob/web/ext_run.css, tests/test_term_run.py. Register routes via server.EXTRA_GET/
 EXTRA_POST at import time — do not edit server.py, page.py, index.html or app.js.
 
 Non-negotiable: NO SHELL — pty.fork() then os.execvp(argv[0], argv) with argv from shlex.split;
-allowlist by argv prefix (TRACKER_TERM_ALLOW overrides the default set); MAX_BYTES / MAX_JOBS /
+allowlist by argv prefix (BOB_TERM_ALLOW overrides the default set); MAX_BYTES / MAX_JOBS /
 TIMEOUT all enforced; kill the job when the SSE client disconnects; keep the existing
 BrokenPipeError/ConnectionResetError guards around every write+flush; honour term_gate.guard().
 
@@ -526,7 +526,7 @@ assertion (`parse_cmd("git status; rm -rf /")` raises) is mandatory. Report what
 Read docs/terminal-tiers-plan.md, section "5. Tier 3 — Real interactive terminal", and
 "6. Cross-cutting rules". Step 0 has already landed on main.
 
-Implement Tier 3 only: aitracker/term_vt.py, aitracker/web/ext_vt.js, aitracker/web/ext_vt.css,
+Implement Tier 3 only: bob/term_vt.py, bob/web/ext_vt.js, bob/web/ext_vt.css,
 tests/test_term_vt.py. Register routes via server.EXTRA_GET/EXTRA_POST at import time — do not
 edit server.py, page.py, index.html or app.js.
 
@@ -540,7 +540,7 @@ mouse reporting, bracketed paste, sixel, CJK width, OSC beyond title.
 
 Non-negotiable: resize via fcntl.ioctl TIOCSWINSZ with struct.pack("HHHH", rows, cols, 0, 0);
 send changed rows only with a version counter, never whole screens; honour term_gate.guard() AND
-refuse non-127.0.0.1 clients unless TRACKER_TERMINAL_REMOTE=1 — `make tunnel` can put this server
+refuse non-127.0.0.1 clients unless BOB_TERMINAL_REMOTE=1 — `make tunnel` can put this server
 on the public internet and this tier is an unrestricted shell.
 
 Work in a git worktree off local HEAD. Stdlib only — vendoring xterm.js is not an option.
@@ -554,8 +554,8 @@ Work in a git worktree off local HEAD. Stdlib only — vendoring xterm.js is not
    may already be the answer and Tier 3 pure appetite. Recommend building 1 and 2, then deciding.
 2. **Tier 2's allowlist.** It is what makes the runner safe by construction. Removing it collapses
    Tier 2 into "Tier 3 without the screen" — strictly worse than either.
-3. **Auth default.** These plans require `TRACKER_AUTH`. You could instead make
-   `TRACKER_TERMINAL=1` auto-generate a token. Not recommended: silent credentials are how a
+3. **Auth default.** These plans require `BOB_AUTH`. You could instead make
+   `BOB_TERMINAL=1` auto-generate a token. Not recommended: silent credentials are how a
    tunnel becomes a breach.
 
 ---
@@ -584,11 +584,11 @@ its requests also arrive from 127.0.0.1"). The tier rules then contradict it.
 keep the loopback check as a second layer, and stop claiming "local-only" in the error string.
 
 **Correction OWED to Tier 3 before it is built:** §5 rule 4 inherits the same false premise, and
-Tier 3 is an *unrestricted shell*. `TRACKER_TERMINAL_REMOTE=1` does not save it — the default
+Tier 3 is an *unrestricted shell*. `BOB_TERMINAL_REMOTE=1` does not save it — the default
 path is the broken one. Do not build Tier 3 against rule 4 as written.
 
 **Honest residual limitation either way:** a caller on the LAN who reaches the port directly, or
 a proxy that strips its own headers, still presents as loopback. Header-sniffing is a mitigation,
-not a guarantee. The real gate is `TRACKER_TERMINAL=1` + `TRACKER_AUTH` — the security summary
+not a guarantee. The real gate is `BOB_TERMINAL=1` + `BOB_AUTH` — the security summary
 table in §6 should be read with the "Loopback-only client ✅ enforced" cell downgraded to
 "best-effort".

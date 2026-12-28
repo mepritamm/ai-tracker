@@ -7,7 +7,7 @@ in the Control Room showed "Loading session..." and then every detail panel was
 empty.  The Python suite was green because no test ever executed the assembled
 page's render path end to end.
 
-This test builds the page exactly as ``aitracker.page.build_page()`` serves it
+This test builds the page exactly as ``bob.page.build_page()`` serves it
 (shared js, app.js, then the sorted ``ext_*.js`` files), runs that real bundle in
 node under a small DOM shim (``tests/fixtures/render_smoke/dom_shim.js``), feeds
 it realistic session-detail payloads produced by the real Claude and Auggie
@@ -29,7 +29,7 @@ The fixtures are synthetic (no real user transcript content).  They are parsed
 by the real producers at test time, so the payload shape cannot drift from what
 the SPA actually receives.
 
-Set ``AITRACKER_RENDER_SMOKE_WEB_DIR`` to A/B the same smoke against another
+Set ``BOB_RENDER_SMOKE_WEB_DIR`` to A/B the same smoke against another
 web/ directory (used to prove the eval is red on the pre-fix tree).
 """
 import json
@@ -48,8 +48,8 @@ _FIX = os.path.join(_TESTS_DIR, "fixtures", "render_smoke")
 _HAS_NODE = shutil.which("node") is not None
 
 sys.path.insert(0, _ROOT)
-from aitracker import config, page  # noqa: E402
-from aitracker.util import permission_decision  # noqa: E402
+from bob import config, page  # noqa: E402
+from bob.util import permission_decision  # noqa: E402
 
 _LABEL = "Context history data"
 _PLAN_STATUS_LABEL = "Awaiting your review"
@@ -141,8 +141,8 @@ def _fixture_details():
         # now, or it silently ages into "finished" (and behind the disclosure).
         os.utime(os.path.join(claude_dir, "demo-claude", "subagents", "agent-abc123.jsonl"), None)
 
-        from aitracker.providers.claude import parse_session
-        from aitracker.providers.auggie import parse_auggie, _AUGGIE_LIST_CACHE, _AUGGIE_BILL_CACHE
+        from bob.providers.claude import parse_session
+        from bob.providers.auggie import parse_auggie, _AUGGIE_LIST_CACHE, _AUGGIE_BILL_CACHE
         _AUGGIE_LIST_CACHE.clear()
         _AUGGIE_BILL_CACHE.clear()
 
@@ -303,7 +303,7 @@ def _help_fixture():
     config values. The view's content is server-owned, so the smoke only
     needs a valid manifest/state to render the real HELP.frame path.
     """
-    from aitracker import help_content
+    from bob import help_content
     manifest = help_content.manifest()
     steps, guides = {}, {}
     for guide in manifest.get("guides", []):
@@ -1018,7 +1018,7 @@ class TestRenderSmoke(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.details = _fixture_details()
-        cls.web_dir = os.environ.get("AITRACKER_RENDER_SMOKE_WEB_DIR") or page._WEB
+        cls.web_dir = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
         cls.obs = {}
         for theme in ("light", "dark"):
             cls.obs[theme] = _run_smoke(cls.web_dir, cls.details, theme == "dark")
@@ -1372,7 +1372,7 @@ class TestRenderSmoke(unittest.TestCase):
     def test_search_page_scrolls_to_its_last_item_at_every_breakpoint(self):
         # The page is the scroll container (so the last row is reachable) and
         # the phone/tablet tiers keep it bounded rather than clipping it.
-        css = _read(os.path.join(_ROOT, "aitracker", "web", "ext_search.css"))
+        css = _read(os.path.join(_ROOT, "bob", "web", "ext_search.css"))
         self.assertIn("overflow-y: auto", css)
         self.assertIn(".ext-search-sentinel", css)
         self.assertIn("@media (max-width: 900px)", css)
@@ -1420,7 +1420,7 @@ class TestRenderSmoke(unittest.TestCase):
             help_view = obs["help"]
             self.assertTrue(help_view["screen"],
                             "%s: Setup and Help rendered no screen" % theme)
-            self.assertIn("Learn ai-tracker by setting it up", help_view["title"],
+            self.assertIn("Learn Bob by setting it up", help_view["title"],
                           "%s: Setup and Help title missing" % theme)
             self.assertGreater(help_view["guides"], 0,
                                "%s: Setup and Help rendered no guides" % theme)
@@ -1468,7 +1468,7 @@ class TestRenderSmokeIsNonVacuous(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.details = _fixture_details()
-        cls.web_dir = os.environ.get("AITRACKER_RENDER_SMOKE_WEB_DIR") or page._WEB
+        cls.web_dir = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
 
     def test_injected_load_throw_is_caught(self):
         obs = _run_smoke(self.web_dir, self.details, False, mutate=_mutate_load)

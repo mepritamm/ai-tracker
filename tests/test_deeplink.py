@@ -17,9 +17,9 @@ import unittest
 import urllib.parse
 from unittest import mock
 
-from aitracker import config, deeplink, plans, registry
-from aitracker.page import build_page
-from aitracker.util import path_ref
+from bob import config, deeplink, plans, registry
+from bob.page import build_page
+from bob.util import path_ref
 from tests.test_cr_routes import _ServerCase
 
 
@@ -307,7 +307,7 @@ class DeeplinkServerTests(_ServerCase):
             self.assertEqual(_get(self.port, "/api/deeplink-errors", proxied)[0], 403)
             cross = {"Origin": "http://evil.example", **auth}
             self.assertEqual(_post(self.port, "/api/deeplink-error", payload, cross)[0], 403)
-            with mock.patch.dict(os.environ, {"TRACKER_TUNNEL_READONLY": "1"}):
+            with mock.patch.dict(os.environ, {"BOB_TUNNEL_READONLY": "1"}):
                 self.assertEqual(_get(self.port, "/board", proxied)[0], 200)
                 self.assertEqual(_get(self.port, "/api/deeplink-errors", proxied)[0], 403)
                 self.assertEqual(_post(self.port, "/api/deeplink-error", payload, proxied)[0], 403)
@@ -411,7 +411,7 @@ class DeeplinkServerTests(_ServerCase):
             self.assertEqual(rec["sids"], ["no-such-session"])
 
 
-from aitracker import server as _server  # noqa: E402  (after the test classes' imports)
+from bob import server as _server  # noqa: E402  (after the test classes' imports)
 
 
 if __name__ == "__main__":

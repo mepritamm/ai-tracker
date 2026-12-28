@@ -142,7 +142,7 @@ class CrHeadlineRenderTests(unittest.TestCase):
         self.assertEqual(self.O["plan_hl"]["tileNow"], ["⧖ plan awaiting your review"])
 
     def test_board_does_not_hard_code_the_plan_line(self):
-        with open(os.path.join(_ROOT, "aitracker", "web", "ext_cr_board.js"), encoding="utf-8") as fh:
+        with open(os.path.join(_ROOT, "bob", "web", "ext_cr_board.js"), encoding="utf-8") as fh:
             self.assertNotIn("plan awaiting your review", fh.read())
 
 

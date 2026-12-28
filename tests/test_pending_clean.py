@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, pending
+from bob import config, pending
 from tests.pending_fixture import make_fixture, requires_git
 
 
@@ -366,9 +366,9 @@ class CleanTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(victim, "keep")))
 
     # -- own tracker
-    def test_M_own_tracker_checkout_survives(self):
+    def test_M_own_bob_checkout_survives(self):
         wt = self.merged_worktree()
-        with mock.patch.object(config, "_HERE", os.path.join(wt, "aitracker")):
+        with mock.patch.object(config, "_HERE", os.path.join(wt, "bob")):
             self.scan_clean("safe")
         self.assertTrue(os.path.isdir(wt))
 

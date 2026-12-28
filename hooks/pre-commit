@@ -2,7 +2,7 @@
 # Mandatory gate: the test suite must be green before a commit lands.
 set -e
 cd "$(git rev-parse --show-toplevel)"
-unset TRACKER_AUTH                                    # a set token turns the server tests into blanket 401s
+unset BOB_AUTH TRACKER_AUTH                       # a set token turns the server tests into blanket 401s
 if ls tests/test_*.py >/dev/null 2>&1; then          # package layout
     # one module per process: the whole suite in one process gets OOM-killed (Killed: 9) under memory pressure
     for f in tests/test_*.py; do

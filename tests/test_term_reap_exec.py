@@ -13,13 +13,13 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, server, term_vt
+from bob import config, server, term_vt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 HARNESS = textwrap.dedent("""
     import os, subprocess, sys, time
-    from aitracker import term_vt, update
+    from bob import term_vt, update
     if os.environ.get("REAP_PHASE") != "B":
         # a pane whose reader is mid-wait at exec (its master closes at exec: SIGHUP)
         term_vt.spawn(os.getcwd(), ["sh", "-c", "sleep 3"], 80, 24)

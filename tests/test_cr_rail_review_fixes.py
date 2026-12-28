@@ -91,7 +91,7 @@ NOW = 1_700_000_000  # fixed epoch seconds, matches tests/test_cr_logic.py's own
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

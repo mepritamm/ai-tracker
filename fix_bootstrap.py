@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Fix ext_cr_boot.js - add currentJob tracking and wire up cr:stop
 
-with open('aitracker/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
     content = f.read()
 
 # 1. Add currentJob variable after "var bus = {};"
@@ -56,7 +56,7 @@ new_stop = """  // Stop — stops the currently-running command (via the same /a
 
 content = content.replace(old_stop, new_stop)
 
-with open('aitracker/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
     f.write(content)
 
 print("Successfully applied all fixes to ext_cr_boot.js")

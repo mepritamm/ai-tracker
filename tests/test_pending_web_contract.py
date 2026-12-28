@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import pending, schedule, server, update
+from bob import pending, schedule, server, update
 from tests.pending_fixture import make_fixture, requires_git
 from tests.test_pending_ui_classic import _PRE
 from tests.test_pending_ui_board import (
@@ -27,8 +27,8 @@ from tests.test_pending_ui_board import (
 from tests.test_update_settings_ui import _BODY as _DLG_BODY, _DOM as _DLG_DOM
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_APP = os.path.join(_ROOT, "aitracker", "web", "app.js")
-_DIALOGS = os.path.join(_ROOT, "aitracker", "web", "ext_cr_dialogs.js")
+_APP = os.path.join(_ROOT, "bob", "web", "app.js")
+_DIALOGS = os.path.join(_ROOT, "bob", "web", "ext_cr_dialogs.js")
 _HAS_NODE = shutil.which("node") is not None
 HOSTILE_BRANCH = "<img/src=x/onerror=alert(1)>"
 QUOTE_DIR = "we\"ird'dir"

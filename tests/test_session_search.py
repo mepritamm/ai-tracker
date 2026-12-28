@@ -4,14 +4,14 @@
 Testing it on the shared shape covers Claude and Auggie in one place."""
 import unittest
 
-from aitracker.registry import search_detail
+from bob.registry import search_detail
 
 # a minimal detail dict in the shared shape (keys both parsers fill)
 _D = {
     "narrative": [{"t": "2026-06-27T05:00:00Z", "text": "Refactoring the parser module"},
                   {"t": "2026-06-27T05:01:00Z", "text": "All tests green now"}],
     "requests":  [{"t": "2026-06-27T04:59:00Z", "text": "please refactor the parser"}],
-    "files":     [{"path": "/repo/aitracker/parser.py", "last": "2026-06-27T05:00:30Z"}],
+    "files":     [{"path": "/repo/bob/parser.py", "last": "2026-06-27T05:00:30Z"}],
     "commands":  [{"cmd": "python -m pytest tests/", "ok": True, "kind": "test"}],
     "todos":     [{"content": "Refactor parser", "status": "completed"}],
 }

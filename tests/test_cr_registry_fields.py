@@ -1,5 +1,5 @@
 """Granular unit tests for four capabilities that just landed on the shared registry
-seam (aitracker/registry.py) and its providers:
+seam (bob/registry.py) and its providers:
 
   * fail_cmd    -- session-LIST dict only. Claude derives it in providers/claude.py's
                    _tail_scan(); Auggie in providers/auggie.py's _auggie_fail_cmd();
@@ -28,14 +28,14 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt
-from aitracker.registry import all_sessions, parse_any
-import aitracker.registry as registry
-from aitracker.providers.claude import _tail_scan, list_sessions, _is_real_bash_error
-from aitracker.providers.auggie import (_auggie_fail_cmd, list_auggie, _AUGGIE_LIST_CACHE,
+from bob import config, term_vt
+from bob.registry import all_sessions, parse_any
+import bob.registry as registry
+from bob.providers.claude import _tail_scan, list_sessions, _is_real_bash_error
+from bob.providers.auggie import (_auggie_fail_cmd, list_auggie, _AUGGIE_LIST_CACHE,
                                          _auggie_is_real_launch_error)
-from aitracker.providers.augment_ext import AugmentVscodeProvider
-from aitracker.store import save_flags, _save_json
+from bob.providers.augment_ext import AugmentVscodeProvider
+from bob.store import save_flags, _save_json
 
 
 def _write_jsonl(path, rows):
@@ -636,7 +636,7 @@ class TermAttachedTests(unittest.TestCase):
         pt.exact_sid = "s_a"  # tracker-issued identity, not the display label
         pt.mode = "resume"
         term_vt.PTYS[pt.id] = pt
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=True):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
             self.assertTrue(parse_any("s_a")["term_attached"])
 
     def test_false_when_pty_open_but_not_claude_foreground(self):
@@ -645,7 +645,7 @@ class TermAttachedTests(unittest.TestCase):
         pt.exact_sid = "s_a"  # tracker-issued identity, not the display label
         pt.mode = "resume"
         term_vt.PTYS[pt.id] = pt
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=False):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=False):
             self.assertFalse(parse_any("s_a")["term_attached"])
 
     def test_false_when_pty_is_done(self):
@@ -653,7 +653,7 @@ class TermAttachedTests(unittest.TestCase):
         pt.session, pt.done = "s_a", True
         pt.mode = "resume"   # a resume pty RUNS its session; opener-only no longer counts
         term_vt.PTYS[pt.id] = pt
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=True):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
             self.assertFalse(parse_any("s_a")["term_attached"])
 
     def test_a_different_sessions_pty_does_not_leak_over(self):
@@ -662,7 +662,7 @@ class TermAttachedTests(unittest.TestCase):
         pt.exact_sid = "s_b"
         pt.mode = "resume"
         term_vt.PTYS[pt.id] = pt
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=True):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
             self.assertFalse(parse_any("s_a")["term_attached"])
             self.assertTrue(parse_any("s_b")["term_attached"])
 
@@ -680,13 +680,13 @@ class TermAttachedTests(unittest.TestCase):
 
         # only pt_live's fd reports claude in the foreground
         pt_dead.fd, pt_live.fd = -1, -2
-        with mock.patch("aitracker.term_vt._foreground_is_claude", side_effect=lambda fd: fd == -2):
+        with mock.patch("bob.term_vt._foreground_is_claude", side_effect=lambda fd: fd == -2):
             self.assertTrue(parse_any("s_a")["term_attached"], "ANY matching pty being attached is enough")
 
     def test_never_raises_if_term_vt_import_fails(self):
         """registry._term_attached() must degrade to False, never propagate, if
         term_vt can't even be imported (see its own docstring)."""
-        with mock.patch.dict("sys.modules", {"aitracker.term_vt": None}):
+        with mock.patch.dict("sys.modules", {"bob.term_vt": None}):
             self.assertFalse(parse_any("s_a")["term_attached"])
 
 
@@ -742,7 +742,7 @@ class PinnedTests(unittest.TestCase):
 class RestartRequiredTests(unittest.TestCase):
     """config.py's RESTART_REQUIRED (~line 196) -- what makes the Config dialog show
     its 'takes effect on restart' note. TERMINAL joined PORT/HOST here per doc 04's
-    Config table ("Terminal enabled | toggle | TRACKER_TERMINAL | yes"), the one row
+    Config table ("Terminal enabled | toggle | BOB_TERMINAL | yes"), the one row
     besides PORT/HOST marked Restart=yes -- because term_gate.py rereads
     config.TERMINAL live on every request, so flipping it without a restart would
     silently half-apply."""

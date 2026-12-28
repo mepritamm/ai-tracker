@@ -7,9 +7,9 @@ seconds of output, and killing the process group. No session was left running. S
 
 ## LOAD-BEARING WORDING ALERT
 
-**The refusal messages below are matched by `aitracker/term_gate.py:BG_REFUSAL_MARKERS`.** 
-A silent CLI wording change breaks the terminal's resume backstop. When you next capture output, 
-re-run the `claude --resume <id>` test against a real background-agent session and update the 
+**The refusal messages below are matched by `bob/term_gate.py:BG_REFUSAL_MARKERS`.**
+A silent CLI wording change breaks the terminal's resume backstop. When you next capture output,
+re-run the `claude --resume <id>` test against a real background-agent session and update the
 verbatim blocks below. Do not guess the wording from the help text — capture it live under PTY.
 
 ## TL;DR — the matrix
@@ -29,10 +29,10 @@ verbatim blocks below. Do not guess the wording from the help text — capture i
 ## Ground truth per question the user asked
 
 **Is there a non-interactive way to attach to a live background agent?**
-Yes, as of 2026-08-30: **`claude attach <id>`** opens the live background agent in this 
-terminal. Unlike `--fork-session` (which creates a new session id branched from the transcript), 
-`attach` opens the *real* running session without forking. `claude agents --json` lists all 
-sessions and their ids, and can be piped directly to `attach` for programmatic use. 
+Yes, as of 2026-08-30: **`claude attach <id>`** opens the live background agent in this
+terminal. Unlike `--fork-session` (which creates a new session id branched from the transcript),
+`attach` opens the *real* running session without forking. `claude agents --json` lists all
+sessions and their ids, and can be piped directly to `attach` for programmatic use.
 (Earlier testing found no such command; this is new.)
 
 **Does `--fork-session` work on a non-agent session too, or does it error?**
@@ -90,7 +90,7 @@ cleanly, when actually a brand-new (uninitialized) session is now sitting open.
 | Background agent (bg, done) | `eb5db9b4-4c93-41ab-9b2d-1b7c08518dc8` | 2026-08-24 17:56 (~20 min before testing) | `"sessionKind":"bg"` in the `.jsonl`; `claude agents --json` shows `"kind":"background", "state":"done", "status":"idle"` | `.../workspace/example-service` |
 | Background agent (bg, blocked/awaiting input) | `e4e6bdd6-937b-4b4a-ac2f-9a8c7789e5b7` | 2026-08-24 18:08 (~8 min before testing) | same as above; `claude agents --json` shows `"state":"blocked"` | `.../workspace/example-service/.claude/worktrees/assistant-audit-bot-handover` |
 | Interactive, most-recently-touched non-bg | `01e1d3a3-f1ed-4e88-9858-0256c0a51bee` | 2026-08-24 15:28 (~2h48m before testing) | `claude agents --json` `"kind":"interactive"`, no `sessionKind:"bg"` field in the jsonl | `.../workspace` |
-| Interactive, stale (weeks old) | `5bf2fba9-987a-4c1f-b3ee-e88460321543` | 2026-07-27 13:21 (~4 weeks before testing) | no `sessionKind` field; ordinary `entrypoint:"cli"` | `.../ai-tracker` |
+| Interactive, stale (weeks old) | `5bf2fba9-987a-4c1f-b3ee-e88460321543` | 2026-07-27 13:21 (~4 weeks before testing) | no `sessionKind` field; ordinary `entrypoint:"cli"` | `.../bob` |
 | Non-existent (control) | `00000000-0000-0000-0000-000000000000` | n/a | doesn't exist | n/a |
 
 **On "ACTIVE within the last few minutes":** at the moment of testing, the *only*
@@ -105,11 +105,11 @@ The next-freshest genuinely interactive (non-bg) session was ~2h48m old
 testing against a real, in-use machine rather than a guess — noted rather than
 glossed over.
 
-## `ai-tracker`'s own background-agent detection does not match this reality
+## `bob`'s own background-agent detection does not match this reality
 
-`aitracker/providers/claude.py:254` flags a session as a background agent when
+`bob/providers/claude.py:254` flags a session as a background agent when
 `source == "sdk-cli"` (i.e. the jsonl's `entrypoint` field, read at
-`aitracker/providers/claude.py:123`). On this machine, grepping every `.jsonl` under
+`bob/providers/claude.py:123`). On this machine, grepping every `.jsonl` under
 `~/.claude/projects` found:
 
 - `entrypoint` values in use: `"cli"`, `"claude-desktop"`, `"sdk-cli"`.
@@ -126,7 +126,7 @@ glossed over.
   program," which is a different thing from `claude --bg`).
 
 This is a **factual finding, reported as requested, not a fix** (this task made no
-code changes): ai-tracker's `source == "sdk-cli"` check does not identify the sessions
+code changes): bob's `source == "sdk-cli"` check does not identify the sessions
 that actually produce the "currently running as a background agent" refusal on this
 machine. The real discriminator observed here is `"sessionKind":"bg"` in the jsonl (or
 equivalently, showing up with `"kind":"background"` in `claude agents --json`).
@@ -138,8 +138,8 @@ equivalently, showing up with `"kind":"background"` in `claude agents --json`).
 **Current wording (CLI v2.1.241+, as of 2026-08-30):**
 
 ```
-Session e30d3b6a-046e-483b-b0f5-e0a1d692abfa is running as a background 
-session (e30d3b6a). Run `claude attach e30d3b6a` to open it, or `claude stop 
+Session e30d3b6a-046e-483b-b0f5-e0a1d692abfa is running as a background
+session (e30d3b6a). Run `claude attach e30d3b6a` to open it, or `claude stop
 e30d3b6a` first to resume it here. Add --fork-session to branch off a copy instead.
 ```
 Process exit status: `EXITED code=1` (self-terminated — did not need to be killed).
@@ -152,7 +152,7 @@ background agent (bg). Use `claude agents` to find and attach to it, or add
 --fork-session to branch off a copy.
 ```
 
-Both phrasings produce the same exit code. `aitracker/term_gate.py:BG_REFUSAL_MARKERS` 
+Both phrasings produce the same exit code. `bob/term_gate.py:BG_REFUSAL_MARKERS`
 matches both; update it here if a new wording is captured.
 
 ### `claude --resume <id> --fork-session` on the same background agent — succeeds
@@ -172,8 +172,8 @@ Usage: claude attach [options] <id>
 Open a background session in this terminal
 ```
 
-This is the **preferred method** for opening a live background agent. Unlike 
-`--fork-session`, this does not fork; it opens the original running session. The id 
+This is the **preferred method** for opening a live background agent. Unlike
+`--fork-session`, this does not fork; it opens the original running session. The id
 argument is required and accepts short (8-char) or full (36-char UUID) format.
 
 ### `claude stop <id>` and `claude kill <id>` — stop a background agent (new as of 2026-08-30)
@@ -181,12 +181,12 @@ argument is required and accepts short (8-char) or full (36-char UUID) format.
 ```
 Usage: claude stop|kill [options] <id>
 
-Stop a background session. Its conversation is kept: `claude attach <id>` opens 
+Stop a background session. Its conversation is kept: `claude attach <id>` opens
 it again, `claude --resume` works once it is stopped.
 ```
 
-These commands halt a running background agent without losing its conversation. 
-After stopping, the session can be resumed with `claude --resume <id>` or 
+These commands halt a running background agent without losing its conversation.
+After stopping, the session can be resumed with `claude --resume <id>` or
 re-opened with `claude attach <id>`. Both names (`stop` and `kill`) are aliases.
 
 ### `claude --resume <id>` on a non-existent id
@@ -304,7 +304,7 @@ Open a background session in this terminal
 ```
 Usage: claude stop|kill <id>
 
-Stop a background session. Its conversation is kept: `claude attach <id>` opens 
+Stop a background session. Its conversation is kept: `claude attach <id>` opens
 it again, `claude --resume` works once it is stopped.
 ```
 
@@ -350,5 +350,5 @@ remained. The three unrelated `claude` processes still running at the end
 (pids 14807, 14905, 14967, all started 18:14:55–58, i.e. before this investigation's
 first test at ~18:16:35) are other, pre-existing sibling sessions under the same
 parent orchestrator and were not touched. `make serve` was never run; no
-`aitracker/**`/`tests/**` files were modified; this document is the only write inside
+`bob/**`/`tests/**` files were modified; this document is the only write inside
 the repo.

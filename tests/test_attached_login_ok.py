@@ -2,7 +2,7 @@
 import unittest
 from unittest import mock
 
-from aitracker import term_vt
+from bob import term_vt
 from tests.test_term_vt import _FakeHandler, _Q, _bare_pty
 
 LAUNCHER = "/opt/my tools/claude-or"

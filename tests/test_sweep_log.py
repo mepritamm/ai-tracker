@@ -12,8 +12,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import cli, config, notify, registry, tindex, usage_acc, util
-from aitracker.providers.claude import ClaudeProvider
+from bob import cli, config, notify, registry, tindex, usage_acc, util
+from bob.providers.claude import ClaudeProvider
 from tests.test_agent_cache import _asst
 
 
@@ -71,11 +71,11 @@ class StampTests(unittest.TestCase):
     def test_stamp_streams_idempotent_and_off_switch(self):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
-            with mock.patch.dict(os.environ, {"TRACKER_LOG_STAMP": "0"}):
+            with mock.patch.dict(os.environ, {"BOB_LOG_STAMP": "0"}):
                 self.assertFalse(util.stamp_streams())
                 self.assertIs(out, sys.stdout)
                 self.assertIs(err, sys.stderr)
-            with mock.patch.dict(os.environ, {"TRACKER_LOG_STAMP": "1"}):
+            with mock.patch.dict(os.environ, {"BOB_LOG_STAMP": "1"}):
                 self.assertTrue(util.stamp_streams())
                 self.assertIsInstance(sys.stdout, util._Stamped)
                 self.assertIsInstance(sys.stderr, util._Stamped)
@@ -88,9 +88,9 @@ class StampTests(unittest.TestCase):
         def fake_run(**kw):
             seen.append((isinstance(sys.stdout, util._Stamped), isinstance(sys.stderr, util._Stamped)))
         with mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", io.StringIO()), \
-                mock.patch.object(sys, "argv", ["aitracker"]), \
+                mock.patch.object(sys, "argv", ["bob"]), \
                 mock.patch.object(cli, "run", side_effect=fake_run), \
-                mock.patch.dict(os.environ, {"TRACKER_LOG_STAMP": "1"}):
+                mock.patch.dict(os.environ, {"BOB_LOG_STAMP": "1"}):
             cli.main()
         self.assertEqual([(True, True)], seen)
 
@@ -141,10 +141,10 @@ class StampTests(unittest.TestCase):
             self.assertEqual("child\n", f.read())
 
     def test_test_suite_forces_stamps_off(self):
-        # A developer who exports TRACKER_LOG_STAMP=1 must not get stamped test output.
+        # A developer who exports BOB_LOG_STAMP=1 must not get stamped test output.
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env = dict(os.environ, TRACKER_LOG_STAMP="1")
-        out = subprocess.run([sys.executable, "-c", "import os, tests; print(os.environ['TRACKER_LOG_STAMP'])"],
+        env = dict(os.environ, BOB_LOG_STAMP="1")
+        out = subprocess.run([sys.executable, "-c", "import os, tests; print(os.environ['BOB_LOG_STAMP'])"],
                              cwd=root, env=env, capture_output=True, text=True, check=True).stdout
         self.assertEqual("0", out.strip())
 
@@ -170,7 +170,7 @@ class SweepLogTests(unittest.TestCase):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             line = log.note("budget", 2004.4, nbytes=100, pct=14, docs=812)
-        want = "ai-tracker: sweep worker=usage stop=budget pct=14 docs=812 sweeps=1 busy=0 bytes=100 ms=2004 max_ms=2004"
+        want = "bob: sweep worker=usage stop=budget pct=14 docs=812 sweeps=1 busy=0 bytes=100 ms=2004 max_ms=2004"
         self.assertEqual(want, line)
         self.assertEqual(want + "\n", err.getvalue())
 
@@ -263,7 +263,7 @@ class WorkerWiringTests(unittest.TestCase):
             target = self._capture_target(tindex, tindex._real_start)
             with contextlib.redirect_stderr(err), self.assertRaises(_Stop):
                 target()
-        self.assertIn("ai-tracker: sweep worker=index stop=budget pct=30 docs=7 ", err.getvalue())
+        self.assertIn("bob: sweep worker=index stop=budget pct=30 docs=7 ", err.getvalue())
 
     def test_usage_loop_logs(self):
         def fake_sweep():
@@ -279,7 +279,7 @@ class WorkerWiringTests(unittest.TestCase):
             target = self._capture_target(usage_acc, usage_acc._real_start)
             with contextlib.redirect_stderr(err), self.assertRaises(_Stop):
                 target()
-        self.assertIn("ai-tracker: sweep worker=usage stop=budget pct=12 docs=3 sweeps=1 busy=0 bytes=4096 ",
+        self.assertIn("bob: sweep worker=usage stop=budget pct=12 docs=3 sweeps=1 busy=0 bytes=4096 ",
                       err.getvalue())
 
     @unittest.skipUnless(usage_acc.sqlite3 is not None, "SQLite unavailable")

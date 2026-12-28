@@ -1,5 +1,5 @@
 """_local_caller refuses a non-loopback Host (DNS rebinding) on every local-only route family;
-loopback Hosts still work. Same policy as term_gate.guard: not applied when TRACKER_AUTH is set."""
+loopback Hosts still work. Same policy as term_gate.guard: not applied when BOB_AUTH is set."""
 import http.client
 import json
 import os
@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker import server as _server
+from bob import config
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 
 ROUTES = (("GET", "/api/pending"), ("GET", "/api/pending/item?id=x"), ("POST", "/api/pending/run"),

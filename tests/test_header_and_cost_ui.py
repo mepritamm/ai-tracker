@@ -10,7 +10,7 @@ from tests.test_cr_detail_agents_pill_and_markdown import _extract_function, _ex
 
 
 def _read_cr_detail():
-    with open(__file__.rsplit("/", 2)[0] + "/aitracker/web/ext_cr_detail.js", encoding="utf-8") as fh:
+    with open(__file__.rsplit("/", 2)[0] + "/bob/web/ext_cr_detail.js", encoding="utf-8") as fh:
         return fh.read()
 
 
@@ -130,8 +130,8 @@ class HeaderAndCostUiTests(unittest.TestCase):
     def test_auggie_session_with_no_usage_has_no_cost_chip(self):
         """CF1 end to end: the REAL server payload for a zero-usage Auggie session -> no chip."""
         import json as _json, os, shutil, tempfile
-        from aitracker import config
-        from aitracker.providers import auggie as A
+        from bob import config
+        from bob.providers import auggie as A
         snap = (config.AUGMENT_DIR, config.AUGGIE_SESSIONS, config.TITLES_FILE, config.NOTES_FILE, config.TASKS_DIR)
         config.AUGMENT_DIR = tempfile.mkdtemp()
         config.AUGGIE_SESSIONS = os.path.join(config.AUGMENT_DIR, "sessions")
@@ -157,7 +157,7 @@ class HeaderAndCostUiTests(unittest.TestCase):
         self.assertNotIn('data-act="cost"', _extract_after_marker(out, "===Z==="))
 
     def test_phone_css_keeps_only_cost_and_artifact_chips(self):
-        with open(__file__.rsplit("/", 2)[0] + "/aitracker/web/ext_cr_detail.css", encoding="utf-8") as fh:
+        with open(__file__.rsplit("/", 2)[0] + "/bob/web/ext_cr_detail.css", encoding="utf-8") as fh:
             css = fh.read()
         self.assertIn(".cr .crd-statchips > .crd-statchip:not(.crd-statchip-cost):not(.crd-statchip-arts) { display: none; }", css)
         self.assertIsNone(re.search(r"\.cr \.crd-statchips \{ display: none; \}", css))

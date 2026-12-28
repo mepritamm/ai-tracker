@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config
+from bob import config
 
 requires_git = unittest.skipUnless(shutil.which("git"), "git not installed")
 _ID = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
@@ -62,7 +62,7 @@ class Fx:
             p.start()
             tc.addCleanup(p.stop)
         # the registry would read the REAL ~/.claude: replace it
-        from aitracker import pending
+        from bob import pending
         self.cwds = set()
         p = mock.patch.object(pending, "all_cwds", lambda: set(self.cwds))
         p.start()

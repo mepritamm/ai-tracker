@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, pending
+from bob import config, pending
 from tests.pending_fixture import make_fixture, requires_git
 
 
@@ -130,10 +130,10 @@ class ClassifyTests(unittest.TestCase):
         it = self.item(self.fx.repo, self.run_scan())
         self.assertEqual((it["verdict"], it["deletable"]), ("clean", False))   # clean primary: still never deletable
 
-    def test_M_own_tracker_worktree(self):
+    def test_M_own_bob_worktree(self):
         wt = self.merged_worktree()
-        os.makedirs(os.path.join(wt, "aitracker"))
-        with mock.patch.object(config, "_HERE", os.path.join(wt, "aitracker")):
+        os.makedirs(os.path.join(wt, "bob"))
+        with mock.patch.object(config, "_HERE", os.path.join(wt, "bob")):
             it = self.item(wt, self.run_scan())
         self.assertEqual((it["verdict"], it["deletable"]), ("clean", False))
 

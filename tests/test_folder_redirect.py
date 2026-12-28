@@ -2,14 +2,14 @@
 Decision 1): when original session O was parked into daemon job J, `open_pty(O, resume)` runs J.
 Separate module so the redirect can be reverted alone. Run one module per process:
 
-    TRACKER_AUTH= python3 -m unittest tests.test_folder_redirect -v
+    BOB_AUTH= python3 -m unittest tests.test_folder_redirect -v
 """
 import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate, term_vt
-from aitracker.providers import claude as claude_provider
+from bob import config, term_gate, term_vt
+from bob.providers import claude as claude_provider
 from tests.test_folder_terminal import _FakeHandler, _stub_kill
 
 CWD = "/tmp/redirect-cwd"

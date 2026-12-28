@@ -60,7 +60,7 @@ Two invariants. **Server:** a tty is only ever addressed as a `(session, tty)` p
 
 ### P2. Server changes
 
-#### P2.1 `aitracker/registry.py`
+#### P2.1 `bob/registry.py`
 
 - `parse_any(sid)` (:155): add **one line** after the provider parse, `d["id"] = sid` — the full namespaced id the client asked for (Claude `""` prefix, Auggie `auggie:`). Shared seam, so every provider gets it.
 - `_attached_pty(sid)` (:285) — replace the `p.session == sid` scan with the existing "what is RUNNING this session" lookup `term_vt._session_pty` (term_vt.py:3219: folder → `fg.session == sid` after `_refresh_fg`; dedicated → `spawned == sid or (mode=="resume" and session == sid)`; excludes done/closing/forked):
@@ -77,10 +77,10 @@ Two invariants. **Server:** a tty is only ever addressed as a `(session, tty)` p
 ```
   Behaviour change, intended: a folder shell reports `term_tty` to the session in its **foreground**, never to its first opener; a `mode="new"` or forked pty is no longer reported as the parent's terminal. `server.py:184`'s rename sync inherits the fix.
 
-#### P2.2 `aitracker/term_vt.py` — ownership
+#### P2.2 `bob/term_vt.py` — ownership
 
 - `Pty.__init__` (:1377): new field `self.grants = set()` — every session id (including `""`) that `open_pty` has handed this tty to. Add-only, mutated under `_LOCK`, never cleared (a reused folder shell keeps every session that legitimately opened it).
-- `open_pty` (:2886): at **each** of the six `handler._json({"tty": X.id, ...})` returns (:3049 resume-hit `hit`, :3104 folder `cwd`, :3135 busy-peek `fp`, :3154/:3169 deferred/typed `fp`, :3214 dedicated/overflow `pt`) add `X.grants.add(sid)` immediately before the return (inside the existing `with _LOCK:` at :3049; wrapped in `with _LOCK:` at the others). Verify the count with `grep -n '"tty": ' aitracker/term_vt.py` restricted to open_pty's range.
+- `open_pty` (:2886): at **each** of the six `handler._json({"tty": X.id, ...})` returns (:3049 resume-hit `hit`, :3104 folder `cwd`, :3135 busy-peek `fp`, :3154/:3169 deferred/typed `fp`, :3214 dedicated/overflow `pt`) add `X.grants.add(sid)` immediately before the return (inside the existing `with _LOCK:` at :3049; wrapped in `with _LOCK:` at the others). Verify the count with `grep -n '"tty": ' bob/term_vt.py` restricted to open_pty's range.
 - New helpers, placed right after `_session_pty` (:3236):
 
 ```python
@@ -133,7 +133,7 @@ def _mismatch(handler, tid):
 
 **Folder shells with no session (the explicit rule):** `session=""` is valid **only** for a pty whose `p.session == ""` or whose `grants` contains `""` — i.e. one opened session-less by the launch pad (ext_launch.js:327) or the CR Terminals tab (ext_cr_term.js:629). A bare bookmarked `?tty=X` standalone link (no `sid`) therefore still works for those, and 409s for a session-opened pty — honest, and the status line says why.
 
-### P3. Client changes — the shared seam (`aitracker/web/app.js`)
+### P3. Client changes — the shared seam (`bob/web/app.js`)
 
 Placed directly after `track()` (:1386), before `let lastData` (:1393):
 
@@ -227,7 +227,7 @@ onSessionReset(function(){
 Switch each unguarded read to `sessJSON` and return on `STALE` (all URLs unchanged):
 `runDetailSearch` (:1319), `moreNarr` (:1848 — `if(j===STALE||j.error)return null;`), `openDiff` (:1938 and the `/api/file` read :1941 — two calls, each checked), `openCmd` (:2105), `openShell` (:2129), `openAgent` (:2143). Writes: `addNote/removeNote/pushNote` (:2234-2258) capture `const sid=cur` before the await, send `session:sid` (they already send `cur`), and use `sessJSON(...,{method:"POST",...})` so the response is applied to `lastData` only if still current. `addFlag` (:2328): capture `sid=cur` before `prompt()` and send it. The `toggle*Done` re-renders (:2112-2114) stay `if(lastData)render(lastData)` — safe because `lastData` is now only ever set by `renderFor`.
 
-CSS (`aitracker/web/app.css`, ~6 lines): `main[data-sess=loading]>*{visibility:hidden}` with `#drawerBtn{visibility:visible}` and a `main[data-sess=loading]::before{content:"Loading session…"}`; `main[data-sess=refreshing] #hmeta::after{content:" · refreshing…"}`.
+CSS (`bob/web/app.css`, ~6 lines): `main[data-sess=loading]>*{visibility:hidden}` with `#drawerBtn{visibility:visible}` and a `main[data-sess=loading]::before{content:"Loading session…"}`; `main[data-sess=refreshing] #hmeta::after{content:" · refreshing…"}`.
 
 #### P3.2 Control room
 
@@ -269,7 +269,7 @@ Bind sites (where a tty enters): `_openVTFresh`'s `/api/term/pty` response → `
 2. **Strict pair — atomic, one commit:** the eight route edits + `server.py` rename-sync `session` + all of P3.3 (bind/ttyBody/ttyQuery, closeTty discrimination) + the existing-test churn below. Server strictness and client callers **must** land together: either half alone 400s every keystroke.
 3. **Client seam (classic):** P3 + P3.1 + app.css. Depends on (1) for `d.id`.
 4. **Control room:** P3.2 (boot hook, drill guard, `closeSession`, detail reset listener, `state.sid`, explicit-session model/effort/stop, ext_run reset) + CSS. Depends on (3) for `onSessionReset`/`sessJSON`/`STALE`.
-5. `make bundle` is optional packaging — do **not** hand-edit `dist/tracker.py`.
+5. `make bundle` is optional packaging — do **not** hand-edit `dist/bob.py`.
 
 ### P5. Tests (stdlib unittest; each listed test must be RED with its fix reverted)
 
@@ -283,12 +283,12 @@ Bind sites (where a tty enters): `_openVTFresh`'s `/api/term/pty` response → `
 | `tests/test_title_sync.py` | rename sync's inject body carries `"session": "s1"` | server.py edit |
 | `tests/test_selfcheck.py` | one assertion (conventions rule 9, both providers): `parse_any(<claude fixture id>)["id"] == <id>` and the same for the Auggie fixture's `auggie:`-prefixed id | `d["id"]` |
 | `tests/test_session_isolation.py` (new; node idiom from `test_integration.py`'s `_extract_js_block` :1794 + its `_MOCKS` fetch stub, copied, `skipUnless(node)`) | (1) `sessJSON` resolves `STALE` when `cur` changes mid-flight, and when A→B→A bumps the epoch with `cur` back to A; (2) GET gets a `signal`, POST does not; (3) `track()` with A's poll in flight issues B's `/api/session` fetch **synchronously** (C7); (4) `track()` same sid twice → `SESSION_RESET` hooks not called; change → called once with `(next, prev)`; (5) `renderFor` refuses `d.id !== sid` and `sid !== cur`; `sessCacheGet` never returns a mismatched-id entry; LRU evicts past 8; (6) cache hit paints before the fetch resolves with `dataset.sess === "refreshing"`, no hit → `"loading"` | the seam |
-| `tests/test_session_isolation.py` (static sweep — the "future panels can't forget" guard, pattern of `test_inject_reason_surface.py`) | every `"/api/term/(keys|resize|inject|close)"` POST body in `aitracker/web/*.js` is `ttyBody(...)` or a literal containing `session`; every `"/api/term/(screen|raw|scrollback|attached)?` URL is built with `ttyQuery(`; every `fetch(` in app.js whose URL contains `encodeURIComponent(cur)` goes through `sessJSON`; ext_cr_detail.js's `session:reset` listener clears each of the six input selectors | P3.x |
+| `tests/test_session_isolation.py` (static sweep — the "future panels can't forget" guard, pattern of `test_inject_reason_surface.py`) | every `"/api/term/(keys|resize|inject|close)"` POST body in `bob/web/*.js` is `ttyBody(...)` or a literal containing `session`; every `"/api/term/(screen|raw|scrollback|attached)?` URL is built with `ttyQuery(`; every `fetch(` in app.js whose URL contains `encodeURIComponent(cur)` goes through `sessJSON`; ext_cr_detail.js's `session:reset` listener clears each of the six input selectors | P3.x |
 | `tests/test_session_isolation.py` (full-bundle harness, `test_cr_crossview.py` idiom; use `test_cr_logic.py`'s tracked-DOM variant if values must be read) | after `CR.detail.update({session:A, sid:A})`, a typed `.crd-flag-input`, and an open `rename` dialog for A: `resetSession("B","A")` → input empty, `CR.dialogs.topName()` is not `rename`, a session-less `flags` dialog stays | P3.2 |
 
 **Expected churn (existing tests that pin old literals — update, do not delete):** `test_term_vt.py` (~60 route calls) and `test_folder_terminal.py` (5) and `test_inject_footer_quiet.py` (6) need `"session": <the fake's session or "">` in bodies / `&session=` in queries — mechanical, one `sweeper` pass; `test_term_vt_exec.py` :2297/:2338 inject body expectations gain `session` (bind `tty42` in the harness), :4825 extracts the literal `var ttyMe = ui.lastSession && ui.lastSession.term_tty;` (re-anchor on the new capture line); `test_integration.py` `TestPollerInFlightGuardExecuted` fixtures need `id:"sess1"` (renderFor is strict), plus `_MOCKS` stubs for `sessAbort`, `renderFor`/`sessCachePut`, `sessRefreshing` and `document.querySelector("main")` (poll now touches them) — or keep poll's new lines behind one small `sessLanded(id,d)` helper so the mock set grows by one function; `test_cr_manage_terminals_parity.py` :790 force-retry body; `test_term_vt_client.py` string pins on `'"/api/term/raw?tty="'` (:678).
 
-**Gate:** `unset TRACKER_AUTH; make check` (blanket 401s otherwise). The full gate can be OOM-killed (`Killed: 9`, no failures) — run one module per process: `unset TRACKER_AUTH; python -m unittest tests.test_term_vt` etc. `git commit` runs the full gate via hook: give Bash > 300s. A lone `term_vt` backstop flake under load passes in isolation. Never `git stash`; revert-to-prove-red with a scoped Edit.
+**Gate:** `unset BOB_AUTH; make check` (blanket 401s otherwise). The full gate can be OOM-killed (`Killed: 9`, no failures) — run one module per process: `unset BOB_AUTH; python -m unittest tests.test_term_vt` etc. `git commit` runs the full gate via hook: give Bash > 300s. A lone `term_vt` backstop flake under load passes in isolation. Never `git stash`; revert-to-prove-red with a scoped Edit.
 
 ### P6. Risky spot + fallback
 
@@ -335,7 +335,7 @@ Two opus reviewers (split server/client to avoid reviewer stall), both told to a
 | C5 | confirmed (`X.bindTty(tty,sid)` mutates the map) | Accepted: build the body without touching the map. |
 | C6 | confirmed | Accepted (three one-line resets). Needed for the C8 idempotence clause. |
 | C7 | accepted (sweep extension only) | The string-existence tests stay; they aren't the defect. |
-| Missed by both | — | Neither reviewer checked the 8-entry cache's memory bound under many switches (bounded by the LRU, fine) or `dist/tracker.py` (generated, untouched by design). Nothing found. |
+| Missed by both | — | Neither reviewer checked the 8-entry cache's memory bound under many switches (bounded by the LRU, fine) or `dist/bob.py` (generated, untouched by design). Nothing found. |
 
 Fixers: sonnet (server: S1-S3) and sonnet (client: C1-C7), on disjoint files. After that, each opus reviewer re-verifies its own findings.
 
@@ -361,4 +361,4 @@ Fixers: sonnet (server: S1-S3) and sonnet (client: C1-C7), on disjoint files. Af
 - 2026-11-02 worktree cut; diagnosis recorded.
 - 2026-11-02 plan written by opus agent (C5 discharged). User chose strict mode. Implementation split: round 1 parallel — sonnet S (P2+P3.3+server tests, stages 1+2 atomic), sonnet C (P3+P3.1 classic seam + cache, stage 3); round 2 — sonnet D (P3.2 control room, stage 4 + sweep test). Agents don't commit; main thread commits per stage by explicit path.
 - 2026-11-02 stages 1-3 committed 52eef86 (hook gate green). Main-thread fixes during integration: (a) session-switch CSS moved above the `html.tracker-readonly` tail block (test_cr_readonly_ui requires that block last); (b) `_attached_pty` regression — plan's `_session_pty` returned only the FIRST running pty, so a session with two resume ptys (first dropped to shell) read as unattached; added generator `term_vt._session_ptys(sid)`, `_attached_pty` checks every candidate (test_cr_registry_fields.test_multiple_ptys_one_attached_one_not); (c) test_cr_registry_fields fakes gained `mode="resume"` (opener-only no longer counts as running). Per-module gate: 88/88 + selfcheck ok. Stage 4 → sonnet D.
-- 2026-11-02 stage 4 5a97543; review fixes 9552560; README 170ed02. Live proof on a worktree server (:8797): d.id == requested id for Claude + auggie:, keys/screen without session → 400, page carries the seam, no new host gating (location.hostname counts match base). Pushed branch `fix/session-isolation` and fast-forwarded `personal/main` 154147e..170ed02 via /tracker-push (LICENSE ok, landed).
+- 2026-11-02 stage 4 5a97543; review fixes 9552560; README 170ed02. Live proof on a worktree server (:8797): d.id == requested id for Claude + auggie:, keys/screen without session → 400, page carries the seam, no new host gating (location.hostname counts match base). Pushed branch `fix/session-isolation` and fast-forwarded `personal/main` 154147e..170ed02 via /bob-push (LICENSE ok, landed).

@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate, term_launch, term_vt
+from bob import config, term_gate, term_launch, term_vt
 from tests.test_folder_terminal import _FakeHandler
 
 
@@ -96,7 +96,7 @@ class ResumeIdentityTests(unittest.TestCase):
     def test_resolver_never_relabels_exact_pane(self):
         p = self.pane("p")
         p.mode, p.exact_sid = "new", "A"
-        with mock.patch("aitracker.providers.claude.newest_session_in_cwd", return_value="B") as probe:
+        with mock.patch("bob.providers.claude.newest_session_in_cwd", return_value="B") as probe:
             term_vt.resolve_spawned(throttle=0)
         probe.assert_not_called()
         self.assertEqual(p.spawned, "")
@@ -173,8 +173,8 @@ class ResumeIdentityTests(unittest.TestCase):
                     self.assertEqual(folder.fg["attach_short"], "abcdef12")
 
     def test_retargeted_resume_pins_job_then_original_wrapper_in_both_routes(self):
-        from aitracker import models
-        from aitracker.providers import claude
+        from bob import models
+        from bob.providers import claude
         for route in ('pty', 'external'):
             for job_path, expected in (({'path': '/job-wrapper'}, '/job-wrapper'), (None, '/original-wrapper')):
                 with self.subTest(route=route, job_path=job_path):
@@ -210,7 +210,7 @@ class ResumeIdentityTests(unittest.TestCase):
         rt = {'action': 'resume', 'why': 'moved-from', 'job_short': 'deadbeef'}
         with mock.patch.object(term_vt.models, 'wrapper_for_settings_path', return_value=None), \
              mock.patch.object(term_vt.models, 'wrapper_for', return_value=None), \
-             mock.patch('aitracker.providers.claude.job_settings_path', return_value='/path/settings.json'):
+             mock.patch('bob.providers.claude.job_settings_path', return_value='/path/settings.json'):
             self.assertEqual(term_gate.resume_options(rt, 'A', {'resume_wrapper': '/chosen'}), {'choice': '/chosen'})
             with self.assertRaises(term_vt.models.ModelError):
                 term_gate.resume_options(rt, 'A', {})

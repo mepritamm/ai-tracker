@@ -7,7 +7,7 @@ from tests.test_cr_manage_terminals_poll import (
     _HAS_NODE, _extract_function, _extract_json, _extract_script_content, _read_page, _run_node)
 
 _JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                   "aitracker", "web", "ext_cr_dialogs.js")
+                   "bob", "web", "ext_cr_dialogs.js")
 
 
 def _src():
@@ -22,7 +22,7 @@ class ResumeAllStatic(unittest.TestCase):
         self.assertIn("'/api/terminals/resume-all'", s)
 
     def test_no_server_sentence_in_js(self):
-        from aitracker import agent_cli, term_vt
+        from bob import agent_cli, term_vt
         s = _src()
         for mod, pre in ((agent_cli, "AGENT_RA_"), (term_vt, "RA_")):
             for name in dir(mod):

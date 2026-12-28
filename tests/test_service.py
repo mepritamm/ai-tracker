@@ -1,4 +1,4 @@
-"""The dashboard LaunchAgent (com.aitracker.server): plist, install/uninstall/status, the --service
+"""The dashboard LaunchAgent (com.bob.server): plist, install/uninstall/status, the --service
 strict bind, the CLI flags and the /api/service route. launchctl and subprocess are always stubbed."""
 import errno
 import os
@@ -11,8 +11,8 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import cli, config, schedule
-from aitracker import server as _server
+from bob import cli, config, schedule
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 from tests.test_pending_schedule import Rec, _listing
 
@@ -40,13 +40,13 @@ class SvcBase(unittest.TestCase):
 
 class PlistTest(SvcBase):
     def test_service_plist_contents(self):
-        env = {"HOME": self.home.name, "PATH": "/bin", "LANG": "en_US.UTF-8", "SHELL": "/bin/zsh", "TRACKER_AUTH": "u:p",
-               "GITHUB_PAT": "x", "TRACKER_TUNNEL_READONLY": "1", "TRACKER_TERM_APP": "iTerm",
-               "TRACKER_X_TOKEN": "t", "TRACKER_NO_BROWSER": "1"}
+        env = {"HOME": self.home.name, "PATH": "/bin", "LANG": "en_US.UTF-8", "SHELL": "/bin/zsh", "BOB_AUTH": "u:p",
+               "GITHUB_PAT": "x", "BOB_TUNNEL_READONLY": "1", "BOB_TERM_APP": "iTerm",
+               "BOB_X_TOKEN": "t", "BOB_NO_BROWSER": "1"}
         with mock.patch.dict(os.environ, env, clear=True):
             d = plistlib.loads(schedule.service_plist(8790, "127.0.0.1"))
         self.assertEqual(d["Label"], schedule.SVC_LABEL)
-        self.assertEqual(d["ProgramArguments"][1:], ["-m", "aitracker", "--service"])
+        self.assertEqual(d["ProgramArguments"][1:], ["-m", "bob", "--service"])
         self.assertIs(d["RunAtLoad"], True)
         self.assertIs(d["KeepAlive"], True)
         self.assertEqual(d["ThrottleInterval"], 30)
@@ -56,8 +56,16 @@ class PlistTest(SvcBase):
         self.assertTrue(d["StandardOutPath"].startswith(os.path.join(self.home.name, "Library", "Logs")))
         self.assertEqual(set(d["EnvironmentVariables"]),
                          {"PATH", "PYTHONPATH", "PORT", "HOST", "PYTHONUNBUFFERED",
-                          "TRACKER_TUNNEL_READONLY", "TRACKER_TERM_APP", "LANG", "SHELL"})
+                          "BOB_TUNNEL_READONLY", "BOB_TERM_APP", "LANG", "SHELL"})
         self.assertEqual(d["EnvironmentVariables"]["PORT"], "8790")
+
+    def test_service_env_excludes_service_pid_markers(self):
+        env = {"HOME": self.home.name, "PATH": "/bin",
+               "BOB_SERVICE_PID": "123", "TRACKER_SERVICE_PID": "456"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            baked = schedule._svc_env(8790, "127.0.0.1")
+        self.assertNotIn("BOB_SERVICE_PID", baked)
+        self.assertNotIn("TRACKER_SERVICE_PID", baked)
 
 
 class InstallTest(SvcBase):
@@ -115,6 +123,37 @@ class InstallTest(SvcBase):
         self.assertEqual(r.calls, [["launchctl", "bootout", schedule._svc_target()]])
         self.assertFalse(os.path.exists(schedule._optout_path()))
 
+    def _legacy_plist(self, label):
+        path = os.path.join(self.home.name, "Library", "LaunchAgents", label + ".plist")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            plistlib.dump({"Label": label}, f)
+        return path
+
+    def test_legacy_jobs_removed_only_by_their_own_installer(self):
+        pending = self._legacy_plist(schedule.LEGACY_LABEL)
+        server = self._legacy_plist(schedule.LEGACY_SVC_LABEL)
+        schedule.sched_install(run=Rec())
+        self.assertFalse(os.path.exists(pending))
+        self.assertTrue(os.path.exists(server))
+        r = Rec()
+        self.assertEqual(schedule.svc_uninstall(run=r), 0)
+        self.assertFalse(os.path.exists(server))
+        self.assertIn(["launchctl", "bootout",
+                       "gui/%d/%s" % (os.getuid(), schedule.LEGACY_SVC_LABEL)], r.calls)
+
+    def test_self_service_install_defers_legacy_bootout(self):
+        server = self._legacy_plist(schedule.LEGACY_SVC_LABEL)
+        with mock.patch.object(config, "SERVICE", True):
+            r = Rec()
+            self.assertEqual(schedule.svc_install(8790, "127.0.0.1", run=r), 3)
+            self.assertEqual(r.calls, [])
+            self.assertFalse(os.path.exists(server))
+        popen = mock.Mock()
+        schedule.svc_spawn_deferred(True, popen=popen)
+        self.assertIn("gui/%d/%s" % (os.getuid(), schedule.LEGACY_SVC_LABEL),
+                      popen.call_args[0][0])
+
     def test_self_defers(self):
         with mock.patch.object(config, "SERVICE", True):
             r = Rec()
@@ -155,7 +194,7 @@ class StatusTest(SvcBase):
         path = schedule.svc_plist_path()
         os.makedirs(os.path.dirname(path))
         with open(path, "wb") as f:
-            plistlib.dump({"ProgramArguments": ["/nope/python", "-m", "aitracker"],
+            plistlib.dump({"ProgramArguments": ["/nope/python", "-m", "bob"],
                            "WorkingDirectory": self.root.name,
                            "EnvironmentVariables": {"PORT": "8790", "HOST": "127.0.0.1"}}, f)
         st = schedule.svc_status(run=Rec(rcs={"print": 113}))
@@ -172,6 +211,14 @@ class StatusTest(SvcBase):
 
     def test_baked_none_without_plist(self):
         self.assertIsNone(schedule.svc_baked())
+
+    def test_baked_falls_back_to_legacy_plist(self):
+        path = os.path.join(self.home.name, "Library", "LaunchAgents",
+                            schedule.LEGACY_SVC_LABEL + ".plist")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            plistlib.dump({"EnvironmentVariables": {"PORT": "8795", "HOST": "127.0.0.1"}}, f)
+        self.assertEqual(schedule.svc_baked(), (8795, "127.0.0.1"))
 
 
 class BindStrictTest(unittest.TestCase):
@@ -238,9 +285,9 @@ class BindStrictTest(unittest.TestCase):
 
 class CliTest(unittest.TestCase):
     def _main(self, argv):
-        with mock.patch.object(sys, "argv", ["aitracker"] + argv), \
+        with mock.patch.object(sys, "argv", ["bob"] + argv), \
                 mock.patch.object(cli, "run") as run, mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("TRACKER_NO_BROWSER", None)
+            os.environ.pop("BOB_NO_BROWSER", None)
             cli.main()
         return run.call_args[1]
 
@@ -255,9 +302,9 @@ class CliTest(unittest.TestCase):
     def test_cli_install_inside_service_defers(self):
         def inst(port, host):
             return 3 if config.SERVICE else 0
-        with mock.patch.object(sys, "argv", ["aitracker", "--reinstall-service"]), \
+        with mock.patch.object(sys, "argv", ["bob", "--reinstall-service"]), \
                 mock.patch.object(config, "SERVICE", False), \
-                mock.patch.dict(os.environ, {"AITRACKER_SERVICE_PID": "1", "PORT": "8790"}), \
+                mock.patch.dict(os.environ, {"BOB_SERVICE_PID": "1", "PORT": "8790"}), \
                 mock.patch.object(cli, "svc_install", side_effect=inst), \
                 mock.patch.object(cli, "svc_spawn_deferred") as spawn:
             with self.assertRaises(SystemExit) as e:
@@ -266,18 +313,18 @@ class CliTest(unittest.TestCase):
         spawn.assert_called_once_with(True)
 
     def test_cli_reinstall_keeps_baked_port_without_env(self):
-        with mock.patch.object(sys, "argv", ["aitracker", "--reinstall-service"]), \
+        with mock.patch.object(sys, "argv", ["bob", "--reinstall-service"]), \
                 mock.patch.dict(os.environ, {}, clear=False), \
                 mock.patch.object(cli, "svc_baked", return_value=(8799, "127.0.0.1")), \
                 mock.patch.object(cli, "svc_install", return_value=0) as inst:
             os.environ.pop("PORT", None)
-            os.environ.pop("AITRACKER_SERVICE_PID", None)
+            os.environ.pop("BOB_SERVICE_PID", None)
             with self.assertRaises(SystemExit):
                 cli.main()
         inst.assert_called_once_with(8799, "127.0.0.1")
 
     def _serve(self, rc, baked, busy, env=None):
-        with mock.patch.object(sys, "argv", ["aitracker", "--serve"]), \
+        with mock.patch.object(sys, "argv", ["bob", "--serve"]), \
                 mock.patch.object(config, "SERVICE", False), \
                 mock.patch.dict(os.environ, env or {}, clear=False), \
                 mock.patch.object(cli, "svc_baked", return_value=baked), \
@@ -285,7 +332,7 @@ class CliTest(unittest.TestCase):
                 mock.patch.object(cli, "svc_spawn_deferred") as spawn, \
                 mock.patch.object(cli, "run") as run, \
                 mock.patch.object(cli, "svc_install", **({"side_effect": rc} if callable(rc) else {"return_value": rc})) as inst:
-            for k in ("PORT", "HOST", "TRACKER_AUTH", "AITRACKER_SERVICE_PID"):
+            for k in ("PORT", "HOST", "BOB_AUTH", "BOB_SERVICE_PID", "AITRACKER_SERVICE_PID"):
                 if not env or k not in env:
                     os.environ.pop(k, None)
             code = None
@@ -315,7 +362,15 @@ class CliTest(unittest.TestCase):
     def test_cli_serve_inside_service_defers(self):
         def inst(p, h):
             return 3 if config.SERVICE else 0
-        code, _, _, spawn, _ = self._serve(inst, None, lambda h, p: False, env={"AITRACKER_SERVICE_PID": "1"})
+        code, _, _, spawn, _ = self._serve(inst, None, lambda h, p: False, env={"BOB_SERVICE_PID": "1"})
+        self.assertEqual(code, 0)
+        spawn.assert_called_once_with(True)
+
+    def test_cli_serve_legacy_service_pid_defers(self):
+        def inst(p, h):
+            return 3 if config.SERVICE else 0
+        code, _, _, spawn, _ = self._serve(inst, None, lambda h, p: False,
+                                           env={"AITRACKER_SERVICE_PID": "1"})
         self.assertEqual(code, 0)
         spawn.assert_called_once_with(True)
 
@@ -338,15 +393,15 @@ class CliTest(unittest.TestCase):
                 mock.patch.object(config, "SERVICE", False), mock.patch.object(config, "BIND_PORT", 8790), \
                 mock.patch.object(config, "BIND_HOST", "127.0.0.1"), \
                 mock.patch.object(_server, "bind", side_effect=RuntimeError("stop")):
-            os.environ.pop("AITRACKER_SERVICE_PID", None)
+            os.environ.pop("BOB_SERVICE_PID", None)
             with self.assertRaises(RuntimeError):
                 _server.run(service=True)
-            self.assertEqual(os.environ.get("AITRACKER_SERVICE_PID"), str(os.getpid()))
+            self.assertEqual(os.environ.get("BOB_SERVICE_PID"), str(os.getpid()))
 
     def test_cli_service_status_prints_json(self):
         import io
         buf = io.StringIO()
-        with mock.patch.object(sys, "argv", ["aitracker", "--service-status"]), \
+        with mock.patch.object(sys, "argv", ["bob", "--service-status"]), \
                 mock.patch.object(cli, "svc_status", return_value={"supported": True}), \
                 mock.patch("sys.stdout", buf):
             cli.main()

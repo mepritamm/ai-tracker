@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import term_vt
+from bob import term_vt
 
 
 def _pty():

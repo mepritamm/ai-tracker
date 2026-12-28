@@ -6,9 +6,9 @@ import json
 import unittest
 from unittest import mock
 
-from aitracker import config, registry, tindex, usage_acc, util
-from aitracker.providers.claude import ClaudeProvider
-from aitracker.providers.auggie import AuggieProvider
+from bob import config, registry, tindex, usage_acc, util
+from bob.providers.claude import ClaudeProvider
+from bob.providers.auggie import AuggieProvider
 from tests.test_agent_cache import _asst, _tu, _res
 
 
@@ -156,7 +156,7 @@ class UsageAccumulatorTests(unittest.TestCase):
         agent_row = _asst('2026-07-13T12:00:01Z', [], 'm2', {'input_tokens': 500, 'output_tokens': 50})
         with open(main, 'wb') as f: f.write(json.dumps(main_row).encode() + b'\n')
         with open(agent, 'wb') as f: f.write(json.dumps(agent_row).encode() + b'\n')
-        from aitracker.providers import claude
+        from bob.providers import claude
         with mock.patch.object(config, 'PROJECTS', os.path.dirname(project)), \
              mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider()]), \
              mock.patch.object(tindex, 'available', return_value=(False, 'no fts')), \

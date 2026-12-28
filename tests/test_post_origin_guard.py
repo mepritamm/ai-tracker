@@ -1,13 +1,13 @@
 """Every POST route refuses a cross-origin / `Origin: null` request with 403 (CSRF), with and without
-TRACKER_AUTH; an absent or matching Origin is not refused; GET is untouched."""
+BOB_AUTH; an absent or matching Origin is not refused; GET is untouched."""
 import base64
 import http.client
 import json
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker import server as _server
+from bob import config
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 
 

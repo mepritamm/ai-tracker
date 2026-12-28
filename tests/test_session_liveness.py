@@ -9,10 +9,10 @@ import tempfile
 import time
 import unittest
 
-from aitracker import config, page, util
-from aitracker.providers import claude
+from bob import config, page, util
+from bob.providers import claude
 
-_PKG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
+_PKG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
 
 
 def _dead_pid():

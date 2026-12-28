@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 from tests._tsplit_dom import HAS_NODE, FAKE_DOM, extract, read, run
 
 

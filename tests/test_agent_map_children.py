@@ -9,9 +9,9 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, registry
-from aitracker.providers.auggie import AuggieProvider, _AUGGIE_LIST_CACHE
-from aitracker.providers.claude import child_agent_sessions, list_sessions
+from bob import config, registry
+from bob.providers.auggie import AuggieProvider, _AUGGIE_LIST_CACHE
+from bob.providers.claude import child_agent_sessions, list_sessions
 
 
 def _mk(d, fn, ep, ts, content, age):

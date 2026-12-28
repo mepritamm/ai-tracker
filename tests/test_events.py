@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from aitracker import config, events, server
+from bob import config, events, server
 
 
 class EventStreamTests(unittest.TestCase):
@@ -222,7 +222,7 @@ class EventStreamTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which('node'), 'node is required for the client test')
 class EventClientTests(unittest.TestCase):
     def test_event_refresh_and_interval_fallback(self):
-        boot = (Path(__file__).parents[1] / 'aitracker/web/ext_cr_boot.js').read_text()
+        boot = (Path(__file__).parents[1] / 'bob/web/ext_cr_boot.js').read_text()
         section = boot[boot.index('  function readPollMs()'):boot.index('  // track() (app.js)')]
         script = '''
 var cur='one', timer=1, sideTimer=2, eventStreamOpen=false, lastListTick=0, LIST_POLL_MS=5000, LIST_STREAM_POLL_MS=15000;

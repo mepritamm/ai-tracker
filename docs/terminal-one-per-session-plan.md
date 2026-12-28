@@ -3,7 +3,7 @@
 Branch `worktree-term-one-per-session` (worktree `.claude/worktrees/term-one-per-session`, base 594ac65).
 
 ## Contract (verbatim)
-1. "remove them, simply it just by keeping the overflow section and add a ttl of 30 minutes after inactiveness, add a config for the same in the ai-tracker as well"
+1. "remove them, simply it just by keeping the overflow section and add a ttl of 30 minutes after inactiveness, add a config for the same in the bob as well"
 2. "keep the sharing of folder terminals but removing/dropping the design where overflow gets 1 and folder gets 1 that mean each agent session gets 2 terminals at 1 go, thats pretty annoying"
 3. "go ahead with recommended, yes drop overflow labels and the folder labels, just a minor change where you have the config for terminal ttl to have it in minutes instead of seconds in the config box."
 
@@ -26,25 +26,25 @@ Recommended decisions accepted: a DIFFERENT session in a busy folder shell still
 - **A (term_vt.open_pty)**
   - **B:** `_session_pty(sid)` dedupe. A resume attaches to a live pty already running that sid (folder fg or dedicated).
   - **A:** when this request just spawned the folder shell, return it immediately. A daemon thread `_deferred_folder_start` waits ≤`FOLDER_STARTUP_WAIT=120` for the prompt, then injects (+ backstop on resume). On failure it feeds a note and NEVER spawns a second pty. The reused-shell path is unchanged.
-- **Config:** `TERM_IDLE_TTL_MIN` (minutes, default 30, clamp 1–1440), env `TRACKER_TERM_IDLE_TTL_MIN`, in EDITABLE/VALIDATORS/_RESOLVERS/_PLAIN_ATTR_KEYS (live, no restart). Control Room Terminal tab slider in minutes. README line.
+- **Config:** `TERM_IDLE_TTL_MIN` (minutes, default 30, clamp 1–1440), env `BOB_TERM_IDLE_TTL_MIN`, in EDITABLE/VALIDATORS/_RESOLVERS/_PLAIN_ATTR_KEYS (live, no restart). Control Room Terminal tab slider in minutes. README line.
 - **TTL:** `term_vt` drops `IDLE_TIMEOUT`, reads `config.TERM_IDLE_TTL_MIN * 60` late-bound in `_reader`. Activity = body output (not Claude's footer band) + keystrokes + viewers.
 - **Labels:** drop the `[overflow]` tag/badge/notice and the folder badge/title from `web/ext_vt.js` + `web/ext_cr_dialogs.js` and the notice in `term_vt.py`. The internal `Pty.folder`/`Pty.overflow` flags stay (they drive reap/close).
 
-## /tracker-gap framing
+## /bob-gap framing
 - **Capability:** opening a session's terminal yields exactly one terminal, the folder shell is still shared, and idle terminals close after `TERM_IDLE_TTL_MIN` minutes.
 - **Asymmetry:** the fresh-folder-shell path (slow rc) vs the reused-shell path. The first one double-spawns.
 - **Seam:** `term_vt.open_pty` + `_reader`, which are provider-agnostic; every launch flows through them. The setting goes on the shared `config` → `/api/config` → Config dialog path. The labels live in the one terminal-row renderer.
 - **Consumers:** server `/api/term/*` + `/api/config`; client `ext_vt.js` row + `ext_cr_dialogs.js` Terminal tab, on every viewport, with no host gating.
 - **Evals:** unit tests per leg, plus an integration eval (`tests/test_integration.py`) that boots the server and asserts the setting round-trips via `/api/config` and that the served page has the slider and no `[overflow]` tag.
 
-User follow-up (verbatim): "implement the plan with /tracker-gap and do an adversial review for the implementation. If everything is fine, run the /tracker-push"
+User follow-up (verbatim): "implement the plan with /bob-gap and do an adversial review for the implementation. If everything is fine, run the /bob-push"
 
 User follow-up (verbatim): "incase the adversial review found real issues in the review then have the opus plan the fix and get it going."
-→ Loop: opus review → (real issues) opus fix plan → sonnet fixers → opus re-review → clean ⇒ /tracker-push.
+→ Loop: opus review → (real issues) opus fix plan → sonnet fixers → opus re-review → clean ⇒ /bob-push.
 
 ## Head-out contract (user answers, 2026-10-29)
 User note (verbatim): "make sure you dont assume too much and make decisions on behalf of me"
-- Push: /tracker-push → `personal` only (the former work-org remote archived), only after a clean opus re-review.
+- Push: /bob-push → `personal` only (the former work-org remote archived), only after a clean opus re-review.
 - Live check: worktree server on a separate free port, stopped by PID; never touch the user's :8787.
 - Product-decision findings: fix the clear bugs, PARK the judgment calls and HOLD the push.
 - Delete the stale `~/.pyenv/shims/.pyenv-shim` (user-approved).
@@ -84,7 +84,7 @@ User note (verbatim): "make sure you dont assume too much and make decisions on 
 - Final quiet gate (haiku):
   - 77 modules, 2162 tests, 0 fail; test_term_vt 327 OK on a solo re-run after a 137; selfcheck ok; node --check clean on all 8 JS files; TestIdleTimeout 3/3.
   - FLAKE: `test_job_after_settle_retries_with_claim_still_pending` failed 1 of 2 ([True] != [True, True]) ⇒ widening its timeline (sonnet).
-- [ ] Deflake → commit → /branch-sync → (after parked decisions) /tracker-push
+- [ ] Deflake → commit → /branch-sync → (after parked decisions) /bob-push
 
 ## Parked for the user (push held)
 1. F5: `_session_pty` attaches a resume to a forked copy / trusts the `spawned` latch; `resolve_spawned(throttle=0)` adds up to ~0.6s per resume click.
@@ -126,7 +126,7 @@ User note (verbatim): "make sure you dont assume too much and make decisions on 
   - `term_run.py:323` `Job.kill` keeps the old `killpg(getpgid)` pattern (low risk, out of scope).
 
 Documented gaps (no change): F1a narrowed mid-rc typing; TTL at 1 min < 120s startup wait.
-- Docs: CLAUDE.md worktree section + tracker-gap Step 0 now require `/branch-sync` before every push (global CLAUDE.md rule 5 and the `gap` skill already said so).
+- Docs: CLAUDE.md worktree section + bob-gap Step 0 now require `/branch-sync` before every push (global CLAUDE.md rule 5 and the `gap` skill already said so).
 - Baseline gate (haiku, pre-fix): 76/78 modules OK, 1819 tests, 0 fail; selfcheck ok; node --check clean. `test_term_vt` OOM-killed 137 twice (ran under concurrent agent load) — UNPROVEN, must re-run quiet.
 - [ ] Final gate (haiku): per-module, quiet, after all fixes
 - [ ] Adversarial review (opus)

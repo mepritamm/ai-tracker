@@ -12,7 +12,7 @@ import re
 import unittest
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "aitracker", "web")
+                    "bob", "web")
 
 
 def _read(name):

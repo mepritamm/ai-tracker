@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import urlparse
 
-from aitracker import config, plans, registry, store
-from aitracker.providers import claude as C
+from bob import config, plans, registry, store
+from bob.providers import claude as C
 
 SID = "11111111-2222-3333-4444-555555555555"
 SID2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -257,7 +257,7 @@ class BackupTests(_Env):
 
 class TailScanTests(_Env):
     def test_reply_window_and_last_edit(self):
-        from aitracker.util import _ts_epoch
+        from bob.util import _ts_epoch
         base = time.time() - 100
         p = self.plan_path()
         rows = [user("typed", iso(base)),
@@ -362,7 +362,7 @@ class PlanBuildTests(_Env):
         plan = self.parse(self.transcript(rows))["plan"]
         self.assertEqual(plan["status"], "replied")
 
-    def test_tracker_note_and_handback_do_not_count_as_reply(self):
+    def test_bob_note_and_handback_do_not_count_as_reply(self):
         base = self._base()
         body = "# Plan\n"
         p = self.write_plan(body, mtime=base + 10)
@@ -545,7 +545,7 @@ class PlanBuildTests(_Env):
 
 class OverviewTests(_Env):
     def test_awaiting_plan_line_and_agents_win(self):
-        from aitracker.overview import build_overview
+        from bob.overview import build_overview
         d = {"counts": {"todos": 0, "done": 0}, "meta": {}}
         plan = {"status": "awaiting", "title": "Fix the money formatter"}
         kw = dict(todos=[], files=[], cmds=[], commits=[], tests=[], agents=[], requests=[],
@@ -623,7 +623,7 @@ class _Handler:
 
 class RouteTests(_Env):
     def test_registered_and_read_only(self):
-        from aitracker import server
+        from bob import server
         self.assertIn("/api/plans", server.EXTRA_GET)
         self.assertIn("/api/plan", server.EXTRA_GET)
         self.assertIn("/api/plans", server._RO_GET_ALLOW)
@@ -817,7 +817,7 @@ class ArtifactIndexTests(_Env):
 
 class ArtifactRouteTests(_Env):
     def test_routes_registered_and_read_only(self):
-        from aitracker import server
+        from bob import server
         for route in ("/api/artifacts", "/api/plans/counts"):
             self.assertIn(route, server.EXTRA_GET)
             self.assertIn(route, server._RO_GET_ALLOW)
@@ -1200,7 +1200,7 @@ class RepoPlanTests(_Env):
         self.assertNotEqual(first, second)
 
     def test_plan_rollup_skips_rejected_and_blob_writes(self):
-        from aitracker import usage_acc
+        from bob import usage_acc
         base = time.time() - 100
         p = self.repo_file("# rollup\n", "PLAN-roll.md", "reports")
         blob = {"type": "api-request-blob", "timestamp": iso(base + 3),
@@ -1232,7 +1232,7 @@ class RepoPlanTests(_Env):
 
 
 def _ts_back(ep):
-    from aitracker.util import _ts_epoch
+    from bob.util import _ts_epoch
     return _ts_epoch(iso(ep))
 
 

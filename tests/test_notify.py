@@ -7,9 +7,9 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, models, notify, server
-from aitracker.page import build_page
-from aitracker.providers import claude
+from bob import config, models, notify, server
+from bob.page import build_page
+from bob.providers import claude
 
 
 class NotifyTests(unittest.TestCase):
@@ -119,14 +119,14 @@ class NotifyTests(unittest.TestCase):
         self.assertEqual(self.runner.call_args.args[0][1], 'Claude session')
 
     def test_env_stripped_and_timeout(self):
-        with mock.patch.dict(os.environ, {'TRACKER_AUTH':'x', 'OPENROUTER_API_KEY':'x', 'GH_TOKEN':'x',
+        with mock.patch.dict(os.environ, {'BOB_AUTH':'x', 'OPENROUTER_API_KEY':'x', 'GH_TOKEN':'x',
                                           'GITHUB_TOKEN':'x', 'ANTHROPIC_API_KEY':'x', 'FOO_API_KEY':'x', 'PATH':'safe'}):
             self.transition()
         args, kw = self.runner.call_args
         self.assertEqual(args[1], 15)
         self.assertEqual(kw['cwd'], os.path.expanduser('~'))
         self.assertEqual(kw['env']['PATH'], 'safe')
-        for name in ('TRACKER_AUTH', 'OPENROUTER_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'FOO_API_KEY'):
+        for name in ('BOB_AUTH', 'OPENROUTER_API_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'FOO_API_KEY'):
             self.assertNotIn(name, kw['env'])
 
     def test_rate_limit(self):
@@ -190,14 +190,14 @@ class NotifyTests(unittest.TestCase):
 
 class NotifyPidFileTests(unittest.TestCase):
     def test_empty_clean_environment_does_not_reinherit_credentials(self):
-        with mock.patch.dict(os.environ, {'TRACKER_AUTH': 'secret', 'FOO_API_KEY': 'secret'}, clear=True), \
+        with mock.patch.dict(os.environ, {'BOB_AUTH': 'secret', 'FOO_API_KEY': 'secret'}, clear=True), \
              mock.patch.object(notify.update.subprocess, 'Popen') as spawn:
             spawn.return_value.communicate.return_value = (b'', b'')
             spawn.return_value.returncode = 0
             notify._run_once(['/bin/echo'], 'test', '', 1000)
             env = spawn.call_args.kwargs['env']
             self.assertEqual(env, {'PATH': os.defpath})
-            self.assertNotIn('TRACKER_AUTH', env)
+            self.assertNotIn('BOB_AUTH', env)
             self.assertNotIn('FOO_API_KEY', env)
         notify._RUNS.clear()
 
@@ -278,7 +278,7 @@ class NotifyHttpTests(unittest.TestCase):
         self.old_auth = config.AUTH
         self.old_poll = server.LAST_LIST_POLL
         self.old_values = {key: getattr(config, key) for key in config._PLAIN_ATTR_KEYS}
-        self.old_env = {key: os.environ.get(key) for key in ('TRACKER_TERM_APP', 'TRACKER_TERM_ALLOW')}
+        self.old_env = {key: os.environ.get(key) for key in ('BOB_TERM_APP', 'BOB_TERM_ALLOW')}
         config.CONFIG_FILE = os.path.join(self.tmp.name, 'config.json')
         config.AUTH = ''
         config.apply_overrides({})
@@ -344,5 +344,5 @@ class NotifyHttpTests(unittest.TestCase):
         self.assertIn("'/api/notify/test'", page)
         self.assertIn('display notification (item 1 of argv)', page)
         self.assertIn('end run","{title}"', page)
-        segment = page[page.index("serverRow('Notify command'"):page.index("cfgRow('Auth', 'TRACKER_AUTH'")]
+        segment = page[page.index("serverRow('Notify command'"):page.index("cfgRow('Auth', 'BOB_AUTH'")]
         self.assertNotIn('location.hostname', segment)

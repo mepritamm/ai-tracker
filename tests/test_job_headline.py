@@ -6,9 +6,9 @@ import shutil
 import tempfile
 import unittest
 
-from aitracker import config, overview, registry
-from aitracker.providers import auggie as A
-from aitracker.providers import claude as C
+from bob import config, overview, registry
+from bob.providers import auggie as A
+from bob.providers import claude as C
 from tests.test_jobs_waiting import _write_roster
 from tests.test_cr_routes import _ServerCase, _empty_env
 

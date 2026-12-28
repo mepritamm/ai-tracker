@@ -4,12 +4,12 @@ import os
 import re
 import unittest
 
-from aitracker import page as _page
+from bob import page as _page
 from tests.test_working_glow_board import (
     _HAS_NODE, _REAL_DOM_PREAMBLE, _bundle_js, _extract_marker_json, _run_node,
 )
 
-_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bob", "web")
 
 
 def _read(name):
@@ -142,7 +142,7 @@ class TestReadonlyUI(unittest.TestCase):
     def test_readonly_env_lock_rendered(self):
         h = self.html
         self.assertIn("tunnel.readonly_env", h)
-        self.assertIn("Locked on by TRACKER_TUNNEL_READONLY", h)
+        self.assertIn("Locked on by BOB_TUNNEL_READONLY", h)
         self.assertIn("roToggle.disabled = true", h)
 
     def test_enable_readonly_confirms(self):

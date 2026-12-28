@@ -7,7 +7,7 @@ import os
 import re
 import unittest
 
-_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob", "web")
 
 
 def _read(name):
@@ -45,7 +45,7 @@ class GoalLineClamp(unittest.TestCase):
         # and nothing gates the goal line by host or viewport.
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(_WEB)))
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn("-webkit-line-clamp: 1", page)
         self.assertIn('case "toggle-goal":', page)

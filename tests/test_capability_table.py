@@ -23,7 +23,7 @@ _ROOT = os.path.dirname(_TESTS_DIR)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from aitracker import help_content
+from bob import help_content
 from tests.test_cr_rail_cap_and_selection import (  # noqa: E402
     _DOM_MID,
     _HAS_NODE,
@@ -34,7 +34,7 @@ from tests.test_cr_rail_cap_and_selection import (  # noqa: E402
 
 
 def _bundle_js():
-    from aitracker import page
+    from bob import page
     html = page.build_page()
     import re
     matches = list(re.finditer(r"<script[^>]*>(.*?)</script>", html, re.DOTALL))

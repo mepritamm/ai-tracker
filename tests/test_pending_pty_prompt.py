@@ -6,7 +6,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from aitracker import config, gateway, term_gate, term_vt
+from bob import config, gateway, term_gate, term_vt
 from tests import test_folder_terminal as tft
 
 

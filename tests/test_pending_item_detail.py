@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import pending
+from bob import pending
 from tests.pending_fixture import make_fixture, requires_git
 
 
@@ -74,8 +74,8 @@ class ItemDetailRealKinds(unittest.TestCase):
                 with open(d + "/" + n, "w") as fh:
                     fh.write("x")
         report = pending.scan()
-        from aitracker.store import _save_json
-        from aitracker import config
+        from bob.store import _save_json
+        from bob import config
         _save_json(config.PENDING_FILE, report)
         pending._REPORT_MEMO.clear()
         kinds = {i["kind"]: i for i in report["items"]}
@@ -92,8 +92,8 @@ class ItemDetailRealKinds(unittest.TestCase):
 
 
 def _save(fx, mutate=None):
-    from aitracker import config
-    from aitracker.store import _save_json
+    from bob import config
+    from bob.store import _save_json
     report = pending.scan()
     if mutate:
         mutate(report)

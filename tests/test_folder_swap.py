@@ -6,7 +6,7 @@ Most tests drive `open_pty` with a made-up shell pid and mocked process probes (
 must hold. `TestSwapRealProcesses` runs a real shell, real `ps` and real signals with a fake
 `claude` first on PATH. Run one module per process:
 
-    TRACKER_AUTH= python3 -m unittest tests.test_folder_swap -v
+    BOB_AUTH= python3 -m unittest tests.test_folder_swap -v
 """
 import os
 import signal
@@ -18,9 +18,9 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate, term_vt
-from aitracker import gateway
-from aitracker.providers import claude as claude_provider
+from bob import config, term_gate, term_vt
+from bob import gateway
+from bob.providers import claude as claude_provider
 from tests.test_folder_terminal import _FakeHandler, _stub_kill, _wait_until
 
 CWD = "/tmp/swap-cwd"

@@ -1,11 +1,11 @@
-"""Model picker writes (aitracker/models.py): S5 alias sync into a fenced yaml block, S6 create/recreate of a managed
+"""Model picker writes (bob/models.py): S5 alias sync into a fenced yaml block, S6 create/recreate of a managed
 wrapper and the background LiteLLM install. Everything runs in temp dirs through the late-bound config paths with
 fake wrappers, a fake `uv` and a fake `litellm`; the real ~/.local/bin, ~/.config, uv and litellm are never touched."""
 import http.client, json, os, shutil, stat, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from unittest import mock
 
-from aitracker import config, models
-from aitracker import gateway
+from bob import config, models
+from bob import gateway
 from tests.test_models import MIX_TEXT, YAML_TEXT, OR_TEXT, _Wrappers
 
 
@@ -286,7 +286,7 @@ class TestCreate(_Create):
         self.assertEqual(set(e["pickable"]), set(models.ROLE_IDS))
         self.assertIn("claude-fable-5-2", [a["name"] for a in e["aliases"]])        # L5: explicit claude-* routes
 
-    def test_no_tracker_key_in_template_files_or_launch_argv(self):
+    def test_no_bob_key_in_template_files_or_launch_argv(self):
         # A5: the OpenRouter key comes from openrouter-poc's own config at run time, never from the tracker
         self.litellm()
         config.MIX_MODELS = "vendor/new-model"
@@ -350,7 +350,7 @@ class TestCreate(_Create):
             calls.append((argv, timeout, env, cwd, threading.current_thread()))
             return 0, b"", b""
         os.environ.update(OPENROUTER_API_KEY=SENTINEL, ANTHROPIC_API_KEY="x", GITHUB_TOKEN="y", FOO_API_KEY="z",
-                          UV_KEYRING_PROVIDER="subprocess", TRACKER_AUTH="u:p", SSL_CERT_FILE="/c.pem")
+                          UV_KEYRING_PROVIDER="subprocess", BOB_AUTH="u:p", SSL_CERT_FILE="/c.pem")
         code, out = models.api_wrapper_action({"action": "create", "name": "claude-new"})
         self.assertEqual((code, out["needs"]), (409, "confirm_litellm"))
         self.assertIn("uv tool install litellm[proxy]==1.110.2", out["notice"])
@@ -365,7 +365,7 @@ class TestCreate(_Create):
         self.assertEqual(argv, [uv, "tool", "install", "litellm[proxy]==1.110.2"])
         self.assertEqual((timeout, cwd), (900, self.home))
         self.assertNotEqual(th, threading.main_thread())                           # never the request thread
-        for k in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "FOO_API_KEY", "TRACKER_AUTH"):
+        for k in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "FOO_API_KEY", "BOB_AUTH"):
             self.assertNotIn(k, env)
         self.assertEqual((env["UV_KEYRING_PROVIDER"], env["SSL_CERT_FILE"]), ("subprocess", "/c.pem"))   # L4
         self.assertEqual(models.litellm_status()["job"]["state"], "done")
@@ -392,7 +392,7 @@ class TestCreate(_Create):
         self.assertEqual(job["state"], "failed")
         self.assertIn("resolution failed", job["detail"])
 
-    def test_recreate_tracker_created_wrapper_from_template_keeps_its_yaml(self):
+    def test_recreate_bob_created_wrapper_from_template_keeps_its_yaml(self):
         self.litellm()
         r = models.create_wrapper("claude-new")
         binp, yp, hp = self.files("claude-new")
@@ -564,7 +564,7 @@ class TestTemplateRuntime(_Create):
 
     def test_template_proxy_is_detached(self):
         # H1: the proxy is NOT a child of Claude (ppid != claude pid) and not in the pane's process group
-        from aitracker import term_vt
+        from bob import term_vt
         p = self.run_wrapper("a")
         self.assertTrue(self.wait_for(os.path.join(self.tmp, "claude-a")), p.stderr.read1() if p.poll() is not None else "")
         pid = int(_body(os.path.join(self.d, "litellm.pid")).strip())
@@ -603,7 +603,7 @@ class TestTemplateRuntime(_Create):
         self.assertEqual(int(_body(out).strip(), 8), 0o022)
         self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
 
-    def test_template_v2_proxy_gets_tracker_key(self):
+    def test_template_v2_proxy_gets_bob_key(self):
         # the proxy's OPENROUTER_API_KEY is the tracker's saved key even when the Keychain holds a dead one
         sec = os.path.join(self.tools, "security")
         with open(sec, "w") as f:
@@ -616,7 +616,7 @@ class TestTemplateRuntime(_Create):
         import hashlib
         self.assertEqual(_body(os.path.join(self.tmp, "started.key")), hashlib.sha256(SENTINEL.encode()).hexdigest())
 
-    def test_restart_proxy_restarts_the_real_stub_with_tracker_key(self):
+    def test_restart_proxy_restarts_the_real_stub_with_bob_key(self):
         # SIGTERM the guarded pid, then run the wrapper with the tracker's key env: a NEW proxy, started with the saved key
         stub = os.path.join(self.tools, "claude")
         with open(stub, "w") as f:

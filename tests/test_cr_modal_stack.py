@@ -25,7 +25,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 sys.path.insert(0, _ROOT)
 
 from tests.test_cr_rail_cap_and_selection import (  # noqa: E402

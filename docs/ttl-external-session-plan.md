@@ -4,7 +4,7 @@ Branch `ttl-external-session` (worktree `.claude/worktrees/ttl-external-session`
 Prior work: `docs/terminal-one-per-session-plan.md` (idle TTL `TERM_IDLE_TTL_MIN`, `_note_activity`, `_claude_busy`).
 
 ## Contract (verbatim, 2026-11-02)
-"the ttl is killing the session even though the claude session is running in other terminal session in bash, that edge case is not covered, get a plan with opus and adversial review for the plan and do the correction and implement the fix /tracker-gap"
+"the ttl is killing the session even though the claude session is running in other terminal session in bash, that edge case is not covered, get a plan with opus and adversial review for the plan and do the correction and implement the fix /bob-gap"
 (Screenshot: session "compaction large-message limit", worktree `goalline-clamp`, Claude CLI, Opus 5.5, WORKING, 32m; Terminals 4 of 10.)
 
 | Clause | Status |
@@ -12,9 +12,9 @@ Prior work: `docs/terminal-one-per-session-plan.md` (idle TTL `TERM_IDLE_TTL_MIN
 | TTL no longer kills a session that is running in another terminal | not discharged |
 | Plan written by opus | not discharged |
 | Adversarial review of the plan (opus) + correction (reconciled plan) | not discharged |
-| Implemented via /tracker-gap (tests + eval + live proof) | not discharged |
+| Implemented via /bob-gap (tests + eval + live proof) | not discharged |
 | Worktree → /branch-sync → push the branch to `personal` | not discharged |
-| `/tracker-push` "if it has moved use /branch-sync" (verbatim): land on `personal/main`, syncing first if main moved | not discharged |
+| `/bob-push` "if it has moved use /branch-sync" (verbatim): land on `personal/main`, syncing first if main moved | not discharged |
 
 ## Pipeline
 opus plan (root cause investigation) → opus adversarial review (review + design-fix + clean plan) → main-thread reconciliation (verdict table below) → sonnet implement → opus review → gate (haiku) → /branch-sync → push the branch.
@@ -297,7 +297,7 @@ C4. In `_reader`, replace the reap block (1723-1728) and update the `_reader`/`_
 | U4 | `test_live_session_bare_shell_is_reaped` | U1 writer, fg=False | reaped | mutation: drop the fg gate |
 | U5a | `test_daemon_repl_tool_work_holds_off_reap` | stale transcript; roster `{"supervisorPid": os.getpid(), "workers": {"x": {"pid": os.getpid(), "sessionId": SID, "replPid": os.getpid()}}}`; `_claude_work_children=lambda p: [1] if p == os.getpid() else []` | not done after 2.5s | RED |
 | U5b | `test_daemon_repl_idle_is_reaped` | same, work children `[]` | reaped | mutation: drop the work condition |
-| U6 | `test_sessionless_pty_never_probes` | `session=""`; patch `aitracker.providers.claude.session_last_active`/`daemon_repl_pid` (create=True) | reaped; both `assert_not_called` | mutation: probe before the ids check |
+| U6 | `test_sessionless_pty_never_probes` | `session=""`; patch `bob.providers.claude.session_last_active`/`daemon_repl_pid` (create=True) | reaped; both `assert_not_called` | mutation: probe before the ids check |
 | U7 | `test_pty_session_ids_table` | bare `Pty()` objects | folder fg resume→(S,); fg ""+spawned X→(X,); fg forked→(); fg None+spawned→(X,); dedicated resume→(S,); dedicated new+spawned→(X,); dedicated forked→(); cwd nothing→() | RED (missing) |
 | U8a | `test_window_uses_live_window` | LIVE_WINDOW=5, TTL 0.001, one write at t0 | not done at t0+3; done by t0+9 | RED |
 | U8b | `test_window_uses_ttl_when_larger` | LIVE_WINDOW=1, TTL 0.1 (6s), write at t0+4 | not done at t0+7; done by t0+14 | mutation: LIVE_WINDOW-only window |
@@ -321,7 +321,7 @@ The existing tests/test_jobs_waiting.py:122-152 (`_live_daemon_shorts`) must sta
 
 **Selfcheck** (tests/test_selfcheck.py after 909):
 - `_p=term_vt.Pty(); _p.mode="resume"; _p.session="S"` ⇒ `_pty_session_ids(_p)==("S",)`
-- `_p.fd=0; _p.screen=object()`, patch `aitracker.providers.claude.session_last_active`(create=True)=`time.time()` and `_foreground_is_claude`=True ⇒ `_session_live(_p, time.time())`
+- `_p.fd=0; _p.screen=object()`, patch `bob.providers.claude.session_last_active`(create=True)=`time.time()` and `_foreground_is_claude`=True ⇒ `_session_live(_p, time.time())`
 - then `_p.forked=True` ⇒ False
 - RED before the change.
 
@@ -334,10 +334,10 @@ The existing tests/test_jobs_waiting.py:122-152 (`_live_daemon_shorts`) must sta
 - I2 `test_page_live_follows_live_window_override`: POST /api/config `{"key":"LIVE_WINDOW","value":120}`, then GET / ⇒ regex `const\s+LIVE\s*=\s*(\d+)` captures 120. RED.
 - The existing `test_live_constant_matches_server` (1661) and `TestBundle` must stay green.
 
-### Live proof (/tracker-gap)
+### Live proof (/bob-gap)
 Spare port 8799 (check it is free); never touch 8790/8787; stop by PID; harness in the implementer's own scratch dir.
 1. Harness:
-   - worktree on `sys.path`; strip `CLAUDE_CODE*`, `CLAUDECODE`, `CLAUDE_PID`, `TRACKER_TERM_APP` from env
+   - worktree on `sys.path`; strip `CLAUDE_CODE*`, `CLAUDECODE`, `CLAUDE_PID`, `BOB_TERM_APP` from env
    - `config.TERM_IDLE_TTL_MIN=1`, `config.LIVE_WINDOW=60`
    - `server.Server(("127.0.0.1",8799), server.Handler)` in a thread; no mocks
 2. Scratch session: one `claude -p --model haiku --session-id <uuid> "ok"` in a trusted scratch dir.
@@ -372,7 +372,7 @@ Spare port 8799 (check it is free); never touch 8790/8787; stop by PID; harness 
 4. docs
 5. live proof
 6. `make check` (`selfcheck ok`) + `node --check` web/*.js
-7. commit → /branch-sync → push the branch (+ /tracker-push, per the user)
+7. commit → /branch-sync → push the branch (+ /bob-push, per the user)
 
 ## Implementation review (opus, 2026-11-04) — VERDICT: HOLDS for the core
 | Finding | Verdict | Action |
@@ -382,7 +382,7 @@ Spare port 8799 (check it is free); never touch 8790/8787; stop by PID; harness 
 | F3 known gaps not documented | **Confirmed** | `_session_live` docstring + README clause |
 | F4 30s rate limit unproven | **Confirmed test gap** | Add U10 |
 | F5 U9 flake | **Confirmed** | Wait for `_act_v` before reading `before` |
-| F6 L3 guard too narrow | **Confirmed, cheap** | Glob `aitracker/**/*.py` |
+| F6 L3 guard too narrow | **Confirmed, cheap** | Glob `bob/**/*.py` |
 
 ## New capability (user, 2026-11-04, verbatim)
 "if any session is running in the background let them fly in, utilising any other open session in the folder, if any session that is live and is going to kill the session then hold the session for the user."
@@ -403,11 +403,11 @@ Clarified by the user as "Reuse another terminal in the folder": when a backgrou
   - U9: touch() instead of hold -> FAIL
   - selfcheck: _session_live window branch returns False -> AssertionError
 - [x] Docs: README:98, CLAUDE.md liveness line, conventions rule 5.
-- [x] node --check on every aitracker/web/*.js: 0 bad.
+- [x] node --check on every bob/web/*.js: 0 bad.
 - [x] Live proof (harness /Users/pritammondal/.claude/jobs/3513f2df/tmp/live_ttl/harness.py, :8799, real server+term_vt, real claude --resume haiku scratch session, TTL 1 min, LIVE_WINDOW 60, writer utime every 20s for 180s): tty listed at all 25 polls from 0 to 240s; writer stopped at 180.2s; pane gone at 250.3s = 70.1s after stop (expected 60-95s); claude pid dead; transcript intact (486646 bytes unchanged). PASS. Baseline on main (E1): reaped at ~62s. Step 6 (D3 --bg) skipped. All harness processes stopped; :8799 free.
 - [x] Review F2: `_pty_session_ids` folder+fg branch uses only fg["session"] (no `spawned` fallback); docstring corrected (stale-label guard is partial; differs from `_session_ptys` for fg None). U7 row flipped to `()`: RED before fix, green after.
 - [x] Review F1+F3 (docs only): README idle-terminal bullet, 'Idle terminal TTL' help text (ext_cr_dialogs.js, serverRow line untouched, node --check ok) and `_session_live` "Known gaps" docstring state a Claude pane never closes sooner than LIVE_WINDOW after its last write (own-pane writes hold too; user decision: keep).
 - [x] Review F4: U10 `test_session_live_probe_is_rate_limited` added; mutation (drop `and now >= pt.live_hold`) gave call_count 3 != 1 (RED); restored, green.
 - [x] Review F5: U9 waits for `pt._act_v is not None` before reading last_active.
-- [x] Review F6: test_session_liveness L3 globs aitracker/**/*.py excluding config.py; green.
+- [x] Review F6: test_session_liveness L3 globs bob/**/*.py excluding config.py; green.
 - [x] Re-run alone: TestIdleSessionLive x3 (13 tests, OK), test_session_liveness (7 OK), test_term_vt_client (265 OK), test_integration (110 OK), selfcheck ok.

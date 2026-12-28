@@ -1,4 +1,4 @@
-"""Tests for the Tier 3 CLIENT half — aitracker/web/ext_vt.{js,css} and the ext_launch.js rewire.
+"""Tests for the Tier 3 CLIENT half — bob/web/ext_vt.{js,css} and the ext_launch.js rewire.
 
 There is no JS engine in the stdlib, so — mirroring tests/test_term_launch.py's
 TestButtonsFollowServerPolicy — these assert against the baked page and the raw asset source,
@@ -9,10 +9,10 @@ import os
 import re
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                     "aitracker", "web")
+                     "bob", "web")
 
 
 def _read(name):
@@ -448,7 +448,7 @@ class TestContextBarDocksToBottomOfBothMounts(unittest.TestCase):
 
     def test_modal_builds_a_context_bar_after_the_terminal(self):
         # ext_vt.js now picks between Terminal (grid) and XtermTerminal per the server-owned
-        # `renderer` -- see the TRACKER_TERM_RENDERER switch -- so the construction call is
+        # `renderer` -- see the BOB_TERM_RENDERER switch -- so the construction call is
         # `new Cls(...)`, not a literal `new Terminal(...)`. The terminal is built into its own
         # dedicated `wrap` (see TestRendererSwitch below for why), not modalBodyEl directly; the
         # ordering guarantee this test pins (terminal built before the context bar) is unchanged.
@@ -658,7 +658,7 @@ class TestShortViewportFooterFix(unittest.TestCase):
 
 
 class TestXtermRendererSwitch(unittest.TestCase):
-    """The client half of TRACKER_TERM_RENDERER: openVT()/bootStandalone() must read which
+    """The client half of BOB_TERM_RENDERER: openVT()/bootStandalone() must read which
     renderer to build from the SERVER (POST /api/term/pty's `renderer` field, or GET
     /api/term/renderer for a reconnecting standalone tab) and never invent the choice locally
     (conventions rule 5)."""
@@ -1929,7 +1929,7 @@ class TestTerminalModalTitleIsUppercase(unittest.TestCase):
         self.assertIn('modalTitleEl.textContent = "TERMINAL";', page)
         self.assertIn('modalTitleEl.textContent = "TERMINAL — "', page)
 
-    # The standalone tab's title used to be the constant "TERMINAL — AI Tracker", which made
+    # The standalone tab's title used to be the constant "TERMINAL — Bob", which made
     # several ⤢-opened tabs indistinguishable in the tab strip -- and several tabs is the whole
     # point of that button. It now carries the SAME session identifier the modal's own header
     # does (mode prefix + sid, falling back to the tty for a bare ?tty= link). These two tests
@@ -1941,7 +1941,7 @@ class TestTerminalModalTitleIsUppercase(unittest.TestCase):
             self.src)
         self.assertIn("document.title = standaloneTitle;", self.src)
         self.assertNotIn('document.title = "Terminal — ', self.src)
-        self.assertNotIn('document.title = "TERMINAL — AI Tracker";', self.src)
+        self.assertNotIn('document.title = "TERMINAL — Bob";', self.src)
 
     def test_standalone_title_comes_from_term_list_row_title(self):
         # Server owns the label: the tab reads `title` off its own tty's /api/term/list row on the
@@ -2896,7 +2896,7 @@ class TestIdleTtlSliderHelp(unittest.TestCase):
         block = _body_until(_read("ext_cr_dialogs.js"),
                             "serverRow('Idle terminal TTL', 'TERM_IDLE_TTL_MIN',",
                             ["serverRow('Terminal enabled'"])
-        for needle in ("sliderCtlCommit(5, 240,", "TRACKER_TERM_IDLE_TTL_MIN",
+        for needle in ("sliderCtlCommit(5, 240,", "BOB_TERM_IDLE_TTL_MIN",
                        "config.json", "1\u20131440"):
             self.assertIn(needle, block)
 
@@ -3040,7 +3040,7 @@ class TestTermTabOriginIsTheOnlyTabOpeningPath(unittest.TestCase):
     sites in ext_cr_term.js, AND ext_launch.js's pickDirectory folder-picker flow -- so a future
     call site can't silently bypass termTabOrigin and bring back the Chrome per-host
     connection-pool exhaustion this fix closes. test_old_same_origin_tab_pattern_is_gone_anywhere
-    loops over every aitracker/web/*.js file (not just the two this class used to name) precisely
+    loops over every bob/web/*.js file (not just the two this class used to name) precisely
     because ext_launch.js:354 was missed once already by a test that only checked two files --
     see this fix's own review for that regression."""
 

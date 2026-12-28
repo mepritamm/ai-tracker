@@ -1,7 +1,7 @@
 """Server-owned tier classification and picker/launch contract; the user's existing mapping always stands."""
 from unittest import mock
 
-from aitracker import accounts, config, gateway, models
+from bob import accounts, config, gateway, models
 from tests.test_models import _Wrappers, MIX_TEXT, YAML_TEXT
 
 PRO = "deepseek/deepseek-v4-pro-0813"          # capability-tiered haiku by OpenRouter's listing
@@ -192,7 +192,7 @@ class TestTiersFromTheCachedListing(_Wrappers):
 # ------------------------------------------------------------------ D2''': key-only, live (Revision 3)
 import json, os, tempfile, unittest                                              # noqa: E402
 
-from aitracker import gateway                                                    # noqa: E402
+from bob import gateway                                                    # noqa: E402
 from tests.test_accounts_openrouter import KEY                                   # noqa: E402
 from tests.test_openrouter_models import RoutedOpener, raw_model, pub_model, public_body   # noqa: E402
 

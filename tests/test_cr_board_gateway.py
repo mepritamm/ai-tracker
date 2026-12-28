@@ -7,9 +7,9 @@ import os
 import re
 import unittest
 
-from aitracker.util import model_label
+from bob.util import model_label
 
-_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob", "web")
 
 
 def _read(name):
@@ -105,7 +105,7 @@ class TestViewPickerRemovals(unittest.TestCase):
     # The old source-grep test stayed green whatever the code did; the cases
     # below boot the real bundle and assert what the migration actually does.
 
-    def test_boot_migrates_tracker_ui_to_server_key(self):
+    def test_boot_migrates_bob_ui_to_server_key(self):
         """The old per-browser localStorage['tracker.ui'] choice migrates to the
         server UI_VIEW key once: it is applied to THIS load on success, removed on
         any HTTP answer (success or a read-only refusal), and kept only on a

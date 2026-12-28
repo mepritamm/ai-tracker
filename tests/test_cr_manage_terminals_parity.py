@@ -1,7 +1,7 @@
 """Regression test for: the Control Room's "Manage terminals" dialog had buttons that were wired
 to nothing, or wired without the guards the dashboard's equivalent has.
 
-THE BUGS (all in aitracker/web/ext_cr_dialogs.js's renderManageTerminals):
+THE BUGS (all in bob/web/ext_cr_dialogs.js's renderManageTerminals):
 
   1. "Close all" was a SILENT NO-OP. The confirm button called `payload.onCloseAll()` with NO
      ARGUMENTS, while its only implementation -- ext_cr_term.js's `_closeAllTerminals(terminals)`
@@ -45,7 +45,7 @@ sys.path.insert(0, _ROOT)
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -498,7 +498,7 @@ class ManageDialogSingleKillIsWired(unittest.TestCase):
     dialog until it was closed and reopened, and a failed kill reported nothing at all."""
 
     def setUp(self):
-        path = os.path.join(_ROOT, "aitracker", "web", "ext_cr_term.js")
+        path = os.path.join(_ROOT, "bob", "web", "ext_cr_term.js")
         with open(path, encoding="utf-8") as fh:
             self.src = fh.read()
 
@@ -534,7 +534,7 @@ class ManageDialogSingleKillIsWired(unittest.TestCase):
 
     def test_dialogs_exposes_the_top_dialog_name(self):
         """The accessor _repaintManage relies on must actually be exported."""
-        path = os.path.join(_ROOT, "aitracker", "web", "ext_cr_dialogs.js")
+        path = os.path.join(_ROOT, "bob", "web", "ext_cr_dialogs.js")
         with open(path, encoding="utf-8") as fh:
             dialogs = fh.read()
         self.assertIn("topName:", dialogs)

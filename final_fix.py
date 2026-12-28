@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply all fixes using simple string replacements."""
 
-with open('aitracker/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
     content = f.read()
 
 # Step 1: Add currentJob variable after "var bus = {};"
@@ -56,7 +56,7 @@ new_stop_section = """  // Stop — stops the currently-running command (via the
 
 content = content.replace(old_stop_section, new_stop_section)
 
-with open('aitracker/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
     f.write(content)
 
 print("Applied all fixes successfully")

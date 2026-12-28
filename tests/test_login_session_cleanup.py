@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, store, term_vt
-from aitracker.providers import claude
+from bob import config, store, term_vt
+from bob.providers import claude
 from tests import test_folder_terminal as tft
 
 

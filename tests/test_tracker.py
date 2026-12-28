@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests + evals for tracker.py — the mandatory gate (run via `make check`).
+"""Regression tests + evals for bob.py — the mandatory gate (run via `make check`).
 
 Stdlib `unittest` only — no dependencies, matching the app's zero-dep rule. This is a
 safety net so a change can't silently break an existing feature:
@@ -17,9 +17,9 @@ import os
 import tempfile
 import unittest
 
-import aitracker.config as _config
-from aitracker import util as _util, store as _store, overview as _overview, registry as _registry
-from aitracker.providers import claude as _claude, auggie as _auggie
+import bob.config as _config
+from bob import util as _util, store as _store, overview as _overview, registry as _registry
+from bob.providers import claude as _claude, auggie as _auggie
 from tests.test_selfcheck import _run as _selfcheck_fn
 
 
@@ -40,7 +40,7 @@ class TestAgentReportOverview(unittest.TestCase):
 
 
 class _Shim:
-    """Adapter so main's tracker.* test body runs against the aitracker package.
+    """Adapter so main's tracker.* test body runs against the bob package.
     Reads resolve across the modules; writes to the overridable path globals
     (PROJECTS/AUGMENT_DIR/…) route to config, which every module reads live."""
     _mods = (_config, _util, _store, _overview, _registry, _claude, _auggie)

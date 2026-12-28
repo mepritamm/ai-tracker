@@ -43,7 +43,7 @@ ext_cr_board.css):
    icon-style-independent) plus the button's title/aria-label ("Alerts" vs
    "Alerts (muted)") -- colour/icon are never the only signal.
 
-Scope: aitracker/web/ext_cr_board.css and ext_cr_board.js only (plus this
+Scope: bob/web/ext_cr_board.css and ext_cr_board.js only (plus this
 test file).
 
 Idiom reused verbatim from tests/test_cr_rail_row_parity.py: `_read_page()`,
@@ -75,7 +75,7 @@ NOW = 1_700_000_000  # fixed epoch seconds, matches tests/test_cr_logic.py's own
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

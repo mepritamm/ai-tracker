@@ -15,7 +15,7 @@ Severity: **1 blocker, 3 major, 11 minor.**
 
 **Defect.** Plan §3.4, §6.1 and §6.3 all claim "no route ever returns it". That is false.
 `server.py:571-584` (`/api/file`) opens **any** path the query names. It has no `_local_caller`, no
-`_tunnel_route_ok` and no Host check. The only gates it passes are `_authok` (always true when TRACKER_AUTH is unset
+`_tunnel_route_ok` and no Host check. The only gates it passes are `_authok` (always true when BOB_AUTH is unset
 and the request isn't via the tunnel, `server.py:383-389`) and `_readonly` (`server.py:342-354`). For a rebinding
 Host, `_readonly` falls through to `resolve_tunnel_readonly`, which defaults to False (`config.py:784-795`), and
 `TUNNEL_READONLY` is unset in the primary `config.json` today. A rebinding page sends `Origin == Host`, so
@@ -24,7 +24,7 @@ Host, `_readonly` falls through to `resolve_tunnel_readonly`, which defaults to 
 **Repro (run live against the service on 8790 and 8787, using a harmless file):**
 `curl -H 'Host: rebind.example:8790' -H 'Origin: http://rebind.example:8790' 'http://127.0.0.1:8790/api/file?path=/etc/hosts'`
 → **200** with the content. The same Host on `/api/agents` → 403, and on `/api/tunnel/reveal` → 403.
-Swap the path for `<checkout>/aitracker/config.json` → 200 with `OPENROUTER_API_KEY` in the body (and `TUNNEL_PASS` already today).
+Swap the path for `<checkout>/bob/config.json` → 200 with `OPENROUTER_API_KEY` in the body (and `TUNNEL_PASS` already today).
 Expected: 403.
 
 **Fix direction.** Give `/api/file` the same rebinding guard the reveal route has. Do **not** change: the SPA's file
@@ -85,12 +85,12 @@ resets `ever_ran`, `ok_last` and `n`.
 
 **Defect.** Plan §2 says server.py does "Import `accounts`" and calls `accounts.invalidate(...)`/`accounts.X`.
 `scripts/bundle.py:36-48` strips every top-level import and rewrites only `config.` and `tunnel.` prefixes. A bare
-`accounts.claude_usage` in `dist/tracker.py` is a NameError. Separately, `bundle.py` HEADER (line 20) imports
+`accounts.claude_usage` in `dist/bob.py` is a NameError. Separately, `bundle.py` HEADER (line 20) imports
 `urllib.parse` but not `urllib.request`. Checked: with exactly the HEADER's imports, `'urllib.request' in sys.modules`
 is False. The OpenRouter fetch would raise AttributeError, which the plan's fixed-string error handling turns into a
 silent permanent `error` state.
 
-**Repro.** `make bundle && python dist/tracker.py`, then GET `/api/usage/openrouter` with a key saved → 500/NameError
+**Repro.** `make bundle && python dist/bob.py`, then GET `/api/usage/openrouter` with a key saved → 500/NameError
 (qualified call), or `state: "error"` (urllib). Expected: same behaviour as the package.
 
 **Fix direction.** Follow server.py's existing import convention (`from .gateway import ...`,
@@ -104,7 +104,7 @@ silent permanent `error` state.
 
 **Test (red before).** Add `tests/test_page_bundle.py::test_bundle_header_and_qualifiers`:
 `assert "urllib.request" in bundle.HEADER`, and
-`assert not re.search(r"(?<![\w.])accounts\.", open("aitracker/server.py").read())`.
+`assert not re.search(r"(?<![\w.])accounts\.", open("bob/server.py").read())`.
 No bundle build is needed in the gate.
 
 ---
@@ -228,10 +228,10 @@ whichever is true") is unmet, and the user decides before step 3.
 
 Test: an opener that raises `ssl.SSLCertVerificationError` → that exact string, and the key sentinel is absent.
 
-**m11. Live finding, outside the plan.** The primary `aitracker/config.json` is `-rw-r--r--` and **already holds
+**m11. Live finding, outside the plan.** The primary `bob/config.json` is `-rw-r--r--` and **already holds
 `TUNNEL_PASS`** (key names checked, no values read). That is F2's bug in production: a later `POST /api/config`
 re-created the file at 0644 after the tunnel's chmod. Direction: tell the user. A one-off
-`chmod 600 aitracker/config.json` in the primary checkout fixes it now, and m1/§3.4 stops recurrence.
+`chmod 600 bob/config.json` in the primary checkout fixes it now, and m1/§3.4 stops recurrence.
 
 ---
 
@@ -249,9 +249,9 @@ re-created the file at 0644 after the tunnel's chmod. Direction: tell the user. 
   enters `os.environ`.
 - `tunnel_public`/`tunnel_reveal` (`config.py:798-891`) return named keys only. No route spreads `overrides`
   (server.py, tunnel.py greps), except B1.
-- `schedule._svc_env` (`schedule.py:257-265`) copies only non-secret `TRACKER_*` plus locale/PATH. The key can't reach
+- `schedule._svc_env` (`schedule.py:257-265`) copies only non-secret `BOB_*` plus locale/PATH. The key can't reach
   the plist.
-- `dist/` and `config.json` are gitignored (`git check-ignore` for `aitracker/config.json` and `dist/config.json`). The
+- `dist/` and `config.json` are gitignored (`git check-ignore` for `bob/config.json` and `dist/config.json`). The
   bundle never embeds config.json.
 - `update._preflight` (`update.py:194-198,223-243`) passes config.json's path, not its content. A failure tail is a
   traceback, not values.
@@ -337,4 +337,4 @@ re-created the file at 0644 after the tunnel's chmod. Direction: tell the user. 
     - Step 3's bundle change includes the HEADER import (M2).
 15. **§10 row 4**: replace `_OWN_PIDS` with "filter on the probed session-file field, or `_run(on_spawn=)`" (m3).
     Add a row for m7: "config.json lost-update with tunnel.py's thread — known gap, same as base, in PR".
-16. **Hand to the user now**: `chmod 600` the primary `aitracker/config.json` (m11).
+16. **Hand to the user now**: `chmod 600` the primary `bob/config.json` (m11).

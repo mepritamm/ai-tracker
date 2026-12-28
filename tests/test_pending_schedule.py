@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from aitracker import schedule
+from bob import schedule
 
 # captured at import, before HOME is patched: the REAL LaunchAgents dir
 LA = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
@@ -53,7 +53,7 @@ class ScheduleTest(unittest.TestCase):
     def test_plist_keys_and_paths(self):
         d = plistlib.loads(schedule.launchd_plist())
         self.assertEqual(d["Label"], schedule.LABEL)
-        self.assertEqual(d["ProgramArguments"][1:], ["-m", "aitracker", "--pending", "--if-due"])
+        self.assertEqual(d["ProgramArguments"][1:], ["-m", "bob", "--pending", "--if-due"])
         self.assertEqual(d["WorkingDirectory"], self.root.name)
         self.assertEqual(d["StartCalendarInterval"], {"Hour": 10, "Minute": 0})
         self.assertFalse(d["RunAtLoad"])
@@ -64,7 +64,7 @@ class ScheduleTest(unittest.TestCase):
         a = schedule.schtasks_create_argv()
         self.assertEqual(a[:3], ["schtasks", "/Create", "/TN"])
         self.assertIn("--if-due", a[-1])
-        self.assertIn("ai-tracker-pending.log", a[-1])
+        self.assertIn("bob-pending.log", a[-1])
         with mock.patch.object(schedule, "_root", lambda: "C:\\" + "x" * 300):
             self.plat("win32")
             rec = Rec()
@@ -126,6 +126,12 @@ class ScheduleTest(unittest.TestCase):
             self.assertEqual(schedule.sched_install(Rec()), 2)
         self.assertIn("0 10 * * *", str(pr.call_args_list))
 
+    def test_windows_install_deletes_legacy_task(self):
+        self.plat("win32")
+        rec = Rec()
+        self.assertEqual(schedule.sched_install(rec), 0)
+        self.assertIn(["schtasks", "/Delete", "/TN", r"ai-tracker\pending", "/F"], rec.calls)
+
 
 def _hang(argv, **kw):
     assert kw.get("timeout"), "every OS-scheduler call needs a timeout"
@@ -182,13 +188,24 @@ class AutoInstallTest(ScheduleTest):
         schedule.sched_install(Rec())
         self.assertFalse(os.path.exists(schedule._optout_path()))
 
+    def test_legacy_optout_is_honoured(self):
+        legacy = os.path.join(self.home.name, ".ai-tracker-sched-optout")
+        with open(legacy, "w") as f:
+            f.write("uninstalled\n")
+        rec = Rec({"print": 113})
+        self.assertEqual(schedule.autoinstall_once(rec),
+                         {"action": "skipped", "reason": "opted out"})
+        self.assertEqual(rec.calls, [])
+        schedule._set_optout(False)
+        self.assertFalse(os.path.exists(legacy))
+
     def test_guards_skip_without_calls(self):
         rec = Rec({"print": 113})
         with mock.patch.object(schedule, "_under_test", lambda: True):
             self.assertEqual(schedule.autoinstall_once(rec)["action"], "skipped")
         with mock.patch.object(schedule, "_is_temp", lambda p: True):
             self.assertEqual(schedule.autoinstall_once(rec)["reason"], "temp directory")
-        with mock.patch.object(schedule, "_root", lambda: "/Users/x/ai-tracker/.claude/worktrees/w"):
+        with mock.patch.object(schedule, "_root", lambda: "/Users/x/bob/.claude/worktrees/w"):
             self.assertEqual(schedule.autoinstall_once(rec)["reason"], "linked worktree checkout")
         open(os.path.join(self.root.name, ".git"), "w").close()
         self.assertEqual(schedule.autoinstall_once(rec)["reason"], "linked worktree checkout")
@@ -207,11 +224,11 @@ class AutoInstallTest(ScheduleTest):
         q = mock.patch.object(schedule, "_under_test", self._real)
         q.start(); self.addCleanup(q.stop)
         with mock.patch.dict(os.environ, {}, clear=False) as env:
-            env.pop("AITRACKER_NO_AUTOINSTALL", None)
+            env.pop("BOB_NO_AUTOINSTALL", None)
             env.pop("PYTEST_CURRENT_TEST", None)
             with mock.patch.object(schedule.sys, "argv", ["tests/test_x.py"]):
                 self.assertTrue(schedule._under_test())
-            with mock.patch.object(schedule.sys, "argv", ["/usr/bin/ai-tracker"]):
+            with mock.patch.object(schedule.sys, "argv", ["/usr/bin/bob"]):
                 self.assertFalse(schedule._under_test())
 
     def test_failure_returns_reason(self):

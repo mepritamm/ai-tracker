@@ -5,7 +5,7 @@ Config -> Models can Test a wrapper. Everything runs in temp dirs with fake wrap
 import hashlib, http.client, http.server, json, os, shlex, stat, subprocess, sys, threading, time, unittest
 from unittest import mock
 
-from aitracker import accounts, agent_cli as ac, config, gateway, models
+from bob import accounts, agent_cli as ac, config, gateway, models
 from tests.test_models import OR_TEXT, MIX_TEXT, FIXED_TEXT
 from tests.test_agent_cli_jobs import FakeTV, JobBase, cand
 from tests.test_models_write import SENTINEL, _Create, _Sync, _body, _outside_fence
@@ -52,7 +52,7 @@ class TestSuiteHermetic(unittest.TestCase):
 
 class TestKeyCmd(_Create):
     def test_key_cmd_is_one_line_and_folder_shell_inject_accepts_it(self):   # review A1
-        from aitracker import term_vt
+        from bob import term_vt
         cmd = gateway.or_key_cmd()
         self.assertNotIn("\n", cmd)
         orw = self.wrapper("claude-or", OR_TEXT)
@@ -85,7 +85,7 @@ class TestKeyCmd(_Create):
         self.assertEqual(out.stdout, "")
 
     def test_pane_cmd_round_trips_the_key_cmd_for_title_and_live_count(self):   # review A2
-        from aitracker import term_vt
+        from bob import term_vt
         mix = self.wrapper("claude-mix", MIX_TEXT)
         models.discover(refresh=True, wait=True)
         argv = models.env_prefix({}, "mix") + [mix, "--resume", "s"]
@@ -107,7 +107,7 @@ class TestKeyCmd(_Create):
         self.assertFalse([a for a in argv if a.startswith("OR_KEY_CMD") or a == "OPENROUTER_API_KEY"])
 
     def test_env_prefix_options_before_assignments_with_roles(self):
-        from aitracker import registry, term_gate
+        from bob import registry, term_gate
         orw = self.wrapper("claude-or", OR_TEXT)
         mix = self.wrapper("claude-mix", MIX_TEXT)
         config.MIX_MODELS = "vendor/new-model"
@@ -169,7 +169,7 @@ class TestKeyCmd(_Create):
         argv = models.launch_argv({"wrapper": orw, "roles": {}})[0]
         self.assertFalse([a for a in argv if a.startswith("OR_KEY_CMD") or a == "OPENROUTER_API_KEY"])
 
-    def test_lib_sh_or_key_prefers_tracker_cmd_over_keychain(self):
+    def test_lib_sh_or_key_prefers_bob_cmd_over_keychain(self):
         # a verbatim copy of openrouter-poc lib.sh's or_key(); `security` is a stub printing a dead key
         lib = '''or_key() {
   if [ -n "${OPENROUTER_API_KEY:-}" ]; then printf '%s' "$OPENROUTER_API_KEY"; return 0; fi
@@ -195,7 +195,7 @@ class TestKeyCmd(_Create):
         self.assertEqual(got, SENTINEL)
 
     def test_gateway_launcher_argv_sites(self):
-        from aitracker import registry
+        from bob import registry
         lau = self.wrapper("claude-or-gw", OR_TEXT)
         os.makedirs(os.path.join(config.PROJECTS, "proj"))
         with open(os.path.join(config.PROJECTS, "proj", "sid-x.jsonl"), "w") as f:
@@ -211,7 +211,7 @@ class TestKeyCmd(_Create):
             self.assertIn("OR_KEY_CMD=", cmd)
             self.assertTrue(cmd.endswith(shlex.join([lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])))
             self.assertNotIn(SENTINEL, cmd)
-            from aitracker import term_gate
+            from bob import term_gate
             a = term_gate.resume_argv("sid-x")
             self.assertEqual(a[-6:], [lau, "--resume", "sid-x", gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
             self.assertIn("OR_KEY_CMD=" + gateway.or_key_cmd(), a)
@@ -313,7 +313,7 @@ class TestUpgrade(_Create):
         r = models.create_wrapper(name)
         binp, yp, hp = self.files(name)
         with open(binp, "w") as f:
-            f.write("#!/bin/bash\n# %s -- managed by ai-tracker (wrapper template 1)\nPORT=%d\nkey=$(or_key)\n"
+            f.write("#!/bin/bash\n# %s -- managed by bob (wrapper template 1)\nPORT=%d\nkey=$(or_key)\n"
                     'nohup litellm --config "$HOME/.config/%s/litellm.yaml" --port $PORT &\n'
                     'exec env ANTHROPIC_BASE_URL="http://127.0.0.1:$PORT" claude "$@"\n' % (name, r["port"], name))
         os.chmod(binp, 0o755)
@@ -441,7 +441,7 @@ class TestRestartProxyGuards(_Sync):
                 return 0, (b"" if self.kill.called else ps), b""     # the old proxy is gone once it was signalled
             return 0, b"claude 1\n", b""
         self.calls = []
-        with mock.patch("aitracker.update._run", side_effect=lambda *a, **k: (self.calls.append((a, k)), fake(*a, **k))[1]), \
+        with mock.patch("bob.update._run", side_effect=lambda *a, **k: (self.calls.append((a, k)), fake(*a, **k))[1]), \
                 mock.patch.object(models, "_port_ready", side_effect=list(ports) if len(ports) < 5 else (lambda port: True)), \
                 mock.patch.object(gateway, "_saved_or_key", return_value=SENTINEL), \
                 mock.patch.object(gateway, "or_key_cmd", return_value="keycmd"):
@@ -646,7 +646,7 @@ class TestAutoSync(_Listed):
 
     def test_off_switch_and_unknown_listing_write_nothing(self):
         before = _body(self.ypath)
-        with mock.patch.dict(os.environ, {"TRACKER_MIX_AUTO_SYNC": "0"}):
+        with mock.patch.dict(os.environ, {"BOB_MIX_AUTO_SYNC": "0"}):
             self.listing(self.LISTED)
         self.assertEqual(_body(self.ypath), before)
         clear_listing()
@@ -736,7 +736,7 @@ class TestAutoSync(_Listed):
         models.auto_sync_one(self.mix, "upgrade")                              # create/upgrade run in a request handler
         self.cycle.assert_not_called()
         seed_listing(["vendor/new-model"])
-        with mock.patch.dict(os.environ, {"TRACKER_MIX_AUTO_SYNC": "0"}):
+        with mock.patch.dict(os.environ, {"BOB_MIX_AUTO_SYNC": "0"}):
             models.auto_sync_one(self.mix, "listing", cycle=True)
         self.cycle.assert_not_called()
 

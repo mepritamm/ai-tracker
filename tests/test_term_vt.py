@@ -1,4 +1,4 @@
-"""Tests for aitracker.term_vt.Screen -- the pure VT100/xterm emulator for Tier 3.
+"""Tests for bob.term_vt.Screen -- the pure VT100/xterm emulator for Tier 3.
 
 Every assertion here is pure: bytes in, grid out, no PTY, no server, no browser. Split-feed
 correctness (an escape sequence or a UTF-8 character arriving across two feed() calls) is the
@@ -21,8 +21,8 @@ import tty
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, term_gate, term_vt
-from aitracker.term_vt import Screen
+from bob import config, gateway, term_gate, term_vt
+from bob.term_vt import Screen
 
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
@@ -738,7 +738,7 @@ class TestClampAndIsClaude(unittest.TestCase):
         self.assertTrue(term_vt._is_claude("170670c5-f8c1-4ac9-90aa-a1706021166a"))
 
     def test_is_claude_false_for_a_provider_prefix(self):
-        from aitracker.registry import PROVIDERS
+        from bob.registry import PROVIDERS
         prefixed = [p for p in PROVIDERS if p.prefix]
         if not prefixed:
             self.skipTest("no prefixed provider registered")
@@ -1287,7 +1287,7 @@ class TestRoutes(unittest.TestCase):
         term_gate.session_cwd = self._session_cwd0
 
     def test_routes_are_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_POST["/api/term/pty"], term_vt.open_pty)
         self.assertIs(server.EXTRA_POST["/api/term/keys"], term_vt.keys)
         self.assertIs(server.EXTRA_POST["/api/term/resize"], term_vt.resize_pty)
@@ -1323,7 +1323,7 @@ class TestRoutes(unittest.TestCase):
         self.assertIn("mode", obj["error"])
 
     def test_pty_400s_resume_for_a_non_claude_session(self):
-        from aitracker.registry import PROVIDERS
+        from bob.registry import PROVIDERS
         prefixed = [p for p in PROVIDERS if p.prefix]
         if not prefixed:
             self.skipTest("no prefixed provider registered")
@@ -1390,7 +1390,7 @@ class TestRoutes(unittest.TestCase):
             config.MAX_TERMS = old
 
     def test_max_terms_env_parsing_and_clamp(self):
-        """TRACKER_MAX_TERMS is user input reaching a resource cap, so every branch of the
+        """BOB_MAX_TERMS is user input reaching a resource cap, so every branch of the
         parse gets pinned: default, clamp at both ends, and the garbage-falls-back path.
         A negative or zero value must clamp to 1, not disable terminals outright.
         Execs config.py's SOURCE into a throwaway namespace per case (it imports nothing but
@@ -1405,9 +1405,9 @@ class TestRoutes(unittest.TestCase):
             src = compile(fh.read(), config.__file__, "exec")
 
         def fresh(raw):
-            env = {k: v for k, v in os.environ.items() if k != "TRACKER_MAX_TERMS"}
+            env = {k: v for k, v in os.environ.items() if k != "BOB_MAX_TERMS"}
             if raw is not None:
-                env["TRACKER_MAX_TERMS"] = raw
+                env["BOB_MAX_TERMS"] = raw
             ns = {"__file__": config.__file__}      # config.py resolves paths relative to itself
             with mock.patch.dict(os.environ, env, clear=True):
                 exec(src, ns)
@@ -1487,7 +1487,7 @@ class TestRoutes(unittest.TestCase):
             term_gate.guard = old_guard
 
     def test_list_is_registered_in_extra_get(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_GET["/api/term/list"], term_vt.term_list)
 
     def test_list_returns_live_terminals_with_full_key_set(self):
@@ -1675,7 +1675,7 @@ class TestRoutes(unittest.TestCase):
         Unlike "resume" which requires Claude, "new" merely borrows the session's cwd
         to start a fresh conversation, so it is valid for any session type.
         """
-        from aitracker.registry import PROVIDERS
+        from bob.registry import PROVIDERS
         prefixed = [p for p in PROVIDERS if p.prefix]
         if not prefixed:
             self.skipTest("no prefixed provider registered")
@@ -1701,7 +1701,7 @@ class TestRoutes(unittest.TestCase):
         This is a regression test to ensure that adding mode="new" didn't accidentally
         weaken the guard on mode="resume".
         """
-        from aitracker.registry import PROVIDERS
+        from bob.registry import PROVIDERS
         prefixed = [p for p in PROVIDERS if p.prefix]
         if not prefixed:
             self.skipTest("no prefixed provider registered")
@@ -1790,7 +1790,7 @@ class TestRoutes(unittest.TestCase):
 
     def test_pty_cwd_form_nonexistent_path_400(self):
         h = _FakeHandler()
-        term_vt.open_pty(h, None, {"cwd": "/no/such/path/ai-tracker-test-xyz", "mode": "cwd"})
+        term_vt.open_pty(h, None, {"cwd": "/no/such/path/bob-test-xyz", "mode": "cwd"})
         obj, code = h.calls[-1]
         self.assertEqual(code, 400)
         self.assertIn("directory", obj["error"])
@@ -1907,10 +1907,10 @@ class TestTermCwds(unittest.TestCase):
         config.TERMINAL, config.AUTH = self._terminal0, self._auth0
 
     def _fake_sessions(self, rows):
-        """Patch aitracker.registry.all_sessions() -- term_cwds imports it by name at call
+        """Patch bob.registry.all_sessions() -- term_cwds imports it by name at call
         time (late import, same pattern as term_gate.session_cwd), so patching the module
         attribute before calling is picked up."""
-        from aitracker import registry
+        from bob import registry
         original = registry.all_sessions
         registry.all_sessions = lambda: rows
         self.addCleanup(lambda: setattr(registry, "all_sessions", original))
@@ -1984,7 +1984,7 @@ class TestTermCwds(unittest.TestCase):
                     os.rmdir(d)
 
     def test_route_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_GET["/api/term/cwds"], term_vt.term_cwds)
 
 
@@ -3220,7 +3220,7 @@ class TestRealCapturedStreams(unittest.TestCase):
         for i in range(0, cut, 64):          # 64-byte reads: split-feed correctness, for real
             s.feed(blob[i:min(i + 64, cut)])
         self.assertTrue(s.alt)
-        self.assertEqual(_txt(s, 0), "# AI Session Tracker")
+        self.assertEqual(_txt(s, 0), "# Bob - The Builder")
         self.assertEqual(_txt(s, 10), "INSERTED LINE")   # the `o` command's IL
         self.assertEqual(_txt(s, 11), ">>")              # `0i>>>` then `5x`
         self.assertEqual(_txt(s, 17), "</p>")
@@ -3472,7 +3472,7 @@ class TestScrollbackRoute(unittest.TestCase):
         term_vt.PTYS.update(self._ptys0)
 
     def test_route_is_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_GET["/api/term/scrollback"], term_vt.term_scrollback)
 
     def test_404s_an_unknown_tty(self):
@@ -3695,7 +3695,7 @@ class TestInject(unittest.TestCase):
             os.close(slave)
 
     def test_route_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_POST["/api/term/inject"], term_vt.inject)
 
     def test_inject_into_quiet_pty_sends_text_then_cr_as_separate_writes(self):
@@ -3895,7 +3895,7 @@ class TestInjectEndToEnd(unittest.TestCase):
 
 
 # ============================================================================================
-# TRACKER_TERM_RENDERER: the second, switchable xterm.js raw-byte path -- see the big comment
+# BOB_TERM_RENDERER: the second, switchable xterm.js raw-byte path -- see the big comment
 # above term_vt.raw_stream() for the full rationale (a deliberate exception to conventions rule
 # 4). Covers: the config default/fallback, the server-owned "which renderer" reporting (open_pty's
 # response + the dedicated GET route), the raw byte tee itself (real PTY -> real bytes on the
@@ -3906,25 +3906,25 @@ class TestTermRendererConfigDefault(unittest.TestCase):
     """config.TERM_RENDERER's actual env-parsing/fallback logic -- NOT covered by the other
     classes below, which (like every other terminal test in this file) monkeypatch
     config.TERM_RENDERER directly rather than exercising os.environ. importlib.reload() re-runs
-    config.py's module body under a controlled TRACKER_TERM_RENDERER, then reloads once more in
+    config.py's module body under a controlled BOB_TERM_RENDERER, then reloads once more in
     tearDown to restore the module to whatever the real process environment says -- confined to
     this one test method's window, same as every other test here saves/restores config.* directly."""
 
     def setUp(self):
-        self._env0 = os.environ.get("TRACKER_TERM_RENDERER")
+        self._env0 = os.environ.get("BOB_TERM_RENDERER")
 
     def tearDown(self):
         if self._env0 is None:
-            os.environ.pop("TRACKER_TERM_RENDERER", None)
+            os.environ.pop("BOB_TERM_RENDERER", None)
         else:
-            os.environ["TRACKER_TERM_RENDERER"] = self._env0
+            os.environ["BOB_TERM_RENDERER"] = self._env0
         importlib.reload(config)
 
     def _reload_with(self, value):
         if value is None:
-            os.environ.pop("TRACKER_TERM_RENDERER", None)
+            os.environ.pop("BOB_TERM_RENDERER", None)
         else:
-            os.environ["TRACKER_TERM_RENDERER"] = value
+            os.environ["BOB_TERM_RENDERER"] = value
         importlib.reload(config)
         return config.TERM_RENDERER
 
@@ -3972,7 +3972,7 @@ class TestRendererIsServerOwned(unittest.TestCase):
         term_gate.session_cwd = self._session_cwd0
 
     def test_renderer_route_is_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_GET["/api/term/renderer"], term_vt.renderer_info)
 
     def test_renderer_route_defaults_to_grid(self):
@@ -4164,7 +4164,7 @@ class TestRawStreamRoute(unittest.TestCase):
             pt.fd = -1
 
     def test_route_is_registered(self):
-        from aitracker import server
+        from bob import server
         self.assertIs(server.EXTRA_GET["/api/term/raw"], term_vt.raw_stream)
 
     def test_403s_when_terminal_disabled(self):
@@ -4622,7 +4622,7 @@ class TestVendoredXtermAssets(unittest.TestCase):
     _loadXtermAssets() the first time the xterm renderer is actually used."""
 
     def test_routes_are_registered(self):
-        from aitracker import server
+        from bob import server
         for path in ("/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js"):
             self.assertIn(path, server.EXTRA_GET, "%s not registered" % path)
 
@@ -4694,7 +4694,7 @@ class _ResumeModeRoutes(unittest.TestCase):
     check is not what's under test here)."""
 
     def setUp(self):
-        from aitracker.providers import claude as _claude
+        from bob.providers import claude as _claude
         self._claude = _claude
         self._projects0 = config.PROJECTS
         config.PROJECTS = tempfile.mkdtemp()
@@ -5184,7 +5184,7 @@ class TestResumeBackstopAttachRecovery(unittest.TestCase):
     """Regression coverage for the bug where term_gate pinned the CLI's OLD refusal wording,
     `looks_like_bg_refusal()` stopped matching the CURRENT one, and `_resume_backstop()` never
     fired at all -- a `mode="resume"` terminal just hung forever on a background-session
-    refusal. The fix (see `_retry_with_attach`/`_resume_backstop` in aitracker/term_vt.py)
+    refusal. The fix (see `_retry_with_attach`/`_resume_backstop` in bob/term_vt.py)
     prefers `claude attach <short-id>` -- which re-enters the REAL live session -- over the old
     `--fork-session` consolation-prize retry, falling back to fork only when attach cannot be
     attempted or its own child also dies. These tests drive `_resume_backstop` directly with a
@@ -5976,18 +5976,18 @@ class TestRetryWithFork(unittest.TestCase):
 class TestFeedNote(unittest.TestCase):
     def test_feed_note_writes_a_line_visible_in_the_screen(self):
         pt = _bare_pty()
-        term_vt._feed_note(pt, "hello from ai-tracker")
+        term_vt._feed_note(pt, "hello from bob")
         snap = pt.screen.snapshot(-1)
         joined = " ".join(text for _, text, _ in snap["rows"])
-        self.assertIn("hello from ai-tracker", joined)
+        self.assertIn("hello from bob", joined)
 
     def test_feed_note_also_queues_a_structured_notice(self):
         """The async counterpart to the visible-text assertion above -- both channels are
         populated by the SAME call, under the SAME lock acquisition (see _feed_note's docstring)."""
         pt = _bare_pty()
-        term_vt._feed_note(pt, "hello from ai-tracker")
+        term_vt._feed_note(pt, "hello from bob")
         self.assertEqual(len(pt.notices), 1)
-        self.assertEqual(pt.notices[0]["text"], "hello from ai-tracker")
+        self.assertEqual(pt.notices[0]["text"], "hello from bob")
         self.assertEqual(pt.notices[0]["seq"], 1)
 
     def test_feed_note_tees_the_exact_same_bytes_into_raw_queues(self):
@@ -5999,9 +5999,9 @@ class TestFeedNote(unittest.TestCase):
         pt = _bare_pty()
         q = queue.Queue(maxsize=8)
         pt.raw_queues.append(q)
-        term_vt._feed_note(pt, "hello from ai-tracker")
+        term_vt._feed_note(pt, "hello from bob")
         raw_chunk = q.get_nowait()
-        self.assertEqual(raw_chunk, b"\r\nhello from ai-tracker\r\n")
+        self.assertEqual(raw_chunk, b"\r\nhello from bob\r\n")
 
     def test_feed_note_populates_all_three_sinks_from_one_call(self):
         """The whole contract in one assertion: ONE `_feed_note()` call populates the grid, the
@@ -7155,7 +7155,7 @@ class TestIdleSessionLive(unittest.TestCase):
             term_vt.PTYS[pt.id] = pt
         self.addCleanup(lambda: term_vt.PTYS.pop(pt.id, None))
         self._go(0.001)
-        with mock.patch("aitracker.providers.claude.newest_session_in_cwd", return_value=self.SID):
+        with mock.patch("bob.providers.claude.newest_session_in_cwd", return_value=self.SID):
             time.sleep(2.5)
         self.assertEqual(pt.spawned, self.SID)
         self.assertFalse(pt.done, "an unlatched new pane with an in-flight agent was reaped")
@@ -7165,9 +7165,9 @@ class TestIdleSessionLive(unittest.TestCase):
         self._writer()
         pt = self._pty(session="", mode="resume")
         self._go(0.001)
-        with mock.patch("aitracker.providers.claude.session_last_active", create=True) as sla, \
-             mock.patch("aitracker.providers.claude.daemon_repl_pid", create=True) as drp, \
-             mock.patch("aitracker.providers.claude.job_inflight", create=True) as jif:
+        with mock.patch("bob.providers.claude.session_last_active", create=True) as sla, \
+             mock.patch("bob.providers.claude.daemon_repl_pid", create=True) as drp, \
+             mock.patch("bob.providers.claude.job_inflight", create=True) as jif:
             self.assertTrue(_drain(pt, 5).done)
         sla.assert_not_called()
         drp.assert_not_called()

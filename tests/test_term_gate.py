@@ -1,8 +1,8 @@
-"""Tests for aitracker.term_gate — the shared gate for the terminal tiers.
+"""Tests for bob.term_gate — the shared gate for the terminal tiers.
 
 The terminal is enabled by default (config.TERMINAL defaults to True). allowed() additionally
-requires TRACKER_AUTH whenever the server is bound beyond loopback (config.BIND_HOST) — a
-loopback-only `make serve` needs no TRACKER_AUTH, but `HOST=0.0.0.0 make serve` (LAN/Tailscale)
+requires BOB_AUTH whenever the server is bound beyond loopback (config.BIND_HOST) — a
+loopback-only `make serve` needs no BOB_AUTH, but `HOST=0.0.0.0 make serve` (LAN/Tailscale)
 or `make tunnel` do, since either makes the terminal reachable from off the box. This module also
 enforces same-origin requests as a belt-and-braces protection against cross-origin POSTs.
 
@@ -12,7 +12,7 @@ standing in for http.server.BaseHTTPRequestHandler.
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, models, term_gate
+from bob import config, gateway, models, term_gate
 
 
 class _FakeHeaders:
@@ -56,26 +56,26 @@ class TestAllowed(unittest.TestCase):
         config.AUTH = ""
         config.BIND_HOST = "127.0.0.1"
         self.assertTrue(term_gate.allowed(),
-                        "loopback bind needs no TRACKER_AUTH")
+                        "loopback bind needs no BOB_AUTH")
 
     # -- row: make tunnel (auth mandatory per the Makefile) -> ON --
     # A tunnel terminates locally, so the bind address the server sees is still loopback; the
-    # Makefile is what forces TRACKER_AUTH for that path. Either way allowed() is True here.
+    # Makefile is what forces BOB_AUTH for that path. Either way allowed() is True here.
     def test_on_for_loopback_bind_with_auth(self):
         config.TERMINAL = True
         config.AUTH = "user:pass"
         config.BIND_HOST = "127.0.0.1"
         self.assertTrue(term_gate.allowed())
 
-    # -- row: HOST=0.0.0.0 with TRACKER_AUTH -> ON --
+    # -- row: HOST=0.0.0.0 with BOB_AUTH -> ON --
     def test_on_for_nonloopback_bind_with_auth(self):
         config.TERMINAL = True
         config.AUTH = "user:pass"
         config.BIND_HOST = "0.0.0.0"
         self.assertTrue(term_gate.allowed(),
-                        "non-loopback bind is fine once TRACKER_AUTH is set")
+                        "non-loopback bind is fine once BOB_AUTH is set")
 
-    # -- row: HOST=0.0.0.0 without TRACKER_AUTH -> OFF (the hole this commit closes) --
+    # -- row: HOST=0.0.0.0 without BOB_AUTH -> OFF (the hole this commit closes) --
     def test_off_for_nonloopback_bind_without_auth(self):
         config.TERMINAL = True
         config.AUTH = ""
@@ -102,7 +102,7 @@ class TestAllowed(unittest.TestCase):
         config.BIND_HOST = "localhost"
         self.assertTrue(term_gate.allowed())
 
-    # -- row: TRACKER_TERMINAL=0 anywhere -> OFF --
+    # -- row: BOB_TERMINAL=0 anywhere -> OFF --
     def test_false_when_terminal_disabled(self):
         """Terminal is OFF when config.TERMINAL is False, loopback or not."""
         config.TERMINAL = False
@@ -150,7 +150,7 @@ class TestGuard(unittest.TestCase):
         self.assertFalse(term_gate.guard(h))
         obj, code = h.calls[-1]
         self.assertEqual(code, 403)
-        self.assertIn("TRACKER_AUTH", obj.get("error", ""))
+        self.assertIn("BOB_AUTH", obj.get("error", ""))
         self.assertIn("network", obj.get("error", ""))
 
     def test_nonloopback_with_auth_passes(self):
@@ -184,7 +184,7 @@ class TestGuard(unittest.TestCase):
 
 
 class TestSubdomainOriginMatching(unittest.TestCase):
-    """F9: aitracker/web/ext_vt.js's termTabOrigin gives each terminal tab its own
+    """F9: bob/web/ext_vt.js's termTabOrigin gives each terminal tab its own
     t<tty>.localhost hostname. Pins that guard()'s existing origin-matching check (_origin_ok)
     is untouched by this -- a per-tab subdomain is accepted when Host and Origin AGREE on it,
     and still rejected when they don't, exactly like the plain-localhost case TestGuard above

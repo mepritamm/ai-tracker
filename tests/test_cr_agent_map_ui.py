@@ -2,7 +2,7 @@
 Escape handling, and a syntax check of the assembled page script.
 
 Same technique as test_cr_dialogs_poll_broadcast_seam.py: brace-match the REAL shipped
-functions out of aitracker/web/ext_cr_dialogs.js and run them under node, so drift fails
+functions out of bob/web/ext_cr_dialogs.js and run them under node, so drift fails
 loudly. Skips cleanly when node is missing.
 """
 import json
@@ -16,7 +16,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 sys.path.insert(0, _ROOT)
 
@@ -237,7 +237,7 @@ assert.strictEqual(agentPaneModel({}, {report_index:0}).reportIndex, 0);
         self.assertEqual(rc, 0, err + out)
 
     def test_pane_uses_server_report_index_and_loading_count(self):
-        with open(os.path.join(_ROOT, 'aitracker', 'web', 'ext_cr_dialogs.js'), encoding='utf-8') as fh:
+        with open(os.path.join(_ROOT, 'bob', 'web', 'ext_cr_dialogs.js'), encoding='utf-8') as fh:
             js = fh.read()
         self.assertIn('i === pm.reportIndex', js)
         self.assertIn("'Messages · ' + pm.messagesTotal", js)
@@ -591,7 +591,7 @@ class TestAgentMapSeam(unittest.TestCase):
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class TestAssembledPageParses(unittest.TestCase):
     def test_node_check_on_page_script(self):
-        from aitracker import page
+        from bob import page
         html = page.build_page()
         with open(os.path.join(_WEB, "app.js"), encoding="utf-8") as fh:
             head = fh.read()[:200]

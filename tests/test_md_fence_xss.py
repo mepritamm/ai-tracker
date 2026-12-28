@@ -8,10 +8,10 @@ import tempfile
 import unittest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_APP = os.path.join(_ROOT, "aitracker", "web", "shared.js")
-_UI = os.path.join(_ROOT, "aitracker", "web", "ui.js")
+_APP = os.path.join(_ROOT, "bob", "web", "shared.js")
+_UI = os.path.join(_ROOT, "bob", "web", "ui.js")
 sys.path.insert(0, _ROOT)
-from aitracker import pending  # noqa: E402
+from bob import pending  # noqa: E402
 from tests.test_pending_ui_classic import _PRE  # noqa: E402
 
 _HOSTILE_DIFF = "\n".join([

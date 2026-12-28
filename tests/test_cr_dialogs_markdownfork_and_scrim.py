@@ -42,13 +42,13 @@ import unittest
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
 _HAS_NODE = shutil.which("node") is not None
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 
 sys.path.insert(0, _ROOT)
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

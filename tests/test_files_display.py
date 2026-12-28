@@ -1,6 +1,6 @@
 import unittest
 
-from aitracker.util import annotate_liveness, display_path
+from bob.util import annotate_liveness, display_path
 
 
 class TestDisplayPath(unittest.TestCase):

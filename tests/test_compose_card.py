@@ -1,7 +1,7 @@
 """Compose injection guard and shared component checks."""
 import os, unittest
 from unittest import mock
-from aitracker import term_vt
+from bob import term_vt
 from tests import test_term_notes as note_tests
 
 
@@ -43,7 +43,7 @@ class TestComposeUI(unittest.TestCase):
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_compose_actions_and_retarget(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  const path=root+'/ext_compose.js';if(!fs.existsSync(path))throw Error('ComposeCard missing');
@@ -79,7 +79,7 @@ class TestComposeUI(unittest.TestCase):
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_existing_draft_offers_explicit_choices(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  function el(tag){return {tag,children:[],handlers:{},style:{},classList:{add(){}},value:'',textContent:'',hidden:false,disabled:false,appendChild(x){this.children.push(x);x.parentElement=this;return x;},remove(){},addEventListener(n,fn){this.handlers[n]=fn;},setAttribute(){},focus(){},setSelectionRange(){},dispatchEvent(){}};}
@@ -103,7 +103,7 @@ class TestComposeUI(unittest.TestCase):
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_compose_queue_controls(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  function el(tag){return {tag,children:[],handlers:{},style:{},classList:{add(){}},value:'',textContent:'',hidden:false,disabled:false,appendChild(x){this.children.push(x);x.parentElement=this;return x;},remove(){},addEventListener(n,fn){this.handlers[n]=fn;},setAttribute(){},focus(){},setSelectionRange(){},dispatchEvent(){}};}
@@ -130,7 +130,7 @@ class TestComposeUI(unittest.TestCase):
 @unittest.skipUnless(__import__('shutil').which('node'), 'node required')
 class TestComposePageLoad(unittest.TestCase):
     def test_assembled_page_loads_and_both_toolbars_wire_compose(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         from tests.test_cr_rail_polish import _extract_script_content, _run_node, _REAL_DOM_PREAMBLE, _REAL_DOM_MID
         page=build_page()
         self.assertIn('window.ComposeCard.open(host, {sid:sid, tid:ttyId})', page)

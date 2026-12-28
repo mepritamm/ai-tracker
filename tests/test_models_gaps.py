@@ -3,7 +3,7 @@ read from uv's install metadata. Temp dirs only; nothing is executed."""
 import os
 import unittest
 
-from aitracker import models
+from bob import models
 from tests.test_models import MIX_TEXT
 from tests.test_models_write import _Create
 

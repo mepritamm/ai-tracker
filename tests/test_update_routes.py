@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest import mock
 
-from aitracker import server as _server
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 
 FWD = {"X-Forwarded-For": "203.0.113.9"}
@@ -142,7 +142,7 @@ class RunWiring(unittest.TestCase):
         boom.assert_called_once()
 
     def test_run_starts_the_terminal_recorder(self):
-        from aitracker import term_vt
+        from bob import term_vt
         with mock.patch.object(term_vt, "start_remember") as sr:
             self._run(mock.Mock(return_value={"action": "skipped", "reason": "x"}))
         sr.assert_called_once()
@@ -152,7 +152,7 @@ class RunWiring(unittest.TestCase):
         self._run(ok)
         ok.assert_called_once()
         off = mock.Mock()
-        self._run(off, {"TRACKER_SCHEDULER_AUTOINSTALL": "0"})
+        self._run(off, {"BOB_SCHEDULER_AUTOINSTALL": "0"})
         off.assert_not_called()
 
 

@@ -1,6 +1,6 @@
 """Pending-work shared SPA client + classic card (plan v3.1 step 12 + addendum A1).
 
-Runs the REAL aitracker/web/app.js under Node with a persistent-element DOM stub and a scripted fetch;
+Runs the REAL bob/web/app.js under Node with a persistent-element DOM stub and a scripted fetch;
 no server is started. Also covers A1: Copy prompt is always present, and two /api/list polls with
 different X-Server-Started reload the page exactly once.
 """
@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_APP = os.path.join(_ROOT, "aitracker", "web", "app.js")
+_APP = os.path.join(_ROOT, "bob", "web", "app.js")
 sys.path.insert(0, _ROOT)
 
 _PRE = r"""
@@ -328,7 +328,7 @@ class TestPendingUiClassic(unittest.TestCase):
         self.assertTrue(self.O["reloaded_after_typing"])
 
     def test_pendside_survives_build_page(self):
-        from aitracker import page
+        from bob import page
         html = page.build_page()
         self.assertIn("id=pendside", html)
         self.assertIn(".pendside{", html)

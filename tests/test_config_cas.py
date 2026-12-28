@@ -25,17 +25,17 @@ import threading
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import server as _server
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
+import bob.config as config
+from bob import server as _server
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
 
 
 _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "VSCODE_WS_ROOT", "CURSOR_WS_ROOT",
           "FLAGS_FILE", "TITLES_FILE", "PINS_FILE", "NOTES_FILE", "TASKS_DIR", "PORT_FILE",
           "TOKEN_FILE", "CONFIG_FILE", "FORKS_FILE", "HIDDEN_FILE")
-_ENV_KEYS = ("TRACKER_MAX_TERMS", "TRACKER_TERM_APP", "TRACKER_TERM_ALLOW",
-             "TRACKER_BOARD_INITIAL", "TRACKER_BOARD_PAGE")
+_ENV_KEYS = ("BOB_MAX_TERMS", "BOB_TERM_APP", "BOB_TERM_ALLOW",
+             "BOB_BOARD_INITIAL", "BOB_BOARD_PAGE")
 
 
 def _snap():
@@ -81,7 +81,7 @@ def _empty_env():
     config.CONFIG_FILE = tempfile.mktemp(suffix=".json")
     config.FORKS_FILE = tempfile.mktemp(suffix=".json")
     config.AUTH = ""
-    for _k in ("TRACKER_BOARD_INITIAL", "TRACKER_BOARD_PAGE"):
+    for _k in ("BOB_BOARD_INITIAL", "BOB_BOARD_PAGE"):
         os.environ.pop(_k, None)
     config.BOARD_INITIAL = config.resolve_board_initial({})
     config.BOARD_PAGE = config.resolve_board_page({})

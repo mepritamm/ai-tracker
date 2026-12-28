@@ -6,9 +6,9 @@ import shutil
 import tempfile
 import unittest
 
-from aitracker import config, registry, util
-from aitracker.providers import auggie as A
-from aitracker.providers import claude as C
+from bob import config, registry, util
+from bob.providers import auggie as A
+from bob.providers import claude as C
 
 
 def _write(path, rows):

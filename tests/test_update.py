@@ -12,7 +12,7 @@ import types
 import unittest
 from unittest import mock
 
-from aitracker import config, pending, update
+from bob import config, pending, update
 from tests.update_fixture import make_update_fixture, requires_git
 
 
@@ -66,12 +66,12 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(st["reason"], "Up to date")
         fx.push_change()
         update.update_fetch()
-        fx.write(fx.repo, "aitracker/server.py", "VALUE = 99\n")     # dirty tracked file
+        fx.write(fx.repo, "bob/server.py", "VALUE = 99\n")     # dirty tracked file
         st = update.update_status()
         self.assertFalse(st["can_update"])
         self.assertIn("commit or discard local edits", st["reason"])
         self.assertTrue(st["dirty"])
-        fx.git(fx.repo, "checkout", "--", "aitracker/server.py")
+        fx.git(fx.repo, "checkout", "--", "bob/server.py")
         fx.write(fx.repo, "scratch.txt", "untracked")                 # untracked does not block
         self.assertTrue(update.update_status()["can_update"])
         fx.git(fx.repo, "commit", "--allow-empty", "-m", "local")     # diverged
@@ -94,7 +94,7 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual((st["kind"], st["can_update"]), ("bundle", False))
                 self.assertIn("make bundle", st["reason"])
                 self.assertEqual(update.update_apply()[0], 409)
-            pkg = os.path.join(d, "aitracker")
+            pkg = os.path.join(d, "bob")
             os.makedirs(pkg)
             open(os.path.join(pkg, "__init__.py"), "w").close()
             with mock.patch.object(config, "_HERE", pkg):
@@ -104,7 +104,7 @@ class UpdateTests(unittest.TestCase):
 
     # -- apply
     def test_apply_fast_forwards_to_resolved_target_only(self):
-        index = os.path.join(self.fx.repo, "aitracker", "index.db")     # where config.INDEX_DB lives
+        index = os.path.join(self.fx.repo, "bob", "index.db")     # where config.INDEX_DB lives
         with open(index, "wb") as f:
             f.write(b"index and usage history")
         x = self.fx.push_change(text="VALUE = 2\n")
@@ -127,10 +127,10 @@ class UpdateTests(unittest.TestCase):
     def test_preflight_failures_leave_head_alone(self):
         fx = self.fx
         old = fx.head()
-        cases = [("server raises", dict(rel="aitracker/server.py", text="raise RuntimeError('broken')\n")),
-                 ("overrides raise", dict(rel="aitracker/config.py",
+        cases = [("server raises", dict(rel="bob/server.py", text="raise RuntimeError('broken')\n")),
+                 ("overrides raise", dict(rel="bob/config.py",
                                           text="def apply_overrides(o):\n    raise ValueError('bad key')\n")),
-                 ("page build", dict(rel="aitracker/web/app.css", delete=True))]
+                 ("page build", dict(rel="bob/web/app.css", delete=True))]
         with open(fx.cfg, "w") as fh:
             json.dump({"WHATEVER": 1}, fh)
         for name, kw in cases:
@@ -180,7 +180,7 @@ class UpdateTests(unittest.TestCase):
         self.fx.push_change()
         old = self.fx.head()
         fake = types.SimpleNamespace(_live_count=lambda: 1)
-        with mock.patch.dict(sys.modules, {"aitracker.term_run": fake}):
+        with mock.patch.dict(sys.modules, {"bob.term_run": fake}):
             self.assertEqual(update.update_status()["terminals"], 1)
             code, body = update.update_apply()
             self.assertEqual((code, body.get("needs_confirm")), (409, True))
@@ -260,7 +260,7 @@ class UpdateTests(unittest.TestCase):
         def pf(target):
             count[0] = 1
             return orig(target)
-        with mock.patch.dict(sys.modules, {"aitracker.term_run": fake}), mock.patch.object(update, "_preflight", pf):
+        with mock.patch.dict(sys.modules, {"bob.term_run": fake}), mock.patch.object(update, "_preflight", pf):
             code, body = update.update_apply()
         self.assertEqual((code, body.get("needs_confirm")), (409, True), body)
         self.assertEqual(self.fx.head(), old)

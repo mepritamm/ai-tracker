@@ -15,10 +15,10 @@ import threading
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import help_content
-from aitracker import help_state
-from aitracker import server as _server
+import bob.config as config
+from bob import help_content
+from bob import help_state
+from bob import server as _server
 from tests.test_config_cas import _empty_env, _restore, _snap
 
 
@@ -48,7 +48,7 @@ class _StateCase(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.stubs = stubs
-        p = mock.patch("aitracker.accounts.openrouter_peek", return_value={"key_set": False})
+        p = mock.patch("bob.accounts.openrouter_peek", return_value={"key_set": False})
         p.start()
         self.addCleanup(p.stop)
 

@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from aitracker import config
-from aitracker.providers import claude
+from bob import config
+from bob.providers import claude
 
 
 class LiveIdentityReaderTests(unittest.TestCase):

@@ -4,7 +4,7 @@ A parked session FORKS: the job gets its own session id and the original transcr
 `{"type":"continued-in", ..., "continuedInSessionId": J}` (the CLI reads it from the tail and a later
 completed turn voids it). Run one module per process:
 
-    TRACKER_AUTH= python3 -m unittest tests.test_background_ids -v
+    BOB_AUTH= python3 -m unittest tests.test_background_ids -v
 """
 import json
 import os
@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker.providers import claude as cp
+from bob import config
+from bob.providers import claude as cp
 
 O = "11111111-1111-4111-8111-111111111111"
 J = "22222222-2222-4222-8222-222222222222"

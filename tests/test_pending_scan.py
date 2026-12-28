@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from aitracker import pending
+from bob import pending
 from tests.pending_fixture import make_fixture, requires_git
 
 
@@ -167,7 +167,7 @@ class PrimitiveTests(unittest.TestCase):
 
     def test_lock_busy_when_held(self):
         import tempfile
-        from aitracker import config
+        from bob import config
         d = tempfile.mkdtemp()
         self.addCleanup(subprocess.run, ["rm", "-rf", d])
         with mock.patch.object(config, "PENDING_LOCK", os.path.join(d, "l")):

@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from aitracker import config, registry, server, util
-from aitracker.providers import claude, auggie
+from bob import config, registry, server, util
+from bob.providers import claude, auggie
 
 PNG = b'\x89PNG\r\n\x1a\nimage'
 ENC = base64.b64encode(PNG).decode()
@@ -94,7 +94,7 @@ class ImageGalleryTests(unittest.TestCase):
         self.assertEqual(self.get('abc',second[-1]['ref'])[::2],(200,PNG))
 
     def test_shared_ui_and_readonly_policy(self):
-        from aitracker import page
+        from bob import page
         html=page.build_page()
         self.assertIn('function renderImageGallery(container, sid, images, opts)',html)
         self.assertIn('renderImageGallery(imagePanel,d.id||cur,d.images)',html)

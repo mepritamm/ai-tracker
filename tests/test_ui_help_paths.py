@@ -36,7 +36,7 @@ console.log('===HELP_PATHS===' + JSON.stringify(out));
 
 
 def _run_help_paths():
-    from aitracker import help_content
+    from bob import help_content
     manifest = help_content.manifest()
     state = _state_for(manifest)
     script = "".join([

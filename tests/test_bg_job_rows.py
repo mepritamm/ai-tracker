@@ -6,8 +6,8 @@ from unittest import mock
 
 from tests import test_term_vt_exec as js_harness
 
-from aitracker import agent_cli, config, models, registry
-from aitracker.providers import claude
+from bob import agent_cli, config, models, registry
+from bob.providers import claude
 from tests.test_models import _Resume, SID
 
 
@@ -92,7 +92,7 @@ class TestBackgroundJobRows(_Resume):
 
     @unittest.skipUnless(js_harness._HAS_NODE, "node not available")
     def test_models_ui_renders_server_snippet_behavior(self):
-        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "aitracker", "web")
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "bob", "web")
         with open(os.path.join(web, "ext_models.js"), encoding="utf-8") as fh:
             src = fh.read()
         start = src.index("function splitBgSnippet(text)")
@@ -147,7 +147,7 @@ console.log(JSON.stringify({texts:nodes.map(x=>x.text), copies:nodes.filter(x=>x
 
     @unittest.skipUnless(js_harness._HAS_NODE, "node not available")
     def test_job_recovery_widget_renders_and_clears(self):
-        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "aitracker", "web")
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "bob", "web")
         with open(os.path.join(web, "app.js"), encoding="utf-8") as fh:
             src = fh.read()
         start = src.index("function paintJobGateway(")
@@ -173,7 +173,7 @@ console.log(JSON.stringify({note:note,commands:cmds,copied:didCopy,hidden:slot.h
                                   "copied": True, "hidden": True, "remaining": 0})
 
     def test_models_ui_renders_server_snippet(self):
-        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "aitracker", "web")
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), "bob", "web")
         with open(os.path.join(web, "ext_models.js"), encoding="utf-8") as fh:
             source = fh.read()
         self.assertIn("w.bg_parity_snippet", source)

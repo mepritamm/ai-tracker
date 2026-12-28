@@ -7,9 +7,9 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, registry, server, util
-from aitracker.providers import claude
-from aitracker.page import build_page
+from bob import config, registry, server, util
+from bob.providers import claude
+from bob.page import build_page
 
 
 class TestMcpDrift(unittest.TestCase):
@@ -91,7 +91,7 @@ class TestMcpDrift(unittest.TestCase):
             self.assertEqual(m['label'], '')
         for source in ('cli', 'claude-vscode'):
             self.assertTrue(claude.mcp_state(seen, 123, source)['stale'])
-        for path in ('aitracker/web/app.js', 'aitracker/web/ext_cr_detail.js'):
+        for path in ('bob/web/app.js', 'bob/web/ext_cr_detail.js'):
             with open(path) as f: source = f.read()
             self.assertIn('renderMcpChip', source)
             self.assertNotIn('MCP config changed since this session started', source)

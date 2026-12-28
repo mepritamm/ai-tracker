@@ -18,10 +18,10 @@ import tempfile
 import threading
 import unittest
 
-import aitracker.config as config
-from aitracker import server as _server
-from aitracker.providers import claude as _claude
-from aitracker.providers.claude import parse_session
+import bob.config as config
+from bob import server as _server
+from bob.providers import claude as _claude
+from bob.providers.claude import parse_session
 
 
 def _write(path, lines):

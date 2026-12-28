@@ -14,7 +14,7 @@ import subprocess
 import unittest
 
 APP_JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "aitracker", "web", "shared.js")
+                      "bob", "web", "shared.js")
 NODE = shutil.which("node")
 
 # Minimal browser stubs: app.js runs `start()` at load and touches the DOM/location.

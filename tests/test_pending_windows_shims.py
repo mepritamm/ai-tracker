@@ -6,11 +6,11 @@ class WindowsShims(unittest.TestCase):
     def test_store_imports_without_fcntl_and_locks_via_msvcrt(self):
         calls = []
         fake = mock.Mock(LK_LOCK=1, LK_UNLCK=0, locking=lambda fd, mode, n: calls.append(mode))
-        saved = sys.modules.get("aitracker.store")
+        saved = sys.modules.get("bob.store")
         try:
             with mock.patch.dict(sys.modules, {"fcntl": None, "msvcrt": fake}):
-                sys.modules.pop("aitracker.store", None)
-                store = importlib.import_module("aitracker.store")
+                sys.modules.pop("bob.store", None)
+                store = importlib.import_module("bob.store")
                 self.assertIsNone(store.fcntl)
                 import tempfile
                 with tempfile.TemporaryFile() as fh:
@@ -19,12 +19,12 @@ class WindowsShims(unittest.TestCase):
                 self.assertEqual(calls, [1, 0])
         finally:
             if saved is not None:
-                sys.modules["aitracker.store"] = saved
+                sys.modules["bob.store"] = saved
             else:
-                sys.modules.pop("aitracker.store", None)
+                sys.modules.pop("bob.store", None)
 
     def test_loader_skips_term_modules_on_nt(self):
-        from aitracker import server
+        from bob import server
         with mock.patch.object(server.os, "name", "nt"):
             self.assertEqual(server._term_modules(), ("events",))
         with mock.patch.object(server.os, "name", "posix"):

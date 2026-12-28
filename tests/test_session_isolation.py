@@ -1,4 +1,4 @@
-"""Session isolation: the client seam in aitracker/web/app.js, executed under Node.
+"""Session isolation: the client seam in bob/web/app.js, executed under Node.
 
 Pieces are sliced verbatim out of app.js (never retyped) and run against mocked fetch/DOM, the
 idiom of tests/test_integration.py. Skipped when `node` is not on PATH.
@@ -90,7 +90,7 @@ function __pick(sid) { $("sid").value = sid; track(); }
 class TestSessionSeamExecuted(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(ROOT, "aitracker", "web", "app.js"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "bob", "web", "app.js"), encoding="utf-8") as fh:
             src = fh.read()
         cls.js = (
             _MOCKS
@@ -293,7 +293,7 @@ console.log(JSON.stringify({ok: ok, mark: __main.dataset.sess, refreshing: sessR
 
     # (9) C6: the classic reset hook empties the windowing counters
     def test_classic_reset_hook_clears_win(self):
-        with open(os.path.join(ROOT, "aitracker", "web", "app.js"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "bob", "web", "app.js"), encoding="utf-8") as fh:
             src = fh.read()
         hook = _block(src, "// Classic view's per-session state", "onSessionReset(function(){")
         r = self._run("""
@@ -612,7 +612,7 @@ console.log(JSON.stringify({auto: autoExpandedFor, sel: selEntry && selEntry.id}
 # ---------------------------------------------------------------------------------------------
 import re
 
-WEB = os.path.join(ROOT, "aitracker", "web")
+WEB = os.path.join(ROOT, "bob", "web")
 
 
 def _web_src(name):

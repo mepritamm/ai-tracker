@@ -27,7 +27,7 @@ This file asserts:
    including `.cursor{animation:blink...}`, which (in the pre-fix file) sat AFTER the
    original reduced-motion block, meaning the plain rule silently won the cascade.
 
-Idiom: static CSS-source checks against the assembled page (aitracker.page.build_page()),
+Idiom: static CSS-source checks against the assembled page (bob.page.build_page()),
 same as tests/test_state_color_parity_app.py -- no node needed, this is pure CSS text.
 
 Load-bearing proof: rsync this repo to /tmp without .git, delete the @media block
@@ -37,7 +37,7 @@ restore the real worktree (no changes made).
 import re
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 
 
 def _style_block(html):

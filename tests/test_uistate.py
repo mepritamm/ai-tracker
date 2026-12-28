@@ -1,4 +1,4 @@
-"""Regression tests for the shared UI-state store (window.uiState, aitracker/web/app.js).
+"""Regression tests for the shared UI-state store (window.uiState, bob/web/app.js).
 
 The user's ruling: any UI state set in one view (classic dashboard vs. control room) must be
 shared across the whole app. Before this store existed, the same concept lived in two separate
@@ -8,7 +8,7 @@ variables per view (`liveOnly` vs `railLiveOnly`, etc). This file checks:
    present in the served page (so a future edit can't quietly rename/drop one), and the one-time
    `agrpOpen` -> `groupsOpen` migration code exists.
 2. BEHAVIOURAL (skipped if node is unavailable): the store's actual runtime semantics, executed
-   for real in node against the real aitracker/web/app.js source -- get/set/subscribe, the
+   for real in node against the real bob/web/app.js source -- get/set/subscribe, the
    no-op-on-unchanged-value rule, single-key persistence shape, and the agrpOpen migration
    actually moving a pre-existing legacy value into the new store.
 """
@@ -20,10 +20,10 @@ import subprocess
 import tempfile
 import unittest
 
-from aitracker import page
+from bob import page
 
-_AITRACKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
-_WEB = os.path.join(_AITRACKER, "web")
+_BOB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
+_WEB = os.path.join(_BOB, "web")
 _HAS_NODE = shutil.which("node") is not None
 
 

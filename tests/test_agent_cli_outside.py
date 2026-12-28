@@ -7,9 +7,9 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli as ac
-from aitracker import config, gateway, models, registry
-from aitracker.providers import claude as _claude
+from bob import agent_cli as ac
+from bob import config, gateway, models, registry
+from bob.providers import claude as _claude
 
 
 def run(i, host="tui", version="2.1.300", job="", kind="interactive", model="claude-opus-4-1", pid=None, state="idle"):

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, store
+from bob import config, store
 
 
 class LastLogin(unittest.TestCase):

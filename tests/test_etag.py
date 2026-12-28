@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import server
+from bob import server
 
 
 class TestConditionalJSON(unittest.TestCase):
@@ -69,7 +69,7 @@ class TestConditionalJSON(unittest.TestCase):
 @unittest.skipUnless(shutil.which('node'), 'node not available')
 class TestCachedJSON(unittest.TestCase):
     def test_304_reuses_body_and_updates_clock(self):
-        path = os.path.join(os.path.dirname(__file__), '..', 'aitracker', 'web', 'app.js')
+        path = os.path.join(os.path.dirname(__file__), '..', 'bob', 'web', 'app.js')
         with open(path) as f:
             source = f.read()
         helper = source[source.index('const _jsonCache='):source.index('window.cachedJSON=cachedJSON;')]

@@ -7,17 +7,17 @@ of two forked copies. Keep POSTs `/api/model-keep {id, model}`; Switch defers to
 each caller's own onPick/`_pickModel` so the actual `/model <id>` injection stays
 where it already lived.
 
-Owned files for this feature (client half): aitracker/web/ext_cr_dialogs.js,
-aitracker/web/ext_cr_dialogs.css, aitracker/web/ext_cr_detail.js,
-aitracker/web/ext_cr_term.js, aitracker/web/ext_cr_term.css, aitracker/web/ext_vt.js,
+Owned files for this feature (client half): bob/web/ext_cr_dialogs.js,
+bob/web/ext_cr_dialogs.css, bob/web/ext_cr_detail.js,
+bob/web/ext_cr_term.js, bob/web/ext_cr_term.css, bob/web/ext_vt.js,
 and this test file. (The server half -- meta.model/model_label/model_update and
-POST /api/model-keep -- is a parallel change to aitracker/providers/*.py and
-aitracker/server.py, not asserted here.)
+POST /api/model-keep -- is a parallel change to bob/providers/*.py and
+bob/server.py, not asserted here.)
 
 Same "brace-match the exact function out of the real file" technique
 test_cr_dialogs_poll_broadcast_seam.py already uses: read straight off the real
 shipped source (never a hand-retyped paraphrase), and also confirm the same
-strings survive into the fully assembled page (aitracker/page.py's build_page()),
+strings survive into the fully assembled page (bob/page.py's build_page()),
 so an upstream concatenation break would fail this test too.
 """
 import os
@@ -27,7 +27,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 
 sys.path.insert(0, _ROOT)
 
@@ -121,7 +121,7 @@ class TestAssembledPageCarriesTheFeature(unittest.TestCase):
     concatenation (ext_*.js load order / a stray syntax error upstream)."""
 
     def test_build_page_contains_the_notice_and_the_keep_route(self):
-        from aitracker import page
+        from bob import page
         html = page.build_page()
         self.assertIn("modelUpdateNotice", html)
         self.assertIn("/api/model-keep", html)

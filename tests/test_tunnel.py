@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Runtime tunnel switch (aitracker/tunnel.py): start/stop/rotate a cloudflared quick tunnel
+"""Runtime tunnel switch (bob/tunnel.py): start/stop/rotate a cloudflared quick tunnel
 from an already-running server process (no `make tunnel` restart needed), TUNNEL_TTL
 auto-close, live per-request credential routing (TUNNEL_USER/TUNNEL_PASS for a request that
-arrived via cloudflared, TRACKER_AUTH otherwise), and the new POST /api/tunnel/ctl route.
+arrived via cloudflared, BOB_AUTH otherwise), and the new POST /api/tunnel/ctl route.
 
 NEVER spawns a real cloudflared: every test that exercises start()/rotate()/autostart()
 points tunnel.CLOUDFLARED at a small standalone Python script (written fresh per test to a
@@ -10,7 +10,7 @@ tempdir) that mimics cloudflared's own stderr banner -- or, for the failure case
 with an error line and no URL. Every test tears down through tunnel.stop() (idempotent, safe
 even when nothing is running) so no fake child or its TTL timer survives past the test.
 
-TRACKER_AUTH is read-and-restored as a plain config.AUTH module attribute (it is read live
+BOB_AUTH is read-and-restored as a plain config.AUTH module attribute (it is read live
 by the Handler on every request), same fix tests/test_cr_tunnel.py and
 tests/test_integration.py's TestBasicAuth already use, so this suite is unaffected by
 whatever the dev shell happens to export."""
@@ -27,10 +27,10 @@ import time
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-import aitracker.tunnel as tunnel
-from aitracker import server as _server
-from aitracker.store import _load_json, _save_json
+import bob.config as config
+import bob.tunnel as tunnel
+from bob import server as _server
+from bob.store import _load_json, _save_json
 
 
 def _fake_cloudflared(dirpath, ok=True, error_line=None, delay=0, exit_after=None, exit_code=1):

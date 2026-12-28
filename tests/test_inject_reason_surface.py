@@ -11,7 +11,7 @@ class TestInjectReasonSurface(unittest.TestCase):
     def _read_file(self, name):
         """Read a web/*.js file relative to the tests/ directory."""
         base = os.path.dirname(__file__)
-        path = os.path.join(base, "..", "aitracker", "web", name)
+        path = os.path.join(base, "..", "bob", "web", name)
         with open(path, 'r') as f:
             return f.read()
 

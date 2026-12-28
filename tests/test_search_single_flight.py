@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from aitracker import config, registry, server, tindex
+from bob import config, registry, server, tindex
 
 WAIT = 10
 

@@ -7,9 +7,9 @@ import shutil
 import tempfile
 import unittest
 
-from aitracker import config
-from aitracker.providers import claude
-from aitracker.providers.claude import list_sessions, parse_session
+from bob import config
+from bob.providers import claude
+from bob.providers.claude import list_sessions, parse_session
 
 
 def _write_jsonl(path, rows):

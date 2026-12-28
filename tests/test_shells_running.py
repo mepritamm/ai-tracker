@@ -62,10 +62,10 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
 sys.path.insert(0, _ROOT)
 
-from aitracker import config, registry  # noqa: E402
-from aitracker.registry import all_sessions  # noqa: E402
-from aitracker.providers.claude import list_sessions, parse_shells  # noqa: E402
-from aitracker.providers.auggie import list_auggie  # noqa: E402
+from bob import config, registry  # noqa: E402
+from bob.registry import all_sessions  # noqa: E402
+from bob.providers.claude import list_sessions, parse_shells  # noqa: E402
+from bob.providers.auggie import list_auggie  # noqa: E402
 
 from tests.test_cr_rail_polish import (  # noqa: E402
     NOW, _HAS_NODE, _REAL_DOM_PREAMBLE, _REAL_DOM_MID,

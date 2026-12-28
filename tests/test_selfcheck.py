@@ -1,4 +1,4 @@
-"""Self-check suite for ai-tracker — the former in-file _selfcheck, as stdlib unittest.
+"""Self-check suite for bob — the former in-file _selfcheck, as stdlib unittest.
 
 Run: python -m unittest discover -s tests   (or: make check)
 """
@@ -9,19 +9,19 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt, tunnel
-from aitracker.config import LIVE_WINDOW
-from aitracker.util import _short_title, _window, _git_branch, push_when, path_ref
-from aitracker.store import load_flags, save_flags, load_titles, load_tasks, load_notes, save_notes, _save_json
-from aitracker.registry import parse_any, all_sessions
-from aitracker.providers.claude import (
+from bob import config, term_vt, tunnel
+from bob.config import LIVE_WINDOW
+from bob.util import _short_title, _window, _git_branch, push_when, path_ref
+from bob.store import load_flags, save_flags, load_titles, load_tasks, load_notes, save_notes, _save_json
+from bob.registry import parse_any, all_sessions
+from bob.providers.claude import (
     parse_session, parse_agents, parse_shells, _match_content, _active_mtime,
     file_diffs, command_output, shell_output, agent_detail, _redirect_log,
     list_sessions, child_agent_sessions, _agent_group, _pick_parent, _mtime_and_bg, _tail_fields,
     _is_bg_agent, _tail_scan, first_route)
-from aitracker.providers.auggie import (
+from bob.providers.auggie import (
     list_auggie, parse_auggie, search_auggie, _AUGGIE_LIST_CACHE, _auggie_state, _auggie_fail_cmd)
-from aitracker.providers.augment_ext import AugmentVscodeProvider
+from bob.providers.augment_ext import AugmentVscodeProvider
 
 
 def _run():
@@ -408,7 +408,7 @@ def _run():
     # and a start-less session (first==0, its first line not yet written) is 'unknown', never 'earliest'
     assert _pick_parent(500, [("a", 100), ("b", 100)]) == _pick_parent(500, [("b", 100), ("a", 100)]), "tie must not depend on feed order"
     assert _pick_parent(100, [("hnew", 0.0), ("hreal", 500)]) == "hreal", "a first=0 session is not the earliest fallback"
-    from aitracker.util import _ts_epoch, _iso_epoch as _ie
+    from bob.util import _ts_epoch, _iso_epoch as _ie
     assert _ts_epoch("2026-06-01T00:00:00.750Z") > _ts_epoch("2026-06-01T00:00:00.100Z"), "_ts_epoch keeps sub-second order"
     assert _ie("2026-06-01T00:00:00.750Z") == _ie("2026-06-01T00:00:00.100Z"), "_iso_epoch floors to the whole second"
     assert _ts_epoch("") == 0.0 and _ts_epoch("nonsense") == 0.0, "_ts_epoch tolerates junk"
@@ -649,7 +649,7 @@ def _run():
     assert ok_by == {"c1": True, "c2": False}, "tool_result_node.is_error must reach the command"
     assert (pa["counts"]["errors"], pa["counts"]["tests_failed"]) == (1, 1), pa["counts"]
     # the drill-downs behind those panels, routed through the provider seam (not find_session)
-    from aitracker.registry import drill
+    from bob.registry import drill
     assert drill("auggie:sess1", "output", "c2")["out"].endswith("1 failed"), "auggie command output"
     assert drill("auggie:sess1", "diff", "/work/dw-stack/app.py")[0]["kind"] == "edited"
     assert drill("auggie:sess1", "output", "nope") == {"cmd": "", "out": "", "ok": True}
@@ -714,11 +714,11 @@ def _run():
     assert da["notes"][0]["id"] == "bbbbbbbbbbbb", da["notes"]
     assert "note_hold" in dw and "note_hold" in da, (dw.get("note_hold"), da.get("note_hold"))
     assert dw["note_queue"] == da["note_queue"] == {"paused": False, "typing": None}
-    from aitracker.store import add_note
+    from bob.store import add_note
     add_note("scope:global", "global reminder", False)
     assert any(n.get("scope") == "global" for n in parse_any("s_wait")["notes"])
     assert any(n.get("scope") == "global" for n in parse_any("auggie:sess1")["notes"])
-    from aitracker.store import save_prompt, load_prompts
+    from bob.store import save_prompt, load_prompts
     _prompt_snap = config.PROMPTS_FILE
     try:
         with tempfile.TemporaryDirectory() as _prompt_dir:
@@ -727,8 +727,8 @@ def _run():
             assert load_prompts()[0]["body"] == "continue"
     finally:
         config.PROMPTS_FILE = _prompt_snap
-    from aitracker.util import TRACKER_LINE_PREFIX
-    from aitracker.providers.auggie import _auggie_first_request
+    from bob.util import TRACKER_LINE_PREFIX
+    from bob.providers.auggie import _auggie_first_request
     _note_path = _mklines("s_delivered_note", [{"type": "user", "message": {"role": "user", "content": TRACKER_LINE_PREFIX + "queued"}}])
     assert parse_session(_note_path)["requests"][-1].get("from_tracker") is True
     assert _auggie_first_request([{"exchange": {"request_message": TRACKER_LINE_PREFIX + "queued"}}]) == ""
@@ -880,7 +880,7 @@ def _run():
     # session-list capability as Claude/Auggie above, off its own task-storage subTasks tree --
     # and, like Auggie, has no reliable join key for started_at/ended_at, so both come back
     # honestly None rather than a guess (see augment_ext.py's _resolve_subtasks).
-    from aitracker.providers.augment_ext import AugmentVscodeProvider
+    from bob.providers.augment_ext import AugmentVscodeProvider
     config.VSCODE_WS_ROOT = tempfile.mkdtemp()
     ext_ws = os.path.join(config.VSCODE_WS_ROOT, "wshash-ext")
     ext_tasks = os.path.join(ext_ws, "Augment.vscode-augment", "augment-user-assets", "task-storage", "tasks")
@@ -1042,56 +1042,56 @@ def _run():
     # taking the already-loaded overrides dict as an argument). MAX_TERMS has all three
     # layers (an env var AND a built-in default), so one key pins down the whole chain:
     # config.json > env var > built-in default.
-    os.environ["TRACKER_MAX_TERMS"] = "20"
+    os.environ["BOB_MAX_TERMS"] = "20"
     try:
         assert config.resolve_max_terms({}) == 20, "env var must beat the built-in default"
         assert config.resolve_max_terms({"MAX_TERMS": 30}) == 30, "config.json override must beat the env var"
     finally:
-        del os.environ["TRACKER_MAX_TERMS"]
+        del os.environ["BOB_MAX_TERMS"]
     assert config.resolve_max_terms({}) == 12, "built-in default once neither override nor env is set"
     # The allowlist: POST /api/config's real gate is `key not in config.EDITABLE`
-    # (server.py) -- a bogus key must never validate, and TRACKER_AUTH must never be a
+    # (server.py) -- a bogus key must never validate, and BOB_AUTH must never be a
     # member on purpose (writing a password from a browser into a plaintext file is a
     # security regression, not a convenience -- see config.py's AUTH comment).
     assert "MAX_TERMS" in config.EDITABLE
     assert "BYPASS_PERMISSIONS" in config.EDITABLE and config.resolve_bypass_permissions({"BYPASS_PERMISSIONS": False}) is False and config.resolve_bypass_permissions({"BYPASS_PERMISSIONS": "off"}) is True
     assert "TERM_IDLE_TTL_MIN" in config.EDITABLE and "TERM_IDLE_TTL_MIN" not in config.RESTART_REQUIRED
-    _ttl_env0 = os.environ.get("TRACKER_TERM_IDLE_TTL_MIN")
-    os.environ["TRACKER_TERM_IDLE_TTL_MIN"] = "10"
+    _ttl_env0 = os.environ.get("BOB_TERM_IDLE_TTL_MIN")
+    os.environ["BOB_TERM_IDLE_TTL_MIN"] = "10"
     try:
         assert config.resolve_term_idle_ttl_min({}) == 10, "env beats default"
         assert config.resolve_term_idle_ttl_min({"TERM_IDLE_TTL_MIN": 99}) == 99, "config.json beats env"
         assert config.resolve_term_idle_ttl_min({"TERM_IDLE_TTL_MIN": 99999}) == 1440, "clamped high"
         assert config.resolve_term_idle_ttl_min({"TERM_IDLE_TTL_MIN": 0}) == 1, "clamped low"
-        os.environ["TRACKER_TERM_IDLE_TTL_MIN"] = "junk"
+        os.environ["BOB_TERM_IDLE_TTL_MIN"] = "junk"
         assert config.resolve_term_idle_ttl_min({}) == 30, "garbage env falls back to default"
-        del os.environ["TRACKER_TERM_IDLE_TTL_MIN"]
+        del os.environ["BOB_TERM_IDLE_TTL_MIN"]
         assert config.resolve_term_idle_ttl_min({}) == 30, "built-in default is 30 minutes"
     finally:
         if _ttl_env0 is None:
-            os.environ.pop("TRACKER_TERM_IDLE_TTL_MIN", None)
+            os.environ.pop("BOB_TERM_IDLE_TTL_MIN", None)
         else:
-            os.environ["TRACKER_TERM_IDLE_TTL_MIN"] = _ttl_env0
+            os.environ["BOB_TERM_IDLE_TTL_MIN"] = _ttl_env0
     assert "SNAPSHOT_TTL_MIN" in config.EDITABLE and "SNAPSHOT_TTL_MIN" not in config.RESTART_REQUIRED
     assert all(k in config.EDITABLE and k not in config.RESTART_REQUIRED for k in ("PENDING_INTERVAL", "PENDING_CLEAN"))
     assert "TERM_THEME" in config.EDITABLE and "TERM_THEME" not in config.RESTART_REQUIRED and config.resolve_term_theme({}) == "black" and config.VALIDATORS["TERM_THEME"]("light") == (False, None)
     assert config.interval_seconds("3m") == 7776000
-    _snap_env0 = os.environ.get("TRACKER_SNAPSHOT_TTL_MIN")
-    os.environ["TRACKER_SNAPSHOT_TTL_MIN"] = "10"
+    _snap_env0 = os.environ.get("BOB_SNAPSHOT_TTL_MIN")
+    os.environ["BOB_SNAPSHOT_TTL_MIN"] = "10"
     try:
         assert config.resolve_snapshot_ttl_min({}) == 10, "env beats default"
         assert config.resolve_snapshot_ttl_min({"SNAPSHOT_TTL_MIN": 99}) == 99, "config.json beats env"
         assert config.resolve_snapshot_ttl_min({"SNAPSHOT_TTL_MIN": 99999}) == 1440, "clamped high"
         assert config.resolve_snapshot_ttl_min({"SNAPSHOT_TTL_MIN": 0}) == 1, "clamped low"
-        os.environ["TRACKER_SNAPSHOT_TTL_MIN"] = "junk"
+        os.environ["BOB_SNAPSHOT_TTL_MIN"] = "junk"
         assert config.resolve_snapshot_ttl_min({}) == 30, "garbage env falls back to default"
-        del os.environ["TRACKER_SNAPSHOT_TTL_MIN"]
+        del os.environ["BOB_SNAPSHOT_TTL_MIN"]
         assert config.resolve_snapshot_ttl_min({}) == 30, "built-in default is 30 minutes"
     finally:
         if _snap_env0 is None:
-            os.environ.pop("TRACKER_SNAPSHOT_TTL_MIN", None)
+            os.environ.pop("BOB_SNAPSHOT_TTL_MIN", None)
         else:
-            os.environ["TRACKER_SNAPSHOT_TTL_MIN"] = _snap_env0
+            os.environ["BOB_SNAPSHOT_TTL_MIN"] = _snap_env0
     with mock.patch.object(term_vt.subprocess, "run", return_value=mock.Mock(returncode=0,
             stdout=" 100 1 100\n 200 100 200\n 201 100 100\n 300 999 300\n")):
         assert term_vt._claude_work_children(100) == [200], "only own-group-escaping tool shells are work"
@@ -1108,7 +1108,7 @@ def _run():
     _p.mode, _p.session = "resume", "S"
     assert term_vt._pty_session_ids(_p) == ("S",), "a resume pty runs its own session"
     _p.fd, _p.screen = 0, object()
-    with mock.patch("aitracker.providers.claude.session_last_active", create=True, return_value=time.time()), \
+    with mock.patch("bob.providers.claude.session_last_active", create=True, return_value=time.time()), \
          mock.patch.object(term_vt, "_foreground_is_claude", return_value=True):
         assert term_vt._session_live(_p, time.time()), "a live-elsewhere session must hold off the idle reap"
         _p.forked = True
@@ -1118,7 +1118,7 @@ def _run():
                          ("claude --resume ab12cd34", ""), ("claude attach ab12cd34 5", "")):
         with mock.patch.object(term_vt.subprocess, "run", return_value=mock.Mock(stdout=_args + "\n")):
             assert term_vt._thin_client_short(1) == _want, "thin-client detection: %r" % _args
-    assert "TRACKER_AUTH" not in config.EDITABLE, "TRACKER_AUTH must never be browser-writable"
+    assert "BOB_AUTH" not in config.EDITABLE, "BOB_AUTH must never be browser-writable"
     assert "NOT_A_REAL_KEY" not in config.EDITABLE, "a non-allowlisted key must never validate"
     # Same invariant, one level down: TUNNEL_ON (child-process-alive) must never be flippable
     # through the general-purpose POST /api/tunnel route (config.TUNNEL_EDITABLE) -- only
@@ -1127,7 +1127,7 @@ def _run():
     # management section).
     assert "TUNNEL_ON" not in config.TUNNEL_EDITABLE, "TUNNEL_ON must never be browser-writable"
     # tunnel.via_tunnel() is the one thing that decides which credential (TUNNEL_USER/PASS
-    # vs TRACKER_AUTH) a request is judged against (server.py's Handler._cred()) -- it must
+    # vs BOB_AUTH) a request is judged against (server.py's Handler._cred()) -- it must
     # key off cloudflared's own Cf-Connecting-Ip/Cf-Ray headers, never assume "via tunnel" by
     # default, since that would apply the WRONG credential to a plain loopback/LAN request.
     assert tunnel.via_tunnel({"Cf-Connecting-Ip": "1.2.3.4"}) is True, \
@@ -1183,7 +1183,7 @@ def _run():
         assert _nw_r["waiting"] is False and _nw_r["needs"] == "", "a stale (non-roster) blocked job is ignored"
 
         # (2b) job_inflight: a live job's in-flight tasks minus drainable monitors (idle-TTL guard)
-        from aitracker.providers import claude as _nw_cl
+        from bob.providers import claude as _nw_cl
         with open(os.path.join(_nw_j, "nwjob", "state.json"), "w") as fh:
             json.dump({"sessionId": "nwsess", "inFlight": {"tasks": 2, "drainableMonitors": 1, "kinds": ["local_agent"]}}, fh)
         with open(_nw_ro, "w") as fh:
@@ -1197,12 +1197,12 @@ def _run():
 
     # (3) tunnel read-only predicate (no server in _run(), so predicate level): fails closed, and
     # _local_caller distinguishes a tunnel/LAN caller from true loopback.
-    _nw_env = os.environ.pop("TRACKER_TUNNEL_READONLY", None)
+    _nw_env = os.environ.pop("BOB_TUNNEL_READONLY", None)
     try:
         assert config.resolve_tunnel_readonly({}) is False, "read-only is off by default"
         assert config.resolve_tunnel_readonly({"TUNNEL_READONLY": "true"}) is True, "non-bool fails closed"
         assert config.resolve_tunnel_readonly([]) is True, "non-dict overrides fail closed"
-        from aitracker import server as _nw_srv
+        from bob import server as _nw_srv
 
         class _NwH:
             def __init__(self, ip, headers=None):
@@ -1224,7 +1224,7 @@ def _run():
             config.AUTH = _nw_auth
     finally:
         if _nw_env is not None:
-            os.environ["TRACKER_TUNNEL_READONLY"] = _nw_env
+            os.environ["BOB_TUNNEL_READONLY"] = _nw_env
 
     # session-LIST `now_line` (a short "what's it doing right now" board-tile phrase) and
     # `model` (its current model id) -- both ride the SAME bounded tail read _tail_scan
@@ -1384,7 +1384,7 @@ def _run():
             return True
         def list(self):
             return [{"id": "nofc:x", "mtime": time.time()}]   # no "fail_cmd" key at all
-    import aitracker.registry as _registry_mod
+    import bob.registry as _registry_mod
     _orig_providers = _registry_mod.PROVIDERS
     _registry_mod.PROVIDERS = _orig_providers + [_NoFailCmdProvider()]
     try:
@@ -1439,15 +1439,15 @@ def _run():
         pt.mode = "resume"   # _attached_pty = the pty RUNNING the session (a dedicated resume pty)
         pt.done = False
         term_vt.PTYS[pt.id] = pt
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=True):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
             assert parse_any("s_done")["term_attached"] is True, \
                 "an open pty for this session with claude in the foreground -> attached"
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=False):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=False):
             assert parse_any("s_done")["term_attached"] is False, \
                 "an open pty exists but claude isn't the foreground process -> not attached"
         # a FINISHED pty (done=True) for this session must not count as attached
         pt.done = True
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=True):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
             assert parse_any("s_done")["term_attached"] is False, "a done pty must not count as attached"
         # a live pty against a DIFFERENT session must not leak onto this one (both providers)
         pt2 = term_vt.Pty(tid="fake-term-2")
@@ -1456,7 +1456,7 @@ def _run():
         pt2.mode = "resume"   # _attached_pty = the pty RUNNING the session (a dedicated resume pty)
         pt2.done = False
         term_vt.PTYS[pt2.id] = pt2
-        with mock.patch("aitracker.term_vt._foreground_is_claude", return_value=True):
+        with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
             assert parse_any("s_done")["term_attached"] is False, "another session's pty must not attach here"
             assert parse_any("auggie:sess1")["term_attached"] is True, "...but it does attach to ITS OWN session"
     finally:
@@ -1475,7 +1475,7 @@ def _run():
     # <use>; its colours come from --brand-plate/--brand-dot + currentColor, set per
     # theme by each shell. Before this, the control-room rail drew a generic outlined
     # sparkle and the classic mark hardcoded the dark-theme palette (broken in light).
-    import aitracker as _ait
+    import bob as _ait
     _WEB = os.path.join(os.path.dirname(_ait.__file__), "web")
     def _read(n):
         with open(os.path.join(_WEB, n), encoding="utf-8") as _fh:
@@ -1512,8 +1512,8 @@ def _run():
     # ---- OpenRouter gateway: gateway_of / launcher / slots / model_meta / label / config /
     # resume_argv / parse_any meta. Hermetic: the launcher + slot file are temp files, config attrs and
     # os.environ are restored in finally. Both OpenRouter settings are empty by default.
-    from aitracker import gateway as _gw, registry as _reg, term_gate as _tg
-    from aitracker import util as _ut
+    from bob import gateway as _gw, registry as _reg, term_gate as _tg
+    from bob import util as _ut
     assert _gw.gateway_of("openai/gpt-6.1-sol") == "openrouter"
     assert _gw.gateway_of("claude-opus-5-5") == "anthropic" and _gw.gateway_of("opus") == "anthropic"
     assert _gw.gateway_of(None) == "" and _gw.gateway_of("") == "" and _gw.gateway_of("<synthetic>") == ""
@@ -1605,7 +1605,7 @@ def _run():
         _transcript("s-o", "openai/gpt-6.1-sol")
         _transcript("s-switch", "openai/gpt-6.1-sol", "claude-opus-5-5")
         import shlex
-        from aitracker import gateway as _gw
+        from bob import gateway as _gw
         assert _tg.resume_argv("s-a") == ["claude", "--resume", "s-a", _gw.ALLOW_BYPASS]
         assert _tg.resume_argv("s-a")[-1] == _gw.ALLOW_BYPASS, "every resume carries the allow-bypass flag"
         assert _tg.resume_argv("s-o") == [_launch, "--resume", "s-o", _gw.ALLOW_BYPASS, "--settings", _gw.auto_mode_settings()], \
@@ -1664,8 +1664,8 @@ def _run():
         import shutil as _sh
         _sh.rmtree(_or_tmp, ignore_errors=True)
 
-    from aitracker import agent_cli as _ac
-    from aitracker.registry import PROVIDERS as _AP
+    from bob import agent_cli as _ac
+    from bob.registry import PROVIDERS as _AP
     _ad = {p.agent_cli["id"]: p.agent_cli for p in _AP if p.agent_cli}
     assert (_ad["claude"]["update"] == ["update"] and _ad["auggie"]["update"] == ["upgrade", "--skip-confirmation"]
             and _ac.agent_parse_version("2.1.211 (Claude Code)") == "2.1.211"
@@ -1674,10 +1674,10 @@ def _run():
             and _ac.AGENT_RESUME_PROMPT in _ac._agent_message(["A"], True)
             and "not restarted by the tracker" in _ac._agent_message([], False)
             and _ac._agent_was_busy("waiting", 0) and not _ac._agent_was_busy("idle", 0)
-            and __import__("aitracker.providers.claude", fromlist=["x"]).session_state("x", "shell") == "busy"), \
+            and __import__("bob.providers.claude", fromlist=["x"]).session_state("x", "shell") == "busy"), \
         "agent upgrade: descriptors / version parser / warning text / busy rule"
 
-    from aitracker import term_vt as _tv
+    from bob import term_vt as _tv
     _E = {"cwd": "/x", "title": "", "seen": 1, "cols": 80, "rows": 24}
     _rd = {"a": dict(_E)}
     assert _tv._merge_terms(_rd, {}) is False and _rd == {"a": _E}, "resume-all: an empty tick never rewrites the history"
@@ -1692,7 +1692,7 @@ _ANCH = (("fable", 65, 50.0), ("opus", 59, 20.0), ("sonnet", 55, 15.0), ("haiku"
 
 class PermissionWaitTests(unittest.TestCase):
     def setUp(self):
-        from aitracker.providers import claude
+        from bob.providers import claude
         self.claude = claude
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -1855,8 +1855,8 @@ class ParserSelfcheckCoverage(unittest.TestCase):
     def test_builtin_selfcheck_rejects_each_provider_parser_regression(self):
         import contextlib
         import io
-        from aitracker import cli
-        from aitracker.providers import claude, auggie
+        from bob import cli
+        from bob.providers import claude, auggie
         for provider, function in ((claude, 'parse_session'), (auggie, 'parse_auggie')):
             original = getattr(provider, function)
             for field in ('context_series', 'usage_mix'):
@@ -1880,7 +1880,7 @@ class DeepLinkRefTests(unittest.TestCase):
     """Opaque path refs: round-trip, stale, malformed, and a forced collision."""
 
     def test_round_trip(self):
-        from aitracker import registry
+        from bob import registry
         files = [{"path": "/x/a.py"}, {"path": "/x/b.py"}]
         with mock.patch.object(registry, "parse_any", return_value={"files": files}):
             ref = path_ref("sid", "file", "/x/a.py")
@@ -1888,7 +1888,7 @@ class DeepLinkRefTests(unittest.TestCase):
             self.assertEqual(registry.resolve_ref("sid", "file", ref), ("/x/a.py", None))
 
     def test_forged_malformed_and_ambiguous(self):
-        from aitracker import registry
+        from bob import registry
         files = [{"path": "/x/a.py"}, {"path": "/x/b.py"}]
         with mock.patch.object(registry, "parse_any", return_value={"files": files}):
             self.assertEqual(registry.resolve_ref("sid", "file", "0" * 16), (None, "DL-FILE"))
@@ -1901,7 +1901,7 @@ class DeepLinkRefTests(unittest.TestCase):
 
 class OpenRouterTierSelfcheck(unittest.TestCase):
     def test_tier_policy(self):
-        from aitracker.accounts import _acct_orm_classify, _acct_orm_row
+        from bob.accounts import _acct_orm_classify, _acct_orm_row
 
         def row(mid, intel, price, alias=None):
             m = {"id": mid, "supported_parameters": ["tools"], "pricing": {"completion": str(price / 1e6)}}
@@ -1916,11 +1916,11 @@ class OpenRouterTierSelfcheck(unittest.TestCase):
         _acct_orm_classify(rows)
         got = {r["id"]: r["tier"] for r in rows}            # capability from the listing; price alone never tiers
         self.assertEqual((got["openai/gpt-6.1-terra"], got["x/astra"]), ("sonnet", None))
-        from aitracker import models
+        from bob import models
         self.assertEqual(models.tier_of("claude-fable-5-2"), "fable")
         # Revision 3: a KEY row with no benchmarks is scored from the keyless public listing (joined by id), on the
         # engineering index first; a ~-latest alias takes its target's tier. The public-only row never joins the key's.
-        from aitracker.accounts import _acct_join_scores, _acct_pub_row
+        from bob.accounts import _acct_join_scores, _acct_pub_row
         pub = {}
         for c, eng, p in (("fable", 73, 50.0), ("opus", 65, 20.0), ("sonnet", 59, 15.0), ("haiku", 43, 5.0)):
             for m in ({"id": "~anthropic/claude-%s-latest" % c, "alias_target": {"slug": "anthropic/claude-%s-y" % c}},

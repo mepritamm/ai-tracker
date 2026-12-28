@@ -9,8 +9,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker.providers import claude
-from aitracker.providers.claude import parse_agents, parse_session
+from bob.providers import claude
+from bob.providers.claude import parse_agents, parse_session
 
 LEGACY = ("id", "aid", "wf", "task", "last", "ts", "tools", "running", "model")
 
@@ -160,7 +160,7 @@ class TestAgentCache(unittest.TestCase):
         def counting(path, *a, **k):
             opened.append(str(path))
             return real_open(path, *a, **k)
-        with mock.patch("aitracker.providers.claude.open", counting, create=True):
+        with mock.patch("bob.providers.claude.open", counting, create=True):
             fn()
         return [p for p in opened if p.endswith(".jsonl")]
 
@@ -208,7 +208,7 @@ class TestAgentCache(unittest.TestCase):
         frozen = mock.Mock(wraps=time)
         frozen.time.return_value = time.time()
         with mock.patch.object(claude, "time", frozen), \
-                mock.patch.dict(os.environ, {"AITRACKER_NO_AGENT_CACHE": "1"}):
+                mock.patch.dict(os.environ, {"BOB_NO_AGENT_CACHE": "1"}):
             nocache = self._everything()
             self.assertEqual(len(claude._AGENT_CACHE), 0)          # kill-switch really bypasses it
         with mock.patch.object(claude, "time", frozen):
@@ -225,7 +225,7 @@ class TestAgentCache(unittest.TestCase):
             self._everything()                                     # warm the cache at T
             frozen.time.return_value = t + 7
             warm7 = self._everything()
-            with mock.patch.dict(os.environ, {"AITRACKER_NO_AGENT_CACHE": "1"}):
+            with mock.patch.dict(os.environ, {"BOB_NO_AGENT_CACHE": "1"}):
                 nocache7 = self._everything()
         self.assertEqual(warm7, nocache7)
 
@@ -279,9 +279,9 @@ class TestAgentCache(unittest.TestCase):
         os.utime(bad, (future, future))
         want = os.stat(bad).st_mtime
         for env in (None, "1"):
-            with mock.patch.dict(os.environ, {"AITRACKER_NO_AGENT_CACHE": env} if env else {}):
+            with mock.patch.dict(os.environ, {"BOB_NO_AGENT_CACHE": env} if env else {}):
                 if not env:
-                    os.environ.pop("AITRACKER_NO_AGENT_CACHE", None)
+                    os.environ.pop("BOB_NO_AGENT_CACHE", None)
                 claude._AGENT_CACHE.clear()
                 for _ in range(2):                     # cold, then warm
                     rows, newest = parse_agents(self.main)[:2]

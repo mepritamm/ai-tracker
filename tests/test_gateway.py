@@ -3,7 +3,7 @@ OpenRouter launch is a clear GatewayError, never a silent fallback to plain `cla
 import base64, glob, json, os, re, shutil, stat, tempfile, unittest
 from unittest import mock
 
-from aitracker import config, gateway, models
+from bob import config, gateway, models
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _ATTRS = ("GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "BYPASS_PERMISSIONS")
@@ -160,8 +160,8 @@ class TestPublicScrub(unittest.TestCase):
         # base64 so the banned terms never appear in the public source themselves
         pat = re.compile(base64.b64decode(
             "YWR2aXNvcjM2MHxvcGVucm91dGVyLXBvY3xPUEVOUk9VVEVSX1BPQ3xjbGF1ZGUtb3J8XGJQT0NcYg==").decode(), re.I)
-        files = (glob.glob(os.path.join(_ROOT, "aitracker", "**", "*.py"), recursive=True)
-                 + glob.glob(os.path.join(_ROOT, "aitracker", "web", "*.js"))
+        files = (glob.glob(os.path.join(_ROOT, "bob", "**", "*.py"), recursive=True)
+                 + glob.glob(os.path.join(_ROOT, "bob", "web", "*.js"))
                  + [os.path.join(_ROOT, "README.md")])
         hits = []
         for f in files:
@@ -175,8 +175,8 @@ class TestPublicScrub(unittest.TestCase):
 
 # ---- P1b: the resume seam, resume_cmd, model_label --------------------------------------------
 import json, shlex
-from aitracker import registry, term_gate
-from aitracker.providers import claude as _claude
+from bob import registry, term_gate
+from bob.providers import claude as _claude
 
 _OR_MODEL, _AN_MODEL = "openai/gpt-6.1-sol", "claude-opus-5-5"
 
@@ -381,7 +381,7 @@ class TestSessionFlags(unittest.TestCase):
         self.assertEqual(gateway.add_session_flags(["x"], True)[-3:], [gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
 
     def test_resume_cmd_shown_commands_carry_flag(self):
-        from aitracker import registry, term_vt
+        from bob import registry, term_vt
         self.assertEqual(registry.resume_cmd("s1", "claude-opus-5-5"), "claude --resume s1 " + gateway.ALLOW_BYPASS)
         self.assertEqual(registry.resume_cmd_or_plain("s1", "claude-opus-5-5"), "claude --resume s1 " + gateway.ALLOW_BYPASS)
         with mock.patch.object(registry, "_models", return_value=None), \

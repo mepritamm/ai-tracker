@@ -1,7 +1,7 @@
 """Quick prompt library persistence, ranking and validation."""
 import json, os, tempfile, unittest
 from unittest import mock
-from aitracker import config, store
+from bob import config, store
 
 
 class TestPromptLibrary(unittest.TestCase):
@@ -50,7 +50,7 @@ class TestPromptLibrary(unittest.TestCase):
 class TestPromptRoutes(unittest.TestCase):
     def setUp(self):
         import threading
-        from aitracker import server
+        from bob import server
         self.server=server;self.tmp=tempfile.TemporaryDirectory()
         self.patches=[mock.patch.object(config,'PROMPTS_FILE',os.path.join(self.tmp.name,'prompts.json')),
                       mock.patch.object(config,'AUTH','')]
@@ -88,7 +88,7 @@ class TestPromptUI(unittest.TestCase):
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_prompt_completion_expands_only_known_names(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  const src=fs.readFileSync(root+'/shared.js','utf8'),a=src.indexOf('function attachPromptComplete('),b=src.indexOf('// prompt-complete end',a);
@@ -117,7 +117,7 @@ class TestPromptUI(unittest.TestCase):
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_prompt_config_editor_saves(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  const src=fs.readFileSync(root+'/ext_cr_dialogs.js','utf8'),a=src.indexOf('  function quickPromptsBlock('),b=src.indexOf('  // quick-prompts-config end',a);
@@ -143,7 +143,7 @@ class TestPromptUI(unittest.TestCase):
         result=subprocess.run(["node","-e",script,web],text=True,capture_output=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
     def test_all_note_and_compose_inputs_share_completion(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         page=build_page()
         for selector in ('#noteinput','.crd-plan-input','.crd-note-queue-input','.crd-phone-input','.compose-input'):
             self.assertIn(selector,page)

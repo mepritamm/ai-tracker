@@ -26,10 +26,10 @@ import threading
 import unittest
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import registry, server as _server
-from aitracker.providers import auggie as A
-from aitracker.providers import claude as C
+import bob.config as config
+from bob import registry, server as _server
+from bob.providers import auggie as A
+from bob.providers import claude as C
 
 
 def _tu(tid, name, inp):

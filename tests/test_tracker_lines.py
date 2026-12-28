@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, store, util
-from aitracker.providers import claude, auggie
+from bob import config, store, util
+from bob.providers import claude, auggie
 
 
 class TestDeliveredNoteLines(unittest.TestCase):
@@ -45,7 +45,7 @@ class TestDeliveredNoteLines(unittest.TestCase):
         self.assertEqual(parsed['overview']['goal'], 'human task')
         self.assertEqual(parsed['meta']['title'], 'Human task')
 
-    def test_auggie_first_request_skips_tracker_lines(self):
+    def test_auggie_first_request_skips_bob_lines(self):
         chat = [{'exchange': {'request_message': util.TRACKER_LINE_PREFIX + 'injected'}},
                 {'exchange': {'request_message': 'human task'}}]
         self.assertEqual(auggie._auggie_first_request(chat), 'human task')
@@ -76,14 +76,14 @@ class TestDeliveredNoteLines(unittest.TestCase):
         self.assertNotIn('via', third['requests'][-1])
     def test_stop_hook_reason_uses_prefix_and_records_provenance(self):
         import subprocess, sys, threading
-        from aitracker import server
+        from bob import server
         store.add_note('s', 'hello', True)
         srv = server.Server(('127.0.0.1', 0), server.Handler)
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         hook = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'hooks', 'drain-notes.py')
         env = dict(os.environ, PORT=str(srv.server_address[1]))
-        env.pop('TRACKER_AUTH', None)
+        env.pop('BOB_AUTH', None)
         try:
             with mock.patch.object(config, 'AUTH', ''):
                 run = subprocess.run([sys.executable, hook], input=json.dumps({'session_id':'s','hook_event_name':'Stop'}),
@@ -98,7 +98,7 @@ class TestDeliveredNoteLines(unittest.TestCase):
     @unittest.skipUnless(__import__('shutil').which('node'), 'node is needed for browser renderer tests')
     def test_both_request_views_label_delivered_notes(self):
         import subprocess
-        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web')
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web')
         script = r'''const fs=require('fs'),vm=require('vm');
 const root=process.argv[1];
 const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -149,7 +149,7 @@ console.log('both request views label delivered notes');
         store.record_delivery('s', 'aaaaaaaaaaaa', 'hello', 'term', 2)
         self.assertEqual(store._load_json(config.NOTE_QUEUE_FILE, {}), original)
     def test_late_confirm_records_term_provenance_after_pop(self):
-        from aitracker import term_notes
+        from bob import term_notes
         stamp = 100.0
         store.save_notes({'s': [{'id':'aaaaaaaaaaaa','text':'hello','pushed':False,
                                  'unconfirmed':stamp,'sent_size':0}]})
@@ -159,7 +159,7 @@ console.log('both request views label delivered notes');
         ledger=store.load_ledger()
         self.assertEqual((len(ledger),ledger[0]['via'],ledger[0]['id']), (1,'term','aaaaaaaaaaaa'))
     def test_late_ledger_failure_does_not_restore_delivered_note(self):
-        from aitracker import term_notes
+        from bob import term_notes
         stamp = 100.0
         store.save_notes({'s': [{'id':'aaaaaaaaaaaa','text':'hello','pushed':False,
                                  'unconfirmed':stamp,'sent_size':0}]})
@@ -170,7 +170,7 @@ console.log('both request views label delivered notes');
 
     def test_hook_response_precedes_contended_advisory_ledger(self):
         import http.client, threading
-        from aitracker import server
+        from bob import server
         store.add_note('s', 'hello', True)
         srv = server.Server(('127.0.0.1', 0), server.Handler)
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -219,7 +219,7 @@ console.log('both request views label delivered notes');
 
     def test_hook_response_is_flushed_before_advisory_write(self):
         import http.client, threading
-        from aitracker import server
+        from bob import server
         store.add_note('s', 'hello', True)
         srv = server.Server(('127.0.0.1', 0), server.Handler)
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -284,7 +284,7 @@ class TestImmediateTerminalLedger(unittest.TestCase):
         _note_tests.TestNoteWorker.tearDown(self)
 
     def test_immediate_terminal_delivery_records_provenance(self):
-        from aitracker import term_vt
+        from bob import term_vt
         store.add_note('s', 'hello', True)
         line = util.TRACKER_LINE_PREFIX + 'hello'
         def sleep(delay):

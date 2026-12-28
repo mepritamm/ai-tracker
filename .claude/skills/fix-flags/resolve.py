@@ -10,7 +10,8 @@ Usage:
 
 Locates flags.json from $FLAGS_FILE, then ./flags.json, then the
 claude-tracker project root relative to this script. Link errors live in
-aitracker/deeplink_errors.json ($DEEPLINK_ERRORS_FILE overrides).
+bob/deeplink_errors.json, falling back to the pre-rename aitracker/ path
+($DEEPLINK_ERRORS_FILE overrides).
 """
 import json
 import os
@@ -19,15 +20,20 @@ import sys
 
 def flags_path():
     here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.normpath(os.path.join(here, "..", "..", ".."))
     candidates = (
         os.environ.get("FLAGS_FILE"),
+        os.path.join("bob", "flags.json"),
+        os.path.join("aitracker", "flags.json"),
         "flags.json",
-        os.path.normpath(os.path.join(here, "..", "..", "..", "flags.json")),
+        os.path.join(root, "bob", "flags.json"),
+        os.path.join(root, "aitracker", "flags.json"),
+        os.path.join(root, "flags.json"),
     )
     for p in candidates:
         if p and os.path.exists(p):
             return p
-    return "flags.json"
+    return os.path.join("bob", "flags.json")
 
 
 def load(path):
@@ -47,13 +53,15 @@ def deeplink_path():
         return env
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = (
+        os.path.join("bob", "deeplink_errors.json"),
+        os.path.normpath(os.path.join(here, "..", "..", "..", "bob", "deeplink_errors.json")),
         os.path.join("aitracker", "deeplink_errors.json"),
         os.path.normpath(os.path.join(here, "..", "..", "..", "aitracker", "deeplink_errors.json")),
     )
     for p in candidates:
         if os.path.exists(p):
             return p
-    return os.path.join("aitracker", "deeplink_errors.json")
+    return os.path.join("bob", "deeplink_errors.json")
 
 
 def load_links(path):

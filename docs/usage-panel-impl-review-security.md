@@ -1,14 +1,14 @@
 # Usage panel — implementation review (security & server)
 
 Reviewer: adversarial pass (opus), 2026-11-18. Branch `usage-panel`, base `5e4b62d`, head `2bc7edf`.
-Scope: `aitracker/accounts.py`, `server.py` (usage routes, `SECRET_EDITABLE` POST branch, `/api/file` guard,
+Scope: `bob/accounts.py`, `server.py` (usage routes, `SECRET_EDITABLE` POST branch, `/api/file` guard,
 `_same_site`), `config.py`, `store.py` (`_save_json` mode), `gateway.py` (`claude_auth_cached`), `scripts/bundle.py`,
 and the rule-6 exception texts. Spec: `docs/usage-panel-plan.md` rev 2, handover "Sign-off" and probe sections.
 
 Method: read the diff per file, then **live probes** against the real `Server` on ephemeral ports (the repo's
 `_ServerCase` / `_RemotePeer` harness, from scratch scripts outside the repo), a deterministic race repro for `_Bg`,
-a real-socket redirect probe on the live `_acct_open()` opener, and an import of a freshly built `dist/tracker.py`
-with stubs. Test modules run one per process with `TRACKER_AUTH` unset: `test_openrouter_key_route`,
+a real-socket redirect probe on the live `_acct_open()` opener, and an import of a freshly built `dist/bob.py`
+with stubs. Test modules run one per process with `BOB_AUTH` unset: `test_openrouter_key_route`,
 `test_usage_routes`, `test_accounts_bg`, `test_accounts_openrouter`, `test_accounts_claude_usage`,
 `test_save_json_mode`, `test_page_bundle`. All OK.
 
@@ -18,10 +18,10 @@ with stubs. Test modules run one per process with `TRACKER_AUTH` unset: `test_op
 
 ## M1 (Major) — `/api/file` hands `config.json`, key included, to authenticated non-local callers
 
-**Defect.** `aitracker/server.py:597-613`. The new guard (`:600`) is `_tunnel_route_ok()`, which returns `True`
+**Defect.** `bob/server.py:597-613`. The new guard (`:600`) is `_tunnel_route_ok()`, which returns `True`
 whenever a credential is in force for the request (`server.py:382-387`). So an authenticated tunnel visitor (the
 default: `resolve_tunnel_readonly` returns `False` when `TUNNEL_READONLY` is unset, `config.py:809-820`), or a LAN
-caller with `TRACKER_AUTH`, passes the guard and reads any file, including `aitracker/config.json` with
+caller with `BOB_AUTH`, passes the guard and reads any file, including `bob/config.json` with
 `OPENROUTER_API_KEY`. Terminals are refused to those callers (`_local_caller`), so this is not "they had a shell
 anyway". The rule-6 exception ("No route returns the key or any part of it") and the `config.py:131-142` comment
 ("/api/file refuses rebinding requests") both claim more than the code does. The test
@@ -71,7 +71,7 @@ basename path (skip it when `os.path.exists` on the variant is False, i.e. a cas
 
 ## M2 (Medium) — `_Bg.invalidate()` can wedge a cache in "loading / refreshing" forever
 
-**Defect.** `aitracker/accounts.py:45-49`. `invalidate()` sets `self.running = self._th.is_alive()`. `_work`
+**Defect.** `bob/accounts.py:45-49`. `invalidate()` sets `self.running = self._th.is_alive()`. `_work`
 (`:72-88`) clears `running` under the lock and then returns, but the thread stays `is_alive()` for a moment after it
 releases the lock. If `invalidate()` takes the lock in that window, it sets `running = True`, and nothing will ever
 clear it. Every later `get()` takes the `if self.running: due = False` branch (`:54-55`) and returns the placeholder
@@ -110,7 +110,7 @@ is joined, the next `get()` starts a second producer call and, after a join, ret
 
 ## M3 (Medium) — `_save_json` now calls `os.fchmod` on every existing file; Windows on Python < 3.13 has none
 
-**Defect.** `aitracker/store.py:31-39`. When `path` exists, `mode` is always set from `os.stat`, so
+**Defect.** `bob/store.py:31-39`. When `path` exists, `mode` is always set from `os.stat`, so
 `os.fchmod(fd, mode)` runs on **every** write of every existing app file (flags, titles, pins, notes, forks,
 config, last_terms…). `os.fchmod` exists on Windows only from Python 3.13. `pyproject.toml` declares
 `requires-python >=3.8`, and the codebase carries Windows paths (`store.py`'s `msvcrt` fallback, 29 `os.name == "nt"`
@@ -149,7 +149,7 @@ the content must be `{"a": 2}`, and no `.*.tmp` may remain in the directory. Red
 
 ## L1 (Low) — a missing `Sec-Fetch-Site` header counts as same-origin, so older browsers can trigger runs cross-site
 
-**Defect.** `aitracker/server.py:249-251` defaults an absent `Sec-Fetch-Site` to `"same-origin"`. A cross-site
+**Defect.** `bob/server.py:249-251` defaults an absent `Sec-Fetch-Site` to `"same-origin"`. A cross-site
 `<img src="http://127.0.0.1:8790/api/usage/claude?fresh=1">` sends no `Origin` on a GET, has a loopback Host and a
 loopback peer, so it passes `_local_caller`. Browsers without Fetch Metadata (Safari < 16.4, Firefox < 90) send no
 `Sec-Fetch-Site`. The result is at most one `claude -p /usage` run per 60 s and one openrouter.ai fetch per 30 s.
@@ -164,8 +164,8 @@ Or (no code) document the gap. Keep CLI callers working (they can send the heade
 `Sec-Fetch-Site` check.
 
 **Way.** `_same_site` returns
-`handler.headers.get("Sec-Fetch-Site", "") in ("same-origin", "none") or handler.headers.get("X-AI-Tracker") == "1"`,
-with `crCall` in `ext_cr_dialogs.js:1146-1151` always sending `X-AI-Tracker: 1`. That makes an absent
+`handler.headers.get("Sec-Fetch-Site", "") in ("same-origin", "none") or handler.headers.get("X-Bob") == "1"`,
+with `crCall` in `ext_cr_dialogs.js:1146-1151` always sending `X-Bob: 1`. That makes an absent
 `Sec-Fetch-Site` with no custom header a 403. Alternatively, leave the code and change the rule-6 sentence to
 "Cross-site requests from browsers that send Fetch Metadata are refused".
 
@@ -175,7 +175,7 @@ accordingly.
 
 ## L2 (Low) — a stale OpenRouter thread still changes the backoff counter after `usage_invalidate` reset it
 
-**Defect.** `aitracker/accounts.py:262-265,301` changes the module-global `_ACCT_STATE["or_n"]` inside the producer,
+**Defect.** `bob/accounts.py:262-265,301` changes the module-global `_ACCT_STATE["or_n"]` inside the producer,
 before `_Bg._work`'s generation check drops the result. A run in flight with the old key, finishing after a key save
 (`usage_invalidate` set `or_n = 0`), sets `or_n` to 1 (or back to 0). The new key's first failure is then held 60 s
 instead of 30 s, or a live count is zeroed. The window is bounded and nothing leaks.
@@ -194,7 +194,7 @@ here. **Test:** in `test_accounts_openrouter.py`, start a run with a failing ope
 - **I1** — `POST /api/config` with a JSON array body: `body.get` raises at `server.py:802`, the traceback goes to
   stderr and the connection drops. This was already true for every POST route. The traceback shows code lines only,
   never the value. No change, or a one-line `isinstance(body, dict)` guard at the top of `do_POST` if wanted.
-- **I2** — If any agent session reads `aitracker/config.json` (for example `cat`), the key lands in that session's
+- **I2** — If any agent session reads `bob/config.json` (for example `cat`), the key lands in that session's
   transcript, which `/api/session` and `/api/output` serve, including to read-only tunnel visitors. This is outside
   the tracker's control. Document it in the rule-6 exception: "agents must not read config.json".
 - **I3** — The launcher check `exe == or_launcher()[0]` (`accounts.py:178`) compares paths without `realpath`, so a
@@ -236,7 +236,7 @@ here. **Test:** in `test_accounts_openrouter.py`, start a run with a failing ope
   `update._run` with timeout 150 and cwd `~` (captured via the bundle probe).
 - `claude_auth_cached()` returns the cache without running the CLI. Its `label` is a plan/method string, never an
   identity.
-- `dist/tracker.py` (fresh `make bundle`): imports cleanly. No flattened-namespace collisions for `_run`, `_Bg`,
+- `dist/bob.py` (fresh `make bundle`): imports cleanly. No flattened-namespace collisions for `_run`, `_Bg`,
   `_CLAUDE`, `_OR`, `_AUG` or `month_cost`. With stubs, `openrouter_peek`, `openrouter_usage` (not_set → loading → ok,
   sentinel absent), `claude_usage` (loading → ok with limits and credits), `auggie_auth_status`, `auggie_usage` and
   `usage_invalidate` all work. The new `ssl` and `urllib.*` imports are in the bundle header.

@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import accounts
+from bob import accounts
 
 SENT = "SENT-email@x.test"
 A_LIMITS = [  # the probed Max account's shape, verbatim types

@@ -1,4 +1,4 @@
-# CLAUDE.md — ai-tracker
+# CLAUDE.md — bob
 
 Agent context. Read before editing. Hard rules: [`.claude/rules/conventions.md`](.claude/rules/conventions.md).
 
@@ -7,27 +7,27 @@ A **zero-dependency** local web dashboard showing what your AI coding sessions a
 
 ## Layout (production package; still stdlib-only)
 ```
-aitracker/            the Python package
+bob/            the Python package
   cli.py server.py page.py registry.py store.py overview.py util.py config.py
   providers/base.py providers/claude.py providers/auggie.py
   web/index.html app.css app.js        the SPA as real files (inlined at serve time by page.py)
 tests/test_selfcheck.py                 the self-check, as stdlib unittest
-scripts/bundle.py                       make bundle -> dist/tracker.py (standalone single file)
+scripts/bundle.py                       make bundle -> dist/bob.py (standalone single file)
 pyproject.toml  Makefile  README.md
 ```
-Run from a clone via `python -m aitracker`, or install with `uv` → the `ai-tracker` command.
+Run from a clone via `python -m bob`, or install with `uv` → the `bob` command.
 
 ## Commands
 ```bash
 make serve            # macOS primary checkout: install/restart the background service on 8790 (or next free, then locked) and return; worktree/other: foreground server
 make stop             # stops a foreground server only; the background service restarts (KeepAlive) — `make service-uninstall` to stop it
 make check            # the gate: python -m unittest discover -s tests  → prints "selfcheck ok"
-make bundle           # regenerate the standalone dist/tracker.py
-python -m aitracker --version | --help | --selfcheck
+make bundle           # regenerate the standalone dist/bob.py
+python -m bob --version | --help | --selfcheck
 ```
 
 ## Architecture (the seams)
-- **Providers.** Each tool is a `Provider` (`available/list/parse/search`) in `aitracker/providers/`. Registry (`registry.py`): `PROVIDERS`, `all_sessions()`, `parse_any(sid)`, `search_all(q)`. Routes call the seam, never a source. Ids namespaced by prefix (`""`=Claude, `auggie:`). **Add a tool = one module in `providers/` + one line in `PROVIDERS` + a `SRC` label in `web/app.js`** (+ an optional `agent_cli` descriptor / `running()` for Config → Agents).
+- **Providers.** Each tool is a `Provider` (`available/list/parse/search`) in `bob/providers/`. Registry (`registry.py`): `PROVIDERS`, `all_sessions()`, `parse_any(sid)`, `search_all(q)`. Routes call the seam, never a source. Ids namespaced by prefix (`""`=Claude, `auggie:`). **Add a tool = one module in `providers/` + one line in `PROVIDERS` + a `SRC` label in `bob/web/app.js`** (+ an optional `agent_cli` descriptor / `running()` for Config → Agents).
 - **Shared shapes** both providers emit: the session-list dict and the session-detail dict (`meta/todos/files/commands/narration/agents_bg/shells/overview/counts/…`). The SPA renders any source uniformly.
 - **Overridable paths are late-bound via `config.NAME`** (so tests and callers see one source of truth). `store.py`/`providers/*` reference `config.FLAGS_FILE` etc., not a copied import.
 - **App-owned state:** `flags.json`/`titles.json` via `store._load_json`/`_save_json` — read **live**. Both gitignored. Also `last_terms.json` (written by `term_vt.remember_terminals` via `store._update_json`), and `last_login.json` (written by `store.record_login`).
@@ -35,7 +35,7 @@ python -m aitracker --version | --help | --selfcheck
 - **Liveness:** one constant — `LIVE_WINDOW` (config, default 300s, live-editable; every server consumer reads `config.LIVE_WINDOW` at call time). The SPA's `LIVE` is served by the server — `page.build_page()` substitutes it into `web/app.js` on every page load — never a second literal.
 
 ## The rule that bites everyone
-The page is assembled from `web/*` **at server startup** (`page.build_page`). After editing `aitracker/**` or `web/**` you **must restart** (`make serve`). Only `flags.json`/`titles.json` are read live.
+The page is assembled from `bob/web/*` **at server startup** (`page.build_page`). After editing `bob/**` you **must restart** (`make serve`). Only `flags.json`/`titles.json` are read live.
 
 ## Worktree discipline
 **Always work in a separate git worktree — never edit the primary checkout in place.** Multiple sessions share this one checkout; an in-place edit interleaves with another session's WIP and forces a `git add -A` that sweeps their unfinished work. Every implementation follows this flow:
@@ -49,7 +49,7 @@ The page is assembled from `web/*` **at server startup** (`page.build_page`). Af
 - Land a capability at the **shared seam** so every provider inherits it — never two forked implementations.
 - Confirm a log's real shape (open an actual `~/.claude`/`~/.augment` file) **before** writing a parser.
 - Non-trivial logic ships an assertion in `tests/`; `make check` stays green.
-- **Edit the sources (`aitracker/`, `web/`), never `dist/tracker.py`** — it's generated. Re-read a region before editing (multiple sessions touch this repo).
+- **Edit the sources (`bob/`, `bob/web/`), never `dist/bob.py`** — it's generated. Re-read a region before editing (multiple sessions touch this repo).
 
 ## Skills (`.claude/skills/`)
-`/tracker-gap` (add a capability at the seam), `/fix-flags` (resolve a 🚩), `/tracker-push` (direct push of the worktree branch to `personal/main` — single remote, no PR).
+`/bob-gap` (add a capability at the seam), `/fix-flags` (resolve a 🚩), `/bob-push` (direct push of the worktree branch to `personal/main` — single remote, no PR).

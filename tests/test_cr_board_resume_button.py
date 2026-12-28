@@ -21,7 +21,7 @@ from tests.test_working_glow_board import (
 
 NOW = 1_800_000_000
 MARK = "===CR_RESUME_JSON_START==="
-_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bob", "web")
 
 def _read(name):
     with open(os.path.join(_WEB, name), encoding="utf-8") as fh:

@@ -24,7 +24,7 @@ Three findings that decide the design:
 
 ## The actual bug (not a policy question)
 
-`aitracker/providers/claude.py:254` classifies background agents as `source == "sdk-cli"`. Tested
+`bob/providers/claude.py:254` classifies background agents as `source == "sdk-cli"`. Tested
 against two real background-agent sessions: **it matched neither.** Real ones carry
 `"sessionKind": "bg"` in the JSONL.
 
@@ -32,7 +32,7 @@ So `term_gate.is_live_agent()` was asking the wrong question and always answered
 why `--fork-session` never appeared. My earlier top-N theory was a real weakness but not the cause.
 
 **This is wider than the terminal.** The same flag drives the 🤖 Agent badge in the sidebar, so the
-app is mislabelling background-agent sessions everywhere. That makes it a `/tracker-gap` at the
+app is mislabelling background-agent sessions everywhere. That makes it a `/bob-gap` at the
 provider seam, not a terminal patch — and it is a factual defect with a verified correct value, not
 a choice. **Dispatched.**
 

@@ -1,4 +1,4 @@
-"""agent_cli jobs: stub claude/auggie on a temp PATH, a fake aitracker.term_vt in sys.modules, patched running()/
+"""agent_cli jobs: stub claude/auggie on a temp PATH, a fake bob.term_vt in sys.modules, patched running()/
 session_state. Nothing real is updated, stopped or started."""
 import contextlib
 import io
@@ -11,9 +11,9 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli as ac
-from aitracker import config, pending, update
-from aitracker.providers import claude as _claude
+from bob import agent_cli as ac
+from bob import config, pending, update
+from bob.providers import claude as _claude
 
 STUB = r"""#!/bin/sh
 echo "$(pwd -P)|$*" >> "$STUB_LOG"
@@ -105,7 +105,7 @@ class JobBase(unittest.TestCase):
         self.addCleanup(p.stop)
         self.envp = os.environ
         self.tv = FakeTV([])
-        for p in (mock.patch.dict(sys.modules, {"aitracker.term_vt": self.tv}),
+        for p in (mock.patch.dict(sys.modules, {"bob.term_vt": self.tv}),
                   mock.patch.object(config, "PENDING_LOCK", os.path.join(self.tmp, "pending.lock")),
                   mock.patch.object(ac, "AGENT_VERIFY_WAIT", 0),
                   mock.patch.object(ac, "session_state", lambda sid, status=None: self.states.get(sid, "idle")),
@@ -342,7 +342,7 @@ class UpgradeFlowTests(JobBase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             job = self.go()
-        self.assertIn("ai-tracker: agent upgrade: " + job["summary"], buf.getvalue())
+        self.assertIn("bob: agent upgrade: " + job["summary"], buf.getvalue())
         self.assertIn("if this dashboard dies, resume it with: claude --resume S1", buf.getvalue())
 
     def test_p_d8_nothing_installed_restarts_only_older(self):
@@ -723,10 +723,10 @@ class PlanAndStatusTests(JobBase):
 class TestNonSessionInvocationsHaveNoBypassFlag(unittest.TestCase):
     def test_non_session_invocations_have_no_bypass_flag(self):
         import glob, os
-        from aitracker import accounts, gateway
+        from bob import accounts, gateway
         # the flags are a session-launch concern: only these modules may build them
         allowed = {"gateway.py", "models.py", "term_gate.py", "term_vt.py", "registry.py"}
-        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
         for f in glob.glob(os.path.join(root, "*.py")):
             if os.path.basename(f) in allowed:
                 continue

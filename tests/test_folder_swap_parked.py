@@ -2,7 +2,7 @@
 the TUI left in the pane is only a client). Separate from tests/test_folder_swap.py so the parked
 branch can be reverted alone. Run one module per process:
 
-    TRACKER_AUTH= python3 -m unittest tests.test_folder_swap_parked -v
+    BOB_AUTH= python3 -m unittest tests.test_folder_swap_parked -v
 """
 import json
 import os
@@ -14,8 +14,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt
-from aitracker.providers import claude as claude_provider
+from bob import config, term_vt
+from bob.providers import claude as claude_provider
 from tests.test_folder_swap import _SwapBase, A, B, CLIENT, SHELL
 
 JOB = "cccccccc-1111-2222-3333-444444444444"     # the parked pane's job (its OWN session id)

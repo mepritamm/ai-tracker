@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from aitracker import accounts
+from bob import accounts
 from tests.test_accounts_openrouter import Base, KEY, FakeOpener, Resp
 
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "openrouter_models_user.json")
@@ -248,7 +248,7 @@ class ListingTests(_ListingBase):
         self.assertEqual(req.full_url, URL0)
         self.assertEqual(timeout, 20)
         self.assertEqual(req.get_header("Authorization"), "Bearer " + KEY)
-        self.assertEqual(req.get_header("User-agent"), "ai-tracker")
+        self.assertEqual(req.get_header("User-agent"), "bob")
         self.assertEqual(set(k.lower() for k in req.headers), {"authorization", "accept", "user-agent"})
 
     def test_pagination_by_offset_never_follows_links_next(self):
@@ -469,7 +469,7 @@ class PublicScoreTests(_ListingBase):
         req, timeout = o.pub_reqs[0]
         self.assertEqual(req.full_url, PUB0)
         self.assertIsNone(req.get_header("Authorization"))                       # the key is never sent
-        self.assertEqual(req.get_header("User-agent"), "ai-tracker")
+        self.assertEqual(req.get_header("User-agent"), "bob")
         self.assertEqual(set(k.lower() for k in req.headers), {"accept", "user-agent"})
         self.assertEqual(timeout, 20)
         self.assertEqual([r[0].full_url for r in o.reqs], [URL0])                  # one key page, then the public one

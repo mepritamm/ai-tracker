@@ -42,7 +42,7 @@ NOW = 1_700_000_000  # fixed epoch seconds, matches tests/test_cr_logic.py's own
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -145,7 +145,7 @@ class TestSourceLabelSharedSeam(unittest.TestCase):
 # FIX 1b -- end-to-end: drive the REAL mount()/update() render path (not just
 # the source text above) and prove neither the rail row's meta line nor the
 # board tile's trailing/sub lines ever render icon markup as literal text --
-# the user's actual observed symptom ("ai-tracker · claude class="ico"
+# the user's actual observed symptom ("bob · claude class="ico"
 # viewbox="0 0 24 24" aria-hidden=...") in BOTH the rail and the board tiles.
 # ---------------------------------------------------------------------------
 
@@ -334,7 +334,7 @@ def _extract_leak_json(stdout):
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class TestNoIconMarkupLeaksAsRailOrTileText(unittest.TestCase):
     """THE BUG (user's own screenshot, both the rail row and the board tile):
-    'ai-tracker · claude class="ico" viewbox="0 0 24 24" aria-hidden=...'.
+    'bob · claude class="ico" viewbox="0 0 24 24" aria-hidden=...'.
     Drives the REAL render path end to end (mount -> update -> the actual DOM
     text) for every known `source` id, rather than just asserting on
     toolLabel()'s isolated return value -- this is what the user actually saw

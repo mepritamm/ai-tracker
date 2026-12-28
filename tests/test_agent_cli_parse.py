@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli as ac
+from bob import agent_cli as ac
 
 
 class ParseTests(unittest.TestCase):

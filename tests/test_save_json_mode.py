@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, store
+from bob import config, store
 
 
 def _mode(p):
@@ -77,7 +77,7 @@ class SecureConfigFileTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.p))
 
     def test_server_run_calls_it_before_binding(self):
-        from aitracker import server
+        from bob import server
         calls = []
         for attr in ("BIND_HOST", "BIND_PORT", "SERVICE"):
             patcher = mock.patch.object(config, attr, getattr(config, attr))
@@ -93,14 +93,14 @@ class SecureConfigFileTests(unittest.TestCase):
     def _reexec_secures(self, argv, extra=()):
         """cli.main() with the argv an Update-and-restart re-exec carries -> run() -> chmod, stopped at bind."""
         import sys
-        from aitracker import cli, server
+        from bob import cli, server
         store._save_json(self.p, {"TUNNEL_PASS": "x"})
         os.chmod(self.p, 0o644)
         for attr in ("BIND_HOST", "BIND_PORT", "SERVICE"):
             patcher = mock.patch.object(config, attr, getattr(config, attr))
             patcher.start()
             self.addCleanup(patcher.stop)
-        env = {"PORT": "8791", "TRACKER_NO_BROWSER": "1", "TRACKER_SCHEDULER_AUTOINSTALL": "0"}
+        env = {"PORT": "8791", "BOB_NO_BROWSER": "1", "BOB_SCHEDULER_AUTOINSTALL": "0"}
         with mock.patch.dict(os.environ, env), \
              mock.patch.object(sys, "argv", argv), \
              mock.patch.object(server, "bind", side_effect=RuntimeError("stop")), \
@@ -108,27 +108,27 @@ class SecureConfigFileTests(unittest.TestCase):
              contextlib.ExitStack() as st:
             for p in extra:
                 st.enter_context(p(cli))
-            os.environ.pop("AITRACKER_SERVICE_PID", None)
+            os.environ.pop("BOB_SERVICE_PID", None)
             with self.assertRaises(RuntimeError):
                 cli.main()
-            os.environ.pop("AITRACKER_SERVICE_PID", None)
+            os.environ.pop("BOB_SERVICE_PID", None)
         self.assertEqual(_mode(self.p), 0o600)
 
     def test_update_reexec_as_service_secures_config(self):
-        self._reexec_secures(["aitracker", "--service"])
+        self._reexec_secures(["bob", "--service"])
 
     def test_update_reexec_foreground_serve_secures_config(self):
-        self._reexec_secures(["aitracker", "--serve"], extra=(
+        self._reexec_secures(["bob", "--serve"], extra=(
             lambda c: mock.patch.object(c, "svc_baked", return_value=None),
             lambda c: mock.patch.object(c, "svc_install", return_value=2),
             lambda c: mock.patch.object(c, "_port_busy", return_value=False)))
 
     def test_serve_install_failure_still_secures_config(self):
         import sys
-        from aitracker import cli
+        from bob import cli
         store._save_json(self.p, {"TUNNEL_PASS": "x"})
         os.chmod(self.p, 0o644)
-        with mock.patch.object(sys, "argv", ["aitracker", "--serve"]), \
+        with mock.patch.object(sys, "argv", ["bob", "--serve"]), \
              mock.patch.object(cli, "svc_baked", return_value=None), \
              mock.patch.object(cli, "_port_busy", return_value=False), \
              mock.patch.object(cli, "svc_install", return_value=1):

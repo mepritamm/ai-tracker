@@ -9,21 +9,21 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# AITRACKER_WEB_DIR lets the source tests run against a baseline/copy of the
+# BOB_WEB_DIR lets the source tests run against a baseline/copy of the
 # web tree (A/B proof that a new assertion is red on the pre-fix files). The
-# default is unchanged: the worktree's own aitracker/web.
-WEB = os.environ.get("AITRACKER_WEB_DIR") or os.path.join(ROOT, "aitracker", "web")
+# default is unchanged: the worktree's own bob/web.
+WEB = os.environ.get("BOB_WEB_DIR") or os.path.join(ROOT, "bob", "web")
 
 
 def read(name):
-    """Return aitracker/web/<name> as text."""
+    """Return bob/web/<name> as text."""
     with open(os.path.join(WEB, name), encoding="utf-8") as fh:
         return fh.read()
 
 
 def page_html():
     """The assembled page, exactly as the server serves it."""
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -197,4 +197,4 @@ def find_def(symbol):
                 best = (m.start(), m.end(), kind)
         if best:
             return filename, _definition_at(src, best[0], best[1], best[2])
-    raise AssertionError("no definition of %r in aitracker/web/*.js" % symbol)
+    raise AssertionError("no definition of %r in bob/web/*.js" % symbol)

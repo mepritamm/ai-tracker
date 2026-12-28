@@ -26,7 +26,7 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
 sys.path.insert(0, _ROOT)
 
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 
 
 def _read_web_file(name):
@@ -64,7 +64,7 @@ class TestMsgModalBridgeRemoved(unittest.TestCase):
         self.assertNotIn("#nextRoot.is-dark", self.css)
 
     def test_nextroot_precedes_msgmodal_in_served_dom_order(self):
-        from aitracker import page
+        from bob import page
         html = page.build_page()
         next_root_at = html.index("id=nextRoot")
         msgmodal_at = html.index("id=msgmodal")

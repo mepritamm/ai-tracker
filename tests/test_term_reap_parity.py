@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt
+from bob import config, term_vt
 
 
 SUPERVISOR = '/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh /usr/bin/git -c core.safecrlf=false fsmonitor--daemon run'

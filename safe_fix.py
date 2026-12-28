@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Carefully apply fixes to ext_cr_boot.js line by line."""
 
-with open('aitracker/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
     lines = f.readlines()
 
 output = []
@@ -65,7 +65,7 @@ while i < len(lines):
     output.append(line)
     i += 1
 
-with open('aitracker/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
     f.writelines(output)
 
 print("Applied fixes carefully")

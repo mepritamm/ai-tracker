@@ -1,4 +1,4 @@
-"""Fixture for the in-app Update tests: a temp bare `remote.git` holding a STUB `aitracker/` package,
+"""Fixture for the in-app Update tests: a temp bare `remote.git` holding a STUB `bob/` package,
 a `checkout` clone (what the "running dashboard" is), and a `second` clone that pushes new commits.
 config._HERE / CONFIG_FILE / PENDING_LOCK are patched to temp; nothing outside one mkdtemp is touched.
 Never fetches, execs or restarts anything real. Import `make_update_fixture(testcase)`."""
@@ -10,24 +10,24 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config
+from bob import config
 
 requires_git = unittest.skipUnless(shutil.which("git"), "git not installed")
 _ID = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
 
 STUB = {
-    "aitracker/__init__.py": '__version__ = "9.0.0"\n',
-    "aitracker/server.py": "VALUE = 1\n",
-    "aitracker/cli.py": "VALUE = 1\n",
-    "aitracker/config.py": (
+    "bob/__init__.py": '__version__ = "9.0.0"\n',
+    "bob/server.py": "VALUE = 1\n",
+    "bob/cli.py": "VALUE = 1\n",
+    "bob/config.py": (
         "def apply_overrides(o):\n"
         "    return None\n"),
-    "aitracker/page.py": (
+    "bob/page.py": (
         "import os\n"
         "_HERE = os.path.dirname(os.path.abspath(__file__))\n"
         "def build_page():\n"
         "    return open(os.path.join(_HERE, 'web', 'app.css')).read()\n"),
-    "aitracker/web/app.css": "body{}\n",
+    "bob/web/app.css": "body{}\n",
 }
 
 
@@ -70,7 +70,7 @@ class UFx:
             shutil.copytree(os.path.join(tpl, n), dst, symlinks=True)
         for clone in (self.second, self.repo):
             self.git(clone, "remote", "set-url", "origin", self.remote)
-        for k, v in (("_HERE", os.path.join(self.repo, "aitracker")), ("CONFIG_FILE", self.cfg),
+        for k, v in (("_HERE", os.path.join(self.repo, "bob")), ("CONFIG_FILE", self.cfg),
                      ("PENDING_LOCK", self.lock)):
             p = mock.patch.object(config, k, v)
             p.start()
@@ -88,7 +88,7 @@ class UFx:
         with open(path, "w") as fh:
             fh.write(text)
 
-    def push_change(self, rel="aitracker/server.py", text="VALUE = 2\n", msg="upstream change", delete=False):
+    def push_change(self, rel="bob/server.py", text="VALUE = 2\n", msg="upstream change", delete=False):
         """Commit one change in `second` and push it. Returns the new sha. The checkout does NOT see it until fetched."""
         if delete:
             self.git(self.second, "rm", "-q", rel)

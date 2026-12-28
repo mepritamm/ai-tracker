@@ -4,7 +4,7 @@ last-login record. Reuses the open_pty harness of test_pending_pty_prompt (no re
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli, term_vt
+from bob import agent_cli, term_vt
 from tests.test_pending_pty_prompt import OpenPtyRoutePrompt
 
 SPEC = {"id": "auggie", "path": "/opt/bin/auggie", "bin": "auggie"}
@@ -50,7 +50,7 @@ class AuggieLoginPty(OpenPtyRoutePrompt):
         pt = term_vt.Pty(tid="x1", pid=1, fd=9, cwd="/")
         pt.rc = 0
         with mock.patch.object(term_vt.store, "record_login") as rec, \
-             mock.patch("aitracker.accounts.usage_invalidate") as inv:
+             mock.patch("bob.accounts.usage_invalidate") as inv:
             pt.login = "auggie"
             term_vt._login_finished(pt)
             rec.assert_not_called()

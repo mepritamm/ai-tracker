@@ -87,7 +87,7 @@ OUT["fallback_fail_html"] = b3.innerHTML;
 console.log("===DRAFT_JSON_START===");
 console.log(JSON.stringify(OUT));
 """ % {"bharadwaj": json.dumps(BHARADWAJ), "paste": json.dumps(PASTE), "cases": json.dumps(LOOK_CASES),
-       "mdhtml": _extract_function(__import__("aitracker.page", fromlist=["x"]).build_page(), "mdHtml")}
+       "mdhtml": _extract_function(__import__("bob.page", fromlist=["x"]).build_page(), "mdHtml")}
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
@@ -385,7 +385,7 @@ class FloatingCopyTests(unittest.TestCase):
         self.assertTrue(self.OUT["scroll_hidden"])
 
     def test_listeners_are_wired_in_the_page(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn('addEventListener("pointerover",_flOver)', page)
         self.assertIn('addEventListener("pointerdown",_flAway,true)', page)
@@ -398,7 +398,7 @@ class FloatingCopyTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_cr_mdhtml_routes_draft_text_to_mdblock_and_page_carries_it(self):
         import os
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn('typeof looksLikeBlockMd === "function" && looksLikeBlockMd(text)', page)
         self.assertIn("function looksLikeBlockMd", page)
@@ -409,7 +409,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn("index!==d.report_index", modal)
 
     def test_file_previews_pass_file_flag_and_agent_modal_upgrades_mermaid(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn("mdBlock(content,false,true)", page)                        # I1 renderMdView
         self.assertIn("join('\\n'), false, true)", page)                           # I1 CR rendered diff
@@ -417,7 +417,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn('upgradeMermaidIn($("msgbody"))', a)                        # I5
 
     def test_copy_click_does_not_open_the_timeline_entry(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         body = build_page().split('node.addEventListener("click", function (ev) {', 1)[1][:600]
         self.assertIn('closest(".codecopy")', body)
         self.assertLess(body.index('closest(".codecopy")'), body.index('closest("[data-act]")'))

@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import config, util
-from aitracker.providers import auggie, claude
+from bob import config, util
+from bob.providers import auggie, claude
 from tests.test_agent_cache import _asst
 
 
@@ -97,7 +97,7 @@ if(!html.includes('<polyline') || !html.includes('<table>') || !html.includes('2
         code, out, err = bundle._run_node(js)
         self.assertEqual(0, code, out + err)
         from pathlib import Path
-        web = Path(__file__).resolve().parents[1] / 'aitracker' / 'web'
+        web = Path(__file__).resolve().parents[1] / 'bob' / 'web'
         self.assertIn('contextSeriesHtml(d.context_series)', (web / 'app.js').read_text())
         self.assertIn('contextSeriesHtml(session.context_series)', (web / 'ext_cr_detail.js').read_text())
         self.assertIn('contextSeriesHtml(series)', (web / 'ext_vt.js').read_text())
@@ -141,7 +141,7 @@ if(!small.includes('62k peak context') || !small.includes('width="50"') ||
         code, out, err = bundle._run_node(js)
         self.assertEqual(0, code, out + err)
         from pathlib import Path
-        web = Path(__file__).resolve().parents[1] / 'aitracker' / 'web'
+        web = Path(__file__).resolve().parents[1] / 'bob' / 'web'
         self.assertIn('${contextPeakHtml(a)}', (web / 'app.js').read_text())
         self.assertIn('? contextPeakHtml(a) : ""', (web / 'ext_cr_detail.js').read_text())
 

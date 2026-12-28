@@ -1,7 +1,7 @@
 """Turn-end hook ownership and remaining-queue checks."""
 import http.client, json, os, subprocess, sys, tempfile, threading, unittest
 from unittest import mock
-from aitracker import config, server, store, term_notes, term_vt, util
+from bob import config, server, store, term_notes, term_vt, util
 
 
 class TestTurnEndGuard(unittest.TestCase):
@@ -21,7 +21,7 @@ class TestTurnEndGuard(unittest.TestCase):
 
     def hook(self):
         hook=os.path.join(os.path.dirname(os.path.dirname(__file__)),'hooks','drain-notes.py')
-        env=dict(os.environ,PORT=str(self.srv.server_address[1])); env.pop('TRACKER_AUTH',None)
+        env=dict(os.environ,PORT=str(self.srv.server_address[1])); env.pop('BOB_AUTH',None)
         return subprocess.run([sys.executable,hook],input=json.dumps({'session_id':'s','hook_event_name':'Stop'}),
                               text=True,capture_output=True,timeout=10,env=env)
 

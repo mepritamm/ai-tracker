@@ -132,7 +132,7 @@ The user asked about "browser cache or system cache". The answer: **both, in mem
 
 **Why a pass, not the detail dict.** `parse_session` lines 1608–1878 read only `open(path)`, with no clock, no config and no other file (checked by grep and an `ast` walk, including the 9 helpers it calls transitively). Everything after line 1879 reads other files or the clock. Splitting there makes "which fields may be cached" true by construction, the same shape `_agent_file_pass` + `_agent_entry` already use (`claude.py:1116, 1258`).
 
-**`aitracker/util.py`, new** (add `pickle, threading` to its imports):
+**`bob/util.py`, new** (add `pickle, threading` to its imports):
 
 ```python
 _PASS_CACHE = {}                    # (kind, path) -> (stat key, pickled bytes); dict order = LRU
@@ -147,7 +147,7 @@ def file_pass(kind, path, fn):
 
 Behaviour, in order:
 
-1. `AITRACKER_NO_PASS_CACHE` set (read late, same as `_agent_cache_on`) → return `fn(path)`.
+1. `BOB_NO_PASS_CACHE` set (read late, same as `_agent_cache_on`) → return `fn(path)`.
 2. `st = os.stat(path)` **before** reading. A write during `fn` then leaves a key older than the data, so the next call misses. The reverse order would pin stale data until the next write.
 3. Key: `(st.st_mtime_ns, st.st_size, st.st_ino)`. The inode catches a rewrite that preserves mtime and size.
 4. Hit: touch LRU under the lock, `pickle.loads` outside it, return.
@@ -157,7 +157,7 @@ Behaviour, in order:
 
 Why pickle bytes rather than holding the object: the assembly stage mutates what it receives (`e["ops"] += ae["ops"]`, `hb["turns"].extend`, `t["started_at"]=`, `meta[...]`). Bytes cannot be aliased, sizes are exact for the bound, and pickle preserves `tests` sharing dicts with `cmds`, which JSON would not. It only ever loads bytes this process wrote; nothing crosses a file or a socket.
 
-**`aitracker/providers/claude.py`**
+**`bob/providers/claude.py`**
 
 - `def _transcript_pass(path) -> dict`: lines 1608–1878 moved verbatim, returning the 30 names that cross the split: `agents, asks, cmds, commits, ctx_current, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns, meta, n_search, narrative, parse_error, pr_states, prs, reads, requests, t_first, t_last, task_defs, task_order, task_status, task_times, tests, text_last, todos, tok_in, tok_out`.
 - `parse_session(path)`: `t = file_pass("claude.transcript", path, _transcript_pass)`, unpack the 30 names, the rest unchanged from `sid = ...` on. The stale `ponytail: full re-parse per poll` comment goes.
@@ -284,25 +284,25 @@ It only touches a view already marked as not current, so a slow but healthy poll
    - **Known gap, left alone:** the notes routes read and write `notes.json` without a lock, so two writes racing can still lose one. That predates this plan, and the text check narrows it.
 3. **Everything else is left alone,** because it names its session explicitly and does the same thing on fresh data: pin, rename, flag, run, resume, open terminal, and the text-based note create (classic `addNote`, board `cr:note-push`). `copyNote(idx)` reads the list that is on screen, so it copies the note the user sees.
 
-**`aitracker/term_vt.py`, `inject()`, opt-in `require_claude` (round-1 F4).** This is **a same-session wrong-target fix, not a leakage fix**: `_pty_owned` already stops one session addressing another's terminal. What it does not stop is a `term_tty` that still belongs to this session but whose foreground has fallen back to a bare shell after Claude exited, where `/model x` plus Enter runs as a shell command. The gap exists on fresh data too, between polls, so the fix is server-side and narrow:
+**`bob/term_vt.py`, `inject()`, opt-in `require_claude` (round-1 F4).** This is **a same-session wrong-target fix, not a leakage fix**: `_pty_owned` already stops one session addressing another's terminal. What it does not stop is a `term_tty` that still belongs to this session but whose foreground has fallen back to a bare shell after Claude exited, where `/model x` plus Enter runs as a shell command. The gap exists on fresh data too, between polls, so the fix is server-side and narrow:
 
 - `require_claude = bool(body.get("require_claude", False))`, read with the other body fields;
 - after the quiescence wait and the existing `still = _pty_owned(pt, sid)` re-check (`term_vt.py:4596-4599`), and before the first `_inject_write`: `if require_claude and not _foreground_is_claude(pt.fd): return handler._json({"ok": False, "reason": "claude not in foreground"})`. The probe runs outside `_LOCK`, as the other callers do (`term_vt.py:1704, 3908`).
 - The four model/effort senders add `require_claude: true`: `_injectToTerminal` (`ext_cr_detail.js:3076`, only called for model/effort), `_injectSlash` (`ext_cr_term.js:987`, likewise), and `ContextBar._pickModel`/`_pickEffort` (`ext_vt.js` about 2401, 2423). Every one of them already shows `j.reason` in its failure toast.
 - Other inject callers are unchanged: the server-side `/rename` sync (`server.py:192`) only runs after `_attached_pty` has confirmed Claude in the foreground, and terminal-tab sends type into whatever is there by design.
 
-**`aitracker/server.py`:** `Handler._json` sends `Cache-Control: no-store` on every JSON response. One line, default-safe for new routes. `_RenameSyncCapture._json` (`server.py:155`) writes no headers and is unaffected.
+**`bob/server.py`:** `Handler._json` sends `Cache-Control: no-store` on every JSON response. One line, default-safe for new routes. `_RenameSyncCapture._json` (`server.py:155`) writes no headers and is unaffected.
 
 **P4.6 Snapshot TTL setting (user decision 2).** `SNAPSHOT_TTL_MIN`, default **30 minutes**, built exactly like `TERM_IDLE_TTL_MIN`. It is one value for both limits that P4.4 uses: how old a snapshot may be and still be painted, and how long a view whose polls fail stays on screen, labelled, before it goes to the error state.
 
-`aitracker/config.py`, one line next to each `TERM_IDLE_TTL_MIN` entry:
+`bob/config.py`, one line next to each `TERM_IDLE_TTL_MIN` entry:
 
 | Where | Add |
 |---|---|
 | `EDITABLE` (`:201`) | `"SNAPSHOT_TTL_MIN"` |
 | `VALIDATORS` (`:248`) | `"SNAPSHOT_TTL_MIN": _v_int(1, 1440),   # minutes; 1 min .. 24h` |
-| `_ENV_NAME` (`:268`) | `"SNAPSHOT_TTL_MIN": "TRACKER_SNAPSHOT_TTL_MIN"` |
-| Resolver (after `:464-473`) | `def resolve_snapshot_ttl_min(overrides)`: config.json > `TRACKER_SNAPSHOT_TTL_MIN` > 30, clamped to [1, 1440], bad values fall through, the same body as `resolve_term_idle_ttl_min` |
+| `_ENV_NAME` (`:268`) | `"SNAPSHOT_TTL_MIN": "BOB_SNAPSHOT_TTL_MIN"` |
+| Resolver (after `:464-473`) | `def resolve_snapshot_ttl_min(overrides)`: config.json > `BOB_SNAPSHOT_TTL_MIN` > 30, clamped to [1, 1440], bad values fall through, the same body as `resolve_term_idle_ttl_min` |
 | `_RESOLVERS` (`:482`) | `"SNAPSHOT_TTL_MIN": resolve_snapshot_ttl_min` |
 | `_PLAIN_ATTR_KEYS` (`:499`) | `"SNAPSHOT_TTL_MIN"` |
 | Module value (`:511`) | `SNAPSHOT_TTL_MIN = resolve_snapshot_ttl_min({})` |
@@ -313,11 +313,11 @@ Not in `RESTART_REQUIRED`. **Clamp [1, 1440], with reasons:** it matches the ter
 
 **Before the first list poll** `snapTtlMin` is 0: no snapshot paints, and a failure shows the error state. `start()` awaits `loadSide()` before `track()` (`app.js:1386-1389`), so in practice the value is always there before the first switch. The client holds no default of its own (conventions rule 5).
 
-**Config UI:** `ext_cr_dialogs.js` adds `SNAPSHOT_TTL_MIN: 'TRACKER_SNAPSHOT_TTL_MIN'` to `_ENVCHIP` (`:864`), next to the terminal TTL's chip. The row is built the same way as "Idle terminal TTL" (`:1339`, `serverRow` + `sliderCtlCommit`). It does **not** go in the Terminal tab, though: that tab is about terminals and is irrelevant to someone with terminals switched off. It goes directly after "Live window" on the Board tab (`ext_cr_dialogs.js` about 1323), the other session-freshness setting:
+**Config UI:** `ext_cr_dialogs.js` adds `SNAPSHOT_TTL_MIN: 'BOB_SNAPSHOT_TTL_MIN'` to `_ENVCHIP` (`:864`), next to the terminal TTL's chip. The row is built the same way as "Idle terminal TTL" (`:1339`, `serverRow` + `sliderCtlCommit`). It does **not** go in the Terminal tab, though: that tab is about terminals and is irrelevant to someone with terminals switched off. It goes directly after "Live window" on the Board tab (`ext_cr_dialogs.js` about 1323), the other session-freshness setting:
 
 ```js
 body.appendChild(serverRow('Session snapshot TTL', 'SNAPSHOT_TTL_MIN',
-  'How old a cached session may be and still show, labelled, while it refreshes after a switch — and how long a page whose updates are failing stays up before it says so. The slider covers 5–240; env TRACKER_SNAPSHOT_TTL_MIN or config.json accept 1–1440.',
+  'How old a cached session may be and still show, labelled, while it refreshes after a switch — and how long a page whose updates are failing stays up before it says so. The slider covers 5–240; env BOB_SNAPSHOT_TTL_MIN or config.json accept 1–1440.',
   function (value, onCommit) { return sliderCtlCommit(5, 240, value != null ? value : 30, onCommit, ' min'); }));
 ```
 
@@ -355,7 +355,7 @@ The `value != null ? value : 30` fallback only places the slider before the serv
 - Auggie is not in the pass cache. `auggie:abc` and `abc` route to different providers through `provider_for`.
 - Client: `sessCacheGet` refuses `d.id!==sid`; the snapshot passes through `renderFor` and the `sessCurrent(t)` token; the `Map` key is the full namespaced id. A switch during the grace cancels the timer, and the epoch guards it again.
 
-**Data at rest.** Nothing new persists anywhere: the server cache is process memory holding what is already plaintext in `~/.claude`, and the browser `Map` dies with the tab. **No logout exists to hook** (no route, and the cookie is `HttpOnly`, so JS cannot see it), which is one more reason not to persist; the 401 path clears the `Map`. A persistent option would first need a logout route and `Clear-Site-Data`. `no-store` keeps transcripts out of the browser disk cache and any proxy, which matters most for a tunnel viewed on a shared device. `TRACKER_TUNNEL_READONLY`: `_RO_GET_ALLOW` is unchanged, no route is added, payloads do not vary by caller, so the cache holds nothing caller-specific. `TRACKER_AUTH`: `_authok` runs before the route, so a refused request never reaches `file_pass`.
+**Data at rest.** Nothing new persists anywhere: the server cache is process memory holding what is already plaintext in `~/.claude`, and the browser `Map` dies with the tab. **No logout exists to hook** (no route, and the cookie is `HttpOnly`, so JS cannot see it), which is one more reason not to persist; the 401 path clears the `Map`. A persistent option would first need a logout route and `Clear-Site-Data`. `no-store` keeps transcripts out of the browser disk cache and any proxy, which matters most for a tunnel viewed on a shared device. `BOB_TUNNEL_READONLY`: `_RO_GET_ALLOW` is unchanged, no route is added, payloads do not vary by caller, so the cache holds nothing caller-specific. `BOB_AUTH`: `_authok` runs before the route, so a refused request never reaches `file_pass`.
 
 **Invalidation.**
 
@@ -385,17 +385,17 @@ Everything goes on one feature branch and one set of commits, from a fresh workt
 
 | Step | Source files | Test files |
 |---|---|---|
-| 1 | `aitracker/web/app.js` | `tests/test_session_isolation.py` |
-| 2 | `aitracker/web/app.js`, `app.css`, `ext_cr_boot.js`, `ext_cr_detail.js`, `ext_cr_detail.css`, `ext_cr_dialogs.js`, `ext_cr_term.js`, `ext_vt.js`; `aitracker/server.py`, `aitracker/term_vt.py`, `aitracker/config.py` | `tests/test_session_isolation.py`, `tests/test_inject_footer_quiet.py`, `tests/test_integration.py`, `tests/test_cr_routes.py`, `tests/test_selfcheck.py` |
-| 3 | `aitracker/util.py`, `aitracker/providers/claude.py`, `scripts/bundle.py` | `tests/test_pass_cache.py` (new) |
-| 4 | `aitracker/web/app.js` | `tests/test_session_isolation.py` |
+| 1 | `bob/web/app.js` | `tests/test_session_isolation.py` |
+| 2 | `bob/web/app.js`, `app.css`, `ext_cr_boot.js`, `ext_cr_detail.js`, `ext_cr_detail.css`, `ext_cr_dialogs.js`, `ext_cr_term.js`, `ext_vt.js`; `bob/server.py`, `bob/term_vt.py`, `bob/config.py` | `tests/test_session_isolation.py`, `tests/test_inject_footer_quiet.py`, `tests/test_integration.py`, `tests/test_cr_routes.py`, `tests/test_selfcheck.py` |
+| 3 | `bob/util.py`, `bob/providers/claude.py`, `scripts/bundle.py` | `tests/test_pass_cache.py` (new) |
+| 4 | `bob/web/app.js` | `tests/test_session_isolation.py` |
 
-- **Step 3 shares no file with steps 1–2.** It does not need `config.py`: its kill switch `AITRACKER_NO_PASS_CACHE` is an environment variable read in `util.py`, like `AITRACKER_NO_AGENT_CACHE` (`claude.py:1111`), not a Config key. To keep it that way, step 3's bundle check lives in `tests/test_pass_cache.py`, not `tests/test_integration.py`, and step 2's `no-store` test moves the other way, into `tests/test_integration.py` (P7).
+- **Step 3 shares no file with steps 1–2.** It does not need `config.py`: its kill switch `BOB_NO_PASS_CACHE` is an environment variable read in `util.py`, like `BOB_NO_AGENT_CACHE` (`claude.py:1111`), not a Config key. To keep it that way, step 3's bundle check lives in `tests/test_pass_cache.py`, not `tests/test_integration.py`, and step 2's `no-store` test moves the other way, into `tests/test_integration.py` (P7).
 - **Steps 1 and 2 share `app.js` and `tests/test_session_isolation.py`,** so one agent does 1 then 2.
 - **Step 3 runs in its own worktree,** branched from `feat/session-switch-cache`, and merges back before step 4. Two agents committing in one worktree would interleave, and the commit hook runs the full gate.
 - **Step 4 waits for 2 and 3,** because the grace only makes sense once fresh data is fast.
 
-`make check` needs `unset TRACKER_AUTH;`, and the gate misses load-time JS and CSS errors, so also load the real page once in Playwright in both views. In the same Playwright pass, check F1 on the real sidebar: pick an agent child inside an open group, collapse the group, wait for one 5s `loadSide`, and confirm the group is still collapsed. Then do the same pick from search results and clear the search; the child's group must open (m1).
+`make check` needs `unset BOB_AUTH;`, and the gate misses load-time JS and CSS errors, so also load the real page once in Playwright in both views. In the same Playwright pass, check F1 on the real sidebar: pick an agent child inside an open group, collapse the group, wait for one 5s `loadSide`, and confirm the group is still collapsed. Then do the same pick from search results and clear the search; the child's group must open (m1).
 
 ### P7. Tests (stdlib `unittest`; each red without its fix)
 
@@ -404,7 +404,7 @@ Everything goes on one feature branch and one set of commits, from a fresh workt
 | Test | Red when |
 |---|---|
 | `test_hit_does_not_reread` (pass runs once over two calls) | No cache |
-| `test_cold_equals_warm_with_agent_merges`: `AITRACKER_NO_PASS_CACHE=1`, then twice warm, all equal, fixture has agent files editing a shared path | `file_pass` returns the stored object (`ops` doubles each call) |
+| `test_cold_equals_warm_with_agent_merges`: `BOB_NO_PASS_CACHE=1`, then twice warm, all equal, fixture has agent files editing a shared path | `file_pass` returns the stored object (`ops` doubles each call) |
 | `test_append_invalidates`, `test_same_size_new_mtime_invalidates`, `test_replace_same_mtime_new_inode_invalidates` | Key lacks size, mtime or inode respectively |
 | `test_write_during_pass_is_not_pinned`: `fn` reads the whole file first, **then** appends to it, then returns, so the append lands after the read; the next call re-runs and sees the appended line | `os.stat` moved after `fn` |
 | `test_live_inputs_seen_with_transcript_untouched`: through `parse_any`, change `titles.json`, `notes.json`, `flags.json`, a task file, an agent file, a shell `.output` | Mutation: cache all of `parse_session` |
@@ -417,7 +417,7 @@ Everything goes on one feature branch and one set of commits, from a fresh workt
 | `test_other_errors_in_dumps_propagate`: patch `pickle.dumps` to raise `NameError`; it reaches the caller | `except` widened beyond the four types |
 | `test_bundle_pass_cache_hits` (below) | `pickle` missing from `HEADER` |
 
-**The bundle check, in `tests/test_pass_cache.py` (step 3 owns that file; see P6):** the existing bundle test (`test_integration.py` about line 1587) runs `dist/tracker.py` with `--version`, `--help` and a stubbed `--selfcheck`, none of which reach a parse, so a missing `pickle` in `HEADER` would pass today. `test_bundle_pass_cache_hits` runs `scripts/bundle.py` the way that test does, loads the bundle with `runpy`, and calls `file_pass` twice on a temp file with a counting `fn`, asserting `fn` ran **once** (a real hit, not just "no crash"). Red when `pickle` is left out of `HEADER`: the narrowed `except` lets the `NameError` through, and a fail-open path would show up as two runs.
+**The bundle check, in `tests/test_pass_cache.py` (step 3 owns that file; see P6):** the existing bundle test (`test_integration.py` about line 1587) runs `dist/bob.py` with `--version`, `--help` and a stubbed `--selfcheck`, none of which reach a parse, so a missing `pickle` in `HEADER` would pass today. `test_bundle_pass_cache_hits` runs `scripts/bundle.py` the way that test does, loads the bundle with `runpy`, and calls `file_pass` twice on a temp file with a counting `fn`, asserting `fn` ran **once** (a real hit, not just "no crash"). Red when `pickle` is left out of `HEADER`: the narrowed `except` lets the `NameError` through, and a fail-open path would show up as two runs.
 
 **`tests/test_session_isolation.py`, extend `TestSessionSeamExecuted`** (node, same `_block` harness). `snapTtlMin` lives in the extracted seam span, so each test sets it explicitly (never a constant). `_MOCKS` gains a settable `Date.now`, and a `render` that records the whole `d` plus `refreshing: sessRefreshing` and `snapLabel: sessSnapLabel` **at render time**. The harness also extracts `function pick(id)` and `function sideMarkActive(`, with `$("slist")` stubbed so `querySelector` returns a row stub or `null` on demand, and `sessions`, `selEntry`, `autoExpandedFor`, `searchResults`, `CSS.escape` and a counting `renderSide` in `_MOCKS`. That replaces round 1's real-page F1 test, which could not go red because the stub DOM matches class names only (round-2 m2).
 
@@ -462,7 +462,7 @@ The collapse-stays-collapsed behaviour itself is checked in the P6 Playwright pa
 
 | File, test | Checks | Red when |
 |---|---|---|
-| `tests/test_selfcheck.py`, beside the terminal TTL block (`:890-906`) | `SNAPSHOT_TTL_MIN` in `EDITABLE`, not in `RESTART_REQUIRED`; `resolve_snapshot_ttl_min`: config.json beats `TRACKER_SNAPSHOT_TTL_MIN`, env beats default, default 30, clamped to 1 and 1440, junk env falls back to 30 | Key, resolver or order missing |
+| `tests/test_selfcheck.py`, beside the terminal TTL block (`:890-906`) | `SNAPSHOT_TTL_MIN` in `EDITABLE`, not in `RESTART_REQUIRED`; `resolve_snapshot_ttl_min`: config.json beats `BOB_SNAPSHOT_TTL_MIN`, env beats default, default 30, clamped to 1 and 1440, junk env falls back to 30 | Key, resolver or order missing |
 | `tests/test_cr_routes.py` (add the key to `_CFG_ATTRS`, `:40`): `test_snapshot_ttl_post_validates_and_applies_live` | POST 45 gives `{"ok":true, …, "restart":false}`, GET reports it overridden, `config.SNAPSHOT_TTL_MIN==45`; POST 0, 1441, `"x"` give `{"error":"invalid value for SNAPSHOT_TTL_MIN"}` | Validator missing or wrong range |
 | `tests/test_integration.py`, beside the `TERM_IDLE_TTL_MIN` end-to-end test (`:1470`): `test_snapshot_ttl_reaches_the_client_live` | Real server: `/api/list` sends `X-Snapshot-TTL: 30`; POST `/api/config` 45; the **next** `/api/list` sends `45`, with no restart; the served page contains `serverRow('Session snapshot TTL', 'SNAPSHOT_TTL_MIN'` and `res.headers.get("X-Snapshot-TTL")` | Header missing, value cached at startup, or no UI row |
 | `tests/test_integration.py`: `test_json_responses_are_no_store` on `/api/session`, `/api/narration`, `/api/list` (in-process `Server` idiom, `:280`) | `Cache-Control: no-store` | Header missing |
@@ -473,7 +473,7 @@ Static sweep: all four model/effort senders pass `require_claude: true`; the thr
 
 ### P8. Risky spot and fallback
 
-**Highest risk: the `parse_session` split and aliasing.** A 270-line move plus 30 unpacked names; a missed name is a `NameError` at runtime, and a stored object mutated by the assembly would silently double counts. Mitigations: `pickle.loads` gives a fresh object by construction, the cold-equals-warm test covers it, and the crossing names come from an `ast` walk, not by eye. **Fallback:** `AITRACKER_NO_PASS_CACHE=1` restores today's behaviour without a revert; the client steps do not depend on it, only the grace timer loses its point.
+**Highest risk: the `parse_session` split and aliasing.** A 270-line move plus 30 unpacked names; a missed name is a `NameError` at runtime, and a stored object mutated by the assembly would silently double counts. Mitigations: `pickle.loads` gives a fresh object by construction, the cold-equals-warm test covers it, and the crossing names come from an `ast` walk, not by eye. **Fallback:** `BOB_NO_PASS_CACHE=1` restores today's behaviour without a revert; the client steps do not depend on it, only the grace timer loses its point.
 
 **Second risk: `require_claude` refusing a real Claude.** `_foreground_is_claude` fails closed (False on any doubt, such as a `ps` failure), so a model or effort switch could be refused while Claude is really there. The user sees "claude not in foreground" in the existing toast and nothing is typed, which is the safe direction. **Fallback:** drop the flag from the four senders; the server default is unchanged.
 

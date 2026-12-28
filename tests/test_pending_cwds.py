@@ -1,6 +1,6 @@
 import json, os, tempfile, unittest
 from unittest import mock
-from aitracker import config, registry
+from bob import config, registry
 
 
 class _NoCwds:

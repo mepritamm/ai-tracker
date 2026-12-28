@@ -1,4 +1,4 @@
-"""Regression test for: the "Manage terminals" dialog (aitracker/web/ext_cr_dialogs.js's
+"""Regression test for: the "Manage terminals" dialog (bob/web/ext_cr_dialogs.js's
 renderManageTerminals) went empty a poll round after opening, even with a terminal
 actually running.
 
@@ -43,7 +43,7 @@ sys.path.insert(0, _ROOT)
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

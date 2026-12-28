@@ -9,8 +9,8 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from aitracker import config, registry, store
-from aitracker.providers import claude, auggie
+from bob import config, registry, store
+from bob.providers import claude, auggie
 
 
 class UnreadTests(unittest.TestCase):
@@ -102,7 +102,7 @@ class UnreadTests(unittest.TestCase):
 class UnreadHttpTests(UnreadTests):
     def setUp(self):
         super().setUp()
-        from aitracker import server
+        from bob import server
         self.auth = mock.patch.object(config, 'AUTH', '')
         self.auth.start(); self.addCleanup(self.auth.stop)
         self.srv = server.Server(('127.0.0.1', 0), server.Handler)
@@ -128,7 +128,7 @@ class UnreadHttpTests(UnreadTests):
         self.assertEqual(self.request('POST', {'session': 'a', 'read': 'yes'}), 400)
         self.assertEqual(self.request('POST', {'session': 'a', 'read': True}, {'Origin': 'https://evil.invalid'}), 403)
         self.assertTrue(store.load_seen()['a']['manual'])
-        from aitracker import server
+        from bob import server
         with mock.patch.object(server.Handler, '_readonly', return_value=True):
             self.assertEqual(self.request('POST', {'session': 'a', 'read': True}), 403)
         self.assertTrue(store.load_seen()['a']['manual'])
@@ -140,7 +140,7 @@ class UnreadHttpTests(UnreadTests):
 
 class UnreadPageTests(unittest.TestCase):
     def test_visibility_delay_and_switch(self):
-        source = (Path(__file__).parents[1] / 'aitracker/web/shared.js').read_text()
+        source = (Path(__file__).parents[1] / 'bob/web/shared.js').read_text()
         start = source.index('let seenTimer=null, seenTarget=null;')
         end = source.index('function renderImageGallery', start)
         js = """
@@ -159,7 +159,7 @@ document.visibilityState='visible'; visibility(); queue[2](); assert.deepStrictE
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_terminal_attachment_starts_visible_timer(self):
-        source = (Path(__file__).parents[1] / 'aitracker/web/ext_vt.js').read_text()
+        source = (Path(__file__).parents[1] / 'bob/web/ext_vt.js').read_text()
         start = source.index('  ContextBar.prototype._setAttached = function (attached) {')
         end = source.index('\n  };', start) + len('\n  };')
         js = """let window={scheduleSeen:(sid,fn)=>{globalThis.target=sid;globalThis.eligible=fn}};let owner='abc';function ttySession(){return owner};function ContextBar(){};""" + source[start:end] + """
@@ -170,7 +170,7 @@ ContextBar.prototype._setAttached.call(bar,true);if(target!=='abc'||!eligible())
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_both_renderers_use_shared_unread(self):
-        root = Path(__file__).parents[1] / 'aitracker/web'
+        root = Path(__file__).parents[1] / 'bob/web'
         self.assertIn('s.unread', (root / 'app.js').read_text())
         self.assertIn('s.unread', (root / 'ext_cr_board.js').read_text())
         self.assertIn('Mark unread', (root / 'ext_cr_board.js').read_text())

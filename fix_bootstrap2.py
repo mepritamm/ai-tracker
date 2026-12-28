@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Fix ext_cr_boot.js - specifically replace the cr:stop handler
 
-with open('aitracker/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'r', encoding='utf-8') as f:
     lines = f.readlines()
 
 # Find and replace the cr:stop handler - find the line with on('cr:stop' or on("cr:stop"
@@ -43,7 +43,7 @@ while i < len(lines):
         output.append(line)
         i += 1
 
-with open('aitracker/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
     f.writelines(output)
 
 print("Successfully replaced cr:stop handler")

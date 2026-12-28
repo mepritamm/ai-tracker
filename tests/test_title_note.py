@@ -4,11 +4,11 @@ is true (a tracker-side rename never reached the tool's own session name --
 either no Claude CLI was attached at rename time, or the tool has no rename
 channel at all, e.g. Auggie). Built once per bundle:
 
-- Control Room: aitracker/web/ext_cr_detail.js (`paintTitleNote`, called from
-  `renderHeader`), styled in aitracker/web/ext_cr_detail.css.
-- Classic: aitracker/web/app.js (`paintTitleNote`, called from `render(d)`),
-  styled in aitracker/web/app.css, with the note's container declared in
-  aitracker/web/index.html (`#titlenote`).
+- Control Room: bob/web/ext_cr_detail.js (`paintTitleNote`, called from
+  `renderHeader`), styled in bob/web/ext_cr_detail.css.
+- Classic: bob/web/app.js (`paintTitleNote`, called from `render(d)`),
+  styled in bob/web/app.css, with the note's container declared in
+  bob/web/index.html (`#titlenote`).
 
 Both share the same localStorage key prefix ("cr.titleNote.") keyed by session id
 + current title, so dismissing the note in one view dismisses it in the other,
@@ -20,7 +20,7 @@ only asserts the client reads and renders those fields, never re-derives them.
 Same "brace-match the exact function out of the real file" technique
 test_model_update_nudge.py uses: read straight off the real shipped source
 (never a hand-retyped paraphrase), and also confirm the strings survive into
-the fully assembled page (aitracker/page.py's build_page()), so an upstream
+the fully assembled page (bob/page.py's build_page()), so an upstream
 concatenation break would fail this test too.
 """
 import os
@@ -30,7 +30,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 
 sys.path.insert(0, _ROOT)
 
@@ -138,7 +138,7 @@ class TestAssembledPageCarriesTheFeature(unittest.TestCase):
     concatenation (ext_*.js load order / a stray syntax error upstream)."""
 
     def test_build_page_contains_the_note(self):
-        from aitracker import page
+        from bob import page
         html = page.build_page()
         self.assertIn("title_local_only", html)
         self.assertIn("title_claude", html)

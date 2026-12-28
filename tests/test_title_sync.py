@@ -21,9 +21,9 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from aitracker import config, server as _server
-from aitracker import registry
-from aitracker import store
+from bob import config, server as _server
+from bob import registry
+from bob import store
 
 
 # =============================================================================
@@ -106,7 +106,7 @@ class ApiTitleSyncTests(_ServerCase):
     def setUp(self):
         super().setUp()
         self._inject_calls = []
-        self._term_vt = sys.modules["aitracker.term_vt"]
+        self._term_vt = sys.modules["bob.term_vt"]
 
     def test_attached_injects_rename_and_records_sync(self):
         pty = SimpleNamespace(id="tty-1")

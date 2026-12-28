@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from aitracker import insights, tindex, usage_acc
+from bob import insights, tindex, usage_acc
 
 
 NOW = 1735819200  # 2025-01-02 12:00 UTC
@@ -102,7 +102,7 @@ class InsightsTest(unittest.TestCase):
 class InsightsIntegrationTests(unittest.TestCase):
     def test_both_providers_through_real_rollups(self):
         import os, tempfile
-        from aitracker import config
+        from bob import config
         with tempfile.TemporaryDirectory() as d, mock.patch.object(config, 'INDEX_DB', os.path.join(d, 'i.db')):
             with usage_acc._transaction() as db:
                 for doc, sid, provider in [('a', 'c', ''), ('b', 'auggie:a', 'auggie:')]:
@@ -117,8 +117,8 @@ class InsightsIntegrationTests(unittest.TestCase):
 
     def test_synthetic_usage_does_not_enter_legend(self):
         import os, tempfile
-        from aitracker import config
-        from aitracker.providers.claude import _usage_line_events
+        from bob import config
+        from bob.providers.claude import _usage_line_events
         with tempfile.TemporaryDirectory() as d, mock.patch.object(config, 'INDEX_DB', os.path.join(d, 'i.db')):
             with usage_acc._transaction() as db:
                 db.execute("INSERT INTO ucur(doc,sid,provider,who,path,dev,ino,size,mtime_ns,offset,pending_json) VALUES('a','c','','','/fixture',0,0,0,0,0,'{}')")
@@ -145,7 +145,7 @@ class InsightsIntegrationTests(unittest.TestCase):
             meta.assert_called_once_with('/session')
 
     def test_page_contains_navigation_and_usage_renderer(self):
-        from aitracker import page, server
+        from bob import page, server
         html = page.build_page()
         self.assertIn('/api/insights', server._RO_GET_ALLOW)
         for item in ('cr-view-insights', "label: 'Insights'", 'classicInsights', 'oversized records skipped', '#cr-view-insights { overflow:auto; }'):
@@ -154,7 +154,7 @@ class InsightsIntegrationTests(unittest.TestCase):
 class InsightsRouteTests(unittest.TestCase):
     def test_route_bounds_and_readonly_access(self):
         import http.client, json, threading
-        from aitracker import config, server
+        from bob import config, server
         from tests.test_pending_routes_matrix import _RemotePeer
         with mock.patch.object(config, 'AUTH', ''), mock.patch.object(server, 'PAGE', 'test', create=True):
             srv = server.Server(('127.0.0.1', 0), _RemotePeer)

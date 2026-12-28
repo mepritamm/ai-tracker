@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from aitracker import accounts, config
+from bob import accounts, config
 
 KEY = "sk-or-v1-SENTINELKEY0123456789"
 DOCS = {"data": {"label": "SENT-label", "usage": 12.5, "usage_daily": 0.5, "usage_weekly": 3, "usage_monthly": 7.25,
@@ -78,7 +78,7 @@ class FetchTests(Base):
         req, timeout = o.reqs[0]
         self.assertEqual(req.full_url, "https://us.openrouter.ai/api/v1/key")
         self.assertEqual(req.get_header("Authorization"), "Bearer " + KEY)
-        self.assertEqual(req.get_header("User-agent"), "ai-tracker")
+        self.assertEqual(req.get_header("User-agent"), "bob")
         self.assertEqual(timeout, 10)
         self.assertTrue(ok)
         self.assertEqual([(r["label"], r["text"]) for r in body["rows"]],

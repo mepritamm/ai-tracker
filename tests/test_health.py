@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from aitracker import health, server
+from bob import health, server
 from tests.test_tunnel import _ServerCase, _get
 
 
@@ -22,7 +22,7 @@ class HealthChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             os.makedirs(os.path.join(home, '.claude'))
             path = os.path.join(home, '.claude', 'settings.json')
-            with mock.patch('aitracker.health.os.path.expanduser', return_value=path), \
+            with mock.patch('bob.health.os.path.expanduser', return_value=path), \
                  mock.patch.object(health, 'MANAGED_SETTINGS', os.path.join(home, 'missing-managed'), create=True):
                 self.assertFalse(health._hook())
                 with open(path, 'w') as f:
@@ -43,7 +43,7 @@ class HealthChecks(unittest.TestCase):
             with open(managed, 'w') as f:
                 json.dump({'hooks': {'Stop': [{'hooks': [{'command': 'hooks/drain-notes.py'}]}]}}, f)
             with mock.patch.object(health, 'MANAGED_SETTINGS', managed, create=True), \
-                 mock.patch('aitracker.health.os.path.expanduser', return_value=user):
+                 mock.patch('bob.health.os.path.expanduser', return_value=user):
                 self.assertTrue(health._hook())
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFO unavailable')
@@ -52,7 +52,7 @@ class HealthChecks(unittest.TestCase):
             fifo = os.path.join(home, 'settings.json')
             os.mkfifo(fifo)
             with mock.patch.object(health, 'MANAGED_SETTINGS', os.path.join(home, 'missing'), create=True), \
-                 mock.patch('aitracker.health.os.path.expanduser', return_value=fifo), \
+                 mock.patch('bob.health.os.path.expanduser', return_value=fifo), \
                  mock.patch('builtins.open', side_effect=AssertionError('non-regular file opened')):
                 self.assertIsNone(health._hook())
 
@@ -62,8 +62,8 @@ class HealthChecks(unittest.TestCase):
         agent = types.SimpleNamespace(_AGENT_VERSIONS={'claude': {'version': '1'}, 'auggie': {'error': 'bad'}})
         model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [])
         usage = types.SimpleNamespace(status=lambda: {'state': 'idle'})
-        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model,
-                                             'aitracker.usage_acc': usage}), \
+        with mock.patch.dict('sys.modules', {'bob.agent_cli': agent, 'bob.models': model,
+                                             'bob.usage_acc': usage}), \
              mock.patch.object(health, '_hook', return_value=False), \
              mock.patch.object(health.gateway, 'claude_auth_cached', return_value={'logged_in': False}), \
              mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': False}), \
@@ -82,7 +82,7 @@ class HealthChecks(unittest.TestCase):
                 self.assertEqual(health.checks(101)[0]['ok'], False)
 
     def test_empty_caches_are_not_checked(self):
-        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': None, 'aitracker.models': None}), \
+        with mock.patch.dict('sys.modules', {'bob.agent_cli': None, 'bob.models': None}), \
              mock.patch.object(health, '_hook', return_value=True), \
              mock.patch.object(health.gateway, 'claude_auth_cached', return_value=None), \
              mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
@@ -98,7 +98,7 @@ class HealthChecks(unittest.TestCase):
 
     def test_optional_key_and_wrapper_are_neutral(self):
         model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [])
-        with mock.patch.dict('sys.modules', {'aitracker.models': model}), \
+        with mock.patch.dict('sys.modules', {'bob.models': model}), \
              mock.patch.object(health, '_hook', return_value=True), \
              mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': False}), \
              mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
@@ -187,7 +187,7 @@ class HealthChecks(unittest.TestCase):
              mock.patch.object(health.tindex, 'status', return_value={'state': 'ready'}):
             for module, ok, state, neutral, text in cases:
                 health._CACHE = {'at': 0, 'value': None}
-                with mock.patch.dict('sys.modules', {'aitracker.usage_acc': module}):
+                with mock.patch.dict('sys.modules', {'bob.usage_acc': module}):
                     row = next(x for x in health.checks(100) if x['id'] == 'usage')
                 self.assertEqual(row['title'], 'Usage cache')
                 self.assertIs(row['ok'], ok, state)
@@ -229,8 +229,8 @@ class HealthChecks(unittest.TestCase):
         agent = types.SimpleNamespace(_AGENT_VERSIONS={'claude': {'version': '1'}, 'auggie': {'version': '1'}})
         model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [{'kind': 'mix'}])
         usage = types.SimpleNamespace(status=lambda: {'state': 'ready', 'docs': 5, 'built_pct': 100})
-        with mock.patch.dict('sys.modules', {'aitracker.agent_cli': agent, 'aitracker.models': model,
-                                             'aitracker.usage_acc': usage}), \
+        with mock.patch.dict('sys.modules', {'bob.agent_cli': agent, 'bob.models': model,
+                                             'bob.usage_acc': usage}), \
              mock.patch.object(health, '_hook', return_value=True), \
              mock.patch.object(health.gateway, 'claude_auth_cached', return_value={'logged_in': True}), \
              mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
@@ -267,7 +267,7 @@ class HealthRoute(_ServerCase):
 
 class HealthBanner(unittest.TestCase):
     def test_both_views_hide_success_and_open_fix(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web', 'ext_health.js')
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web', 'ext_health.js')
         script = r"""
 class E {
   constructor() { this.children=[]; this.className=''; this.events={}; this.hidden=false; this.nextElementSibling=null; this.parentNode=null; this.classList={contains:x=>this.className.split(' ').includes(x)}; }

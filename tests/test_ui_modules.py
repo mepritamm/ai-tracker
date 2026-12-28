@@ -983,7 +983,7 @@ class CssSyntaxTests(unittest.TestCase):
 
 class LoadOrderTests(unittest.TestCase):
     def test_shared_prefix_parity_and_order(self):
-        from aitracker import page
+        from bob import page
         css_tuple = getattr(page, "SHARED_CSS", None)
         js_tuple = getattr(page, "SHARED_JS", None)
         if css_tuple is None and js_tuple is None:

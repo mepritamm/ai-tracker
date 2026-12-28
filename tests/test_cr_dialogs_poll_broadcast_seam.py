@@ -29,7 +29,7 @@ FIX instead lives at the seam: ext_cr_boot.js now tags the broadcast itself
 
 This test proves BOTH halves at once, against the REAL shipped `open`/`close`/
 `update`/`topEntry`/`renderDirectoryPicker`/`renderFlagsList` (brace-matched
-straight out of aitracker/web/ext_cr_dialogs.js, never a hand-retyped paraphrase,
+straight out of bob/web/ext_cr_dialogs.js, never a hand-retyped paraphrase,
 so a future shape drift fails this test loudly instead of silently going stale):
   (a) the directory picker, opened with a real {cwds} list and made topmost,
       SURVIVES a poll-shaped broadcast delivered through the real `update()` seam
@@ -41,7 +41,7 @@ so a future shape drift fails this test loudly instead of silently going stale):
 
 IDIOM: same "brace-match the exact function out of the real file" technique as
 test_cr_rail_toggle.py/test_cr_manage_terminals_poll.py's own _extract_function()
-helper -- extracted from the single-file source (aitracker/web/ext_cr_dialogs.js)
+helper -- extracted from the single-file source (bob/web/ext_cr_dialogs.js)
 rather than the fully assembled multi-file bundle, because `open`/`close`/`update`
 are NOT unique names across the whole concatenated app (ext_cr_term.js/
 ext_cr_board.js each define their own same-named functions) -- page.py's own
@@ -59,7 +59,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 sys.path.insert(0, _ROOT)
@@ -252,7 +252,7 @@ console.log(JSON.stringify(OUT));
 class TestPollBroadcastSeamProtectsUnoptedInDialogs(unittest.TestCase):
     """Pins the REAL open()/close()/update()/topEntry() seam plus
     renderDirectoryPicker()/renderFlagsList() against the exact shipped
-    source in aitracker/web/ext_cr_dialogs.js."""
+    source in bob/web/ext_cr_dialogs.js."""
 
     @classmethod
     def setUpClass(cls):

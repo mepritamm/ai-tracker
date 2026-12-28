@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, pending
+from bob import config, pending
 from tests.pending_fixture import make_fixture, requires_git
 
 DAY = 86400
@@ -215,7 +215,7 @@ class TickTests(unittest.TestCase):
 
 class LockPathTests(unittest.TestCase):
     def test_lock_path_ignores_tmpdir(self):
-        code = "from aitracker import config; print(config.PENDING_LOCK)"
+        code = "from bob import config; print(config.PENDING_LOCK)"
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         outs = []
         for tmpdir in ("/tmp/a-tmpdir", None):

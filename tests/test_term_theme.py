@@ -9,12 +9,12 @@ import json
 import os
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 from tests import _websrc
 from tests.test_term_vt_exec import _run_node, _HAS_NODE
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                     "aitracker", "web")
+                     "bob", "web")
 
 
 def _read(name):

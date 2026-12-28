@@ -24,7 +24,7 @@ from tests.test_cr_rail_cap_and_selection import (
 
 
 def _bundle_js():
-    from aitracker import page
+    from bob import page
     html = page.build_page()
     matches = list(re.finditer(r"<script[^>]*>(.*?)</script>", html, re.DOTALL))
     if not matches:
@@ -319,7 +319,7 @@ class UiRouteSourceTests(unittest.TestCase):
     def test_search_is_a_shell_root_but_api_routes_are_not(self):
         # server.py serves the SPA only when is_shell_path() is true; /api/*
         # must stay on the API side of that split (it is checked first).
-        from aitracker import deeplink
+        from bob import deeplink
         self.assertIn("search", deeplink.SHELL_ROOTS)
         self.assertTrue(deeplink.is_shell_path("/search?q=a&type=session"))
         self.assertFalse(deeplink.is_shell_path("/api/list/page"))

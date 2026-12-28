@@ -14,7 +14,7 @@ with no test using the live wording -- cannot happen silently again.
 """
 import unittest
 
-from aitracker import term_gate
+from bob import term_gate
 
 
 CURRENT_MESSAGE = (

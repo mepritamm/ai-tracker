@@ -24,16 +24,16 @@ import os
 import tempfile
 import unittest
 
-from aitracker import config
-from aitracker.providers.claude import parse_session
-from aitracker.providers.auggie import parse_auggie, _AUGGIE_LIST_CACHE
-from aitracker.registry import parse_any
+from bob import config
+from bob.providers.claude import parse_session
+from bob.providers.auggie import parse_auggie, _AUGGIE_LIST_CACHE
+from bob.registry import parse_any
 from unittest import mock
 
 
 class DetailImagesContractTests(unittest.TestCase):
     def test_corrupt_auggie_and_extra_provider_have_images(self):
-        from aitracker import registry
+        from bob import registry
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, 'broken.json'), 'w') as f:
                 f.write('{bad')

@@ -1,7 +1,7 @@
 """L2d of terminal-at-root: recreate a removed worktree on a one-click confirm (plan v4.2 A2).
 
 Every git test runs against a REAL throwaway repo under the test's own tmp dir (never the user's
-repos); skipped without `git`. Run: unset TRACKER_AUTH first."""
+repos); skipped without `git`. Run: unset BOB_AUTH first."""
 import json
 import os
 import re
@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, registry, term_gate, term_launch, term_vt, util
+from bob import config, registry, term_gate, term_launch, term_vt, util
 
 SID = "aaaaaaaa-0000-0000-0000-000000000001"
 SID2 = "bbbbbbbb-0000-0000-0000-000000000002"
@@ -464,7 +464,7 @@ def _js_run():
     return _extract_marker_json(out, mark)
 
 
-_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bob", "web")
 
 
 @unittest.skipUnless(shutil.which("node"), "node not available")

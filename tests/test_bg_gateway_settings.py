@@ -8,7 +8,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, models, term_gate, registry, term_launch
+from bob import config, gateway, models, term_gate, registry, term_launch
 from tests.test_models import _Base, MIX_TEXT
 
 
@@ -59,7 +59,7 @@ class BackgroundGateway(_Base):
         self.assertEqual(data["autoMode"]["environment"][0], "$defaults")
         self.assertEqual(data["env"]["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"], "1")
 
-    def test_template3_wrapper_not_own_settings_and_gets_tracker_file(self):
+    def test_template3_wrapper_not_own_settings_and_gets_bob_file(self):
         self.write_wrapper(models._render_wrapper("claude-mix", 4010, "true"))
         self.entry = models.wrapper_entry(self.path)
         self.assertEqual(self.entry["kind"], "mix")

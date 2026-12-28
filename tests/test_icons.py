@@ -1,11 +1,11 @@
 """Regression tests for the emoji -> inline-SVG icon system.
 
-aitracker/web/index.html carries a hidden sprite of `<symbol id=i-NAME viewBox="0 0
+bob/web/index.html carries a hidden sprite of `<symbol id=i-NAME viewBox="0 0
 24 24">` entries (alongside the pre-existing `#brandMark` logo symbol), all living
 inside ONE `<svg class=brandsprite ...>...</svg>` block. Live code renders an icon as
 `<svg ...><use href="#i-NAME"/></svg>`, built by app.js's `ico(name, cls)` helper or
 one of the control-room modules' own `icon(name, ...)` / `glyph(name, ...)` /
-`svgIcon(ctx, name, ...)` helpers (see aitracker/web/ext_cr_*.js).
+`svgIcon(ctx, name, ...)` helpers (see bob/web/ext_cr_*.js).
 
 THE BUG CLASS this file exists for: a `<use href="#i-NAME">` (or an
 ico()/icon()/glyph()/svgIcon() call) naming a symbol that isn't defined renders
@@ -21,10 +21,10 @@ import re
 import unittest
 import xml.etree.ElementTree as ET
 
-from aitracker import page
+from bob import page
 
-_AITRACKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
-_WEB = os.path.join(_AITRACKER, "web")
+_BOB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
+_WEB = os.path.join(_BOB, "web")
 
 
 def _read(name):
@@ -33,7 +33,7 @@ def _read(name):
 
 
 def _web_names(*exts):
-    """Filenames directly under aitracker/web/ (NOT web/vendor/ -- that's
+    """Filenames directly under bob/web/ (NOT web/vendor/ -- that's
     third-party code: xterm.js, mermaid.min.js, lazily loaded, never uses our
     icon helpers or our comment conventions, and is out of scope everywhere
     below)."""
@@ -69,7 +69,7 @@ _REF_RE = re.compile(
 
 def _referenced_icons():
     """Yield (name, filename, lineno) for every literal-string icon reference
-    across aitracker/web/*.js and *.html."""
+    across bob/web/*.js and *.html."""
     for fn in _web_names(".js", ".html"):
         text = _read(fn)
         for m in _REF_RE.finditer(text):
@@ -278,7 +278,7 @@ class TestNoEmojiInLiveCode(unittest.TestCase):
         for fn in _web_names(".js", ".css", ".html"):
             kind = "html" if fn.endswith(".html") else "js"
             offenders += _scan_for_emoji(os.path.join(_WEB, fn), kind)
-        server_py = os.path.join(_AITRACKER, "server.py")
+        server_py = os.path.join(_BOB, "server.py")
         if os.path.exists(server_py):
             offenders += _scan_for_emoji(server_py, "py")
 

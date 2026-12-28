@@ -1,4 +1,4 @@
-"""Resume all prior terminals: the agent_cli side (T0b, T10-T13). A fake aitracker.term_vt in sys.modules supplies
+"""Resume all prior terminals: the agent_cli side (T0b, T10-T13). A fake bob.term_vt in sys.modules supplies
 resume_all_plan / _ra_need / call_route / term_gate; nothing real is opened and no record file is touched."""
 import os
 import shutil
@@ -9,8 +9,8 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli as ac
-from aitracker import config, update
+from bob import agent_cli as ac
+from bob import config, update
 
 
 def row(sid, cwd="/w", checked=True, **kw):
@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.tv = FakeTV()
-        for p in (mock.patch.dict(sys.modules, {"aitracker.term_vt": self.tv}),
+        for p in (mock.patch.dict(sys.modules, {"bob.term_vt": self.tv}),
                   mock.patch.object(config, "PENDING_LOCK", os.path.join(self.tmp, "pending.lock")),
                   mock.patch.object(ac, "transcript_size", lambda sid: 7)):
             p.start()
@@ -98,7 +98,7 @@ class LaunchTests(Base):
 
 class PreviewTests(Base):
     def test_t10_guards_and_body(self):
-        with mock.patch.dict(sys.modules, {"aitracker.term_vt": None}):
+        with mock.patch.dict(sys.modules, {"bob.term_vt": None}):
             self.assertEqual(ac.agent_plan_resume_all(), (409, {"error": ac.AGENT_RA_NO_TERMS}))
         self.tv.term_gate.ok = False
         self.assertEqual(ac.agent_plan_resume_all(), (409, {"error": ac.AGENT_RA_DISABLED}))
@@ -211,7 +211,7 @@ class StatusTests(Base):
         self.assertIs(rows["auggie"]["can_resume_all"], False)
         self.tv.term_gate.ok = False
         self.assertIs({r["id"]: r for r in ac.agent_status()["agents"]}["claude"]["can_resume_all"], False)
-        with mock.patch.dict(sys.modules, {"aitracker.term_vt": None}):
+        with mock.patch.dict(sys.modules, {"bob.term_vt": None}):
             self.assertIs({r["id"]: r for r in ac.agent_status()["agents"]}["claude"]["can_resume_all"], False)
 
 

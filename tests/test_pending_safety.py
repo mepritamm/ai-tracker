@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, pending
+from bob import config, pending
 from tests.pending_fixture import make_fixture, requires_git
 
 

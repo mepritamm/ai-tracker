@@ -18,14 +18,14 @@ import os
 import re
 import unittest
 
-_AITRACKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
-_WEB = os.path.join(_AITRACKER, "web")
+_BOB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
+_WEB = os.path.join(_BOB, "web")
 
 
 def _read_page():
     import sys
-    sys.path.insert(0, os.path.dirname(_AITRACKER))
-    from aitracker import page
+    sys.path.insert(0, os.path.dirname(_BOB))
+    from bob import page
     return page.build_page()
 
 

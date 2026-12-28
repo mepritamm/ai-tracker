@@ -7,15 +7,15 @@ fields, todo timings, config precedence — all covered in tests/test_selfcheck.
 had NO assertion anywhere before this file.
 
 Idiom copied from tests/test_page_bundle.py: build the REAL assembled page
-(aitracker.page.build_page()), extract the inlined <script> bundle, execute it under
+(bob.page.build_page()), extract the inlined <script> bundle, execute it under
 a minimal stub DOM in Node, then reach into window.CR for the exported pure
 derivations. Skips cleanly (not a failure) when node is unavailable — same as
 test_page_bundle.py.
 
 Exported surface exercised here (verified by reading the source, not guessed):
-  window.CR.board  (aitracker/web/ext_cr_board.js, createBoard()'s return object):
+  window.CR.board  (bob/web/ext_cr_board.js, createBoard()'s return object):
     boardTiles, sessionState, railOrder, agentGroups, triageCounts, activityHistogram
-  window.CR.detail._internal  (aitracker/web/ext_cr_detail.js, end of file):
+  window.CR.detail._internal  (bob/web/ext_cr_detail.js, end of file):
     spineSegments, mergeTimeline, deriveLinks, stateOf, firstEventTime,
     extractDiagram, groupAgentReruns
 
@@ -35,11 +35,11 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_AITRACKER = os.path.join(_ROOT, "aitracker")
+_BOB = os.path.join(_ROOT, "bob")
 _HAS_NODE = shutil.which("node") is not None
 
 sys.path.insert(0, _ROOT)
-from aitracker import config  # noqa: E402  (LIVE_WINDOW pinned against this, never a second literal)
+from bob import config  # noqa: E402  (LIVE_WINDOW pinned against this, never a second literal)
 
 LIVE_WINDOW = config.LIVE_WINDOW  # 300s as of writing; read live so a config change is caught, not silently outdated
 
@@ -50,7 +50,7 @@ LIVE_WINDOW = config.LIVE_WINDOW  # 300s as of writing; read live so a config ch
 # ---------------------------------------------------------------------------
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -129,7 +129,7 @@ _JS_MID = r"""
 
 # ---------------------------------------------------------------------------
 # Fixture builders — real list-dict / detail-dict shapes, read from the source
-# (aitracker/providers/claude.py:list_sessions / :parse_session, aitracker/registry.py),
+# (bob/providers/claude.py:list_sessions / :parse_session, bob/registry.py),
 # not guessed.
 # ---------------------------------------------------------------------------
 
@@ -225,7 +225,7 @@ def _board_driver_js():
     ]
 
     # 6) sessionState: every state, plus the LIVE_WINDOW boundary (pinned against
-    #    aitracker.config.LIVE_WINDOW, not a second hardcoded "300").
+    #    bob.config.LIVE_WINDOW, not a second hardcoded "300").
     state_probe = {
         "awaiting": make_session("a", NOW - 1, waiting=True),
         "flagged": make_session("b", NOW - 99999, open_flags=2),
@@ -510,7 +510,7 @@ def _board_driver_js():
 # Detail fixtures (epoch MILLISECONDS + ISO strings — the detail-dict's time unit
 # via parseT()/Date.parse() — EXCEPT todos[].started_at/ended_at, which are epoch
 # SECONDS (a number), the same convention as session.mtime/now, per
-# aitracker/util.py:_ts_epoch and providers/claude.py:1209-1210. Confirmed against a
+# bob/util.py:_ts_epoch and providers/claude.py:1209-1210. Confirmed against a
 # live /api/session payload (curl'd during Bug 1 verification): a real todo looks like
 # {"started_at": None, "ended_at": 1787654030.205} — started_at only gets a value when
 # the transcript recorded an explicit TaskUpdate to "in_progress", which many real
@@ -1034,7 +1034,7 @@ class TestCRLogic(unittest.TestCase):
         self.assertEqual(self.OUT["states"]["flagged_beats_failing"], "flagged")
 
     def test_session_state_live_window_boundary_matches_server_constant(self):
-        """The 'live' cutoff is exactly aitracker.config.LIVE_WINDOW seconds — read from
+        """The 'live' cutoff is exactly bob.config.LIVE_WINDOW seconds — read from
         config, never a second hardcoded '300' in this test — so a change to the
         server constant that the JS literal doesn't follow would be caught here."""
         self.assertEqual(self.OUT["states"]["boundary_live"], "working")
@@ -1570,7 +1570,7 @@ class TestCRThemeScope(unittest.TestCase):
         self.assertIn("cr-shell", self.OUT["mountedIds"],
                       "CR.board.mount() should have built #cr-shell; ids seen: %r" % self.OUT["mountedIds"])
 
-    def test_no_tracker_next_element_needs_a_theme_class(self):
+    def test_no_bob_next_element_needs_a_theme_class(self):
         """The actual regression guard for the new mechanism: dark lives on
         `:root[data-theme="dark"]`, so no `.tracker-next` element may carry a
         per-element `is-dark` class. If one reappears, a component is
@@ -2297,7 +2297,7 @@ class TestCRTriageStripRendersLiveCounts(unittest.TestCase):
 # (window.CR.detail._internal exposes spineSegments/mergeTimeline/etc. but not
 # this one). Same technique the old statChipsOn probe used: splice one extra
 # line onto _internal's own literal export object in the IN-MEMORY copy of the
-# bundle text used only for this Node subprocess (aitracker/web/*.js on disk
+# bundle text used only for this Node subprocess (bob/web/*.js on disk
 # is never touched), naming the same real `statChipsHtml` binding its
 # neighbours in that object already close over.
 # ---------------------------------------------------------------------------
@@ -2559,7 +2559,7 @@ class TestCRTileBorderGlowAndSubline(unittest.TestCase):
         """Static check on the actual stylesheet (ext_cr_board.css): the
         `.cr-tile--working` rule itself -- not a separate opt-in modifier -- must
         declare the agent border-color and the glow box-shadow."""
-        css_path = os.path.join(_AITRACKER, "web", "ext_cr_board.css")
+        css_path = os.path.join(_BOB, "web", "ext_cr_board.css")
         with open(css_path, encoding="utf-8") as fh:
             css = fh.read()
         m = re.search(r"\.tracker-next \.cr-tile--working\s*\{([^}]*)\}", css)

@@ -1,7 +1,7 @@
 import unittest
 
-from aitracker import config, term_gate
-from aitracker.util import is_loopback_host
+from bob import config, term_gate
+from bob.util import is_loopback_host
 
 
 class _H:
@@ -36,7 +36,7 @@ class TestIsLoopbackHost(unittest.TestCase):
 
 class TestOriginMatchesHost(unittest.TestCase):
     def test_table(self):
-        from aitracker.util import origin_matches_host
+        from bob.util import origin_matches_host
         ok = [{}, {"Host": "h:1"}, {"Origin": "http://h:1", "Host": "h:1"}, {"Origin": "https://h:1", "Host": "h:1"}]
         bad = [{"Origin": "http://evil.example", "Host": "h:1"}, {"Origin": "null", "Host": "h:1"},
                {"Origin": "http://h:2", "Host": "h:1"}, {"Origin": "http://h:1"}]
@@ -49,7 +49,7 @@ class TestOriginMatchesHost(unittest.TestCase):
 
 class TestOriginMatchesTunnelHost(unittest.TestCase):
     def test_default_ports(self):
-        from aitracker.util import origin_matches_host
+        from bob.util import origin_matches_host
         t = "abc.trycloudflare.com"
         ok = [("https://" + t, t), ("https://" + t, t + ":443"), ("https://" + t, "ABC.trycloudflare.com"),
               ("https://ABC.trycloudflare.com", t + ":443"), ("http://" + t, t), ("http://" + t, t + ":80"),

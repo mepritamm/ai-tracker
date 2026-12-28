@@ -22,18 +22,18 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-import aitracker.config as config
-from aitracker import registry
-from aitracker import server as _server
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
+import bob.config as config
+from bob import registry
+from bob import server as _server
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
 
 
 _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "VSCODE_WS_ROOT", "CURSOR_WS_ROOT",
           "FLAGS_FILE", "TITLES_FILE", "PINS_FILE", "HIDDEN_FILE", "NOTES_FILE",
           "TASKS_DIR", "PORT_FILE", "TOKEN_FILE", "CONFIG_FILE", "FORKS_FILE",
           "SEEN_FILE", "PLANS", "FILE_HISTORY", "INDEX_DB")
-_ENV_KEYS = ("TRACKER_BOARD_INITIAL", "TRACKER_BOARD_PAGE")
+_ENV_KEYS = ("BOB_BOARD_INITIAL", "BOB_BOARD_PAGE")
 
 
 def _snap():

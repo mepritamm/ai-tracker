@@ -20,13 +20,13 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, server as _server
-from aitracker.providers import auggie as _auggie
-from aitracker.providers import claude as _claude
-from aitracker.providers.claude import parse_session
-from aitracker.util import real_model, model_version, model_label
-from aitracker import registry
-from aitracker import store
+from bob import config, server as _server
+from bob.providers import auggie as _auggie
+from bob.providers import claude as _claude
+from bob.providers.claude import parse_session
+from bob.util import real_model, model_version, model_label
+from bob import registry
+from bob import store
 
 
 # =============================================================================

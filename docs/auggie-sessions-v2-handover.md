@@ -3,7 +3,7 @@
 Written 2026-11-18 from the usage-panel session. Not started. Separate from the Usage-tab plan (`docs/usage-panel-plan.md`).
 
 ## Problem
-`aitracker/providers/auggie.py` lists and parses only legacy `~/.augment/sessions/*.json` (`list_auggie` ~:319). Installed Auggie **1.3.0-prerelease** names `~/.augment/sessions-v2/` as its session dir (per the plan author's read of `/opt/homebrew/lib/node_modules/@augmentcode/auggie/auggie-v2.mjs`). Once Auggie is used again, every new session will be invisible to the tracker. That covers the list, detail, search, Agents panel and the Usage tab's Auggie cost.
+`bob/providers/auggie.py` lists and parses only legacy `~/.augment/sessions/*.json` (`list_auggie` ~:319). Installed Auggie **1.3.0-prerelease** names `~/.augment/sessions-v2/` as its session dir (per the plan author's read of `/opt/homebrew/lib/node_modules/@augmentcode/auggie/auggie-v2.mjs`). Once Auggie is used again, every new session will be invisible to the tracker. That covers the list, detail, search, Agents panel and the Usage tab's Auggie cost.
 
 ## State on 2026-11-18
 - `~/.augment/sessions/` newest file is Sep 16 (no Auggie use since).
@@ -12,7 +12,7 @@ Written 2026-11-18 from the usage-panel session. Not started. Separate from the 
 
 ## Pointer prompt (paste into a fresh session)
 ```
-Close the ai-tracker gap in docs/auggie-sessions-v2-handover.md via /tracker-gap.
+Close the bob gap in docs/auggie-sessions-v2-handover.md via /bob-gap.
 Worktree from personal/main (or fold into the open usage-panel branch if it is still unmerged — one PR per repo).
 Step 1: ask me to run one short Auggie 1.3 session (e.g. `auggie -p "say hi"`), then open the real file(s)
 under ~/.augment/sessions-v2/ and record the shape (field names/types only, no content) in this handover.

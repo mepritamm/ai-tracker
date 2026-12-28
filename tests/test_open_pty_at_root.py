@@ -1,5 +1,5 @@
 """L2b of terminal-at-root: the wiring. A worktree session's terminal is ONE shell at the repo root;
-claude runs in the worktree through `sh -c 'cd "$0" && exec "$@"'`. Run: unset TRACKER_AUTH first."""
+claude runs in the worktree through `sh -c 'cd "$0" && exec "$@"'`. Run: unset BOB_AUTH first."""
 import json
 import os
 import re
@@ -10,8 +10,8 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, registry, term_gate, term_launch, term_vt
-from aitracker.providers import claude
+from bob import config, gateway, registry, term_gate, term_launch, term_vt
+from bob.providers import claude
 
 SHELL = 4242
 
@@ -329,7 +329,7 @@ class TestOpenTerminalAtRoot(_Base):
         self.runs["S"] = self.top
         with mock.patch.object(term_launch, "_local_caller", return_value=(True, "")), \
              mock.patch.object(term_launch.subprocess, "run") as run, \
-             mock.patch.dict(os.environ, {"TRACKER_TERM_APP": "Terminal"}), \
+             mock.patch.dict(os.environ, {"BOB_TERM_APP": "Terminal"}), \
              mock.patch.object(term_launch, "_background_target", return_value=""), \
              mock.patch.object(term_gate, "resume_argv", return_value=["claude", "--resume", "S"]):
             term_launch.open_terminal(h, None, {"session": "S", "mode": "resume"})

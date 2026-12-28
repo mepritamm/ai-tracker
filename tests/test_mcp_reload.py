@@ -7,9 +7,9 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import agent_cli, config, gateway, registry, server, term_gate, term_vt
-from aitracker.page import build_page
-from aitracker.providers import claude
+from bob import agent_cli, config, gateway, registry, server, term_gate, term_vt
+from bob.page import build_page
+from bob.providers import claude
 from tests.test_cr_routes import _ServerCase
 from tests.test_term_vt import _bare_pty, _wait_for
 
@@ -115,7 +115,7 @@ class TestMcpReload(unittest.TestCase):
         self.assertEqual(calls[1][1]['mode'], 'resume')
         self.assertNotIn('attach', calls[1][1])
         self.assertIs(calls[1][1]['_mcp_reload_token'], token)
-        with mock.patch('aitracker.models.resume_argv_for', return_value=None), \
+        with mock.patch('bob.models.resume_argv_for', return_value=None), \
              mock.patch.object(term_gate, '_launcher_for', return_value='claude'):
             argv = term_gate.resume_argv(SID)
         self.assertEqual(argv[-3:], ['--resume', SID, gateway.ALLOW_BYPASS])

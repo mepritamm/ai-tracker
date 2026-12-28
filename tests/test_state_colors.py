@@ -10,7 +10,7 @@ Run: python -m unittest discover -s tests   (or: make check)
 import re
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 
 
 def _style_block(html):

@@ -1,4 +1,4 @@
-"""Regression tests for the footer-redraw-defeats-quiescence bug in aitracker.term_vt.inject().
+"""Regression tests for the footer-redraw-defeats-quiescence bug in bob.term_vt.inject().
 
 `_wait_for_quiescence` used to reset its idle clock on ANY pty byte (`Pty.last_output`), so a
 Claude Code CLI whose footer/status line redraws faster than `INJECT_QUIET_WINDOW` was never
@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt
+from bob import config, term_vt
 
 
 class _FakeHeaders:

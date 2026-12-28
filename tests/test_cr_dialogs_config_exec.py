@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "aitracker", "web")
+                    "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 _HARNESS = r"""

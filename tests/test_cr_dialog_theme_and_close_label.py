@@ -40,7 +40,7 @@
    both survive).
 
 IDIOM: page.build_page() assembles the real served page from the real source
-files (aitracker/page.py) -- these tests read that assembled output (and, for
+files (bob/page.py) -- these tests read that assembled output (and, for
 the scoping proof, the real source CSS file itself) rather than a hand-copied
 paraphrase, so a future edit that moves the markup/selectors fails these
 tests loudly instead of leaving them silently testing stale text.
@@ -54,11 +54,11 @@ _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
 sys.path.insert(0, _ROOT)
 
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -68,7 +68,7 @@ def _read_web_file(name):
 
 
 class TestTerminalCloseButtonHasVisibleLabel(unittest.TestCase):
-    """Task 3: aitracker/web/ext_cr_term.js's cr-term-close button."""
+    """Task 3: bob/web/ext_cr_term.js's cr-term-close button."""
 
     def _close_button_markup(self, html):
         m = re.search(r'<button[^>]*class="cr-term-close"[^>]*>.*?</button>', html, re.DOTALL)

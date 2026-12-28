@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from aitracker import pending
-from aitracker.providers import claude
+from bob import pending
+from bob.providers import claude
 from tests.pending_fixture import make_fixture, requires_git
 
 

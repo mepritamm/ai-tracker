@@ -6,7 +6,7 @@ Branch `worktree-needs-input-waiting` (base `594ac65`). Authored by an opus Plan
 
 | # | User's words | How discharged | Status |
 |---|---|---|---|
-| C1 | "whats there in the needs input should also go in the waiting for you section in the ai-tracker" | `claude._blocked_jobs()` → `waiting`, `needs`, `⧖ now_line`. **(F7)** narrowed by the user's own C5/C6 answers to *live* daemon jobs whose transcript exists. Unit A adds the narrowing + `needs`/`resumable` on every provider at the registry seam | **discharged** (live jobs only, per C5/C6) |
+| C1 | "whats there in the needs input should also go in the waiting for you section in the bob" | `claude._blocked_jobs()` → `waiting`, `needs`, `⧖ now_line`. **(F7)** narrowed by the user's own C5/C6 answers to *live* daemon jobs whose transcript exists. Unit A adds the narrowing + `needs`/`resumable` on every provider at the registry seam | **discharged** (live jobs only, per C5/C6) |
 | C2 | "make sure the waiting for you section should have the native resume button instead of open-terminal button in that view" | Unit C: awaiting Claude tiles → `session:answer` = native `POST /api/term/open {mode:"resume"}` | **discharged** |
 | C3 | "Hero tile only, for others add a small icon button which resumes it. the hero tile gets the icon + label in the button and the others get only the icon" | Unit C: hero `.cr-tile-action` = `play` + "Resume"; non-hero awaiting → icon-only `.cr-tile-resume`; both `data-act="resume"` | **discharged** |
 | C4 | in-browser resume fallback when not on localhost "and add a separate config to have a read-only tunnel option in the tracker, thats specially important when sharing the tunnel with friends and colleagues" | **(F5)** fallback only on `/api/term/open` 403 with `remote:true` and no `readonly` → `session:resume`. **(F1–F4)** `TUNNEL_READONLY` enforced at one point in `server.Handler`: deny all POST, allow-listed GET only; SPA hides buttons from `X-Read-Only` | **discharged** |
@@ -25,7 +25,7 @@ Branch `worktree-needs-input-waiting` (base `594ac65`). Authored by an opus Plan
 
 ## 2. Data / schema / config
 - `config.DAEMON_ROSTER` (late-bound).
-- `config.resolve_tunnel_readonly(overrides) -> bool` **(F2/F3)**: env `TRACKER_TUNNEL_READONLY` ∈ {1,true,yes,on} forces True (floor) OR config key: bool as-is, **non-bool → True**; absent everywhere → False. `config.tunnel_readonly_env() -> bool`.
+- `config.resolve_tunnel_readonly(overrides) -> bool` **(F2/F3)**: env `BOB_TUNNEL_READONLY` ∈ {1,true,yes,on} forces True (floor) OR config key: bool as-is, **non-bool → True**; absent everywhere → False. `config.tunnel_readonly_env() -> bool`.
 - `TUNNEL_READONLY` in `TUNNEL_EDITABLE` + `TUNNEL_VALIDATORS` (`_v_bool`); **never** in `EDITABLE`/`RESTART_REQUIRED`. `tunnel_public()` + `readonly`, `readonly_env`.
 - List dict at `registry.all_sessions()`: `resumable = not p.prefix`; `needs` default `""`.
 - `/api/list`: `X-Read-Only: 1` for read-only callers (omit `X-Term-Count`).
@@ -61,7 +61,7 @@ Branch `worktree-needs-input-waiting` (base `594ac65`). Authored by an opus Plan
 4. CSS: `.cr-tile-action` inline-flex; `.tracker-next .cr-tile-resume` 24px round (32px ≤600px), focus ring; check `:1958`.
 5. Node-harness tests (reuse `tests/test_working_glow_board.py`). RED: hero icon+label emits answer; non-hero icon-only; stopPropagation; RO hides all; answer local ok; 403 remote → fallback; 403 terminal-disabled → no fallback + one notify; 403 readonly → no fallback; Auggie cwd; RO does nothing. Guards: non-awaiting none; Auggie hero keeps open-terminal; Auggie non-hero none; no hostname.
 
-**Unit D — RO UX** (after B, C). `ext_cr_dialogs.js`, `app.css`, `ext_cr.css`. Toggle row "Read-only for remote visitors" (`~:1354`), disabled + "Locked on by TRACKER_TUNNEL_READONLY" when `readonly_env`; `html.tracker-readonly` hides write controls + "View only" chip. Tests: toggle row, env lock, CSS only under class.
+**Unit D — RO UX** (after B, C). `ext_cr_dialogs.js`, `app.css`, `ext_cr.css`. Toggle row "Read-only for remote visitors" (`~:1354`), disabled + "Locked on by BOB_TUNNEL_READONLY" when `readonly_env`; `html.tracker-readonly` hides write controls + "View only" chip. Tests: toggle row, env lock, CSS only under class.
 
 **Unit E — attach to real short** (after A, B). **(F8) Required once live∩blocked∩(rs≠sid) > 0; 0 today.** `claude.job_short_for(sid)`; `build_script(..., attach_short=None)`; term_vt attach sites; `tests/test_resume_attach.py`.
 
@@ -84,8 +84,8 @@ Branch `worktree-needs-input-waiting` (base `594ac65`). Authored by an opus Plan
 3. RO blocks terminal *viewing* too.
 
 ## 7. Rev 3 amendments (opus re-review: SIGN-OFF-WITH-AMENDMENTS) — these OVERRIDE §3 where they differ
-1. **(R1, blocking) Unit B.1:** no late import. Move `_PROXY_HEADERS`, `_proxy_header`, `_local_caller(handler)` from `term_launch.py:39-67` into `server.py` (module level; names checked collision-free in the flattened bundle); `term_launch.py` aliases `_PROXY_HEADERS = server._PROXY_HEADERS`, `_local_caller = server._local_caller` (tests at `test_term_launch.py:355/388` iterate the name). `Handler._readonly()` calls `_local_caller(self)` directly. Reason: `scripts/bundle.py:38-43` strips only top-level imports and `term_launch` is not bundled → the indented relative import would raise in `dist/tracker.py` and fail closed for localhost too.
-2. **B.10 + F:** bundle test in `tests/test_integration.py` bundle class: `make bundle`, run `dist/tracker.py` with `TRACKER_TUNNEL_READONLY=1 PORT=<free>`, local `POST /api/pin` → 200, `/api/list` has no `X-Read-Only` (RED with late import). Non-loopback-peer case uses a stub handler (`_FakeHandler(client_ip="192.168.1.5")`), not `_ServerCase`.
+1. **(R1, blocking) Unit B.1:** no late import. Move `_PROXY_HEADERS`, `_proxy_header`, `_local_caller(handler)` from `term_launch.py:39-67` into `server.py` (module level; names checked collision-free in the flattened bundle); `term_launch.py` aliases `_PROXY_HEADERS = server._PROXY_HEADERS`, `_local_caller = server._local_caller` (tests at `test_term_launch.py:355/388` iterate the name). `Handler._readonly()` calls `_local_caller(self)` directly. Reason: `scripts/bundle.py:38-43` strips only top-level imports and `term_launch` is not bundled → the indented relative import would raise in `dist/bob.py` and fail closed for localhost too.
+2. **B.10 + F:** bundle test in `tests/test_integration.py` bundle class: `make bundle`, run `dist/bob.py` with `BOB_TUNNEL_READONLY=1 PORT=<free>`, local `POST /api/pin` → 200, `/api/list` has no `X-Read-Only` (RED with late import). Non-loopback-peer case uses a stub handler (`_FakeHandler(client_ip="192.168.1.5")`), not `_ServerCase`.
 3. **(R4) B.5:** replace the `/vendor/` prefix with the four exact paths (`/vendor/xterm.js`, `/vendor/xterm.css`, `/vendor/addon-fit.js`, `/vendor/mermaid.min.js`).
 4. **(R3) C.2–3:** tiles emit `{id, resumable: s.resumable}`; `answerSession` branches on `payload.resumable`, not the id regex (openExternal's regex untouched). Test: `{id:'auggie:x', resumable:false}` → `CR.term.open(…,{mode:'cwd'})`.
 5. **(R2) D:** `confirm(…)` before enabling RO from the dialog ("Visitors from outside this Mac — including this device if it is remote — will be view-only. Turn it off from the Mac itself."); page-grep test.

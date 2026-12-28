@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS = os.path.join(ROOT, "aitracker", "web", "ext_launch.js")
+JS = os.path.join(ROOT, "bob", "web", "ext_launch.js")
 
 HARNESS = r"""
 const fs = require('fs'), vm = require('vm');

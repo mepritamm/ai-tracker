@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, store, term_vt
+from bob import config, store, term_vt
 
 
 class TestNoteClaims(unittest.TestCase):
@@ -769,7 +769,7 @@ class TestNoteWriter(unittest.TestCase):
 
 class TestNoteWorker(unittest.TestCase):
     def setUp(self):
-        from aitracker import term_notes
+        from bob import term_notes
         self.worker = term_notes
         self.tmp = tempfile.TemporaryDirectory()
         self.patch = mock.patch.object(config, 'NOTES_FILE', os.path.join(self.tmp.name, 'notes.json'))
@@ -826,7 +826,7 @@ class TestNoteWorker(unittest.TestCase):
         return stack
 
     def test_two_tick_arming_and_confirmed_delivery(self):
-        from aitracker import util
+        from bob import util
         store.add_note('s', 'hello', True)
         line = util.TRACKER_LINE_PREFIX + 'hello'
         def sleep(delay):
@@ -908,7 +908,7 @@ class TestNoteWorker(unittest.TestCase):
         self.assertFalse(note['pushed'])
 
     def test_cr_failure_after_text_marks_unconfirmed(self):
-        from aitracker import util
+        from bob import util
         text = 'hello'
         store.add_note('s', text, True)
         line = util.TRACKER_LINE_PREFIX + text
@@ -932,7 +932,7 @@ class TestNoteWorker(unittest.TestCase):
         self.assertIsNone(store.pop_next_note('s', time.time()))
 
     def test_late_confirm_only_first_user_prompt_after_send(self):
-        from aitracker import util
+        from bob import util
         path = os.path.join(self.tmp.name, 's.jsonl')
         line = util.TRACKER_LINE_PREFIX + 'hello'
         def append(role, text, uid):
@@ -1000,7 +1000,7 @@ class TestNoteWorker(unittest.TestCase):
             self.assertEqual(self.worker.hold_reason('s'), 'previous note not confirmed')
 
     def test_tail_turn_compaction_and_out_of_window(self):
-        from aitracker.providers import claude
+        from bob.providers import claude
         path = os.path.join(self.tmp.name, 's.jsonl')
         def line(role, text, uid):
             return json.dumps({'type': role, 'uuid': uid, 'message': {'role': role, 'content': text}}) + '\n'
@@ -1043,7 +1043,7 @@ class TestNoteWorker(unittest.TestCase):
                 self.assertEqual(self.worker.hold_reason('s'), expected)
                 self.assertEqual(self.received(), b'')
     def test_changed_box_after_snapshot_never_writes(self):
-        from aitracker import util
+        from bob import util
         snap = term_vt.input_snapshot(self.pt)
         with self.pt.lock:
             self.pt.screen.feed(b'\x1b[21;3H\x1b[2mTry "x"\x1b[0m\x1b[21;3H')
@@ -1057,13 +1057,13 @@ class TestNoteWorker(unittest.TestCase):
         unmark.assert_called_once()
 
     def test_startup_sweeps_orphan_before_worker_start(self):
-        from aitracker import server
+        from bob import server
         store.add_note('s', 'hello', True)
         store.claim_next_note('s', 'token', 1)
         store.mark_sending('s', 'token', 2, 0, 'turn-1')
         srv = mock.Mock()
         srv.server_address = ('127.0.0.1', 9876)
-        with mock.patch.dict(os.environ, {'TRACKER_SCHEDULER_AUTOINSTALL': '0'}), \
+        with mock.patch.dict(os.environ, {'BOB_SCHEDULER_AUTOINSTALL': '0'}), \
              mock.patch.object(server, 'bind', return_value=srv), \
              mock.patch.object(server, 'publish_endpoint'), \
              mock.patch.object(server, 'start_worker'), \
@@ -1077,7 +1077,7 @@ class TestNoteWorker(unittest.TestCase):
         self.assertIn('unconfirmed', note)
         self.assertFalse(note['pushed'])
     def test_shared_detail_delivery_policy(self):
-        from aitracker import registry
+        from bob import registry
         for provider_id, original, expected in [('s', 'turn', 'term'), ('s', 'wake', 'term'),
                                                 ('auggie:s', 'none', 'none')]:
             provider = mock.Mock()
@@ -1094,7 +1094,7 @@ class TestNoteWorker(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'node is needed for browser renderer tests')
     def test_note_renderers_show_escaped_hold_reasons(self):
-        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web')
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web')
         script = r'''const fs = require('fs');
 const vm = require('vm');
 const root = process.argv[1] + '/';
@@ -1123,7 +1123,7 @@ console.log('both note renderers show escaped hold reasons');
         run = subprocess.run(['node', '-e', script, web], text=True, capture_output=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stderr)
     def test_baked_page_wires_queued_notes_and_hold_states(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn('queued · on idle', page)
         self.assertIn('note_hold', page)
@@ -1155,7 +1155,7 @@ console.log('both note renderers show escaped hold reasons');
         with mock.patch.object(self.worker.claude, 'find_session', return_value=path):
             self.assertIsNone(self.worker.claude.turn_id('s'))
     def test_malformed_unconfirmed_note_does_not_block_other_confirmations(self):
-        from aitracker import util
+        from bob import util
         stamp = time.time()
         store.save_notes({'s': [{'id': 'aaaaaaaaaaaa', 'text': 42, 'pushed': False, 'unconfirmed': stamp, 'sent_size': 0},
                                 {'id': 'bbbbbbbbbbbb', 'text': 'hello', 'pushed': False, 'unconfirmed': stamp, 'sent_size': 0}]})
@@ -1163,7 +1163,7 @@ console.log('both note renderers show escaped hold reasons');
             self.worker._late_confirm(stamp)
         self.assertEqual([n['id'] for n in store.load_notes()['s']], ['aaaaaaaaaaaa'])
     def test_lost_finish_claim_does_not_report_delivery(self):
-        from aitracker import util
+        from bob import util
         store.add_note('s', 'hello', True)
         line = util.TRACKER_LINE_PREFIX + 'hello'
         def sleep(delay):
@@ -1186,7 +1186,7 @@ console.log('both note renderers show escaped hold reasons');
             self.assertIsNone(self.worker.claude.turn_id('s'))
 
     def test_worker_loader_and_test_stub(self):
-        from aitracker import server
+        from bob import server
         self.assertIn('term_notes', server._term_modules())
         self.assertFalse(self.worker._ON)
         self.assertFalse(self.worker.start())
@@ -1206,7 +1206,7 @@ class TestQueueControls(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_pause_between_sweep_and_mark_refuses_write(self):
-        from aitracker import term_vt
+        from bob import term_vt
         store.add_note('s', 'hello', True)
         self.assertFalse(store.paused_sids())
         self.assertEqual(store.claim_next_note('s', 'token', 1, turn='u'), 'hello')
@@ -1361,7 +1361,7 @@ class TestQueueWorker(unittest.TestCase):
         TestNoteWorker.tearDown(self)
 
     def test_pause_holds_and_send_now_obeys_hard_guards(self):
-        from aitracker import util
+        from bob import util
         note_id = store.add_note('s', 'hello', True)[0]['id']
         store.set_paused('s', True, 1)
         self.assertEqual(self.worker.hold_reason('s'), 'paused')
@@ -1411,7 +1411,7 @@ class TestQueueWorker(unittest.TestCase):
 
 class TestQueueRoutes(unittest.TestCase):
     def setUp(self):
-        from aitracker import server
+        from bob import server
         self.tmp = tempfile.TemporaryDirectory()
         self.patches = [mock.patch.object(config, 'NOTES_FILE', os.path.join(self.tmp.name, 'notes.json')),
                         mock.patch.object(config, 'NOTE_QUEUE_FILE', os.path.join(self.tmp.name, 'queue.json')),
@@ -1461,7 +1461,7 @@ class TestQueueRoutes(unittest.TestCase):
         self.assertEqual(self.post('/api/notes/send-now', {'session': 's', 'id': note_id})[0], 409)
 
     def test_shared_detail_reports_pause_and_typing(self):
-        from aitracker import registry
+        from bob import registry
         provider = mock.Mock()
         provider.parse.return_value = {'meta': None, 'push_when': 'none',
                                        'notes': [{'id': 'aaaaaaaaaaaa', 'sending': 1}]}
@@ -1485,7 +1485,7 @@ class TestQueueRoutes(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'node is needed for browser renderer tests')
     def test_queue_controls_render_and_route_actions(self):
-        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'aitracker', 'web')
+        web = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web')
         scripts = [r'''const fs = require('fs'), vm = require('vm');
 const root = process.argv[1];
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

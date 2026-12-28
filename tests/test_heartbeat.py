@@ -6,9 +6,9 @@ import os
 import tempfile
 import unittest
 
-from aitracker import overview as ov, registry
-from aitracker.overview import build_heartbeat, empty_heartbeat
-from aitracker.providers import claude, auggie, augment_ext
+from bob import overview as ov, registry
+from bob.overview import build_heartbeat, empty_heartbeat
+from bob.providers import claude, auggie, augment_ext
 
 T0 = 1_800_000_000.0
 KEYS = {"span", "bucket_s", "beats", "by_tool", "waiting_ms", "by_agent", "by_model", "total",

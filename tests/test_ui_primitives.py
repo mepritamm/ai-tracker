@@ -1,7 +1,7 @@
 """S3 — shared primitives, modal stack, nav seam and ui.css token discipline.
 
 Written from the signatures in reports/ui-normalisation-impl-plan.md §2.5, not
-from C1's implementation: C1 writes aitracker/web/ui.js + ui.css in parallel and
+from C1's implementation: C1 writes bob/web/ui.js + ui.css in parallel and
 this suite is the independent check that the two agree.
 
 The node smoke reuses the DOM-shim recipe of tests/test_page_bundle.py's

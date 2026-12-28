@@ -1,4 +1,4 @@
-"""Client half of the heartbeat panel (aitracker/web/ext_cr_detail.js).
+"""Client half of the heartbeat panel (bob/web/ext_cr_detail.js).
 
 Runs the REAL assembled page bundle in node under test_cr_logic's stub DOM -- which also
 proves no ext_*.js file throws at load time (all of them share one <script> tag, so a
@@ -214,7 +214,7 @@ class TestHeartbeatUi(unittest.TestCase):
     def test_render_update_calls_render_heartbeat(self):
         import re
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir,
-                            "aitracker", "web", "ext_cr_detail.js")
+                            "bob", "web", "ext_cr_detail.js")
         with open(path, encoding="utf-8") as f:
             js = f.read()
         m = re.search(r"function renderUpdate\(root, ctx, state\) \{(.*?)\n  \}\n", js, re.S)

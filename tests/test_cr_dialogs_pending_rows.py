@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "aitracker", "web")
+                    "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 _HARNESS = r"""
@@ -105,8 +105,8 @@ class ConfigPendingWorkRows(unittest.TestCase):
         r = _run()
         self.assertTrue(r["haveRows"], "both pending-work rows render in the Board tab")
         self.assertEqual(r["defaultShown"], "90d")
-        self.assertIn("TRACKER_PENDING_INTERVAL", r["scanText"])
-        self.assertIn("TRACKER_PENDING_CLEAN", r["cleanText"])
+        self.assertIn("BOB_PENDING_INTERVAL", r["scanText"])
+        self.assertIn("BOB_PENDING_CLEAN", r["cleanText"])
         self.assertIn("2w", r["scanText"])
         self.assertEqual(r["segLabels"], ["Off", "List only", "Safe delete"])
         self.assertEqual(r["activeSeg"], ["List only"])

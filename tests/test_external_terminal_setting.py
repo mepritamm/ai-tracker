@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from aitracker import config, term_launch
+from bob import config, term_launch
 from tests.test_term_launch import _FakeHandler
 from tests.test_cr_routes import _ServerCase
 from tests.test_cr_dialogs_config_exec import _BYPASS_HARNESS, _run, _HAS_NODE

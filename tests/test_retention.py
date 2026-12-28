@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from aitracker import retention, config
+from bob import retention, config
 
 
 class RetentionTests(unittest.TestCase):
@@ -241,7 +241,7 @@ class RetentionTests(unittest.TestCase):
         self.assertIn('managed', status['summary'])
 
     def test_route_is_readonly_and_serves_status(self):
-        from aitracker import server
+        from bob import server
         self.transcript(['cli'], age=28)
         self.assertIn('/api/retention', server._RO_GET_ALLOW)
         handler = server.Handler.__new__(server.Handler)

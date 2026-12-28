@@ -277,7 +277,7 @@ out.viewport = v.classList.contains("tsplit-start");
 
 @unittest.skipUnless(D.HAS_NODE, "node not available")
 class TestPolicyHelpers(unittest.TestCase):
-    def test_11_tracker_is_local(self):
+    def test_11_bob_is_local(self):
         out = D.go("""
 out.r = ["localhost", "127.0.0.1", "localhost.evil.com", "127.0.0.1.nip.io", "t1.localhost", "example.com", "evil-localhost"].map(
   function (h) { location.hostname = h; return trackerIsLocal(); });

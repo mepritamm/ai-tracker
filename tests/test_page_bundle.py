@@ -1,6 +1,6 @@
 """Regression test: the assembled page's JS bundle executes without load-time errors.
 
-When aitracker/page.py's build_page() inlines app.js plus every ext_*.js into ONE <script>
+When bob/page.py's build_page() inlines app.js plus every ext_*.js into ONE <script>
 tag, a load-time throw in any file halts execution of all files after it, blanking the whole
 dashboard. This test catches two classes of errors:
 
@@ -16,18 +16,18 @@ import subprocess
 import tempfile
 import unittest
 
-from aitracker import config
+from bob import config
 
-_AITRACKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
-_WEB = os.path.join(_AITRACKER, "web")
+_BOB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
+_WEB = os.path.join(_BOB, "web")
 _HAS_NODE = shutil.which("node") is not None
 
 
 def _read_page():
     """Import and run build_page() to get the assembled HTML."""
     import sys
-    sys.path.insert(0, os.path.dirname(_AITRACKER))
-    from aitracker import page
+    sys.path.insert(0, os.path.dirname(_BOB))
+    from bob import page
     return page.build_page()
 
 
@@ -279,11 +279,11 @@ class TestPageBundle(unittest.TestCase):
             f"A count > 2 indicates the closing script tag bug: a literal </script> "
             f"inside a comment or string in a .js file terminated the inlined <script> "
             f"early, causing multiple <script> blocks instead of one bundle. "
-            f"Check aitracker/web/*.js for </script> in comments/strings."
+            f"Check bob/web/*.js for </script> in comments/strings."
         )
 
     def test_no_closing_script_in_js_files(self):
-        """Scan all aitracker/web/*.js files for the literal </script> tag.
+        """Scan all bob/web/*.js files for the literal </script> tag.
 
         If any .js file contains </script> (even in a comment or string), it will
         terminate the inlined <script> tag in the assembled HTML, causing a
@@ -392,7 +392,7 @@ class TestTermHomeNoteRendered(unittest.TestCase):
 
 class TestTermTabHostsMark(unittest.TestCase):
     """F9: page.build_page() must always replace page.TERM_TAB_MARK with a real boolean literal
-    -- see aitracker/config.py's TERM_TAB_HOSTS and page.py's chained .replace() next to
+    -- see bob/config.py's TERM_TAB_HOSTS and page.py's chained .replace() next to
     LIVE_MARK. Forced to "false" whenever config.AUTH is set (the login cookie is host-only, so
     a *.localhost subdomain would hit the login page -- see page.py's own comment), regardless
     of the flag."""
@@ -433,14 +433,14 @@ class TestBundleAccounts(unittest.TestCase):
         accounts' names bare (never `accounts.X`), and the flat file's HEADER must import what accounts.py uses."""
         import importlib.util
         spec = importlib.util.spec_from_file_location(
-            "bundle_under_test", os.path.join(os.path.dirname(_AITRACKER), "scripts", "bundle.py"))
+            "bundle_under_test", os.path.join(os.path.dirname(_BOB), "scripts", "bundle.py"))
         b = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(b)
         for mod in ("ssl", "urllib.error", "urllib.request"):
             self.assertRegex(b.HEADER, r"[ ,]%s[,\n]" % re.escape(mod), mod)
         self.assertLess(b.ORDER.index("agent_cli.py"), b.ORDER.index("accounts.py"))
         self.assertLess(b.ORDER.index("accounts.py"), b.ORDER.index("server.py"))
-        with open(os.path.join(_AITRACKER, "server.py"), encoding="utf-8") as fh:
+        with open(os.path.join(_BOB, "server.py"), encoding="utf-8") as fh:
             self.assertIsNone(re.search(r"(?<![\w.])accounts\.", fh.read()))
 
     def test_bundle_searches_without_an_index(self):
@@ -450,7 +450,7 @@ class TestBundleAccounts(unittest.TestCase):
         import warnings
         from unittest import mock
         spec = importlib.util.spec_from_file_location(
-            "bundle_under_test", os.path.join(os.path.dirname(_AITRACKER), "scripts", "bundle.py"))
+            "bundle_under_test", os.path.join(os.path.dirname(_BOB), "scripts", "bundle.py"))
         b = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(b)
         with tempfile.TemporaryDirectory() as root:

@@ -1,4 +1,4 @@
-"""Behavioural (EXECUTED) tests for aitracker/web/ext_vt.js's mouse/send-ordering fixes.
+"""Behavioural (EXECUTED) tests for bob/web/ext_vt.js's mouse/send-ordering fixes.
 
 tests/test_term_vt_client.py asserts against the SOURCE TEXT of ext_vt.js -- it can confirm the
 shape of the fix (which function calls which) but cannot fail against a pure TIMING bug, because
@@ -8,7 +8,7 @@ reordering bug fully intact, because the bug is about WHEN a promise-chain appen
 what literal appears in the source.
 
 This module closes that gap by actually EXECUTING the real functions -- extracted verbatim (by
-source-text slicing, not retyped) out of aitracker/web/ext_vt.js -- under Node, with a fake
+source-text slicing, not retyped) out of bob/web/ext_vt.js -- under Node, with a fake
 Terminal-like `self` object and mocked `postKeys`/`requestAnimationFrame`, and asserting on the
 real order bytes were handed to the (mocked) network call.
 
@@ -27,7 +27,7 @@ import tempfile
 import unittest
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                     "aitracker", "web")
+                     "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 
@@ -580,7 +580,7 @@ console.log(JSON.stringify({ result: result }));
         self.assertNotEqual(result, "\x1b@")
 
     def test_the_fix_reaches_the_browser_not_just_the_source_file(self):
-        from aitracker.page import build_page
+        from bob.page import build_page
         page = build_page()
         self.assertIn(r"/^[\x20-\x7e]$/.test(ev.key)", page)
 
@@ -1038,7 +1038,7 @@ class TestMultiFrameMotionRegression(unittest.TestCase):
 
     Proved RED against the broken variant by hand (see the task's own instructions): temporarily
     deleted the `self._motionRAFPending = false;` line from Terminal.prototype._sendMotion in
-    aitracker/web/ext_vt.js, reran this exact test, observed the failure below, then restored the
+    bob/web/ext_vt.js, reran this exact test, observed the failure below, then restored the
     line and reran to confirm green again.
 
         FAIL: test_five_separate_flush_cycles_each_deliver_the_newest_motion
@@ -2294,7 +2294,7 @@ var document = {
 var window = {};   // esc's own `window.esc ||` fallback (its extracted line, below) needs this global
 
 // app.js defines `ico` as a page-global (concatenated before every ext_*.js by page.py at serve
-// time -- see aitracker/page.py) -- ext_vt.js calls it directly with no local fallback (unlike
+// time -- see bob/page.py) -- ext_vt.js calls it directly with no local fallback (unlike
 // `esc`, which has one via `window.esc ||`, extracted separately as _ESC_SRC). This harness never
 // loads app.js, so `ico` is stubbed here verbatim from its real app.js shape.
 function ico(name, cls) { return '<svg class="ico' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-' + name + '"/></svg>'; }
@@ -2316,7 +2316,7 @@ class TestContextBarAttachToggle(unittest.TestCase):
     appeared in the source, which stays true even if `_setAttached` were a no-op.
 
     PROVEN REAL (see the task report for the full RED transcript): temporarily reverting
-    `ContextBar.prototype._setAttached` to a no-op in aitracker/web/ext_vt.js (via a `cp` backup,
+    `ContextBar.prototype._setAttached` to a no-op in bob/web/ext_vt.js (via a `cp` backup,
     never git) made `test_attach_state_reacts_across_successive_polls` fail before the file was
     restored."""
 
@@ -3086,7 +3086,7 @@ function findBtnByText(text) {
 
 class TestManagerPanelKillAllGuard(unittest.TestCase):
     """Executes the REAL `openManager`/`refreshManager`/`renderManagerBody`/`closeAll`/
-    `closeOneFromManager`/`_armGuardActive` straight out of aitracker/web/ext_vt.js (never
+    `closeOneFromManager`/`_armGuardActive` straight out of bob/web/ext_vt.js (never
     retyped), against a fake DOM/fetch/clock, to pin the safety property a double-click on "Close
     all" violated in production: 3 running terminals, 3 SIGKILLs, the confirmation warning never
     displayed for a single frame -- while 15 source-text-only tests stayed green throughout,
@@ -3094,7 +3094,7 @@ class TestManagerPanelKillAllGuard(unittest.TestCase):
 
     PROVEN REAL for the two tests marked below: see this class's own docstring companion in the
     task report for the full RED transcript from temporarily neutralising the corresponding guard
-    in aitracker/web/ext_vt.js via a `cp` backup (never git), and the restoration + `diff`/`shasum`
+    in bob/web/ext_vt.js via a `cp` backup (never git), and the restoration + `diff`/`shasum`
     proof that the file was returned byte-identical afterwards."""
 
     def _script(self, body):
@@ -4263,7 +4263,7 @@ process.on("unhandledRejection", function (reason) {
 
 
 class TestOpenVTPeekBeforeSpawn(unittest.TestCase):
-    """Executes the REAL `openVT`/`_openVTFresh`/`peekTerm` straight out of aitracker/web/ext_vt.js
+    """Executes the REAL `openVT`/`_openVTFresh`/`peekTerm` straight out of bob/web/ext_vt.js
     (never retyped -- see `_OPENVT_SRC`/`_PEEK_TERM_SRC` above) to pin the new peek-before-spawn
     behaviour: openVT(sid, mode) now checks GET /api/term/list FIRST, and only POSTs a brand-new pty
     (via _openVTFresh, the renamed entire old openVT body) when no LIVE terminal already matches
@@ -4374,7 +4374,7 @@ main().catch(function (e) { console.error(e.stack || String(e)); process.exit(1)
 
     @unittest.skipUnless(_HAS_NODE, "node not available")
     def test_list_non_ok_status_falls_back_to_fresh_spawn_without_throwing(self):
-        """Scenario 5: GET /api/term/list answers 403 (the feature-gated case -- TRACKER_TERMINAL
+        """Scenario 5: GET /api/term/list answers 403 (the feature-gated case -- BOB_TERMINAL
         unset). openVT's own `r.ok ? r.json()... : {}` ternary must treat this as "no terminals",
         not throw and not get stuck -- the fresh-spawn path is the honest fallback, matching
         _openVTFresh's own pre-existing 403 handling once the POST also fails the same way."""
@@ -4733,7 +4733,7 @@ function __flush(n) {
 
 
 class TestMountIntoFolderDedupe(unittest.TestCase):
-    """Executes the REAL `mountInto` straight out of aitracker/web/ext_vt.js (never retyped -- see
+    """Executes the REAL `mountInto` straight out of bob/web/ext_vt.js (never retyped -- see
     `_MOUNTINTO_SRC` above) to pin its own copy of the folder-terminal dedupe scan: a mode="cwd"
     mount must attach to a live folder shell already running at this session's own cwd, a
     mode="resume" mount must attach to a folder shell whose `fg.session` already names this exact
@@ -5071,7 +5071,7 @@ console.log(JSON.stringify({ anth: click(ANTH), or: click(OR), ornull: click(ORN
 
 
 class TestTermTabOriginExecuted(unittest.TestCase):
-    """F9, executed: aitracker/web/ext_vt.js's termTabOrigin, extracted verbatim out of the raw
+    """F9, executed: bob/web/ext_vt.js's termTabOrigin, extracted verbatim out of the raw
     source (not retyped). The raw file still carries page.py's unbaked marker
     (`false/*__TERM_TAB_HOSTS__*/`), so each scenario performs the exact same string
     substitution page.py's build_page() does (see page.py's TERM_TAB_MARK) to flip the flag for

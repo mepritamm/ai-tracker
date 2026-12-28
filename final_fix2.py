@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply all fixes using simple string replacements with smart quote handling."""
 
-with open('aitracker/web/ext_cr_boot.js', 'rb') as f:
+with open('bob/web/ext_cr_boot.js', 'rb') as f:
     content_bytes = f.read()
 
 # Convert to string for processing
@@ -74,7 +74,7 @@ if match:
 else:
     print("✗ Step 5: Could not find cr:stop handler to replace")
 
-with open('aitracker/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
+with open('bob/web/ext_cr_boot.js', 'w', encoding='utf-8') as f:
     f.write(content)
 
 print("\nDone!")

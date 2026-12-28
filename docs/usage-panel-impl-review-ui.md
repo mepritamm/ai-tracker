@@ -1,7 +1,7 @@
 # Implementation review: Usage panel UI, Auggie and tests (adversarial)
 
 Branch `usage-panel`, base 5e4b62d, commits 186c1f5, c6771ac, 3c9a943, 2bc7edf. Reviewer: opus, told to assume the
-implementer's report is false. Scope: `aitracker/web/ext_cr_dialogs.{js,css}` (Usage tab, OpenRouter key row, Auggie
+implementer's report is false. Scope: `bob/web/ext_cr_dialogs.{js,css}` (Usage tab, OpenRouter key row, Auggie
 login row), `term_vt.py` (Auggie login argv, `_login_finished` kind gate, `_login_watch`), `providers/auggie.py`
 (`month_cost`), and the new tests. Server-side guards (routes, key storage) belong to the security review. They are
 touched here only where they decide what the UI shows.
@@ -10,11 +10,11 @@ touched here only where they decide what the UI shows.
 
 ## What I ran
 
-- `node --check` on every `aitracker/web/*.js`: all pass. Assembled `page.build_page()`, extracted its 2 inline
+- `node --check` on every `bob/web/*.js`: all pass. Assembled `page.build_page()`, extracted its 2 inline
   scripts and 1 style block. `node --check` passes on both scripts. The CSS has 1885 `{` and 1885 `}`, with no stray
   `*/` or `/*` outside comments. The tokens the new CSS uses (`--text-awaiting`, `--text-failed`, `--surface-sunken`,
   …) are defined with dark variants in `ext_cr.css`.
-- All 11 new or changed test modules, one per process with `unset TRACKER_AUTH`, are green. `test_usage_ui` ran 18
+- All 11 new or changed test modules, one per process with `unset BOB_AUTH`, are green. `test_usage_ui` ran 18
   tests under node and none were skipped.
 - **Live probe**, read-only: one `claude -p /usage` with the D2 flags. Only booleans and types were printed, no
   amounts. The logged-in account returned `limits` = 0, `extra_usage.is_enabled` = True, and types

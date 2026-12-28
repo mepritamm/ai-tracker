@@ -1,14 +1,14 @@
 """Test that terminal is enabled by default.
 
-This test file verifies the on-by-default behavior: TRACKER_TERMINAL defaults to ON via
-config.TERMINAL, and TRACKER_AUTH is only required once the server is reachable beyond
+This test file verifies the on-by-default behavior: BOB_TERMINAL defaults to ON via
+config.TERMINAL, and BOB_AUTH is only required once the server is reachable beyond
 loopback (config.BIND_HOST not loopback) -- a plain `make serve` needs neither env var set.
-Only explicitly setting TRACKER_TERMINAL=0 (which sets config.TERMINAL=False) disables the
+Only explicitly setting BOB_TERMINAL=0 (which sets config.TERMINAL=False) disables the
 terminal outright, regardless of bind address or auth.
 """
 import unittest
 
-from aitracker import config, term_gate
+from bob import config, term_gate
 
 
 class _FakeHeaders:
@@ -34,13 +34,13 @@ class _FakeHandler:
 
 class TestTerminalDefaults(unittest.TestCase):
     """Verify terminal is ON by default on a loopback bind (the common case: plain `make
-    serve`), and that TRACKER_TERMINAL=0 is the only thing that disables it outright.
+    serve`), and that BOB_TERMINAL=0 is the only thing that disables it outright.
 
     Contract:
-    - Loopback bind (the default): terminal is ON whether or not TRACKER_AUTH is set.
+    - Loopback bind (the default): terminal is ON whether or not BOB_AUTH is set.
     - Non-loopback bind (HOST=0.0.0.0, a LAN/Tailscale IP, ...): terminal additionally
-      requires TRACKER_AUTH -- see test_term_gate.py for that half of the matrix.
-    - TRACKER_TERMINAL=0: terminal is OFF unconditionally.
+      requires BOB_AUTH -- see test_term_gate.py for that half of the matrix.
+    - BOB_TERMINAL=0: terminal is OFF unconditionally.
     """
 
     def setUp(self):
@@ -79,14 +79,14 @@ class TestTerminalDefaults(unittest.TestCase):
                         "Terminal is ON by default on loopback; AUTH is not required there")
 
     def test_terminal_off_when_explicitly_disabled(self):
-        """Terminal is OFF when TRACKER_TERMINAL=0 (i.e., config.TERMINAL=False)."""
+        """Terminal is OFF when BOB_TERMINAL=0 (i.e., config.TERMINAL=False)."""
         config.TERMINAL = False
         config.AUTH = "user:pass"
         self.assertFalse(term_gate.allowed(),
                          "Terminal should be OFF when disabled, regardless of AUTH")
 
     def test_terminal_off_when_disabled_and_nonloopback(self):
-        """TRACKER_TERMINAL=0 wins even on a non-loopback bind with AUTH set."""
+        """BOB_TERMINAL=0 wins even on a non-loopback bind with AUTH set."""
         config.TERMINAL = False
         config.AUTH = "user:pass"
         config.BIND_HOST = "0.0.0.0"

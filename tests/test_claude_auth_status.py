@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from aitracker import gateway
+from bob import gateway
 
 SENTINELS = {"email": "SENT-email@x.test", "orgId": "SENT-org", "orgName": "SENT-orgname",
              "planTier": "SENT-tier", "newIdField": "SENT-new"}

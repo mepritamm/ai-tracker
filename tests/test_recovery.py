@@ -9,11 +9,11 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config, server
-from aitracker.page import build_page
+from bob import config, server
+from bob.page import build_page
 
 ROOT = Path(__file__).resolve().parent.parent
-WEB = ROOT / 'aitracker' / 'web'
+WEB = ROOT / 'bob' / 'web'
 
 
 class PageResponseTests(unittest.TestCase):

@@ -1,7 +1,7 @@
 """Cross-view "is this session working" parity for Claude sessions.
 
 THE BUG: the control room's session DETAIL view decides whether to show the live glow
-via the shared predicate `isSessionWorking(s, live)` in aitracker/web/app.js, which needs
+via the shared predicate `isSessionWorking(s, live)` in bob/web/app.js, which needs
 a real `ended` boolean. The board/rail get it from list_sessions()'s `ended` (derived by
 providers/claude.py's `_tail_scan` off the tail of the main transcript: `waiting =
 bool(open_asks)`; `ended = (not waiting) and last == "assistant_text"`). But
@@ -31,8 +31,8 @@ import shutil
 import tempfile
 import unittest
 
-from aitracker import config
-from aitracker.providers.claude import list_sessions, parse_session
+from bob import config
+from bob.providers.claude import list_sessions, parse_session
 
 
 def _write_jsonl(path, rows, trailing_garbage=None):

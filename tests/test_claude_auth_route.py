@@ -8,8 +8,8 @@ import threading
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker import server as _server
+from bob import config
+from bob import server as _server
 from tests.test_cr_routes import _ServerCase
 from tests.test_pending_routes_matrix import _RemotePeer, FWD, CF
 
@@ -90,7 +90,7 @@ class AuthRouteTests(_ServerCase):
     def test_last_login_rides_the_auth_body(self):
         ll = os.path.join(tempfile.mkdtemp(), "last_login.json")
         with mock.patch.object(config, "LAST_LOGIN_FILE", ll, create=True):
-            from aitracker import store
+            from bob import store
             store.record_login("closed", now=50)
             st, j = self.req()
         self.assertEqual(st, 200)

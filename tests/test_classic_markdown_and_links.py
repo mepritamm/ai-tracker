@@ -21,7 +21,7 @@ room's Links panel (ext_cr_detail.js's deriveLinks()/renderLinks()) so links
 are usable from both views. Per the SHARED-SEAM rule (this repo's hard rule:
 land a capability once, never fork it), deriveLinks() itself was PROMOTED to
 app.js (as a global `deriveLinks`/`window.deriveLinks`) rather than copy-pasted
--- app.js loads before every ext_cr_*.js file (aitracker/page.py's
+-- app.js loads before every ext_cr_*.js file (bob/page.py's
 read_ext(), sorted glob), so it is the one file both renderers can reach.
 ext_cr_detail.js no longer defines its own copy; its `deriveLinks` identifier
 now resolves to the same global function via normal JS scope lookup. The
@@ -52,15 +52,15 @@ import unittest
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
 _HAS_NODE = shutil.which("node") is not None
-_APP_JS_PATH = os.path.join(_ROOT, "aitracker", "web", "app.js")
-_SHARED_JS_PATH = os.path.join(_ROOT, "aitracker", "web", "shared.js")
-_UI_JS_PATH = os.path.join(_ROOT, "aitracker", "web", "ui.js")
+_APP_JS_PATH = os.path.join(_ROOT, "bob", "web", "app.js")
+_SHARED_JS_PATH = os.path.join(_ROOT, "bob", "web", "shared.js")
+_UI_JS_PATH = os.path.join(_ROOT, "bob", "web", "ui.js")
 
 sys.path.insert(0, _ROOT)
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -380,9 +380,9 @@ _PARITY_FIXTURE_JS = r"""
 var session = {
   now: 1780000000,
   files: [
-    { path: "aitracker/web/app.js", created: true, alive: true, last: "2026-01-01T00:00:00.000Z" },
-    { path: "aitracker/web/dead.js", created: true, alive: false, last: "2026-01-01T00:00:00.000Z" },
-    { path: "aitracker/web/legacy.js", created: true, last: "2026-01-01T00:00:00.000Z" }
+    { path: "bob/web/app.js", created: true, alive: true, last: "2026-01-01T00:00:00.000Z" },
+    { path: "bob/web/dead.js", created: true, alive: false, last: "2026-01-01T00:00:00.000Z" },
+    { path: "bob/web/legacy.js", created: true, last: "2026-01-01T00:00:00.000Z" }
   ],
   prs: [
     { url: "https://github.com/acme/widget/pull/9", repo: "acme/widget", num: 9, created: true, state: "merged", t: "2026-01-01T00:00:00.000Z", agent: true },
@@ -423,9 +423,9 @@ class TestDeriveLinksIsOneSharedFunction(unittest.TestCase):
 
     def test_dead_file_is_skipped_and_legacy_no_flag_file_defaults_shown(self):
         urls = [e["url"] for e in self.OUT["a"]["generated"]]
-        self.assertIn("aitracker/web/app.js", urls)
-        self.assertIn("aitracker/web/legacy.js", urls, "no `alive` key (older/synthetic data) must default to shown")
-        self.assertNotIn("aitracker/web/dead.js", urls, "alive:false must be skipped")
+        self.assertIn("bob/web/app.js", urls)
+        self.assertIn("bob/web/legacy.js", urls, "no `alive` key (older/synthetic data) must default to shown")
+        self.assertNotIn("bob/web/dead.js", urls, "alive:false must be skipped")
 
     def test_grouping_verbs_and_aggregation_are_correct(self):
         a = self.OUT["a"]
@@ -524,8 +524,8 @@ _LINKS_PANEL_FIXTURE_JS = r"""
 var session = {
   now: 1780000000,
   files: [
-    { path: "aitracker/web/app.js", created: true, alive: true, last: "2026-01-01T00:00:00.000Z" },
-    { path: "aitracker/web/dead.js", created: true, alive: false, last: "2026-01-01T00:00:00.000Z" },
+    { path: "bob/web/app.js", created: true, alive: true, last: "2026-01-01T00:00:00.000Z" },
+    { path: "bob/web/dead.js", created: true, alive: false, last: "2026-01-01T00:00:00.000Z" },
     { path: "javascript:alert(1)", created: true, alive: true, last: "2026-01-01T00:00:00.000Z" },
     { path: "<img src=x onerror=alert(1)>", created: true, alive: true, last: "2026-01-01T00:00:00.000Z" }
   ],
@@ -556,7 +556,7 @@ class TestClassicLinksPanelRenders(unittest.TestCase):
 
     def test_panel_renders_and_counts_only_live_entries(self):
         # 4 alive entries (app.js, javascript:.., <img..>, the PR) + 1 worked (readme) = 5.
-        # aitracker/web/dead.js (alive:false) must NOT be counted.
+        # bob/web/dead.js (alive:false) must NOT be counted.
         self.assertEqual(self.OUT["count"], 5)
 
     def test_dead_file_entry_is_skipped_entirely(self):
@@ -572,10 +572,10 @@ class TestClassicLinksPanelRenders(unittest.TestCase):
         inside a plain <div>, not an <a>."""
         self.assertIn(
             '<div class=prlink><span class="kind new">wrote</span>'
-            '<span class=prurl title="aitracker/web/app.js">aitracker/web/app.js</span>',
+            '<span class=prurl title="bob/web/app.js">bob/web/app.js</span>',
             self.html,
         )
-        self.assertNotIn('href="aitracker/web/app.js"', self.html)
+        self.assertNotIn('href="bob/web/app.js"', self.html)
 
     def test_javascript_scheme_never_becomes_an_href(self):
         """A hostile/fake local 'path' using the javascript: scheme must
@@ -609,7 +609,7 @@ class TestSupportingCssStillPresent(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(_ROOT, "aitracker", "web", "app.css"), encoding="utf-8") as fh:
+        with open(os.path.join(_ROOT, "bob", "web", "app.css"), encoding="utf-8") as fh:
             cls.css = fh.read()
 
     def test_markdown_produced_tags_are_styled(self):
@@ -740,7 +740,7 @@ console.log(JSON.stringify(OUT));
         self.assertIn("lnkcopy", self.OUT["hl_kept"])                         # non-inline (overview card) keeps anchor + chip
 
     def test_board_headline_unwrap_regex_strips_the_chip(self):
-        with open(os.path.join(os.path.dirname(__file__), "..", "aitracker", "web", "ext_cr_board.js"), encoding="utf-8") as f:
+        with open(os.path.join(os.path.dirname(__file__), "..", "bob", "web", "ext_cr_board.js"), encoding="utf-8") as f:
             src = f.read()
         line = next(l for l in src.splitlines() if "md(hl.text)" in l and ".replace(" in l)
         rx = re.search(r"\.replace\((/<a href=.*?/g), '\$1'\)", line).group(1)

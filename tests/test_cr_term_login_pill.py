@@ -11,7 +11,7 @@ import subprocess
 import unittest
 
 SRC = os.environ.get("LOGIN_PILL_SRC") or os.path.join(
-    os.path.dirname(__file__), "..", "aitracker", "web", "ext_cr_term.js")
+    os.path.dirname(__file__), "..", "bob", "web", "ext_cr_term.js")
 TIP = ("Types /login into Claude Code. Use when Claude is idle at its prompt. Signs in for every "
        "Claude Code session on this machine — choosing a different login method signs out the "
        "existing claude.ai login.")

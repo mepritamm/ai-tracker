@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 
-from aitracker import config, term_vt
+from bob import config, term_vt
 
 
 class TermTitleTest(unittest.TestCase):
@@ -19,12 +19,12 @@ class TermTitleTest(unittest.TestCase):
         term_vt.PTYS.clear()
         term_vt.PTYS.update(self._saved)
 
-    def _title(self, cmd, cwd="/w/ai-tracker"):
+    def _title(self, cmd, cwd="/w/bob"):
         term_vt.PTYS["t1"] = term_vt.Pty(tid="t1", cwd=cwd, cmd=cmd)
         return {r["tty"]: r for r in term_vt._live_list()}["t1"]["title"]
 
     def test_anthropic_claude(self):
-        self.assertEqual(self._title("claude"), "ai-tracker - Anthropic models - Claude Code")
+        self.assertEqual(self._title("claude"), "bob - Anthropic models - Claude Code")
 
     def test_openrouter_launcher(self):
         d = tempfile.mkdtemp()
@@ -36,9 +36,9 @@ class TermTitleTest(unittest.TestCase):
         self.addCleanup(os.remove, path)
         config.OPENROUTER_LAUNCHER = path
         launcher = os.path.abspath(path)
-        self.assertEqual(self._title(launcher), "ai-tracker - OpenRouter models - Claude Code")
+        self.assertEqual(self._title(launcher), "bob - OpenRouter models - Claude Code")
         self.assertEqual(self._title(launcher + " --resume abc --fork-session"),
-                         "ai-tracker - OpenRouter models - Claude Code")
+                         "bob - OpenRouter models - Claude Code")
 
     def test_openrouter_launcher_path_with_spaces(self):
         d = tempfile.mkdtemp(prefix="Application Support ")
@@ -50,7 +50,7 @@ class TermTitleTest(unittest.TestCase):
         self.addCleanup(os.remove, path)
         config.OPENROUTER_LAUNCHER = path
         launcher = os.path.abspath(path)
-        want = "ai-tracker - OpenRouter models - Claude Code"
+        want = "bob - OpenRouter models - Claude Code"
         self.assertEqual(self._title(launcher), want)
         self.assertEqual(self._title(launcher + " --resume abc"), want)
 
@@ -64,7 +64,7 @@ class TermTitleTest(unittest.TestCase):
 
         term_vt.gateway.or_launcher = spy
         self.addCleanup(setattr, term_vt.gateway, "or_launcher", real)
-        term_vt.PTYS["t1"] = term_vt.Pty(tid="t1", cwd="/w/ai-tracker", cmd="claude")
+        term_vt.PTYS["t1"] = term_vt.Pty(tid="t1", cwd="/w/bob", cmd="claude")
         calls = []
 
         class H:
@@ -74,26 +74,26 @@ class TermTitleTest(unittest.TestCase):
 
         term_vt.term_list(H(), type("Q", (), {"query": ""})())
         self.assertEqual(calls[-1][1], 200)
-        self.assertEqual(calls[-1][0]["terminals"][0]["title"], "ai-tracker - Anthropic models - Claude Code")
+        self.assertEqual(calls[-1][0]["terminals"][0]["title"], "bob - Anthropic models - Claude Code")
         self.assertTrue(seen)
         self.assertFalse(any(seen), "or_launcher() ran while _LOCK was held")
 
     def test_resume_argv_with_flags(self):
         self.assertEqual(self._title("claude --resume abc-123 --fork-session"),
-                         "ai-tracker - Anthropic models - Claude Code")
+                         "bob - Anthropic models - Claude Code")
 
     def test_auggie(self):
-        self.assertEqual(self._title("/usr/local/bin/auggie --resume x"), "ai-tracker - Auggie")
+        self.assertEqual(self._title("/usr/local/bin/auggie --resume x"), "bob - Auggie")
 
     def test_idle_shell_is_terminal(self):
-        self.assertEqual(self._title("/bin/zsh -l"), "ai-tracker - Terminal")
+        self.assertEqual(self._title("/bin/zsh -l"), "bob - Terminal")
 
     def test_trailing_slash_cwd(self):
-        self.assertEqual(self._title("claude", cwd="/w/ai-tracker/"),
-                         "ai-tracker - Anthropic models - Claude Code")
+        self.assertEqual(self._title("claude", cwd="/w/bob/"),
+                         "bob - Anthropic models - Claude Code")
 
     def test_unbalanced_quote_falls_back(self):
-        self.assertEqual(self._title("claude 'oops"), "ai-tracker - Anthropic models - Claude Code")
+        self.assertEqual(self._title("claude 'oops"), "bob - Anthropic models - Claude Code")
 
     def test_title_on_every_row(self):
         for i, c in enumerate(("claude", "/bin/zsh -l", "")):

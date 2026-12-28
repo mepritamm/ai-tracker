@@ -10,10 +10,10 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, health, registry, server, tindex, usage_acc
-from aitracker.providers.claude import ClaudeProvider, search_sessions, _planned_bytes, _session_meta
-from aitracker.providers.auggie import AuggieProvider, search_auggie
-from aitracker.providers.augment_ext import AugmentVscodeProvider
+from bob import config, health, registry, server, tindex, usage_acc
+from bob.providers.claude import ClaudeProvider, search_sessions, _planned_bytes, _session_meta
+from bob.providers.auggie import AuggieProvider, search_auggie
+from bob.providers.augment_ext import AugmentVscodeProvider
 
 
 def no_index():
@@ -212,7 +212,7 @@ class SearchIndexIntegration(unittest.TestCase):
                      mock.patch.object(server.tunnel, 'status', return_value={'on': False}), \
                      mock.patch.object(tindex, 'start') as start, \
                      mock.patch('builtins.print'), \
-                     mock.patch.dict(os.environ, {'TRACKER_SCHEDULER_AUTOINSTALL': '0'}):
+                     mock.patch.dict(os.environ, {'BOB_SCHEDULER_AUTOINSTALL': '0'}):
                     server.run(host='127.0.0.1', port=12345, open_browser=False, service=service)
                 start.assert_called_once_with()
                 srv.serve_forever.assert_called_once_with()
@@ -307,7 +307,7 @@ class SearchIndexIntegration(unittest.TestCase):
             paths.append(path)
         os.utime(paths[0], (1000, 1000))
         os.utime(paths[1], (2000, 2000))
-        with mock.patch('aitracker.providers.auggie.glob.glob', return_value=paths), \
+        with mock.patch('bob.providers.auggie.glob.glob', return_value=paths), \
              mock.patch.object(tindex, 'shortlist', return_value=None):
             self.assertEqual(['auggie:new'], [r['id'] for r in search_auggie('alpha', limit=1)])
 
@@ -358,7 +358,7 @@ class SearchIndexIntegration(unittest.TestCase):
             f.writelines(records)
 
     def whole_file(self, query):
-        with mock.patch.dict(os.environ, {'TRACKER_SEARCH_LINE_READS': '0'}):
+        with mock.patch.dict(os.environ, {'BOB_SEARCH_LINE_READS': '0'}):
             return search_sessions(query)
 
     def line_reads(self, query):

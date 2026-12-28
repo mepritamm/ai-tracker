@@ -14,10 +14,10 @@ No feature code has been written. Companion file: `docs/usage-panel-research.md`
 
 ## What exists today (from a repo map, not re-verified line by line — re-read before editing)
 
-- Config dialog: `aitracker/web/ext_cr_dialogs.js` `renderConfig` (~:1731), tabs in the `sections` array (~:1742), `renderSection` if/else chain (~:1842). New tab = name in `sections` + branch in `renderSection` + an `xxxBlock()` that starts with `if (crReadOnly()) return null;`.
+- Config dialog: `bob/web/ext_cr_dialogs.js` `renderConfig` (~:1731), tabs in the `sections` array (~:1742), `renderSection` if/else chain (~:1842). New tab = name in `sections` + branch in `renderSection` + an `xxxBlock()` that starts with `if (crReadOnly()) return null;`.
 - Claude account registration (the only one): `claudeLoginBlock()` (~:1623) reads `GET /api/claude/auth`, shows "Log in" / "Switch account", and opens a dashboard terminal running `claude --session-id <uuid> /login`; `term_vt._login_watch()` removes the login-only transcript afterwards (rule-6 exception in `.claude/rules/conventions.md`).
-- Server: `aitracker/server.py` `/api/claude/auth` (~:509), guard `_local_caller` (~:225), body whitelist `_CLAUDE_AUTH_KEYS` (~:245), tunnel allow-list `_RO_GET_ALLOW` (~:316).
-- Auth status cache to copy: `aitracker/gateway.py` `claude_auth_status` (~:140) — 60 s TTL, single-flight, 5 s fresh floor.
+- Server: `bob/server.py` `/api/claude/auth` (~:509), guard `_local_caller` (~:225), body whitelist `_CLAUDE_AUTH_KEYS` (~:245), tunnel allow-list `_RO_GET_ALLOW` (~:316).
+- Auth status cache to copy: `bob/gateway.py` `claude_auth_status` (~:140) — 60 s TTL, single-flight, 5 s fresh floor.
 - OpenRouter today: `gateway.py` `or_launcher()`, `openrouter_configured()`, `slots()`; config keys `OPENROUTER_LAUNCHER`, `OPENROUTER_SLOTS_FILE`. The tracker holds NO OpenRouter key and never reads `OPENROUTER_API_KEY` / `ANTHROPIC_AUTH_TOKEN`; the launcher script exports them.
 - Auggie today: `providers/auggie.py` `agent_cli` descriptor (version + upgrade only). No login or auth-status call.
 - Tests to copy: `tests/test_claude_auth_route.py`, `tests/test_claude_auth_status.py`, `tests/test_agents_ui.py`, `tests/test_claude_login_settings_ui.py`.
@@ -43,15 +43,15 @@ No feature code has been written. Companion file: `docs/usage-panel-research.md`
 
 - **No env file exists today.** `cli.py:49-58` reads only `os.environ`. The Makefile has no `include`/`.env`. The repo has no launcher script, and no code reads `OPENROUTER_API_KEY`. `OPENROUTER_LAUNCHER`/`OPENROUTER_SLOTS_FILE` default to empty (`config.py:637-638`), and the launcher's own key source is unknown from the repo.
 - App state lives in the package dir: `flags.json` `config.py:11`, `titles.json` :14, `last_terms.json` :66, `config.json` :224. None of these can be overridden. `.gitignore` covers them but has no `.env` entry.
-- The secret rule is at **`config.py:126-129`** (the "~:185-199" cite above is stale): "Writing a password typed into a web form into a plaintext JSON file on disk, on a server that may be reachable over a tunnel, is a real security regression, not a convenience". Today it covers `TRACKER_AUTH` (env-only, `config.py:131`; absent from `EDITABLE` `config.py:229`; rejected by `POST /api/config`, `server.py:768-772`).
+- The secret rule is at **`config.py:126-129`** (the "~:185-199" cite above is stale): "Writing a password typed into a web form into a plaintext JSON file on disk, on a server that may be reachable over a tunnel, is a real security regression, not a convenience". Today it covers `BOB_AUTH` (env-only, `config.py:131`; absent from `EDITABLE` `config.py:229`; rejected by `POST /api/config`, `server.py:768-772`).
 - Live config writes: `POST /api/config` → `config.EDITABLE` (:229) + `config.VALIDATORS` (:304) → `_save_json(config.CONFIG_FILE, …)` at `server.py:798-799` (second write at :822-823, not inspected).
 - `schedule.py:258-262` strips KEY/TOKEN/AUTH-named vars from the launchd plist, so the service can't receive the key through its environment.
-- **Proposed (pending user confirmation):** a new `~/.ai-tracker.env`, chmod 600, outside every git tree and shared by all worktrees, holding only `OPENROUTER_API_KEY=`. The server reads it at call time. Config shows set/not-set + Replace and never the value. Needs a narrow exception to `config.py:126-129` and a statement on whether the user's launcher switches to read it.
+- **Proposed (pending user confirmation):** a new `~/.bob.env`, chmod 600, outside every git tree and shared by all worktrees, holding only `OPENROUTER_API_KEY=`. The server reads it at call time. Config shows set/not-set + Replace and never the value. Needs a narrow exception to `config.py:126-129` and a statement on whether the user's launcher switches to read it.
 
 ### Follow-up answers (user, 2026-11-18)
 
-- **Key file: `aitracker/config.json`** (the user chose this over `~/.ai-tracker.env`). The plan must carry a narrow exception to the secret rule at `config.py:126-129` for `OPENROUTER_API_KEY` only. The key is never returned by any GET, never shown in Config (set/not-set + Replace only), and never added to the launchd plist (`schedule.py:258-262`).
-- **Launcher: "Yes, launcher reads it."** The user's `OPENROUTER_LAUNCHER` script (outside this repo) will read the key from `aitracker/config.json`. The plan documents the exact snippet (JSON, so e.g. `python3 -c` or `jq`); the user edits the launcher.
+- **Key file: `bob/config.json`** (the user chose this over `~/.bob.env`). The plan must carry a narrow exception to the secret rule at `config.py:126-129` for `OPENROUTER_API_KEY` only. The key is never returned by any GET, never shown in Config (set/not-set + Replace only), and never added to the launchd plist (`schedule.py:258-262`).
+- **Launcher: "Yes, launcher reads it."** The user's `OPENROUTER_LAUNCHER` script (outside this repo) will read the key from `bob/config.json`. The plan documents the exact snippet (JSON, so e.g. `python3 -c` or `jq`); the user edits the launcher.
 - **Probes: run by an agent** (read-only; shapes only, no emails, org names or key values).
 - **Claude usage requirement (verbatim): "for claude, the usage must show the usage and also usage credits, whichever is true, since I have 2 accounts, 1 runs with usage credits and another is a Max plan which shows only usage"**, i.e. render plan-limit rows always, and the usage-credits block only when `extra_usage` is present/enabled. Both account kinds must render correctly. The probe sees only the currently logged-in account.
 - **Hold lifted: "Go after probes."** Once the probe shapes are recorded below, an `opus` agent writes `docs/usage-panel-plan.md` → `opus` adversarial review → reconcile → user sign-off before code.
@@ -177,7 +177,7 @@ Record the real output shapes in this file (conventions rule 7) before any parse
 
 ## Then
 
-Once clause 3 is lifted and the three decisions are answered: plan (separate `opus` agent, written to `docs/usage-panel-plan.md`) → adversarial review (`opus`) → reconcile → user sign-off → implement through `/tracker-gap` → review → `/branch-sync`, gate, push `usage-panel` to `personal`.
+Once clause 3 is lifted and the three decisions are answered: plan (separate `opus` agent, written to `docs/usage-panel-plan.md`) → adversarial review (`opus`) → reconcile → user sign-off → implement through `/bob-gap` → review → `/branch-sync`, gate, push `usage-panel` to `personal`.
 
 ## Plan → review → reconcile (2026-11-18)
 
@@ -195,8 +195,8 @@ Files, side by side: plan `docs/usage-panel-plan.md` (opus) · reviews `docs/usa
 | S-minors | `_save_json` `mode=` + `fchmod` (not umask-masked); `claude_auth_cached()` (the API the plan named doesn't exist); drop the session-file-hiding fallback (`update._run` exposes no pid); rule-6 wording (D2 brackets, the "no other outbound" contradiction, proxy); `autocomplete="new-password"`; close `HTTPError`, TLS message, per-socket timeout; probe 0(b) must prove MCP servers are skipped; 0(c) is a stop-and-ask gate | Confirmed | Accept all |
 | S-minor | Shared-cache `sync` mode is a second path | Confirmed overengineering | Accept: drop it |
 | S-minor | Lost-update race between `tunnel.py`'s writer and the key write | Confirmed, pre-existing | No change; document as a known gap in the PR |
-| S-m11 | Primary checkout `aitracker/config.json` is 644 and holds `TUNNEL_PASS` | Confirmed, live | User action: `chmod 600` (not done by the session; it's the live checkout) |
-| — | **Missed by both:** `aitracker/config.json` is per-checkout. The key saved via the 8790 service lands in the primary checkout's file. The launcher snippet must use that absolute path, and a worktree-run server sees no key | Main thread | Plan must state it in the launcher snippet and the key row's help text |
+| S-m11 | Primary checkout `bob/config.json` is 644 and holds `TUNNEL_PASS` | Confirmed, live | User action: `chmod 600` (not done by the session; it's the live checkout) |
+| — | **Missed by both:** `bob/config.json` is per-checkout. The key saved via the 8790 service lands in the primary checkout's file. The launcher snippet must use that absolute path, and a worktree-run server sees no key | Main thread | Plan must state it in the launcher snippet and the key row's help text |
 | — | **Not examined by either:** behaviour when the dashboard runs as the launchd service with a different PATH (finding `claude`/`auggie` via `shutil.which`) | Main thread | Plan to state it reuses `agent_cli`'s resolution |
 
 ## Sign-off (user, 2026-11-18)
@@ -205,7 +205,7 @@ Files, side by side: plan `docs/usage-panel-plan.md` (opus) · reviews `docs/usa
 - **D2:** **Yes**: run `/usage` with `--settings '{"disableAllHooks":true}' --strict-mcp-config`, only if probe 0(b) shows `usage_report` still comes back; otherwise the plain approved run.
 - **D3:** Auggie cost window = calendar month to date, UTC (approved with the plan).
 - **U1:** "write a separate handover script/prompt for that" → `docs/auggie-sessions-v2-handover.md`. Not part of this plan.
-- **Plan rev 2 APPROVED: "Approve, implement."** Implementation through `/tracker-gap` (sonnet implements, haiku gates), then an opus implementation review. Gates 0(c) (usage-credits account probe) and 0(f) (one real `auggie -p` session) stop and ask the user when reached.
+- **Plan rev 2 APPROVED: "Approve, implement."** Implementation through `/bob-gap` (sonnet implements, haiku gates), then an opus implementation review. Gates 0(c) (usage-credits account probe) and 0(f) (one real `auggie -p` session) stop and ask the user when reached.
 
 ## Implementation-time probes (2026-11-18, implementer)
 
@@ -246,7 +246,7 @@ Reviews (opus): `docs/usage-panel-impl-review-security.md` (0 blocker/1 major/2 
 Fixes applied in 8281c90: S-M1, S-M2, S-M3 (trimmed), U-M1 (same-run label and plan, no stale), U-m1..m5 done. S-L1 no change. S-L2 documented only (it needs the generation threaded through the six `_acct_or_fail` sites; known small gap). U-nits untouched.
 
 ## Ship status (2026-11-18)
-- Branch `usage-panel` pushed to `personal` (see SHA below). No PR: personal remote, `/tracker-push` is the route to main.
+- Branch `usage-panel` pushed to `personal` (see SHA below). No PR: personal remote, `/bob-push` is the route to main.
 - Known gaps (documented, no change): S-L1 missing Sec-Fetch-Site treated as same-site (rate-limited, no leak); S-L2 OpenRouter in-flight run can touch backoff after a key replace; `tunnel.py` lost-update race on config.json; `/api/claude/auth` cross-site trigger (pre-existing); `used_credits` cents scale confirmed from docs only.
 - Pending, user-gated: step 3c (Auggie sessions-v2 reader) needs one real `auggie -p` session; see `docs/auggie-sessions-v2-handover.md`.
-- No `chmod 600 aitracker/config.json` needed: the server now does it on every start (`make serve` and launchd both run `server.run()`, `aitracker/server.py:1210` via `store.secure_config_file`, `aitracker/store.py:18`). User actions: add the plan §7 launcher snippet to the OPENROUTER_LAUNCHER script; `make serve` after landing to see the UI.
+- No `chmod 600 bob/config.json` needed: the server now does it on every start (`make serve` and launchd both run `server.run()`, `bob/server.py:1210` via `store.secure_config_file`, `bob/store.py:18`). User actions: add the plan §7 launcher snippet to the OPENROUTER_LAUNCHER script; `make serve` after landing to see the UI.

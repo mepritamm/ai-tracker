@@ -77,7 +77,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 sys.path.insert(0, _ROOT)
@@ -91,7 +91,7 @@ def _read_web_file(name):
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 
@@ -552,7 +552,7 @@ def _extract_style_content(html):
 
 class TestGlowWorkingTokenIsActuallyVisible(unittest.TestCase):
     def setUp(self):
-        from aitracker import page
+        from bob import page
         css = _extract_style_content(page.build_page())
         # strip /* ... */ comments first -- the token name and prose about it appear
         # in plenty of explanatory CSS comments too, which are not declarations.
@@ -589,8 +589,8 @@ class TestGlowWorkingTokenIsActuallyVisible(unittest.TestCase):
 # synthetic JS fixture.
 # ===========================================================================
 
-import aitracker.config as _config
-from aitracker.providers import auggie as _auggie
+import bob.config as _config
+from bob.providers import auggie as _auggie
 
 _AUGGIE_ENDED_SESSION = {
     "sessionId": "s_glow_ended", "modified": "2026-06-27T05:48:03Z", "customTitle": "Ended",

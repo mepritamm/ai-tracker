@@ -6,8 +6,8 @@ import unittest
 import subprocess
 import sys
 from unittest import mock
-from aitracker import config
-from aitracker.providers import claude, auggie
+from bob import config
+from bob.providers import claude, auggie
 from tests.test_agent_cache import _asst
 
 
@@ -71,7 +71,7 @@ class UsageMixTests(unittest.TestCase):
         self.assertIn('not reported by Auggie', mix['note'])
 
     def test_incremental_fold_adds_new_usage_and_matches_full(self):
-        from aitracker import util
+        from bob import util
         usage = {'input_tokens': 10, 'cache_read_input_tokens': 5,
                  'cache_creation_input_tokens': 3, 'output_tokens': 4,
                  'cache_creation': {'ephemeral_5m_input_tokens': 2, 'ephemeral_1h_input_tokens': 1},
@@ -89,7 +89,7 @@ class UsageMixTests(unittest.TestCase):
             self.assertEqual(20, util.usage_mix_result(incremental['mix'])['uncached_in'])
 
     def test_missing_components_and_empty_input_are_unknown(self):
-        from aitracker import util
+        from bob import util
         mix = util.usage_mix_new()
         self.assertIsNone(util.usage_mix_result(mix)['cache_hit_pct'])
         util.usage_mix_add(mix, {'input_tokens': 2, 'output_tokens': 3})
@@ -118,7 +118,7 @@ if(!inserted.includes("Token composition")) throw Error("modal did not render mi
         code, out, err = bundle._run_node(js)
         self.assertEqual(0, code, out + err)
         from pathlib import Path
-        web = Path(__file__).resolve().parents[1] / 'aitracker' / 'web'
+        web = Path(__file__).resolve().parents[1] / 'bob' / 'web'
         self.assertIn('openCostModal(lastData.cost,lastData.usage_mix)', (web / 'app.js').read_text())
         self.assertIn('(ui.lastSession || {}).usage_mix', (web / 'ext_cr_detail.js').read_text())
 

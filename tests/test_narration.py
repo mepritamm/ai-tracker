@@ -7,11 +7,11 @@ import os
 import tempfile
 import unittest
 
-from aitracker.providers.claude import (parse_session, _match_content, _match_terms, _searchable_texts,
+from bob.providers.claude import (parse_session, _match_content, _match_terms, _searchable_texts,
                                          _window)
 
-SKILL_TEXT = ("Base directory for this skill: /Users/x/.claude/skills/tracker-push\n\n"
-              "# Ship ai-tracker to both remotes — a long injected skill definition.")
+SKILL_TEXT = ("Base directory for this skill: /Users/x/.claude/skills/bob-push\n\n"
+              "# Ship bob to both remotes — a long injected skill definition.")
 
 
 def _frozen_match_content(data, ql):
@@ -143,7 +143,7 @@ class TestAgentReports(unittest.TestCase):
         self.assertEqual(reports["delta report"]["via"], "result")
         self.assertEqual([r["text"] for r in d["requests"]], ["request"])
         self.assertEqual(d["message"], "own reply")
-        from aitracker.registry import search_detail
+        from bob.registry import search_detail
         self.assertEqual(search_detail(d, "gamma report")["total"], 1)
 
     def test_agent_report_dedup_and_resumed_agent(self):
@@ -164,7 +164,7 @@ class TestNarrationExcludesInjectedContent(unittest.TestCase):
         # and one genuine assistant reply.
         self.path = _write([
             {"type": "user", "cwd": "/x", "gitBranch": "main",
-             "message": {"role": "user", "content": "do the tracker-push"}},
+             "message": {"role": "user", "content": "do the bob-push"}},
             {"type": "user", "message": {"role": "user", "content": [
                 {"type": "text", "text": SKILL_TEXT}]}},
             {"type": "assistant", "timestamp": "2026-06-22T10:00:00Z",
@@ -191,7 +191,7 @@ class TestNarrationExcludesInjectedContent(unittest.TestCase):
 
     def test_real_prompt_still_a_request(self):
         d = parse_session(self.path)
-        self.assertIn("do the tracker-push", [r["text"] for r in d["requests"]])
+        self.assertIn("do the bob-push", [r["text"] for r in d["requests"]])
 
 
 class MatchTermsTest(unittest.TestCase):

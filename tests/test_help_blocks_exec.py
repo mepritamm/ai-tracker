@@ -18,7 +18,7 @@ _ROOT = os.path.dirname(_TESTS_DIR)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from aitracker import help_content, models
+from bob import help_content, models
 from tests.test_cr_rail_cap_and_selection import (  # noqa: E402
     _DOM_MID,
     _HAS_NODE,

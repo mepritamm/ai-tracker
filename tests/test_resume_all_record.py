@@ -8,11 +8,11 @@ import threading
 import unittest
 from unittest import mock
 
-import aitracker
-from aitracker import agent_cli as ac
+import bob
+from bob import agent_cli as ac
 import time
 
-from aitracker import config, store, term_gate, term_vt
+from bob import config, store, term_gate, term_vt
 from tests import test_folder_terminal as tft
 from tests import test_term_vt_upgrade as tvu
 
@@ -162,7 +162,7 @@ class Remember(_RecBase):
         self.assertFalse(os.path.exists(self.path))
         import tests
         real = tests._config.LAST_TERMS_FILE             # the suite-wide redirect (self.path is per-test)
-        self.assertFalse(real.startswith(os.path.dirname(aitracker.__file__)))
+        self.assertFalse(real.startswith(os.path.dirname(bob.__file__)))
         self.assertFalse(term_vt.start_remember())
         alive = lambda: [t for t in threading.enumerate() if t.name == "term-remember"]
         self.assertEqual(alive(), [])

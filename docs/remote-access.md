@@ -7,7 +7,7 @@ tablet, install it as an app, and require a password.
 Three things combine here, each independent:
 
 1. **Connectivity** — how the phone reaches your Mac (Tailscale / Cloudflare Tunnel / ngrok / same-Wi-Fi).
-2. **Auth** — an optional password on every route (`TRACKER_AUTH`).
+2. **Auth** — an optional password on every route (`BOB_AUTH`).
 3. **Install & feel** — Add to Home Screen (PWA), responsive phone/tablet layout, local-only flagging.
 
 ---
@@ -19,20 +19,20 @@ below is only for reaching it from *another* device; the tracker stays localhost
 
 ```bash
 # Free tunnel that works through most corporate firewalls (ngrok/Tailscale blocked): set a password, then
-TRACKER_AUTH="you:pick-a-strong-pass" make tunnel      # prints a https://…trycloudflare.com URL for your phone
+BOB_AUTH="you:pick-a-strong-pass" make tunnel      # prints a https://…trycloudflare.com URL for your phone
 
 # Or a private Tailscale mesh (stable URL, no public exposure):
-TRACKER_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
+BOB_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
 # then on the phone open  http://<your-mac-name>:8790  (Tailscale MagicDNS)
 ```
 
 | Env var | Default | Set it to… |
 |---|---|---|
 | `HOST` | `127.0.0.1` (localhost only) | `0.0.0.0` to accept connections from LAN / Tailscale |
-| `TRACKER_AUTH` | *(empty — off)* | `"user:pass"` to require HTTP Basic Auth on localhost and LAN; tunnel traffic uses `TUNNEL_USER`/`TUNNEL_PASS` instead (see Tunnel below) |
+| `BOB_AUTH` | *(empty — off)* | `"user:pass"` to require HTTP Basic Auth on localhost and LAN; tunnel traffic uses `TUNNEL_USER`/`TUNNEL_PASS` instead (see Tunnel below) |
 | `PORT` | `8790` | any free port |
 
-`HOST` and `TRACKER_AUTH` are **off by default** — local development is completely unchanged unless you
+`HOST` and `BOB_AUTH` are **off by default** — local development is completely unchanged unless you
 opt in.
 
 > **On a restrictive / corporate network?** Many block VPN meshes (Tailscale) and ngrok outright.
@@ -45,7 +45,7 @@ opt in.
 
 ## Security model (read this first)
 
-- **Auth is one gate for every path.** `TRACKER_AUTH` is checked in the HTTP handler, so it covers every
+- **Auth is one gate for every path.** `BOB_AUTH` is checked in the HTTP handler, so it covers every
   route (`/`, `/api/*`) and both providers (Claude, Auggie) uniformly — localhost, LAN, Tailscale, or
   ngrok. Credentials are compared in constant time.
 - **The tracker only reads** your session logs and makes **no outbound network calls.** The only way data
@@ -65,7 +65,7 @@ opt in.
 Turn this on before you hand someone the tunnel URL. A read-only tracker lets a visitor **look at**
 sessions but not change anything or reach a shell.
 
-- **Enable:** **Config → Tunnel → "Read-only for remote visitors"**, or set `TRACKER_TUNNEL_READONLY=1`
+- **Enable:** **Config → Tunnel → "Read-only for remote visitors"**, or set `BOB_TUNNEL_READONLY=1`
   in the server's environment (also `true`/`yes`/`on`). The environment variable is a **floor**: while it
   is set the Config toggle shows as locked and cannot switch it off. Default is **off**, so your own
   phone's flag / note / pin workflow keeps working until you opt in. It is one global toggle, not a
@@ -98,7 +98,7 @@ A free, private WireGuard mesh: only *your* devices can see each other, from any
 1. Install Tailscale on the **Mac** and the **phone/tablet**, sign in to the same account on both.
 2. On the Mac, start the tracker bound for the mesh, with a password:
    ```bash
-   TRACKER_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
+   BOB_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
    ```
 3. Find your Mac's Tailscale name (MagicDNS) — e.g. `pritams-mac` — in the Tailscale app.
 4. On the phone open `http://pritams-mac:8790`, enter the username/password.
@@ -117,7 +117,7 @@ A public URL that forwards to your localhost. Convenient, but it puts your dashb
    (Optional but recommended: claim your one free **static domain** so the URL is stable.)
 2. Start the tracker **with a password** (no `HOST` change needed — ngrok reaches it via localhost):
    ```bash
-   TRACKER_AUTH="you:pick-a-strong-pass" make serve
+   BOB_AUTH="you:pick-a-strong-pass" make serve
    ```
 3. In another terminal, open the tunnel:
    ```bash
@@ -127,8 +127,8 @@ A public URL that forwards to your localhost. Convenient, but it puts your dashb
 4. Open the `https://…ngrok-free.app` URL on the phone (click through ngrok's one-time warning), enter the
    password.
 
-Because the app enforces `TRACKER_AUTH`, you don't also need ngrok's `--basic-auth` — one password covers
-it. Never run an ngrok tunnel to the tracker **without** `TRACKER_AUTH`.
+Because the app enforces `BOB_AUTH`, you don't also need ngrok's `--basic-auth` — one password covers
+it. Never run an ngrok tunnel to the tracker **without** `BOB_AUTH`.
 
 ---
 
@@ -138,7 +138,7 @@ Simplest, but only works while the phone is on the **same network** as the Mac (
 
 1. Start bound to all interfaces, with a password:
    ```bash
-   TRACKER_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
+   BOB_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
    ```
 2. Find the Mac's LAN IP: `ipconfig getifaddr en0` (e.g. `192.168.1.105`).
 3. On the phone open `http://192.168.1.105:8790`, enter the password.
@@ -162,7 +162,7 @@ make stop     # stops the tracker AND the tunnel
 Or manually:
 1. Start an **authed** tracker on a dedicated port (keeps your local `:8790` untouched):
    ```bash
-   TRACKER_AUTH="you:pick-a-strong-pass" PORT=8790 python3 -m aitracker &
+   BOB_AUTH="you:pick-a-strong-pass" PORT=8790 python3 -m bob &
    ```
 2. Open the quick tunnel — it prints a `https://<random>.trycloudflare.com` URL:
    ```bash
@@ -174,7 +174,7 @@ The quick-tunnel URL is **random each run** (rotates on restart). Free backup wi
 
 ```bash
 # start
-TRACKER_AUTH="you:pass" PORT=8790 nohup python3 -m aitracker >/tmp/aitracker-tunnel.log 2>&1 &
+BOB_AUTH="you:pass" PORT=8790 nohup python3 -m bob >/tmp/bob-tunnel.log 2>&1 &
 nohup cloudflared tunnel --url http://localhost:8790 >/tmp/cf.log 2>&1 &
 grep -m1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log   # your URL
 # stop
@@ -194,19 +194,19 @@ your Cloudflare account plus a one-time browser login:
 
 ```bash
 cloudflared tunnel login                              # one-time, opens a browser
-cloudflared tunnel create ai-tracker
-cloudflared tunnel route dns ai-tracker tracker.<yourdomain>
+cloudflared tunnel create bob
+cloudflared tunnel route dns bob tracker.<yourdomain>
 # ~/.cloudflared/config.yml:
-#   tunnel: ai-tracker
+#   tunnel: bob
 #   credentials-file: ~/.cloudflared/<UUID>.json
 #   ingress:
 #     - hostname: tracker.<yourdomain>
 #       service: http://localhost:8790
 #     - service: http_status:404
-cloudflared tunnel run ai-tracker                     # same URL every time (or: sudo cloudflared service install)
+cloudflared tunnel run bob                     # same URL every time (or: sudo cloudflared service install)
 ```
 
-`https://tracker.<yourdomain>` never rotates — add it to the home screen once, keep `TRACKER_AUTH` on the
+`https://tracker.<yourdomain>` never rotates — add it to the home screen once, keep `BOB_AUTH` on the
 tracker. No domain? `zrok` (free, needs an account) gives a reserved stable URL as an alternative.
 
 ---
@@ -216,7 +216,7 @@ tracker. No domain? `zrok` (free, needs an account) gives a reserved stable URL 
 Once the dashboard opens on the phone/tablet (any option above), install it so it launches fullscreen like
 a native app:
 
-- **iPhone / iPad (Safari):** Share → **Add to Home Screen** → *Add*. You get an "AI Tracker" icon.
+- **iPhone / iPad (Safari):** Share → **Add to Home Screen** → *Add*. You get an "Bob" icon.
 - **Android (Chrome):** ⋮ menu → **Install app** / **Add to Home screen**.
 
 The layout is responsive: a phone gets a stacked single-column view; a tablet (iPad / Android, portrait or
@@ -237,12 +237,12 @@ read-only, nothing-leaves-the-machine model.
 
 - **Phone can't connect (LAN/Tailscale):** you forgot `HOST=0.0.0.0` — the default `127.0.0.1` refuses
   non-local connections. (ngrok doesn't need it.)
-- **No password prompt:** `TRACKER_AUTH` wasn't set in the *same* shell that launched the server. Confirm
-  with `ai-tracker --help` (it lists the env vars) and relaunch.
+- **No password prompt:** `BOB_AUTH` wasn't set in the *same* shell that launched the server. Confirm
+  with `bob --help` (it lists the env vars) and relaunch.
 - **Home-Screen icon points at a dead URL:** you used ngrok's *random* URL; claim a static domain, or use
   Tailscale (its name is stable).
 - **Flag button missing on the phone:** that's intentional — flagging is local-only. Use the Mac.
 - **ngrok / Tailscale won't connect on this network:** it's blocked (common on corp/office Wi-Fi). Use
   **Option D (Cloudflare Tunnel)** — it usually passes. If Cloudflare is also refused, try `npx tunnelmole 8790`.
-- **`make tunnel` says "set TRACKER_AUTH":** it won't start a public tunnel without a password. Prefix the
-  command: `TRACKER_AUTH="you:pass" make tunnel`.
+- **`make tunnel` says "set BOB_AUTH":** it won't start a public tunnel without a password. Prefix the
+  command: `BOB_AUTH="you:pass" make tunnel`.

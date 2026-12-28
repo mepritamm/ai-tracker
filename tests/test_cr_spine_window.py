@@ -9,7 +9,7 @@ Three capabilities are pinned here:
    toggled nothing. Its removal is only real if no reference survives.
 
 2. The time-window control (span chips + drag-pan) is PRESENT and reachable on
-   every viewport. Per the tracker-gap localhost-vs-remote rule, a control the
+   every viewport. Per the bob-gap localhost-vs-remote rule, a control the
    user drives must never be gated by host, and must survive the phone tier —
    a long session is exactly what you triage from a phone.
 
@@ -21,14 +21,14 @@ import os
 import re
 import unittest
 
-_AITRACKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "aitracker")
-_WEB = os.path.join(_AITRACKER, "web")
+_BOB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bob")
+_WEB = os.path.join(_BOB, "web")
 
 
 def _read_page():
     import sys
-    sys.path.insert(0, os.path.dirname(_AITRACKER))
-    from aitracker import page
+    sys.path.insert(0, os.path.dirname(_BOB))
+    from bob import page
     return page.build_page()
 
 
@@ -160,7 +160,7 @@ class TestSpineWindowControlShipped(unittest.TestCase):
         self.assertRegex(self.css, r"\.crd-spine-scroll\s*\{[^}]*overflow-x:\s*auto")
 
     def test_window_control_is_not_gated_by_host(self):
-        """tracker-gap's localhost-vs-remote rule: no control the user RECORDS with
+        """bob-gap's localhost-vs-remote rule: no control the user RECORDS with
         may be hidden off-localhost — two shipped bugs came from exactly that.
 
         The page does host-gate one thing, legitimately: "open in external editor"

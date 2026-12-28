@@ -1,8 +1,8 @@
 """THE BOARD-TAB BUG (user report: "the board tab 'working' and others arent
 working at all") -- root cause and fix.
 
-Two fields that the Board (aitracker/web/ext_cr_board.js) and the classic
-sidebar (aitracker/web/app.js) both rely on agreeing with each other were
+Two fields that the Board (bob/web/ext_cr_board.js) and the classic
+sidebar (bob/web/app.js) both rely on agreeing with each other were
 computed from DIFFERENT inputs in providers/claude.py's list_sessions():
 
   * `mtime` (providers/claude.py:538, from `_mtime_and_bg()`) folds in
@@ -41,9 +41,9 @@ import tempfile
 import time
 import unittest
 
-from aitracker import config
-from aitracker.providers.claude import list_sessions
-from aitracker.providers.auggie import list_auggie
+from bob import config
+from bob.providers.claude import list_sessions
+from bob.providers.auggie import list_auggie
 
 
 def _write_jsonl(path, rows):

@@ -6,8 +6,8 @@ status label or a second Resume route. These tests pin that contract at the
 source seam (tests/_websrc.py), plus one node-level check that the shared
 handler map still exposes the four actions the split button expects.
 
-AITRACKER_WEB_DIR can point the source assertions at a baseline web tree; the
-smoke test has its own AITRACKER_RENDER_SMOKE_WEB_DIR. Both are used to prove
+BOB_WEB_DIR can point the source assertions at a baseline web tree; the
+smoke test has its own BOB_RENDER_SMOKE_WEB_DIR. Both are used to prove
 these tests go red on the pre-UI files.
 """
 import json

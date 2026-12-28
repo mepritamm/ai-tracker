@@ -1,7 +1,7 @@
 """Scoped reminder notes and expiry across session providers."""
 import json, os, tempfile, time, unittest
 from unittest import mock
-from aitracker import config, registry, store, util
+from bob import config, registry, store, util
 
 
 class TestScopedNotes(unittest.TestCase):
@@ -122,7 +122,7 @@ class TestScopedNotes(unittest.TestCase):
 class TestScopedRoutes(unittest.TestCase):
     def setUp(self):
         TestScopedNotes.setUp(self)
-        from aitracker import server
+        from bob import server
         self.server=server
         self.auth=mock.patch.object(config,'AUTH','');self.auth.start()
         self.srv=server.Server(('127.0.0.1',0),server.Handler)
@@ -176,7 +176,7 @@ class TestScopedUI(unittest.TestCase):
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_scoped_reminders_and_badges(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const app=fs.readFileSync(root+'/app.js','utf8'),html=fs.readFileSync(root+'/index.html','utf8');
@@ -205,7 +205,7 @@ console.log('both note interfaces display non-pushable scoped reminders');
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_note_draft_survives_refresh_only_in_same_session(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 const cr=fs.readFileSync(root+'/ext_cr_detail.js','utf8'),a=cr.indexOf('  function renderPlan('),b=cr.indexOf('  // ---- Evidence column panels ----',a);
 const selectors=['.crd-plan-input','.crd-note-scope','.crd-note-expiry','[data-act="note-push"]'];
@@ -224,7 +224,7 @@ console.log('note draft survives same-session refresh without crossing sessions'
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_note_save_result_reports_success_and_failure(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  const src=fs.readFileSync(root+'/ext_cr_boot.js','utf8'), a=src.indexOf("  on('cr:note-push'"),b=src.indexOf('  // Remove a queued note',a);
@@ -249,7 +249,7 @@ console.log('note draft survives same-session refresh without crossing sessions'
     @unittest.skipUnless(__import__("shutil").which("node"), "node required")
     def test_note_save_result_preserves_user_draft(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 const src=fs.readFileSync(root+'/ext_cr_detail.js','utf8'),a=src.indexOf('      ctx.on("cr:note-result"'),b=src.indexOf('\n      });',a);
 if(a<0||b<0)throw Error('note result listener missing');
@@ -275,7 +275,7 @@ console.log('save result preserves drafts safely');
     @unittest.skipUnless(__import__('shutil').which('node'), 'node required')
     def test_queue_boundaries_ignore_scoped_reminders(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),'aitracker','web')
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),'bob','web')
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  const app=fs.readFileSync(root+'/app.js','utf8'),a=app.indexOf('async function queueNoteAction('),b=app.indexOf('function copyNote(',a),calls=[];
@@ -292,7 +292,7 @@ console.log('save result preserves drafts safely');
     @unittest.skipUnless(__import__("shutil").which("node"),"node required")
     def test_scoped_actions_carry_scope_and_expiry(self):
         import subprocess
-        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"aitracker","web")
+        web=os.path.join(os.path.dirname(os.path.dirname(__file__)),"bob","web")
         script=r'''const fs=require('fs'),vm=require('vm');const root=process.argv[1];
 (async()=>{
  const src=fs.readFileSync(root+'/app.js','utf8'),a=src.indexOf('async function addNote()'),b=src.indexOf('async function pushNote(',a);

@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import pending
+from bob import pending
 from tests.pending_fixture import make_fixture, requires_git
 
 
@@ -140,7 +140,7 @@ class GhTests(unittest.TestCase):
         self.assertEqual(self.item(wts[0][0])["gh"]["state"], "skipped")
         json.loads(json.dumps(self.rep))                                          # string cache key round-trips
         self.assertTrue(all(isinstance(k, str) for k in self.rep["gh_cache"]))
-        from aitracker import config
+        from bob import config
         with open(config.PENDING_FILE, "w") as fh:
             json.dump(self.rep, fh)
         with mock.patch.object(pending, "GH_MAX_CALLS", 20):

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Tunnel management section of the Config dialog: GET /api/tunnel (masked default read),
 GET /api/tunnel/reveal (the one deliberate route that returns the raw credential), and
-POST /api/tunnel (stages an edit into config.json). See aitracker/config.py's "Tunnel
-management" section for the design rationale and aitracker/server.py's three routes.
+POST /api/tunnel (stages an edit into config.json). See bob/config.py's "Tunnel
+management" section for the design rationale and bob/server.py's three routes.
 
-Owned files for this feature: aitracker/config.py, aitracker/server.py,
-aitracker/web/ext_cr_dialogs.js, aitracker/web/ext_cr_dialogs.css, and this test file.
+Owned files for this feature: bob/config.py, bob/server.py,
+bob/web/ext_cr_dialogs.js, bob/web/ext_cr_dialogs.css, and this test file.
 
-TRACKER_AUTH is exported in the dev shell that runs this suite (it would otherwise make
+BOB_AUTH is exported in the dev shell that runs this suite (it would otherwise make
 every server call below 401 unless neutralised) -- same fix tests/test_integration.py's
 TestBasicAuth already uses: read-and-restore config.AUTH directly as a plain module
 attribute (it is read live by the Handler on every request) rather than touching the
@@ -23,8 +23,8 @@ import tempfile
 import threading
 import unittest
 
-import aitracker.config as config
-from aitracker import server as _server
+import bob.config as config
+from bob import server as _server
 
 
 def _get(port, path, cred=None):
@@ -79,7 +79,7 @@ class _TunnelServerCase(unittest.TestCase):
 
 
 class TestTunnelConfigNoAuth(_TunnelServerCase):
-    """No TRACKER_AUTH configured -- every route here is reachable with no credential,
+    """No BOB_AUTH configured -- every route here is reachable with no credential,
     same baseline TestBasicAuth.test_default_off_lets_all_through already establishes for
     every OTHER route."""
     _auth = ""
@@ -89,7 +89,7 @@ class TestTunnelConfigNoAuth(_TunnelServerCase):
         never guessed, never defaulted to something that looks configured.
 
         GET /api/tunnel is now config.tunnel_public() MERGED with tunnel.status() (the
-        runtime tunnel-switch feature -- see aitracker/tunnel.py), so the response carries
+        runtime tunnel-switch feature -- see bob/tunnel.py), so the response carries
         extra live-process keys (on/pid/started/expires/error/cloudflared/autostarted)
         alongside these four; this only pins the original masked-read subset, not the whole
         dict, so it doesn't churn every time that merged shape grows a field."""
@@ -102,7 +102,7 @@ class TestTunnelConfigNoAuth(_TunnelServerCase):
 
     def test_post_rejects_a_malformed_username(self):
         """3rd test bucket: validation rejects a malformed user:pass. A username containing
-        ':' would make the "user:pass" TRACKER_AUTH round trip ambiguous, so it's a 400,
+        ':' would make the "user:pass" BOB_AUTH round trip ambiguous, so it's a 400,
         and -- just as important -- nothing must reach disk on a rejected write."""
         st, body = _post(self.port, "/api/tunnel", {"key": "TUNNEL_USER", "value": "bad:name"})
         self.assertEqual(st, 400)
@@ -112,10 +112,10 @@ class TestTunnelConfigNoAuth(_TunnelServerCase):
     def test_post_rejects_an_unknown_key(self):
         """Defense in depth: TUNNEL_USER/TUNNEL_PASS live on their OWN allowlist
         (config.TUNNEL_EDITABLE), never config.EDITABLE -- confirms a bogus/foreign key
-        (including a literal "TRACKER_AUTH", which must never be writable from here either,
+        (including a literal "BOB_AUTH", which must never be writable from here either,
         same invariant test_selfcheck.py already pins for the general /api/config route)
         can't slip through this route."""
-        for bad_key in ("NOT_A_REAL_KEY", "TRACKER_AUTH", "PORT"):
+        for bad_key in ("NOT_A_REAL_KEY", "BOB_AUTH", "PORT"):
             with self.subTest(key=bad_key):
                 st, body = _post(self.port, "/api/tunnel", {"key": bad_key, "value": "x"})
                 self.assertEqual(st, 400)
@@ -179,7 +179,7 @@ class TestTunnelConfigNoAuth(_TunnelServerCase):
 
     def test_tunnel_user_defaults_from_current_auth_when_nothing_staged(self):
         """No override in config.json yet -- the dialog's first paint should reflect
-        whatever TRACKER_AUTH is ALREADY active, not a blank field next to an unlocked
+        whatever BOB_AUTH is ALREADY active, not a blank field next to an unlocked
         padlock. (config.AUTH is a plain module global here, same idiom as MAX_TERMS.)"""
         config.AUTH = "carol:hunter2"
         try:
@@ -194,7 +194,7 @@ class TestTunnelConfigNoAuth(_TunnelServerCase):
 
 
 class TestTunnelConfigWithAuth(_TunnelServerCase):
-    """TRACKER_AUTH is configured -- proves the reveal/write routes are gated by the app's
+    """BOB_AUTH is configured -- proves the reveal/write routes are gated by the app's
     own existing auth exactly like every other route, per requirement 7 (a bypass here would
     be a genuine hole, not a cosmetic gap)."""
     _auth = "opuser:opsecret"     # the CURRENT login credential, deliberately different from
@@ -203,7 +203,7 @@ class TestTunnelConfigWithAuth(_TunnelServerCase):
 
     def _stage(self):
         # Authenticated as the current operator -- staging a DIFFERENT, new credential for
-        # the tunnel (the thing a restart would later promote to TRACKER_AUTH).
+        # the tunnel (the thing a restart would later promote to BOB_AUTH).
         st, _ = _post(self.port, "/api/tunnel", {"key": "TUNNEL_USER", "value": "bob"}, cred=self._auth)
         self.assertEqual(st, 200)
         st, _ = _post(self.port, "/api/tunnel", {"key": "TUNNEL_PASS", "value": "h4x0r"}, cred=self._auth)
@@ -245,7 +245,7 @@ class TestTunnelConfigWithAuth(_TunnelServerCase):
 
 class TestTunnelSwitchUIWiring(unittest.TestCase):
     """Browser-side pin for the Tunnel switch (Config dialog's Tunnel tab,
-    aitracker/web/ext_cr_dialogs.js + .css): the ASSEMBLED page (aitracker.page.build_page(),
+    bob/web/ext_cr_dialogs.js + .css): the ASSEMBLED page (bob.page.build_page(),
     same "inlined at serve time" idiom every other test in this repo that inspects real
     markup uses -- see tests/test_cr_rail_toggle.py's _read_page()) must actually wire the
     switch to POST /api/tunnel/ctl, expose it as an accessible control, and never gate it
@@ -255,7 +255,7 @@ class TestTunnelSwitchUIWiring(unittest.TestCase):
     accidental `if (location.hostname === 'localhost')` guard would quietly break."""
 
     def test_ctl_call_and_switch_aria_label_present_with_no_hostname_gate_nearby(self):
-        from aitracker import page as _page
+        from bob import page as _page
         html = _page.build_page()
 
         self.assertIn("/api/tunnel/ctl", html,

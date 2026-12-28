@@ -30,7 +30,7 @@ timeline. Must still update on every poll and degrade cleanly (hidden, empty)
 when there is no "now" line.
 
 Idiom for the functional half: copied from tests/test_cr_timeline.py -- build
-the REAL assembled page (aitracker.page.build_page()), extract the inlined
+the REAL assembled page (bob.page.build_page()), extract the inlined
 <script> bundle, execute it in Node under a minimal stub DOM, then reach into
 window.CR.detail._internal for the exported pure derivations (stateOf/
 detailIsWorking/renderLiveEntry all operate on plain data + a tiny node stub,
@@ -51,7 +51,7 @@ import unittest
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_TESTS_DIR)
-_WEB = os.path.join(_ROOT, "aitracker", "web")
+_WEB = os.path.join(_ROOT, "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 
 sys.path.insert(0, _ROOT)
@@ -65,7 +65,7 @@ def _read_web_file(name):
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

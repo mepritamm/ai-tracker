@@ -16,7 +16,7 @@ from tests.test_working_glow_board import (
 
 NOW = 1_800_000_000
 MARK = "===PENDING_BOARD_JSON==="
-_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "aitracker", "web")
+_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bob", "web")
 
 _PRE = r"""
 window.localStorage.setItem('tracker.ui', 'next');

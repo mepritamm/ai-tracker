@@ -1,10 +1,10 @@
-"""Model picker (aitracker/models.py): the env prefix, catalog, launch record, wrapper scan, resume seam and launch.
+"""Model picker (bob/models.py): the env prefix, catalog, launch record, wrapper scan, resume seam and launch.
 Everything runs against temp dirs repointed through the late-bound config.NAME paths; wrappers are stub scripts.
 No real claude / wrapper / LiteLLM is ever started, and no key value appears anywhere."""
 import json, os, shlex, shutil, tempfile, unittest
 from unittest import mock
 
-from aitracker import config, models
+from bob import config, models
 
 
 class _Base(unittest.TestCase):
@@ -307,7 +307,7 @@ class TestModelsRoute(_Wrappers):
 
     def test_route_shape_ro_and_cross_site(self):
         import http.client
-        from aitracker import server
+        from bob import server
         self.wrapper("claude-mix", MIX_TEXT)
         models.discover(refresh=True, wait=True)
         st, j = self.case._get_json("/api/models")
@@ -322,8 +322,8 @@ class TestModelsRoute(_Wrappers):
 
 
 # ---- S3: the resume seam ------------------------------------------------------------------------------------
-from aitracker import registry, term_gate, term_launch, term_vt     # noqa: E402
-from aitracker.providers import claude as _claude                    # noqa: E402
+from bob import registry, term_gate, term_launch, term_vt     # noqa: E402
+from bob.providers import claude as _claude                    # noqa: E402
 
 SID, SID2 = "aaaaaaaa-1111-2222-3333-444444444444", "bbbbbbbb-1111-2222-3333-444444444444"
 
@@ -421,7 +421,7 @@ class TestResume(_Resume):
         self.assertIsNone(registry.resume_cmd(SID, "claude-opus-5-5"))       # unusable wrapper = "not available", as today
 
     def test_daemon_row_command_uses_sidecar(self):
-        from aitracker import agent_cli as ac
+        from bob import agent_cli as ac
         self.route("dmn")
         models.record_session("dmn", self.mix_path, {"implementer": "or-high"}, "/tmp")
         run = {"id": "dmn", "pid": 5, "version": "2.1.300", "kind": "bg", "entrypoint": "cli", "job": "ab12",
@@ -435,7 +435,7 @@ class TestResume(_Resume):
         self.assertIn(self.mix_path, term_vt._daemon_commands("ab12", "dmn")[1])
 
     def test_daemon_and_agent_commands_never_plain_for_missing_wrapper(self):
-        from aitracker import agent_cli as ac
+        from bob import agent_cli as ac
         gone = os.path.join(self.bin, "claude-gone")
         models.record_session("dmn2", gone, {"implementer": "or-high"}, "/tmp")
         self.assertFalse(any("claude --resume" in c for c in term_vt._daemon_commands("abcd", "dmn2")))
@@ -751,7 +751,7 @@ HAIKU_YAML = YAML_TEXT.replace("  - model_name: or-high", """  - model_name: cla
     litellm_params: { model: anthropic/claude-haiku-5-5 }
   - model_name: or-high""", 1)
 OWN_SETTINGS_MIX = MIX_TEXT.replace('claude "$@"', 'claude "$@" --settings "$D/settings.json"')
-from aitracker import gateway                                         # noqa: E402
+from bob import gateway                                         # noqa: E402
 
 
 class TestSessionFlags(_Resume):

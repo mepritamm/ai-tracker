@@ -1,5 +1,5 @@
 """Regression tests for FOUR later changes layered on top of the control-room
-session rail (aitracker/web/ext_cr_board.js, ext_cr_detail.js):
+session rail (bob/web/ext_cr_board.js, ext_cr_detail.js):
 
 1. RAIL CAP. `renderSessionRows(container, sessions, now, opts)` gained an
    `opts.limit` branch: it keeps ALL of `order.pinned` and slices
@@ -87,7 +87,7 @@ NOW = 1_700_000_000  # fixed epoch seconds, matches tests/test_cr_logic.py's own
 
 
 def _read_page():
-    from aitracker import page
+    from bob import page
     return page.build_page()
 
 

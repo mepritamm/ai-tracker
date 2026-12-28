@@ -2,7 +2,7 @@
 
 Claude Code's OWN CLI refuses a plain `claude --resume <sid>` against a session it
 considers "currently running as a background agent (bg)." -- that refusal happens
-inside the `claude` binary itself, not in ai-tracker. docs/claude-resume-command-matrix.md
+inside the `claude` binary itself, not in bob. docs/claude-resume-command-matrix.md
 (live PTY tests against the real CLI) found this refusal fires for EVERY background-agent
 status tested ("blocked" and "done" alike, not just "running"), independent of recency.
 
@@ -47,9 +47,9 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_gate, term_launch, term_vt
-from aitracker import gateway
-from aitracker.providers import claude as _claude
+from bob import config, term_gate, term_launch, term_vt
+from bob import gateway
+from bob.providers import claude as _claude
 
 
 def _write_session(sid, entrypoint=None, session_kind=None, age_seconds=5, cwd="/tmp"):
@@ -149,15 +149,15 @@ class TestTranscriptClassifierNoLongerReachableFromTheFastPath(_ResumeArgvBase):
         self.assertFalse(hasattr(term_gate, "is_bg_agent"))
 
     def test_registry_has_no_is_bg_agent(self):
-        from aitracker import registry
+        from bob import registry
         self.assertFalse(hasattr(registry, "is_bg_agent"))
 
     def test_provider_base_has_no_is_bg_agent(self):
-        from aitracker.providers.base import Provider
+        from bob.providers.base import Provider
         self.assertFalse(hasattr(Provider, "is_bg_agent"))
 
     def test_claude_provider_has_no_is_bg_agent(self):
-        from aitracker.registry import ClaudeProvider
+        from bob.registry import ClaudeProvider
         self.assertFalse(hasattr(ClaudeProvider, "is_bg_agent"))
 
     def test_badge_classifier_is_unaffected(self):
@@ -367,7 +367,7 @@ class TestRefusalAndMissingTranscriptMarkers(unittest.TestCase):
         """The OTHER half of the bug: a correct matcher still can't fire if the watcher has
         already given up. Every other backstop test mocks BACKSTOP_WINDOW down to keep the
         suite fast, so this is the only thing pinning the shipped value."""
-        from aitracker import term_vt
+        from bob import term_vt
         self.assertGreater(term_vt.BACKSTOP_WINDOW, self.MEASURED_REFUSAL_EXIT_SECONDS * 2,
                            "BACKSTOP_WINDOW must leave real headroom over a cold-start refusal")
 
@@ -468,7 +468,7 @@ class _FakeHandler:
 class TestForkRetryKeepsResumePick(unittest.TestCase):
     def test_fork_retry_keeps_resume_pick(self):
         from tests.test_models import _Launch, MIX_TEXT, SID
-        from aitracker import models
+        from bob import models
         fixture = _Launch(methodName="runTest")
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)

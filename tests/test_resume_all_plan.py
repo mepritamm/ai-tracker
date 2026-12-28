@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Resume-all R2: term_vt._ra_need and resume_all_plan (T8, T9).
-Run: unset TRACKER_AUTH; python3 -m unittest -q tests.test_resume_all_plan"""
+Run: unset BOB_AUTH; python3 -m unittest -q tests.test_resume_all_plan"""
 import types
 import unittest
 from unittest import mock
 
-from aitracker import config, gateway, term_gate, term_vt
+from bob import config, gateway, term_gate, term_vt
 from tests.test_resume_all_jobs import FakeTV, row
 
 
@@ -125,8 +125,8 @@ class FastCwd(unittest.TestCase):
         import os
         import shutil
         import tempfile
-        from aitracker import registry
-        from aitracker.providers import claude
+        from bob import registry
+        from bob.providers import claude
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         new = os.path.join(d, "new")

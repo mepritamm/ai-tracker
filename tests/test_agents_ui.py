@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 _JS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                   "aitracker", "web", "ext_cr_dialogs.js")
+                   "bob", "web", "ext_cr_dialogs.js")
 
 
 def _src():
@@ -79,8 +79,8 @@ class AgentsUiTest(unittest.TestCase):
     def test_every_field_the_ui_reads_is_emitted_by_the_server(self):
         """Field fit: each `x.field` the Agents code reads is a key of the dict the server really emits
         (agent_cli's own functions, fake term_vt/provider rows). A renamed server key goes red here."""
-        from aitracker import agent_cli as ac
-        from aitracker.providers import claude as _claude
+        from bob import agent_cli as ac
+        from bob.providers import claude as _claude
         code = _agents_code(_src())
         reads = {}
         for var, name in re.findall(r"(?<![\w.])(a|c|o|i|j|job|plan|st)\.([a-z_]+)", code):

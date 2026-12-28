@@ -10,9 +10,9 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker.providers import claude
-from aitracker.providers.claude import (agent_detail, child_agent_sessions, list_sessions,
+from bob import config
+from bob.providers import claude
+from bob.providers.claude import (agent_detail, child_agent_sessions, list_sessions,
                                         parse_agents, parse_session)
 
 STOP = {"type": "attachment", "attachment": {"type": "hook_success", "hookName": "SubagentStop",
@@ -381,7 +381,7 @@ class TestListAndDetail(unittest.TestCase):
 
     def test_auggie_list_rows_emit_zero(self):
         import inspect
-        from aitracker.providers import auggie, augment_ext
+        from bob.providers import auggie, augment_ext
         for mod in (auggie, augment_ext):
             self.assertIn('"agent_files_n": 0', inspect.getsource(mod), mod.__name__)
 

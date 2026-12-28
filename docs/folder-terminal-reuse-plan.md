@@ -211,7 +211,7 @@ None. List rows for spare shells gain `folder:true` alongside `overflow:true`. `
 | `test_spare_shell_not_reused_when` (viewer, dirty, busy, pending, starting, closing) | Mutation-proved after Step 3 |
 | `test_dedicated_overflow_is_never_a_candidate` | Mutation: remove the `folder` check |
 | `test_live_repl_pid` (interactive, bg ignored, dead pid, procStart mismatch, malformed JSON) | No function |
-| `test_resume_held_outside_tracker_refuses_409` | Types today |
+| `test_resume_held_outside_bob_refuses_409` | Types today |
 | `test_resume_attaches_to_pty_whose_foreground_is_the_holder` | Types a second REPL today |
 | `test_thin_client_short_table` | No function |
 | `test_resume_swaps_unwatched_thin_client` (killpg SIGTERM, typed line, no spawn) | `spawn` called today |
@@ -227,7 +227,7 @@ Integration: `TestFolderReuseEndToEnd` in tests/test_integration.py (server setu
 - `test_half_typed_line_is_left_alone`
 
 ### Live proof
-Worktree server on :8799 with `TRACKER_TERMINAL=1 TRACKER_AUTH=u:p`. Scratch folder, `--model haiku`. Never touch :8790/:8787. Stop by PID. Clean up with `claude stop`/`claude rm` for scratch sessions only.
+Worktree server on :8799 with `BOB_TERMINAL=1 BOB_AUTH=u:p`. Scratch folder, `--model haiku`. Never touch :8790/:8787. Stop by PID. Clean up with `claude stop`/`claude rm` for scratch sessions only.
 - L1: open bg A, no viewer, open bg B: same tty; B's client in `ps`; A's REPL alive; transcript not truncated. Reopen A: same tty, list length 1.
 - L2: hold `curl -N` on the screen stream, open B: new tty; A's client pid unchanged.
 - L3: standalone C in the folder shell, open A: new tty; C's pid unchanged.
@@ -461,7 +461,7 @@ Client: `test_both_renderers_report_closed_stream` in tests/test_term_vt_client.
 `_selfcheck` (tests/test_selfcheck.py after 919): `_continued_in` on a temp transcript (marker yes; marker then user no); `_thin_client_short` with mocked `subprocess.run`.
 
 ### Live proof on :8799
-`TRACKER_TERMINAL=1 TRACKER_AUTH=u:p`, stop by PID, `mktemp -d` scratch folder, `--model haiku`. The daemon (pid 19353) is shared: capture each short; `claude stop`/`rm` only those; never `respawn` or daemon commands. Run L1 in both renderers.
+`BOB_TERMINAL=1 BOB_AUTH=u:p`, stop by PID, `mktemp -d` scratch folder, `--model haiku`. The daemon (pid 19353) is shared: capture each short; `claude stop`/`rm` only those; never `respawn` or daemon commands. Run L1 in both renderers.
 - L1 real browser click: modal on A, click B. Same tty, banner names A, A's REPL pid unchanged, transcript not truncated; record flip time, flip 3 times (expected ~3–4s warm, 12–15s cold).
 - L2 mid-tool flip: result recorded, no "[Request interrupted".
 - L3 watched: second tab on A, open B: new tty; A's client pid unchanged.

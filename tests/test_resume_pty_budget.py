@@ -3,7 +3,7 @@ terminal running S and no shell beyond the one root shell hosting it. A cold Res
 root shell, claims it and types claude into it once it settles (the pre-S3 deferred path); /login stays
 dedicated; slots are reserved atomically under `_LOCK` so a burst never overshoots MAX_TERMS; and
 `_RESUME_SPAWNING` collapses two simultaneous openers of one session. Fake spawns throughout.
-Run: unset TRACKER_AUTH first."""
+Run: unset BOB_AUTH first."""
 import os
 import shlex
 import threading
@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config, term_vt
+from bob import config, term_vt
 from tests.test_open_pty_at_root import SHELL, _Base, _H, contextlib_stack
 
 

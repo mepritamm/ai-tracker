@@ -5,10 +5,10 @@ import time
 import unittest
 from unittest import mock
 
-from aitracker import config
-from aitracker.providers.claude import ClaudeProvider
-from aitracker.providers.auggie import AuggieProvider
-from aitracker.providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
+from bob import config
+from bob.providers.claude import ClaudeProvider
+from bob.providers.auggie import AuggieProvider
+from bob.providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 
 
 class ProviderIndexTests(unittest.TestCase):

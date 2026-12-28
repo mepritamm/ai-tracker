@@ -15,7 +15,7 @@ except ImportError:  # run as a bare file
     from test_cr_dialogs_pending_rows import _HARNESS as _ROWS_HARNESS
 
 _WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "aitracker", "web")
+                    "bob", "web")
 _HAS_NODE = shutil.which("node") is not None
 _DOM = _ROWS_HARNESS[:_ROWS_HARNESS.index("// server state the stubbed fetch")]
 

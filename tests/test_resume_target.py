@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from aitracker import config
-from aitracker.providers import claude
+from bob import config
+from bob.providers import claude
 
 
 class ResumeTargetTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class ResumeTargetTests(unittest.TestCase):
         self.assertEqual(claude.resume_target('original'), {'action': 'resume', 'sid': 'job-id', 'short': '', 'why': 'job-conversation', 'from': 'original', 'job_short': 'beef1234'})
 
     def test_job_own_identity_beats_earlier_resume_session_match(self):
-        from aitracker import models, term_gate
+        from bob import models, term_gate
         self.moved()
         self.transcript('job-id', {'type': 'assistant'})
         self.job('aaaa1111', sessionId='other', resumeSessionId='job-id', respawnFlags=['--settings', '/wrong.json'])
@@ -73,7 +73,7 @@ class ResumeTargetTests(unittest.TestCase):
         self.assertEqual(opts, {'choice': '/right-wrapper'})
 
     def test_moved_from_uses_original_session_wrapper_when_job_has_no_record(self):
-        from aitracker import models, term_gate
+        from bob import models, term_gate
         original = '11111111-2222-4333-8444-555555555555'
         self.transcript(original, {'type': 'user'})
         self.job('1704ed85', sessionId='job-id', movedFromSessionId=original)

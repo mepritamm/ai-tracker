@@ -11,7 +11,7 @@ already established for PINNED, extended here to the other five states plus the 
 control-room-only tokens (--state-working, --glow-working) the sibling board/rail/detail
 work consumes.
 
-Idiom: static CSS-source checks against the assembled page (aitracker.page.build_page()),
+Idiom: static CSS-source checks against the assembled page (bob.page.build_page()),
 same as tests/test_state_colors.py -- no node needed, this is pure custom-property text.
 
 Every assertion here is proven load-bearing (not a tautology matching a comment) by rsync'ing
@@ -23,7 +23,7 @@ file itself only needs to pass against the real, fixed worktree.
 import re
 import unittest
 
-from aitracker.page import build_page
+from bob.page import build_page
 
 
 def _style_block(html):

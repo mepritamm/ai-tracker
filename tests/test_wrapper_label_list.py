@@ -3,8 +3,8 @@ import os
 import threading
 from unittest import mock
 
-from aitracker import config, models, registry
-from aitracker.providers import claude
+from bob import config, models, registry
+from bob.providers import claude
 from tests.test_models import _Resume, SID, OR_TEXT
 
 

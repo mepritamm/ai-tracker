@@ -7,8 +7,8 @@ import os
 import tempfile
 import unittest
 
-from aitracker import config
-from aitracker.providers.augment_ext import (
+from bob import config
+from bob.providers.augment_ext import (
     AugmentVscodeProvider, AugmentCursorProvider,
     _decode_folder, _files_touched, _resolve_subtasks, _title_for)
 
