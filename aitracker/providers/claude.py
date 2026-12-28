@@ -3617,7 +3617,8 @@ def _tp_step(state, raw, line_no):
                     if fp and isinstance(fp, str):
                         e = files.setdefault(fp, {"path": fp, "ops": 0, "created": True})
                         e["ops"] += 1; e["last"] = ts; e["created"] = True
-                    pev = plans.plan_event("Write", inp, ts, cwd=o.get("cwd"))
+                    pev = plans.plan_event("Write", inp, ts, cwd=o.get("cwd")) \
+                        if o.get("type") not in _BLOB_TYPES else None
                     if pev:
                         pev["id"] = bid
                         state["plan_events"].append(pev)
@@ -3627,7 +3628,8 @@ def _tp_step(state, raw, line_no):
                         e = files.setdefault(fp, {"path": fp, "ops": 0, "created": False})
                         e["ops"] += 1; e["last"] = ts
                     pev = plans.plan_event(name if name in ("Edit", "MultiEdit") else "Edit",
-                                           inp, ts, cwd=o.get("cwd"))
+                                           inp, ts, cwd=o.get("cwd")) \
+                        if o.get("type") not in _BLOB_TYPES else None
                     if pev:
                         pev["id"] = bid
                         state["plan_events"].append(pev)
@@ -3641,7 +3643,8 @@ def _tp_step(state, raw, line_no):
                     cmds.append({"id": bid, "t": ts, "cmd": c[:200], "kind": k})
                     if c:
                         bash_cmd_text[bid] = c[:60]  # for fail_cmd above, same [:60] as _tail_scan's
-                    pev = plans.plan_event("Bash", inp, ts, cwd=o.get("cwd"))
+                    pev = plans.plan_event("Bash", inp, ts, cwd=o.get("cwd")) \
+                        if o.get("type") not in _BLOB_TYPES else None
                     if pev:
                         pev["id"] = bid
                         state["plan_events"].append(pev)

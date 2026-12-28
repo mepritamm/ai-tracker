@@ -302,30 +302,39 @@ def _apply_events(db, doc, sid, who, events):
 def _plan_line(raw, pending):
     """Cheap prefilter for the one-time backfill: only a line that can carry a repo-plan
     tool_use, or a tool_result that closes one already pending, is parsed."""
-    if b'.md"' in raw:
+    if b'.md' in raw and (b'"Write"' in raw or b'"Edit"' in raw
+                          or b'"MultiEdit"' in raw or b'"Bash"' in raw):
         return True
     uses = pending.get('uses') if isinstance(pending, dict) else None
     return bool(uses) and b'"tool_result"' in raw and \
         any(isinstance(v, dict) and v.get('plan') for v in uses.values())
 
 
-def _backfill_plans(db, max_bytes, deadline):
+def _backfill_plans(db, max_bytes, deadline, record_budget=None):
     """One-time pass: fill the `plans` rollup for transcripts the live sweep already read,
     within this sweep's own byte/time budget. Cursor in cache_meta."""
-    docs = db.execute('SELECT doc, sid, path, offset FROM ucur ORDER BY doc').fetchall()
+    if max_bytes < (1 << 20):
+        return 0                         # too little left to advance a cursor safely
+    docs = db.execute('SELECT doc, sid, provider, path, offset FROM ucur ORDER BY doc').fetchall()
     if not docs:
         db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_done','1')")
         return 0
     from .providers import claude as _claude
     blobs = getattr(_claude, '_BLOB_TYPES', ())
     meta = dict(db.execute("SELECT key,value FROM cache_meta WHERE key IN "
-                           "('plans_backfill_doc','plans_backfill_off')"))
+                           "('plans_backfill_doc','plans_backfill_off','plans_backfill_done')"))
+    if meta.get('plans_backfill_done') == '1':
+        return 0                         # already complete: never re-read the corpus
     start_doc = meta.get('plans_backfill_doc')
     off = int(meta.get('plans_backfill_off') or 0)
     at = next((i for i, r in enumerate(docs) if r[0] == start_doc), 0)
     used = 0
     while at < len(docs):
-        doc, sid, path, end = docs[at]
+        doc, sid, provider, path, end = docs[at]
+        if provider != '':               # only Claude transcripts carry repo-plan writes
+            at += 1
+            off = 0
+            continue
         if off >= end:
             at += 1
             off = 0
@@ -352,6 +361,11 @@ def _backfill_plans(db, max_bytes, deadline):
                 except StopIteration:
                     break
                 used += len(raw) + 1
+                if record_budget is not None and len(raw) + 1 > record_budget:
+                    number += 1
+                    if used >= max_bytes or time.monotonic() >= deadline:
+                        break
+                    continue
                 if _plan_line(raw, pending):
                     try:
                         row = json.loads(raw.decode('utf-8'))
@@ -366,17 +380,20 @@ def _backfill_plans(db, max_bytes, deadline):
                     break
         finally:
             fh.close()
-        off = pos
+        off = max(off, pos)              # the look-back window never moves the cursor back
         if off >= end:
             at += 1
+            if at >= len(docs):
+                break                    # last document done: keep the cursor at its end
             off = 0
         else:
             break                            # budget/deadline hit mid-document
-    db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_doc',?)",
-               (docs[at][0] if at < len(docs) else '',))
-    db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_off',?)",
-               (str(off),))
-    if at >= len(docs):
+    if at < len(docs):
+        db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_doc',?)",
+                   (docs[at][0],))
+        db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_off',?)",
+                   (str(off),))
+    else:
         db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_done','1')")
     return used
 
@@ -497,7 +514,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             if next_at is not None:
                 _NEXT = next_at
             try:
-                remaining -= _backfill_plans(db, max(0, remaining), deadline)
+                remaining -= _backfill_plans(db, max(0, remaining), deadline, record_budget)
             except Exception:
                 pass  # best-effort backfill: the live sweep already covers new lines
             skipped = db.execute('SELECT COUNT(*) FROM oversized').fetchone()[0]

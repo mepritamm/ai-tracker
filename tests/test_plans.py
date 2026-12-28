@@ -186,6 +186,14 @@ class PlanEventTests(_Env):
         self.assertTrue(ev["append"])
         self.assertEqual(ev["body"], "more\n")
 
+    def test_bash_heredoc_body_and_unrelated_sed_are_not_writes(self):
+        # A redirect inside a heredoc BODY is text, and a plan merely read in another
+        # `&&` segment is not the target of an in-place edit.
+        for cmd in ("cat > notes.md <<'EOF'\n# Notes\n> PLAN.md is the source of truth\nEOF",
+                    "sed -i '' 's/a/b/' src/x.py && cat reports/PLAN-x.md"):
+            self.assertIsNone(plans._bash_plan_write(cmd, "/repo"), cmd)
+            self.assertIsNone(plans.plan_event("Bash", {"command": cmd}, "t", cwd="/repo"), cmd)
+
     def test_non_plan_and_malformed(self):
         self.assertIsNone(plans.plan_event("Write", {"file_path": "/tmp/x.md", "content": "x"}, "t"))
         self.assertIsNone(plans.plan_event("Write", {"file_path": ["x"]}, "t"))
@@ -956,6 +964,41 @@ class RepoPlanTests(_Env):
         self.assertTrue(plan["file_missing"])
         self.assertFalse(plan["edited_outside"])
 
+    def test_relative_rejected_edit_after_reply_is_replied(self):
+        # `files` keys a relative path; the exclude set holds the absolute plan path.
+        base = time.time() - 100
+        body = "# P\n\none\n"
+        p = self.repo_file(body, "PLAN-rel.md", "reports")
+        os.utime(p, (base + 5, base + 5))
+        rel_row = {"type": "assistant", "timestamp": iso(base + 30), "sessionId": SID,
+                   "cwd": self.repo,
+                   "message": {"role": "assistant", "content": [
+                       {"type": "tool_use", "id": "e1", "name": "Edit",
+                        "input": {"file_path": "reports/PLAN-rel.md",
+                                  "old_string": "zzz", "new_string": "two"}}]}}
+        rows = [user("plan it", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body}, iso(base + 5)),
+                user("go", iso(base + 20)),
+                rel_row,
+                tool_error("e1", iso(base + 31))]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertEqual(plan["status"], "replied")
+
+    def test_gone_repo_plan_without_body_falls_back_to_draft(self):
+        # The newest candidate is a vanished repo file with no rebuildable body; the
+        # readable draft must still open instead of the session showing no plan.
+        base = time.time() - 100
+        draft = self.write_plan("# Draft\n\nbody\n", mtime=base + 10)
+        gone = os.path.join(self.repo, "wt", "PLAN-x.md")
+        rows = [user("go", iso(base)),
+                tool_use("Edit", {"file_path": gone, "old_string": "a", "new_string": "b"},
+                         iso(base + 50), tid="e1"),
+                _ok_result("e1", iso(base + 51))]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["kind"], "draft")
+        self.assertEqual(plan["path"], draft)
+
     def test_relative_path_resolves_against_line_cwd(self):
         base = time.time() - 100
         body = "# Rel\n"
@@ -1058,6 +1101,44 @@ class RepoPlanTests(_Env):
                 tool_use("Write", {"file_path": p, "content": "# x\n"}, iso(base + 5))]
         self.assertIsNone(self.parse(self.transcript(rows))["plan"])
 
+    def test_blob_copy_of_a_plan_write_is_not_a_revision(self):
+        # The api-request-blob copy of a tool call repeats the same id with no timestamp;
+        # it must not become an extra bodyless revision.
+        base = time.time() - 100
+        body1, body2 = "# D\n\none\n", "two\n"
+        p = self.repo_file(body1 + body2, "PLAN-blob.md", "reports")
+        cmd = "cat >> %s <<'EOF'\n%sEOF" % (p, body2)
+        blob = {"type": "api-request-blob",
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "b1", "name": "Bash",
+                     "input": {"command": cmd}}]}}
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body1}, iso(base + 10)),
+                tool_use("Bash", {"command": cmd}, iso(base + 20), tid="b1"),
+                _ok_result("b1", iso(base + 21)),
+                blob]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertEqual(len(plan["revisions"]), 2)
+        self.assertTrue(all(r["t"] for r in plan["revisions"]))
+
+    def test_symlinked_parent_into_claude_home_is_refused(self):
+        # A repo path whose parent symlinks into ~/.claude passes the string check but
+        # must still not be read as a repo plan.
+        base = time.time() - 100
+        hd = os.path.join(config.CLAUDE_HOME, "skills", "x")
+        os.makedirs(hd, exist_ok=True)
+        with open(os.path.join(hd, "PLAN.md"), "w") as fh:
+            fh.write("# secret\n")
+        try:
+            os.symlink(os.path.join(config.CLAUDE_HOME, "skills"),
+                       os.path.join(self.repo, "skills"))
+        except OSError:
+            self.skipTest("no symlinks")
+        p = os.path.join(self.repo, "skills", "x", "PLAN.md")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": "# secret\n"}, iso(base + 5))]
+        self.assertIsNone(self.parse(self.transcript(rows))["plan"])
+
     def test_repo_plan_write_is_not_building(self):
         # A rejected Edit to the plan after the reply still lands in the `files` list;
         # it must not read as the session "building" work on it.
@@ -1130,11 +1211,13 @@ class RepoPlanTests(_Env):
                 tool_error("w1", iso(base + 1)),
                 _write_row("w2", p, iso(base + 2)),
                 _ok_result("w2", iso(base + 3)),
-                blob]
+                blob,
+                _ok_result("w3", iso(base + 4))]
         path = write_jsonl(os.path.join(self.tmp, "usage.jsonl"), rows)
         got, _pending, events, restart = C._usage_events_claude(
             path, 0, {}, 1 << 20, time.monotonic() + 2, 1 << 20)
         self.assertFalse(restart)
+        self.assertEqual(2, len([e for e in events if e.get("kind") == "tool"]))
         plans_ev = [e for e in events if e.get("kind") == "plan"]
         self.assertEqual([(e["path"], e["time"]) for e in plans_ev], [(p, _ts_back(base + 2))])
         with usage_acc._transaction() as db:

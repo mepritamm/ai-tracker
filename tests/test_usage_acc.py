@@ -982,5 +982,73 @@ class ArtifactRollupTests(unittest.TestCase):
         self.assertGreater(usage_acc.ARTS_SEQ, self._seq)
 
 
+@unittest.skipUnless(usage_acc.sqlite3 is not None, 'SQLite unavailable')
+class PlanBackfillTests(unittest.TestCase):
+    """The one-time `_backfill_plans` pass that fills the `plans` rollup."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = mock.patch.object(config, 'INDEX_DB', os.path.join(self.tmp.name, 'index.db'))
+        p.start(); self.addCleanup(p.stop)
+        self.plan = os.path.join(self.tmp.name, 'repo', 'PLAN-b.md')
+
+    def _transcript(self, rows):
+        path = os.path.join(self.tmp.name, 't.jsonl')
+        with open(path, 'w') as f:
+            for r in rows:
+                f.write(json.dumps(r) + '\n')
+            f.write('x' * 4000 + '\n')          # padding so the cursor lands mid-file
+        return path
+
+    def _seed(self, db, path):
+        size = os.path.getsize(path)
+        db.execute('INSERT OR REPLACE INTO ucur(doc,sid,provider,who,path,dev,ino,size,'
+                   'mtime_ns,offset,pending_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                   ('d1', 's1', '', '', path, 0, 0, size, 0, size, '{}'))
+
+    def _bash_plan_rows(self):
+        cmd = "cat > %s <<'EOF'\n# x\nEOF" % self.plan
+        return [_use('b1', 'Bash', '2026-07-13T12:00:00Z', {'command': cmd}),
+                _res('2026-07-13T12:00:01Z', 'b1', '')]
+
+    def test_backfill_runs_once_then_stops(self):
+        path = self._transcript(self._bash_plan_rows())
+        with usage_acc._transaction() as db:
+            self._seed(db, path)
+            used = usage_acc._backfill_plans(db, 50 << 20, time.monotonic() + 2)
+            meta = dict(db.execute("SELECT key,value FROM cache_meta "
+                                   "WHERE key LIKE 'plans_backfill%'"))
+        self.assertGreater(used, 0)
+        self.assertEqual('1', meta.get('plans_backfill_done'))
+        with usage_acc._transaction() as db:
+            with mock.patch('builtins.open',
+                            side_effect=AssertionError('backfill re-read after done')):
+                self.assertEqual(0, usage_acc._backfill_plans(
+                    db, 50 << 20, time.monotonic() + 2))
+
+    def test_backfill_cursor_does_not_move_backwards(self):
+        path = self._transcript([])
+        size = os.path.getsize(path)
+        saved = size - 10
+        with usage_acc._transaction() as db:
+            self._seed(db, path)
+            db.execute("INSERT OR REPLACE INTO cache_meta(key,value) "
+                       "VALUES('plans_backfill_doc','d1')")
+            db.execute("INSERT OR REPLACE INTO cache_meta(key,value) "
+                       "VALUES('plans_backfill_off',?)", (str(saved),))
+            usage_acc._backfill_plans(db, 100, time.monotonic() + 2)
+            off = int(dict(db.execute("SELECT key,value FROM cache_meta "
+                                      "WHERE key='plans_backfill_off'"))['plans_backfill_off'])
+        self.assertGreaterEqual(off, saved)
+
+    def test_backfill_counts_a_bash_heredoc_plan_write(self):
+        # `cat > PLAN.md <<'EOF'` serialises as `.md <<`, which the old `.md"` prefilter missed.
+        path = self._transcript(self._bash_plan_rows())
+        with usage_acc._transaction() as db:
+            self._seed(db, path)
+            usage_acc._backfill_plans(db, 50 << 20, time.monotonic() + 2)
+        self.assertEqual({self.plan}, {p for p, _ in usage_acc.plan_paths_by_session()['s1']})
+
+
 if __name__ == '__main__':
     unittest.main()

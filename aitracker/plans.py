@@ -323,7 +323,29 @@ def _bash_plan_write(command, cwd=None):
         return None
     base = None if re.search(r"(?:^|[;&|]\s*)cd\s", command) else cwd
     lines = command.split("\n")
+    # A redirect inside a heredoc BODY is text, not a write: skip body lines up to the tag.
+    in_body = set()
+    end = -1
     for i, line in enumerate(lines):
+        if i <= end:
+            in_body.add(i)
+            continue
+        hm = _HEREDOC_RE.search(line)
+        if not hm:
+            continue
+        tag = hm.group(2)
+        strip_tabs = "<<-" in line[hm.start():hm.start() + 4]
+        for j in range(i + 1, len(lines)):
+            in_body.add(j)
+            probe = lines[j].lstrip("\t") if strip_tabs else lines[j]
+            if probe.strip() == tag:
+                end = j
+                break
+        else:
+            end = len(lines) - 1
+    for i, line in enumerate(lines):
+        if i in in_body:
+            continue
         hm = _HEREDOC_RE.search(line)
         cands, append = [], False
         m = _REDIRECT_RE.search(line)
@@ -351,11 +373,15 @@ def _bash_plan_write(command, cwd=None):
         if body_lines:
             body += "\n"
         return target, body, append
-    if _SED_INPLACE_RE.search(command):
-        for tok in re.findall(r"[^\s;|&]+", command):
+    # An in-place edit counts only within the segment that runs sed/perl -i; a plan
+    # merely read in a later `&&`/`;`/`|` segment is not its target.
+    for seg in re.split(r"&&|\|\||[;|\n]", command):
+        if not _SED_INPLACE_RE.search(seg):
+            continue
+        for tok in re.findall(r"[^\s;|&]+", seg):
             r = resolve_target(_unquote(tok), base)
             if r and is_plan_target(r):
-                return r, None, False      # an in-place edit: a revision we can't rebuild
+                return r, None, False
     return None
 
 
@@ -638,6 +664,10 @@ def _work_after(files, reply_at, exclude=()):
         p = f.get("path")
         if not isinstance(p, str) or p in skip or _under_root(p, _plans_root()):
             continue
+        if not os.path.isabs(p):
+            rel = os.sep + os.path.normpath(p)
+            if any(isinstance(x, str) and x.endswith(rel) for x in skip):
+                continue                 # the same plan, recorded as a relative path
         if _ts_epoch(f.get("last")) > reply_at:
             return True
     return False
@@ -647,6 +677,11 @@ def _candidate(path, at, kind):
     """A plan-file candidate for one session. None for a symlink, a non-regular file or
     one over the cap (refused outright); `exists: False` only when it is simply gone."""
     if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    # The string check in is_repo_plan_path misses a symlinked parent that points into
+    # ~/.claude; refuse on the real parent directory too.
+    if _under_root(os.path.realpath(os.path.dirname(path)),
+                   os.path.realpath(config.CLAUDE_HOME)):
         return None
     try:
         st = os.lstat(path)
@@ -693,6 +728,11 @@ def build(sid, events, backups, requests, files, idx=None):
             c = _candidate(path, last_write[path], "repo")
             if c is not None:
                 cands.append(c)
+    merged = _merged(events, backups, sid)
+    # A gone candidate with no rebuildable body cannot be shown; drop it so a readable
+    # draft/repo file wins instead of the row opening empty.
+    body_paths = {m.get("path") for m in merged if m.get("_body") is not None}
+    cands = [c for c in cands if c.get("exists", True) or c.get("path") in body_paths]
     ent = _pick(cands)
     if not ent:
         return None
@@ -700,7 +740,6 @@ def build(sid, events, backups, requests, files, idx=None):
     body = read_body(ent["path"], ent.get("mtime"), ent.get("size")) if exists else None
     if exists and body is None:
         body = ""
-    merged = _merged(events, backups, sid)
     revs = _revisions(merged)
     path_revs = [m for m in merged if m.get("path") == ent["path"]]
     # Only the NEWEST revision's body can say the file matches: an older one would flag an
