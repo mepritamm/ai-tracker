@@ -154,7 +154,7 @@ class ClassicPlanCardTests(unittest.TestCase):
 
     def test_edited_outside_flag_uses_server_fields(self):
         flag = _websrc.find_def("planSetFlag")[1]
-        self.assertIn("!!plan.edited_outside", flag)
+        self.assertIn("!!(plan.edited_outside||plan.file_missing)", flag)
         self.assertIn("plan.edited_outside_at", flag)
         card = _websrc.find_def("renderPlanCard")[1]
         self.assertIn("planSetFlag(plan)", card)

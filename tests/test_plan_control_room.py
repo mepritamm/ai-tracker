@@ -147,7 +147,7 @@ class ControlRoomPlanSourceTests(unittest.TestCase):
         revs = _extract_function(shared, "renderRevisions")
         self.assertIn("opts.el", revs)
         self.assertIn("opts.onPick", revs)
-        self.assertIn('UI.chip(revText(r),{', revs)
+        self.assertIn('UI.chip(revLabel(r,plan),{', revs)
         classic = _extract_function(self.app, "openPlanWide")
         self.assertIn('PlanReader.openWide(rev,{sid:sid,plan:plan,owner:"classic"})', classic)
 
@@ -219,7 +219,8 @@ var window = {
     tone: function (st) { return ({ awaiting: "awaiting", replied: "done", building: "working" })[st] || "idle"; },
     renderRevisions: function (plan, sid, now, opts) { calls.revisions.push({ plan: plan, sid: sid, now: now, opts: opts }); },
     openWide: function (rev, src) { calls.wide.push({ rev: rev, src: src }); },
-    closeWideFor: function (owner) { calls.closed.push(owner); }
+    closeWideFor: function (owner) { calls.closed.push(owner); },
+    flagText: function (plan, at) { return plan && plan.file_missing ? "file no longer on disk — showing the last text the session wrote" : "edited outside the session" + (at ? " (" + at + ")" : "") + " — the file on disk wins"; }
   }
 };
 var crCtx = { emit: function (name, payload) { calls.emits.push([name, payload]); } };
