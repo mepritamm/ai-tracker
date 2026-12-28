@@ -2204,6 +2204,16 @@ window.CR = window.CR || {};
       openPendingRoute(route);
       return;
     }
+    if (route.name === 'search') {
+      setView('cr');
+      ensureMounted();
+      // The shared all-types results page. Its own open() syncs the URL; the
+      // router's dispatch is suppressed, so a deep link keeps its q/type.
+      if (window.UI && UI.nav && typeof UI.nav.open === 'function') {
+        UI.nav.open('search', { q: route.q || '', type: route.type || '' });
+      }
+      return;
+    }
     if (route.view === 'help') {
       setView('cr');
       ensureMounted();

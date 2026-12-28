@@ -85,8 +85,10 @@ var cases = [
   "/config/Models/catalog", "/help", "/help/topic/ref%3Akeyboard",
   "/help/guide/launch/login", "/help/search?q=live%20window",
   "/flags", "/terminals", "/term/ttys000", "/new", "/new/folder",
-  "/pending", "/pending/p1"
+  "/pending", "/pending/p1",
+  "/search", "/search?q=a%20b", "/search?q=a%20b&type=session"
 ];
+out.searchRoute = UI.route.parse("/search", "?q=a%20b&type=session");
 out.roundTrip = cases.map(function (url) {
   var qi = url.indexOf('?');
   var path = qi < 0 ? url : url.slice(0, qi);
@@ -178,6 +180,15 @@ class UiRouteTests(unittest.TestCase):
         self.assertEqual(row["name"], "session")
         self.assertEqual(row["formatted"], "/session/auggie%3As1")
 
+    def test_search_route_round_trips_query_and_type(self):
+        self.assertEqual(self.out["searchRoute"]["name"], "search")
+        self.assertEqual(self.out["searchRoute"]["q"], "a b")
+        self.assertEqual(self.out["searchRoute"]["type"], "session")
+        row = [r for r in self.out["roundTrip"]
+               if r["url"] == "/search?q=a%20b&type=session"][0]
+        self.assertEqual(row["name"], "search")
+        self.assertEqual(row["formatted"], "/search?q=a%20b&type=session")
+
     def test_hash_migration_to_real_paths(self):
         self.assertEqual(self.out["migrateHelp"], {
             "name": "help.topic", "path": "/help/topic/ref%3Akeyboard",
@@ -247,6 +258,15 @@ class UiRouteSourceTests(unittest.TestCase):
         self.assertEqual(len(lists), 2)
         values = [re.findall(r"'([^']+)'", body) for body in lists]
         self.assertEqual(values[0], values[1])
+
+    def test_search_is_a_shell_root_but_api_routes_are_not(self):
+        # server.py serves the SPA only when is_shell_path() is true; /api/*
+        # must stay on the API side of that split (it is checked first).
+        from aitracker import deeplink
+        self.assertIn("search", deeplink.SHELL_ROOTS)
+        self.assertTrue(deeplink.is_shell_path("/search?q=a&type=session"))
+        self.assertFalse(deeplink.is_shell_path("/api/list/page"))
+        self.assertFalse(deeplink.is_shell_path("/api/search/all"))
 
 
 if __name__ == "__main__":

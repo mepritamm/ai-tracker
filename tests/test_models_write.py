@@ -543,6 +543,8 @@ class TestTemplateRuntime(_Create):
     def run_wrapper(self, tag, delay="0"):
         env = dict(os.environ, CLAUDE_WRAPPER_PORT=str(self.port), STUB_DELAY=delay,
                    STUB_STARTED=os.path.join(self.tmp, "started"), STUB_CLAUDE_PID=os.path.join(self.tmp, "claude-" + tag))
+        env.pop("OR_KEY_CMD", None)          # hermetic: never let the tracker's real key source leak into the wrapper
+        env.pop("OPENROUTER_API_KEY", None)
         p = subprocess.Popen([self.r["path"]], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.procs.append(p)
@@ -590,6 +592,8 @@ class TestTemplateRuntime(_Create):
         try:
             env = dict(os.environ, CLAUDE_WRAPPER_PORT=str(self.port), STUB_UMASK=out, STUB_DELAY="0",
                        STUB_STARTED=os.path.join(self.tmp, "started"), STUB_CLAUDE_PID=os.path.join(self.tmp, "claude-u"))
+            env.pop("OR_KEY_CMD", None)      # hermetic: never let the tracker's real key source leak into the wrapper
+            env.pop("OPENROUTER_API_KEY", None)
             p = subprocess.Popen([self.r["path"]], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.procs.append(p)

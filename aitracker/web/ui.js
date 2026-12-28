@@ -1225,6 +1225,9 @@
         if (n === 0) return route("board", { root: true });
         if (first === "board" && n === 1) return route("board");
         if (first === "sessions" && n === 1) return route("sessions", { q: q.q || "" });
+        if (first === "search" && n === 1) {
+          return route("search", { q: q.q || "", type: q.type || "" });
+        }
         if (first === "session") {
           if (n === 2) return route("session", { sid: segs[1] });
           if (n === 4 && segs[2] === "panel") return route("session.panel", { sid: segs[1], panel: segs[3] });
@@ -1310,6 +1313,10 @@
           case "sessions":
             if (r.q) query.push("q=" + enc(r.q));
             return "/sessions" + (query.length ? "?" + query.join("&") : "");
+          case "search":
+            if (r.q) query.push("q=" + enc(r.q));
+            if (r.type) query.push("type=" + enc(r.type));
+            return "/search" + (query.length ? "?" + query.join("&") : "");
           case "session": add("session"); add(sid()); break;
           case "session.panel": add("session"); add(sid()); add("panel"); add(r.panel || ""); break;
           case "session.artifacts": add("session"); add(sid()); add("artifacts"); break;

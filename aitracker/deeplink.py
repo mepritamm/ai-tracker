@@ -20,7 +20,7 @@ from .store import _load_json, _update_json, record_deeplink_error
 # First path segment of every real-path view URL. The server serves the SPA
 # shell for these; the client router owns everything below the root.
 SHELL_ROOTS = ("board", "sessions", "session", "insights", "plans", "config",
-               "help", "flags", "terminals", "term", "new", "pending")
+               "help", "flags", "terminals", "term", "new", "pending", "search")
 
 # Route kinds accepted by POST /api/deeplink-error. These name the route table's
 # kinds, not URLs: a record says WHERE resolution failed without saying what was

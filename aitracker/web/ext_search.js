@@ -26,6 +26,29 @@
   var searchLayer = null;
   var observer = null;
 
+  // The URL is router-owned. Opening the page is a history entry; query/type
+  // changes replace it, so a typing run never spams Back. Router-driven opens
+  // are dispatched suppressed, so their sync is a no-op and the deep-linked
+  // q/type survives.
+  function syncRoute(replace) {
+    if (!(window.UI && UI.route && typeof UI.route.sync === 'function')) return;
+    var route = { name: 'search' };
+    if (state.q) route.q = state.q;
+    if (state.type) route.type = state.type;
+    UI.route.sync(route, { replace: !!replace });
+  }
+
+  function syncDraftRoute() {
+    // The input stays a draft until Enter/Search (state.q is deliberately not
+    // written here); only the URL follows the keystrokes, with replaceState.
+    if (!(window.UI && UI.route && typeof UI.route.sync === 'function')) return;
+    var route = { name: 'search' };
+    var q = els.input ? (els.input.value || '') : state.q;
+    if (q) route.q = q;
+    if (state.type) route.type = state.type;
+    UI.route.sync(route, { replace: true });
+  }
+
   function h(tag, attrs, children) {
     if (window.UI && typeof window.UI.h === 'function') return window.UI.h(tag, attrs, children);
     var el = document.createElement(tag);
@@ -166,6 +189,7 @@
     state.q = els.input ? (els.input.value || '') : state.q;
     state.type = type || '';
     state.done = false;
+    syncRoute(true);
     run(true);
   }
 
@@ -311,17 +335,23 @@
       if (e.key !== 'Enter') return;
       e.preventDefault();
       state.q = els.input.value || '';
+      syncRoute(true);
       run(true);
     });
+    // Keep the URL on the draft query without touching state.q: the results
+    // stay on the submitted query (see the keydown note above).
+    els.input.addEventListener('input', function () { syncDraftRoute(); });
     var form = h('div', { class: 'ext-search-form', role: 'search' }, [
       els.input,
       window.UI && typeof UI.button === 'function'
         ? UI.button('Search', { kind: 'solid', size: 'md', onClick: function () {
             state.q = els.input.value || '';
+            syncRoute(true);
             run(true);
           } })
         : h('button', { type: 'button', onclick: function () {
             state.q = els.input.value || '';
+            syncRoute(true);
             run(true);
           } }, ['Search'])
     ]);
@@ -375,6 +405,9 @@
       host.hidden = false;   // no UI.modals: keep the plain show/hide fallback
     }
     run(true);
+    // User-opened (UI.nav): add the /search entry. A router-driven open is
+    // suppressed, so this leaves the deep-linked URL alone.
+    syncRoute(false);
     try { if (els.input && els.input.focus) els.input.focus(); } catch (e) {}
   }
 

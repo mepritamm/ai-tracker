@@ -304,3 +304,43 @@ router itself opened the dialog from a deep link); closing calls
   intentionally not routed (terminal side effect) and resolves to Config
   Server with the button highlighted. No clause of the leg-3 scope is left
   undischarged.
+
+### Base sync (board-search landed)
+- Rebased the solo deep-links branch onto personal/main 5737a37 (board-search)
+  via the branch-sync skill; all 3 commits replayed, new HEAD 6a692db.
+- One conflict, `aitracker/server.py` import block: kept deep-links'
+  `resolve_ref` + `.deeplink` CODES/error helpers and board-search's
+  `list_page`, `search_everything`, `_search_everything`. Both features
+  verified by grep (`UI.route`, `REF_RE`, `ext_search.js`/`.css`,
+  `#search-root`, `BOARD_INITIAL`/`BOARD_PAGE`, `X-Board-Initial`/
+  `X-Board-Page`/`X-List-More`, `/api/list/page`, `/api/search/all`).
+  `tests/test_ui_modules.py` MANIFEST/REGION_MAP auto-merged with both
+  sides' entries.
+
+### Search view route
+- `/search?q=&type=` joins the router: `search` added to the server's shell
+  view roots in `aitracker/deeplink.py` (`window.DEEPLINK.views` reads it —
+  no JS duplicate). `ui.js` parses/formats the path; `ext_cr_boot.js`
+  `renderRoute` opens the shared search page via
+  `UI.nav.open('search', {q, type})`; `ext_search.js` uses `UI.route.sync`
+  (pushState) on open and `{replace:true}` (replaceState) for submit/Enter,
+  type chips and draft typing. Router-driven opens are suppressed so a
+  deep-linked q/type survives.
+- Shell fallback: `server.py` serves the SPA only for `/` or shell roots;
+  `/api/list/page` and `/api/search/all` have first segment `api` and fall
+  through to their API handlers (asserted in `tests/test_ui_routes.py`).
+- Red-proof: reverting only the `ui.js` search route registration gave
+  `AssertionError: 'error' != 'search'` (FAILED, 1 failure); restored →
+  13 tests OK.
+- Targeted gate after the sync, each module in its own process:
+  `tests.test_ui_routes` (13), `tests.test_ui_dialog_routes` (7),
+  `tests.test_deeplink` (16), `tests.test_ui_modules` (26),
+  `tests.test_search_page` (16), `tests.test_list_paging` (12) — 90 tests
+  OK; `node --check` clean on all 13 touched `web/*.js` files.
+- Commit-gate note: the full hook gate exposed a pre-existing hermeticity bug
+  in `tests/test_models_write.py` — `run_wrapper` copied `os.environ` into the
+  child, so a tracker-launched shell's `OR_KEY_CMD` (the real saved key) beat
+  the test's `KEYCMD_DEFAULT` sentinel. Fixed by dropping
+  `OR_KEY_CMD`/`OPENROUTER_API_KEY` from the child env in `run_wrapper` and
+  `test_first_run_keeps_caller_umask`; red (real-key hash) → green, module
+  30 tests OK both with and without the tracker env.
