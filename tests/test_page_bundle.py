@@ -463,7 +463,7 @@ class TestBundleAccounts(unittest.TestCase):
             with open(os.path.join(project, "one.jsonl"), "w") as fh:
                 fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": "alpha"}}) + "\n")
             out = subprocess.run(
-                [sys.executable, "-c", "import tracker; hits, report = tracker.search_shared('alpha'); "
+                [sys.executable, "-c", "import bob; hits, report = bob.search_shared('alpha'); "
                                        "print([h['id'] for h in hits], report)"],
                 cwd=os.path.join(root, "dist"), env=dict(os.environ, HOME=root), capture_output=True, text=True, timeout=120)
             self.assertEqual("['one'] None", out.stdout.strip(), out.stderr[-2000:])

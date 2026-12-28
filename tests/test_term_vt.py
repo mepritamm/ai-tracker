@@ -6,7 +6,6 @@ single most likely real-world bug, so it gets its own dedicated section.
 """
 import base64
 import contextlib
-import importlib
 import io
 import json
 import os
@@ -3905,44 +3904,44 @@ class TestInjectEndToEnd(unittest.TestCase):
 class TestTermRendererConfigDefault(unittest.TestCase):
     """config.TERM_RENDERER's actual env-parsing/fallback logic -- NOT covered by the other
     classes below, which (like every other terminal test in this file) monkeypatch
-    config.TERM_RENDERER directly rather than exercising os.environ. importlib.reload() re-runs
-    config.py's module body under a controlled BOB_TERM_RENDERER, then reloads once more in
-    tearDown to restore the module to whatever the real process environment says -- confined to
-    this one test method's window, same as every other test here saves/restores config.* directly."""
+    config.TERM_RENDERER directly rather than exercising os.environ.
+
+    Execs config.py's SOURCE into a throwaway namespace per case (same idiom as
+    test_max_terms_env_parsing_and_clamp). It must NOT importlib.reload(config): a reload
+    re-runs the module body in place, which resets CONFIG_FILE and every other app-owned path
+    to the package dir and clobbers the hermetic redirects tests/__init__.py installed -- every
+    later test in the same process (the selfcheck's single-process discover) would then read
+    the real bob/config.json, key included."""
 
     def setUp(self):
-        self._env0 = os.environ.get("BOB_TERM_RENDERER")
+        with open(config.__file__, encoding="utf-8") as fh:
+            self._src = compile(fh.read(), config.__file__, "exec")
 
-    def tearDown(self):
-        if self._env0 is None:
-            os.environ.pop("BOB_TERM_RENDERER", None)
-        else:
-            os.environ["BOB_TERM_RENDERER"] = self._env0
-        importlib.reload(config)
-
-    def _reload_with(self, value):
-        if value is None:
-            os.environ.pop("BOB_TERM_RENDERER", None)
-        else:
-            os.environ["BOB_TERM_RENDERER"] = value
-        importlib.reload(config)
-        return config.TERM_RENDERER
+    def _renderer_with(self, value):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("BOB_TERM_RENDERER", "TRACKER_TERM_RENDERER")}
+        if value is not None:
+            env["BOB_TERM_RENDERER"] = value
+        ns = {"__file__": config.__file__}      # config.py resolves paths relative to itself
+        with mock.patch.dict(os.environ, env, clear=True):
+            exec(self._src, ns)
+        return ns["TERM_RENDERER"]
 
     def test_default_is_xterm_when_unset(self):
-        self.assertEqual(self._reload_with(None), "xterm")
+        self.assertEqual(self._renderer_with(None), "xterm")
 
     def test_xterm_is_honoured(self):
-        self.assertEqual(self._reload_with("xterm"), "xterm")
+        self.assertEqual(self._renderer_with("xterm"), "xterm")
 
     def test_grid_is_honoured_explicitly(self):
-        self.assertEqual(self._reload_with("grid"), "grid")
+        self.assertEqual(self._renderer_with("grid"), "grid")
 
     def test_garbage_value_falls_back_to_grid_not_the_new_default(self):
         # Deliberate: an unrecognised value is user/env error, not a preference, so it falls back
         # to the SAFER renderer ("grid" -- repaint on reconnect, server-backed scrollback,
         # mid-session notices) rather than mirroring the new "xterm" default. See the comment
         # above config.TERM_RENDERER for the reasoning.
-        self.assertEqual(self._reload_with("nonsense"), "grid")
+        self.assertEqual(self._renderer_with("nonsense"), "grid")
 
 
 class TestRendererIsServerOwned(unittest.TestCase):
@@ -5960,7 +5959,10 @@ class TestRetryWithFork(unittest.TestCase):
             term_vt._retry_with_fork(pt, "retry-sid2", 80, 24)
         snap = pt.screen.snapshot(-1)
         joined = " ".join(" ".join(text for _, text, _ in snap["rows"]).split())
-        self.assertIn("retried automatically with --fork-session", joined)
+        # The screen hard-wraps at 80 columns, so a word can split across rows
+        # ("automa"/"tically"); compare ignoring whitespace so the assertion
+        # checks the note text, not where the wrap happened to land.
+        self.assertIn("retriedautomaticallywith--fork-session", "".join(joined.split()))
 
     def test_logs_the_one_line_that_detects_a_broken_fast_path(self):
         pt = _bare_pty(tid="rt3")

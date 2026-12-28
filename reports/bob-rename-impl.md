@@ -151,3 +151,47 @@ named below were written, not executed.
   ("Bob" as the product name; the two test pins updated with it).
 - Not applied: **F6** (superseded by B-M1's runbook reorder), **F8** (rejected as overengineered;
   F5's live-listener guard rules out the concurrent writer).
+
+## Gate regression round
+
+Pre-push gate was red on 8 cases at HEAD `402188d`. Verdicts (**expected** = rename consequence,
+test expectation updated; **wrong** = code/test bug fixed). No test was loosened to pass.
+
+1. `tests/test_integration.py::TestBundle::test_bundle_is_syntactically_valid_and_self_contained`
+   — **wrong (bundler)**. The rename added `cli.py --migrate-state` with a function-level
+   `from . import models`; `strip_module` only removes top-level imports, so `dist/bob.py` still
+   carried a relative import. `scripts/bundle.py` now rewrites that guarded block to
+   `models = None` (the same standalone outcome) and asserts the source text is still present.
+2. `tests/test_integration.py::TestBundle::test_bundle_readonly_gate_does_not_break_local_callers`
+   — **expected (stale test isolation)**. `config.env()` falls back to legacy `TRACKER_*` and the
+   gate shell exports `TRACKER_NO_BROWSER=1`; the renamed test only cleared `BOB_NO_BROWSER`.
+   Restored the legacy-prefix pops (`TRACKER_NO_BROWSER`, `TRACKER_SERVICE_PID`,
+   `AITRACKER_SERVICE_PID`) the old test had.
+3. `tests/test_page_bundle.py::TestBundleAccounts::test_bundle_searches_without_an_index`
+   — **expected**. The plan names the bundle `dist/bob.py`, so the test now imports `bob`;
+   `import tracker` was a leftover from the `dist/tracker.py` name.
+4. `tests/test_service.py::CliTest::test_cli_service_flags` — **expected (test isolation)**.
+   `cli.main()` reads `config.env("NO_BROWSER")`, which falls back to `TRACKER_NO_BROWSER`; the
+   gate env sets it. `CliTest._main` now pops both prefixes. The assertion is unchanged.
+5. `tests/test_term_vt.py::TestRealCapturedStreams::test_vim_capture_renders_the_file_and_the_edits`
+   — **expected**. Commit `402188d` updated the assertion to `# Bob - The Builder`, but the
+   captured fixture `tests/fixtures/vt_vim.bin` still held the old README bytes; the fixture's
+   two title occurrences now match a fresh capture of the renamed README.
+6. `tests/test_term_vt.py::TestRetryWithFork::test_feeds_a_visible_note_into_the_new_screen`
+   — **expected**. Base `7ba524e` passes: the longer `[ai-tracker]` prefix wrapped the note on
+   word boundaries; the shorter `[bob]` prefix wraps mid-word at 80 columns, which is correct
+   terminal behaviour. The assertion now compares whitespace-insensitively, so it still proves
+   the full note rendered, just not where the wrap fell. Base-check worktree removed non-force.
+7. `tests/test_tindex.py::IndexAvailabilityTest::test_index_lives_beside_the_package_and_out_of_git`
+   — **expected**. The package dir moved, so the gitignore entry is `bob/index.db*`; the test now
+   asserts that exact token, so it still fails if the entry is removed.
+8. `tests/test_wrapper_health.py::TestSuiteHermetic::test_suite_never_reads_the_real_config_json`
+   — **wrong (pre-existing test-isolation bug, exposed by the selfcheck)**. The same failure
+   reproduces on pristine `7ba524e`. `TestTermRendererConfigDefault` called
+   `importlib.reload(config)`, re-running `config.py` in place and resetting `CONFIG_FILE` from
+   `tests/__init__.py`'s temp redirect back into the package dir — so later tests in the
+   selfcheck's single process read the real `bob/config.json` (API key). It now execs
+   `config.py`'s source into a throwaway namespace, preserving the env-parsing coverage without
+   mutating shared module state. No real config was opened or printed.
+
+Verification: the 8 cases pass (`Ran 8 tests … OK`); `python3 -m bob --selfcheck` passes.

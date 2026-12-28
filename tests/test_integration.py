@@ -2075,7 +2075,10 @@ class TestBundle(unittest.TestCase):
         env = dict(os.environ, BOB_TUNNEL_READONLY="1", PORT=str(port), HOST="127.0.0.1")
         env.pop("BOB_AUTH", None)
         env.pop("BOB_NO_BROWSER", None)   # leaks in when the gate runs from a tracker terminal/service; cli.main() would skip the browser launch
+        env.pop("TRACKER_NO_BROWSER", None)   # config.env() falls back to the legacy prefix
         env.pop("BOB_SERVICE_PID", None)
+        env.pop("TRACKER_SERVICE_PID", None)
+        env.pop("AITRACKER_SERVICE_PID", None)   # pre-rename service marker cli.main() still reads
         # run() opens a browser tab; python's webbrowser honours $BROWSER first, so point it at a
         # recorder that drops a marker instead of launching a real browser during the gate.
         marker = os.path.join(tmp, "browser_called")

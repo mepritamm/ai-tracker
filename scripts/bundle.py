@@ -141,6 +141,18 @@ def main():
                 "        _selfcheck()\n        return",
                 "        print(\"Bundled build — run 'make check' in the repo for the self-check.\")\n        return")
             body = re.sub(r'\ndef _selfcheck\(\):.*?(?=\ndef main\()', '\n', body, flags=re.S)
+            # --migrate-state's late `from . import models` is a package-only import: the
+            # terminal tier (models.py) is not bundled, and the flattened file must carry no
+            # intra-package import at all (tests/test_integration.py asserts it). The guarded
+            # ImportError already resolves to models = None in the standalone build; write that
+            # outcome directly instead of leaving the relative import in the artifact.
+            new = body.replace(
+                "        try:\n            from . import models\n"
+                "        except ImportError:             # the standalone bundle has no package\n"
+                "            models = None\n",
+                "        models = None                   # bundle: no terminal tier (models.py)\n")
+            assert new != body, "cli.py --migrate-state text changed upstream; update bundle.py"
+            body = new
         parts.append("# --- %s ---\n%s" % (rel, body))
     parts.append('\nif __name__ == "__main__":\n    main()\n')
 

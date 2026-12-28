@@ -288,6 +288,7 @@ class CliTest(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["bob"] + argv), \
                 mock.patch.object(cli, "run") as run, mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("BOB_NO_BROWSER", None)
+            os.environ.pop("TRACKER_NO_BROWSER", None)   # config.env() falls back to the legacy prefix
             cli.main()
         return run.call_args[1]
 

@@ -56,7 +56,7 @@ class IndexAvailabilityTest(unittest.TestCase):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.assertEqual(os.path.join(here, 'bob', 'index.db'), INDEX_DB)
         with open(os.path.join(here, '.gitignore')) as f:
-            self.assertIn('index.db*', f.read().split())
+            self.assertIn('bob/index.db*', f.read().split())
 
     def test_legacy_corruption_classification(self):
         import sqlite3
