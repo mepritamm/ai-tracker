@@ -35,20 +35,20 @@ Counts: **3 HIGH, 6 MEDIUM, 5 LOW.**
 - **Where:** `.claude/skills/bob-push/SKILL.md` (14 hits), `.claude/skills/bob-add-contributor/SKILL.md` (7 hits);
   `.gitignore:43-44`; `README.md:439,536`.
 - **Repro:** `git grep -cIiE "$P" HEAD` with bob-push §2b's own `P` regex (plus `pmondal_`) → the two skills
-  are the only NEW hits (docs hits are pre-existing on base). They contain `advisor360`,
-  `pmondal@advisor360.com`, `pmondal_a360`, `linkpage`, `AIO-`, `vida`, `MassMutual`, `nexus`, `Confident AI`,
-  `bug-smasher`, `polaris`, `cfn` — the scrub table at bob-push:125-128 says these must never reach
-  `personal`. Expected: the skills stay local-only, as before the rename (old `.gitignore` ignored
-  `tracker-push/`, `tracker-add-contributor/`) and as README:439/536 still says ("a `.gitignore`d, local-only
-  skill, not part of the public tree"). Actual: tracked, and still listed in `.gitignore` (tracked + ignored:
-  any new file added there later is silently not committed). Consequence: the landing push's §2b check on
-  `git grep HEAD` blocks, or, if bypassed, publishes work-org identities. The mechanical rename also produced
-  `advisor360/bob` (bob-add-contributor:15,43; bob-push:19), a repo that never existed (it was
-  `advisor360/ai-tracker`).
+  are the only NEW hits (docs hits are pre-existing on base). They contain work-org, work-email and
+  work-account identifiers, the local orchestration app, `PROJ-123`, the assistant, a customer tenant, the
+  internal portal, an eval service, another local tool, `api.example.com`, and `tenant-b` — the scrub table
+  at bob-push:125-128 says these must never reach `personal`. Expected: the skills stay local-only, as before
+  the rename (old `.gitignore` ignored `tracker-push/`, `tracker-add-contributor/`) and as README:439/536
+  still says ("a `.gitignore`d, local-only skill, not part of the public tree"). Actual: tracked, and still
+  listed in `.gitignore` (tracked + ignored: any new file added there later is silently not committed).
+  Consequence: the landing push's §2b check on `git grep HEAD` blocks, or, if bypassed, publishes work-org
+  identities. The mechanical rename also produced `example-org/bob` (bob-add-contributor:15,43;
+  bob-push:19), a repo that never existed (it was `example-org/ai-tracker`).
 - **Fix direction:** untrack both skills; keep them local under the new names. Do NOT drop the `.gitignore`
   lines, do NOT touch `bob-gap` (it was already public as `tracker-gap`).
 - **Way:** in the worktree `git rm -r --cached .claude/skills/bob-push .claude/skills/bob-add-contributor`
-  (files stay on disk). In the worktree copies, change `advisor360/bob` back to `advisor360/ai-tracker` in the
+  (files stay on disk). In the worktree copies, change `example-org/bob` back to `example-org/ai-tracker` in the
   historical notes. Add a runbook step after step 3: copy the two edited worktree dirs into the primary
   (`cp -R <worktree>/.claude/skills/bob-{push,add-contributor} <primary>/.claude/skills/`), then move the stale
   `tracker-push/`, `tracker-add-contributor/` dirs into `~/.local/state/bob-migrate/` (otherwise they keep
@@ -133,7 +133,7 @@ Counts: **3 HIGH, 6 MEDIUM, 5 LOW.**
 
 - **Where:** `reports/bob-rename-runbook.md:92`.
 - **Repro:** the repo's own skill (bob-add-contributor:23) records that the active gh account is the EMU
-  `pmondal_a360`, which 403s on `mepritamm/*`. With `-R`, `gh repo rename` also asks for confirmation and fails
+  work account, which 403s on `mepritamm/*`. With `-R`, `gh repo rename` also asks for confirmation and fails
   non-interactively.
 - **Fix direction:** borrow the owner's token for one command. Do NOT `gh auth switch`.
 - **Way:** `GH_TOKEN=$(gh auth token --user mepritamm) gh repo rename bob -R mepritamm/ai-tracker --yes`.
@@ -207,9 +207,9 @@ Counts: **3 HIGH, 6 MEDIUM, 5 LOW.**
 
 - **Where:** `reports/bob-rename-impl.md` "Leftover-grep result".
 - **Repro:** the pattern only finds old names. It can't flag new strings that the mechanical pass made wrong:
-  `advisor360/bob` (H1), README:24's `mepritamm/bob` clone URL (404 until runbook step 6; fine after it, through
+  `example-org/bob` (H1), README:24's `mepritamm/bob` clone URL (404 until runbook step 6; fine after it, through
   GitHub's redirect), and the runbook's "66 worktrees" (actual 72: main + 2 siblings + 69).
-- **Fix direction / Way:** add a reverse check to the log: `git grep -nE 'advisor360/bob|github\.com[:/][^ ]*/bob'`
+- **Fix direction / Way:** add a reverse check to the log: `git grep -nE 'example-org/bob|github\.com[:/][^ ]*/bob'`
   and justify each hit; correct the count to 72.
 - **Check:** that grep shows only `mepritamm/bob`, after the GitHub rename.
 
@@ -239,7 +239,7 @@ Counts: **3 HIGH, 6 MEDIUM, 5 LOW.**
 ## Clean fix list
 
 1. **H1:** `git rm -r --cached .claude/skills/bob-push .claude/skills/bob-add-contributor`; keep the `.gitignore`
-   lines; fix `advisor360/bob` → `advisor360/ai-tracker` in the local copies; runbook step copies them into the
+   lines; fix `example-org/bob` → `example-org/ai-tracker` in the local copies; runbook step copies them into the
    primary and moves the old `tracker-push/`, `tracker-add-contributor/` dirs into the backup dir; correct the impl log.
 2. **H2:** delete the sibling `mv`s (or use `git worktree move` after step 5); replace the set-url loop with `get-url`
    checks; call them worktrees.
@@ -257,6 +257,6 @@ Counts: **3 HIGH, 6 MEDIUM, 5 LOW.**
    deprecated; drop "for one release".
 10. **L1:** add `bob/*.lock` to `.gitignore`.
 11. **L2:** "Bob" in ext_zzz_help.js:1817, help_content.py:529/915-930, app.js:2445.
-12. **L3:** reverse grep for `advisor360/bob`; worktree count 72.
+12. **L3:** reverse grep for `example-org/bob`; worktree count 72.
 13. **L4:** `umask 077` for the backup; `pull --ff-only personal main`; `test ! -e` before `mv`; full worktree check.
 14. **L5:** land via the worktree's bob-push SKILL.md; sed the global cleanup skill.

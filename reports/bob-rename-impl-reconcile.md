@@ -3,7 +3,7 @@
 These verdicts combine review A (`bob-rename-impl-review-A.md`) and review B (`bob-rename-impl-review-B.md`). The fixer applies only the accepted items, in the way the review's own "Way" line gives for each.
 
 ## Code agent (files under bob/, hooks/, scripts/, .gitignore, .claude/skills/, conventions.md)
-- B-H1 confirmed (critical). Run `git rm -r --cached .claude/skills/bob-push .claude/skills/bob-add-contributor` and keep both untracked and gitignored, as they were before. The copies stay on disk in the worktree. In those local copies, revert `advisor360/bob` to `advisor360/ai-tracker`. Correct the impl log.
+- B-H1 confirmed (critical). Run `git rm -r --cached .claude/skills/bob-push .claude/skills/bob-add-contributor` and keep both untracked and gitignored, as they were before. The copies stay on disk in the worktree. In those local copies, revert `example-org/bob` to `example-org/ai-tracker`. Correct the impl log.
 - A-F1 confirmed: add the sha256 guard to `_upgrade_created` (shared with `upgrade_wrapper`) and skip the write when the bytes are unchanged.
 - A-F2 confirmed: `in_svc` also honours `AITRACKER_SERVICE_PID`, and the legacy bootout is deferred when in_svc.
 - A-F3 confirmed: `svc_baked()` falls back to the legacy plist's PORT/HOST.

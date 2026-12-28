@@ -101,7 +101,7 @@ Expected: `drwx------` for the directory and `-rw-------` for the tar.
 ## 3. GitHub rename and the repo's remote
 
 Borrow the owner's token for the one command; do **not** `gh auth switch` (the active account is
-the EMU `pmondal_a360`, which 403s on `mepritamm/*`). Never recreate the old name.
+the EMU work account, which 403s on `mepritamm/*`). Never recreate the old name.
 
 ```bash
 GH_TOKEN=$(gh auth token --user mepritamm) gh repo rename bob -R mepritamm/ai-tracker --yes

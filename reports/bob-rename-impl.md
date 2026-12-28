@@ -96,8 +96,8 @@ mechanical `tracker.py` → `bob.py` pass; the bundle is `dist/bob.py`.
 - `bob-push` and `bob-add-contributor` were untracked (gitignored) in the primary checkout, so
   a literal `git mv` was impossible; they were copied from the primary checkout into the
   worktree under the new names. They were force-added at first, then untracked again in review
-  fix B-H1: their content (including `advisor360/ai-tracker`, not the mechanical
-  `advisor360/bob`) stays local-only under the `.gitignore`d names. Their `.bak` files were
+  fix B-H1: their content (including `example-org/ai-tracker`, not the mechanical
+  `example-org/bob`) stays local-only under the `.gitignore`d names. Their `.bak` files were
   not copied.
 - `.gitignore` also keeps root-anchored `/flags.json` and `/titles.json` (stale state from the
   old single-file layout exists at the repo root) and `aitracker/` (the migration leaves the
@@ -116,7 +116,7 @@ Applied the reconciled "Code agent" list (reviews A/B). No tests/gates were run;
 named below were written, not executed.
 
 - **B-H1** `.claude/skills/bob-push/SKILL.md:19`, `.claude/skills/bob-add-contributor/SKILL.md:3,15,43`
-  (`advisor360/bob` → `advisor360/ai-tracker`); `git rm -r --cached` on both skill dirs (now
+  (`example-org/bob` → `example-org/ai-tracker`); `git rm -r --cached` on both skill dirs (now
   untracked + gitignored). Impl log's force-added wording corrected above.
 - **F1** `bob/models.py:2472` (shared `_check_created_bin` sha/regular-file guard, also used by
   `upgrade_wrapper` at `:2525`), `:2581` (guard in `_upgrade_created`), `:2584-2600` (unchanged
