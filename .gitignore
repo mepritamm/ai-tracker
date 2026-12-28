@@ -14,6 +14,8 @@ prompts.json
 prompts.json.lock
 seen.json
 seen.json.lock
+deeplink_errors.json
+deeplink_errors.json.lock
 model_keep.json
 forks.json
 forks.json.lock

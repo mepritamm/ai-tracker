@@ -4,6 +4,13 @@ let cur="", timer=null, sideTimer=null, eventStreamOpen=false;
 // whole page is one <script> tag, so an unguarded throw here would kill every ext_cr_*.js that
 // follows it.
 try{ cur=localStorage.getItem("sid")||""; }catch(e){ cur=""; }
+// Server-owned deep-link policy (page.py substitutes both markers, like LIVE
+// below): the error-code registry and the shell view roots. Never a second copy.
+// Kept below the first 200 bytes of this file: tests/test_cr_agent_map_ui.py
+// anchors on app.js's original opening bytes to find the baked script body.
+const DEEPLINK_CODES = {}/*__DEEPLINK_CODES__*/;
+const DEEPLINK_VIEWS = []/*__SHELL_ROOTS__*/;
+window.DEEPLINK = Object.freeze({codes: DEEPLINK_CODES, views: DEEPLINK_VIEWS});
 // ---- Shared UI-state store (window.uiState) ----
 // The user's ruling: any UI state set in one view (classic dashboard / control room) must be
 // shared across the whole app. Before this, the same concept had two variables -- app.js's

@@ -11,7 +11,7 @@ from unittest import mock
 
 from aitracker import config, term_vt, tunnel
 from aitracker.config import LIVE_WINDOW
-from aitracker.util import _short_title, _window, _git_branch, push_when
+from aitracker.util import _short_title, _window, _git_branch, push_when, path_ref
 from aitracker.store import load_flags, save_flags, load_titles, load_tasks, load_notes, save_notes, _save_json
 from aitracker.registry import parse_any, all_sessions
 from aitracker.providers.claude import (
@@ -87,6 +87,8 @@ def _run():
     assert len(d["todos"]) == 2 and c["done"] == 1, d["todos"]
     assert d["files"][0]["path"] == "/x/proj/foo.py" and d["files"][0]["ops"] == 2, d["files"]
     assert d["files"][0]["created"] is True, "Write should mark created"
+    assert d["files"][0]["ref"] == path_ref(os.path.basename(path)[:-6], "file", "/x/proj/foo.py"), \
+        "deep-link ref is session-salted and never the path"
     # per-file diffs reconstructed from the transcript (Write content, Edit old/new)
     assert len(df) == 2 and df[0]["kind"] == "created" and df[1]["kind"] == "edited", df
     assert "+line1" in df[0]["diff"], df[0]["diff"]
@@ -1872,6 +1874,29 @@ class ParserSelfcheckCoverage(unittest.TestCase):
                             cli._selfcheck()
                     self.assertEqual(status.exception.code, 1)
                     self.assertIn('test_' + field + '_providers', output.getvalue())
+
+
+class DeepLinkRefTests(unittest.TestCase):
+    """Opaque path refs: round-trip, stale, malformed, and a forced collision."""
+
+    def test_round_trip(self):
+        from aitracker import registry
+        files = [{"path": "/x/a.py"}, {"path": "/x/b.py"}]
+        with mock.patch.object(registry, "parse_any", return_value={"files": files}):
+            ref = path_ref("sid", "file", "/x/a.py")
+            self.assertRegex(ref, r"^[0-9a-f]{16}$")
+            self.assertEqual(registry.resolve_ref("sid", "file", ref), ("/x/a.py", None))
+
+    def test_forged_malformed_and_ambiguous(self):
+        from aitracker import registry
+        files = [{"path": "/x/a.py"}, {"path": "/x/b.py"}]
+        with mock.patch.object(registry, "parse_any", return_value={"files": files}):
+            self.assertEqual(registry.resolve_ref("sid", "file", "0" * 16), (None, "DL-FILE"))
+            self.assertEqual(registry.resolve_ref("sid", "file", "xyz"), (None, "DL-TOKEN"))
+        with mock.patch.object(registry, "parse_any", return_value={"files": files}), \
+             mock.patch.object(registry, "path_ref", return_value="0" * 16):
+            self.assertEqual(registry.resolve_ref("sid", "file", "0" * 16),
+                             (None, "DL-AMBIGUOUS"))
 
 
 class OpenRouterTierSelfcheck(unittest.TestCase):

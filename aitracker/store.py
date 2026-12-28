@@ -1005,6 +1005,58 @@ def load_last_login():
     return {"at": at, "ok_at": ok, "outcome": d["outcome"], "label": LOGIN_OUTCOMES[d["outcome"]]}
 
 
+def load_deeplink_errors():
+    """The raw {key: record} map from config.DEEPLINK_ERRORS_FILE (read live)."""
+    d = _load_json(config.DEEPLINK_ERRORS_FILE, {})
+    rows = d.get("errors") if isinstance(d, dict) else None
+    return rows if isinstance(rows, dict) else {}
+
+
+def record_deeplink_error(rec):
+    """Merge one validated deep-link failure into deeplink_errors.json atomically.
+
+    Keyed code|kind|view|resolver: repeat failures bump count/last and keep at
+    most five session ids. At most 200 keys; the oldest `last` is evicted. The
+    caller (aitracker.deeplink) has already validated every field, so nothing
+    path- or token-shaped can reach the file. Returns the stored record.
+    """
+    out = {}
+
+    def mutate(d):
+        rows = d.get("errors")
+        if not isinstance(rows, dict):
+            rows = {}
+        key = "|".join((rec["code"], rec["kind"], rec["view"], rec["resolver"]))
+        cur = rows.get(key)
+        if not isinstance(cur, dict):
+            cur = {"code": rec["code"], "kind": rec["kind"], "view": rec["view"],
+                   "resolver": rec["resolver"], "count": 0, "first": rec["at"],
+                   "last": rec["at"], "sids": []}
+            rows[key] = cur
+        cur["count"] = int(cur.get("count") or 0) + 1
+        cur["last"] = rec["at"]
+        sids = cur.get("sids")
+        if not isinstance(sids, list):
+            sids = cur["sids"] = []
+        if rec.get("sid") and rec["sid"] not in sids and len(sids) < config.DEEPLINK_MAX_SIDS:
+            sids.append(rec["sid"])
+        if len(rows) > config.DEEPLINK_MAX_ERRORS:
+            oldest = sorted(rows, key=lambda k: rows[k].get("last") or 0)
+            for k in oldest[:len(rows) - config.DEEPLINK_MAX_ERRORS]:
+                del rows[k]
+        d["errors"] = rows
+        out["rec"] = cur
+    _update_json(config.DEEPLINK_ERRORS_FILE, mutate)
+    return out.get("rec")
+
+
+def clear_deeplink_errors():
+    """Empty deeplink_errors.json (local-only route)."""
+    def mutate(d):
+        d["errors"] = {}
+    _update_json(config.DEEPLINK_ERRORS_FILE, mutate)
+
+
 def _find_transcript(sid):
     """The one file config.PROJECTS/*/<sid>.jsonl for a KNOWN session id --
     globbing on the filename itself, not a scan of every file's contents."""

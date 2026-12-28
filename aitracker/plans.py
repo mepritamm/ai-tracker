@@ -18,7 +18,7 @@ import stat
 import time
 
 from . import config
-from .util import _ts_epoch, is_tracker_line
+from .util import _ts_epoch, is_tracker_line, path_ref
 
 SID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 BACKUP_RE = re.compile(r"^[0-9a-f]{16}@v\d{1,6}$")
@@ -511,6 +511,7 @@ def build(sid, events, backups, requests, files, idx=None):
     st, label = plans_status(plan_at, reply_at, _work_after(files, reply_at))
     return {
         "path": ent["path"],
+        "ref": path_ref(sid, "plan", ent["path"]),
         "kind": ent["kind"],
         "title": _title(body, ent["path"]),
         "body": body,
@@ -559,7 +560,8 @@ def row(sid, idx, seen_at, last_reply_at, tail_first, last_edit_at):
         unread = bool(plan_at > float(seen_at or 0))
     except (TypeError, ValueError):
         unread = False
-    return {"at": plan_at, "unread": unread, "status": st, "status_label": label}
+    return {"at": plan_at, "unread": unread, "status": st, "status_label": label,
+            "ref": path_ref(sid, "plan", ent["path"])}
 
 
 def _day(s, end=False):
@@ -637,6 +639,7 @@ def list_plans(status_f="", project="", q="", date_from="", date_to="", offset=0
             "project": (r.get("project") or "") if r else "",
             "cwd": (r.get("cwd") or "") if r else "",
             "path": ent["path"],
+            "ref": path_ref(sid, "plan", ent["path"]),
             "kind": ent["kind"],
             "updated_at": ent["mtime"],
             "status": st,

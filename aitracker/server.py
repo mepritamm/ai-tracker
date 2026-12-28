@@ -13,7 +13,8 @@ from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, ma
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
-from .registry import all_sessions, parse_any, search_shared, search_session, drill, _attached_pty, provider_for, lineage, plan_events, list_page, search_everything, _search_everything
+from .registry import all_sessions, parse_any, search_shared, search_session, drill, resolve_ref, _attached_pty, provider_for, lineage, plan_events, list_page, search_everything, _search_everything
+from .deeplink import CODES as DL_CODES, SHELL_ROOTS, is_shell_path, error_page, record_error, list_errors, clear_errors
 from .providers import claude as claude_provider
 from .providers.claude import ClaudeProvider, last_fs_count, DEFAULT_LIST_LIMIT
 from .pending import start_worker, load_report, item_detail, run_async
@@ -462,9 +463,58 @@ class Handler(BaseHTTPRequestHandler):
             # this one, or the tab closed). Nothing to send; don't crash.
             pass
 
+    def _send_html(self, body, page_hash=None, head_only=False):
+        """The one HTML response shape (shell, login, deep-link error page)."""
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if page_hash:
+                self.send_header("X-Page-Hash", page_hash)
+                self.send_header("Server-Timing", 'pagehash;desc="%s"' % page_hash)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _serve_deeplink_error(self, code, status=404):
+        """Unknown non-API path: a real 404 page carrying the registered code.
+
+        The requested path is never reflected into the HTML (no XSS, no path
+        disclosure); the code is the engineer's handle on the record.
+        """
+        body = error_page(code).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _deeplink_api_error(self, code, sid=""):
+        """A ref resolution failure: the code the client renders, no path/token."""
+        status = 400 if code == "DL-TOKEN" else 404
+        return self._json({"error": DL_CODES.get(code, "link error"),
+                           "code": code, "id": sid}, status)
+
     def do_HEAD(self):
-        if urlparse(self.path).path == "/api/image":
+        p = urlparse(self.path)
+        if p.path == "/api/image":
             return self.do_GET()
+        if p.path == "/" or is_shell_path(self.path):
+            if not self._authok():
+                return self._send_html(login_page().encode(), head_only=True)
+            ro = self._readonly()
+            if ro and p.path not in _RO_GET_ALLOW and not is_shell_path(self.path):
+                return self._json(_RO_BODY, 403)
+            body, page_hash = _page_response()
+            return self._send_html(body, page_hash, head_only=True)
         self.send_error(405)
 
     def _readonly(self):
@@ -569,25 +619,15 @@ class Handler(BaseHTTPRequestHandler):
             # HTML routes -> styled login page; API -> 401 (the SPA's polls carry the cookie once in)
             return self._json({"error": "auth required"}, 401) if p.path.startswith("/api") else self._serve_login()
         ro = self._readonly()
-        if ro and p.path not in _RO_GET_ALLOW:
+        shell = is_shell_path(self.path)
+        if ro and p.path not in _RO_GET_ALLOW and not shell:
             return self._json(_RO_BODY, 403)
-        if p.path == "/":
+        if p.path == "/" or shell:
             body, page_hash = _page_response()
-            try:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                # The whole SPA is inlined here and rebuilt at each server start, so a
-                # restart bakes a new page. Without this, browsers heuristically cache the
-                # doc and a plain reload serves the OLD page (new panels/JS never show until
-                # a hard refresh). no-store => every reload fetches the current page.
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Page-Hash", page_hash)
-                self.send_header("Server-Timing", 'pagehash;desc="%s"' % page_hash)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            # The whole SPA is inlined here and rebuilt at each server start, so a
+            # restart bakes a new page. no-store => every reload fetches the current
+            # page. A real-path deep link gets the same bytes as "/".
+            self._send_html(body, page_hash)
         elif p.path == "/api/prompts":
             self._json({"prompts": store.load_prompts()})
         elif p.path == "/api/list":
@@ -864,7 +904,17 @@ class Handler(BaseHTTPRequestHandler):
                 _IMAGE_READS.release()
         elif p.path == "/api/diff":
             qs = parse_qs(p.query)
-            sid, fp = qs.get("id", [""])[0], qs.get("file", [""])[0]
+            sid = qs.get("id", [""])[0]
+            ref = qs.get("ref", [""])[0]
+            if ref:
+                fp, err = resolve_ref(sid, "file", ref)
+                if err:
+                    return self._deeplink_api_error(err, sid)
+            else:
+                # Deprecated: the SPA's pre-deep-link caller still sends the raw
+                # path. Leg 2 moves shared.js/ext_cr_boot.js to &ref= and this
+                # branch goes away.
+                fp = qs.get("file", [""])[0]
             ops = drill(sid, "diff", fp)          # provider seam, not one source's lookup
             if ops is None:
                 self._json({"error": "session not found", "id": sid}, 404)
@@ -875,7 +925,15 @@ class Handler(BaseHTTPRequestHandler):
             # (paths come from the session's own edits) with a size cap.
             if not self._tunnel_route_ok():   # DNS-rebinding page: config.json may hold a typed key
                 return self._json({"error": "refused: Host is not loopback or cross-origin", "content": ""}, 403)
-            fp = parse_qs(p.query).get("path", [""])[0]
+            qs = parse_qs(p.query)
+            ref = qs.get("ref", [""])[0]
+            if ref:
+                fp, err = resolve_ref(qs.get("id", [""])[0], "file", ref)
+                if err:
+                    return self._deeplink_api_error(err, qs.get("id", [""])[0])
+            else:
+                # Deprecated raw-path parameter; see /api/diff above.
+                fp = qs.get("path", [""])[0]
             try:
                 if not fp or not os.path.isfile(fp):
                     self._json({"error": "not found", "content": ""}, 404)
@@ -997,10 +1055,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 traceback.print_exc()
                 self._json({"error": str(e)}, 500)
+        elif p.path == "/api/deeplink-errors":
+            # Local only, and never in _RO_GET_ALLOW: a tunnel/read-only or
+            # proxied caller must not read the engineer's link-failure log.
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            self._json(list_errors())
         elif p.path in EXTRA_GET:
             EXTRA_GET[p.path](self, p)
-        else:
+        elif p.path == "/api" or p.path.startswith("/api/") \
+                or p.path == "/vendor" or p.path.startswith("/vendor/"):
+            # API and vendored assets keep the plain 404; only page-shaped paths
+            # get the DL-ROUTE error page.
             self.send_error(404)
+        else:
+            self._serve_deeplink_error("DL-ROUTE", 404)
 
     def do_POST(self):
         p = urlparse(self.path)
@@ -1018,6 +1088,23 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             self._json({"error": "bad body"}, 400)
             return
+        if p.path == "/api/deeplink-error":
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            if not isinstance(body, dict):
+                return self._json({"error": "bad body: expected a JSON object"}, 400)
+            try:
+                rec = record_error(body.get("code"), body.get("kind"), body.get("sid"),
+                                   body.get("view"), body.get("resolver"))
+            except ValueError as e:
+                return self._json({"error": str(e)}, 400)
+            return self._json({"ok": True, "record": rec})
+        if p.path == "/api/deeplink-errors/clear":
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            return self._json(clear_errors())
         if p.path == "/api/seen":
             if not isinstance(body, dict) or not isinstance(body.get("session"), str) or not body["session"] or len(body["session"]) > 300 or not isinstance(body.get("read"), bool):
                 return self._json({"error": "session and boolean read required"}, 400)

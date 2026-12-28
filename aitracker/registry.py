@@ -19,7 +19,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 from .store import paused_sids, notes_for, load_prompts
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync, load_seen
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
-from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component
+from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component, path_ref
 from .overview import empty_heartbeat, headline, list_headline
 from . import plans
 
@@ -785,6 +785,40 @@ def drill(sid, kind, arg):
         return getattr(p, kind)(sid, arg)
     except Exception:
         return None   # one broken session must not close the socket mid-poll
+
+
+def resolve_ref(sid, kind, ref):
+    """Resolve an opaque deep-link ref against ONE session's own items.
+
+    Returns (value, None) on a unique match, else (None, error code). The ref is
+    recomputed from each candidate path with the same session-salted path_ref,
+    so there is no reverse map and no disk lookup outside that session. A 64-bit
+    collision inside one session is DL-AMBIGUOUS, never guessed.
+    """
+    if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-f]{16}", ref):
+        return None, "DL-TOKEN"
+    if kind == "file":
+        try:
+            detail = parse_any(sid)
+        except Exception:
+            detail = None
+        if not detail:
+            return None, "DL-SESSION"
+        values = [f.get("path") for f in (detail.get("files") or [])
+                  if isinstance(f, dict) and isinstance(f.get("path"), str)]
+        missing = "DL-FILE"
+    elif kind == "plan":
+        ent = plans.index().get(sid)
+        values = [ent["path"]] if isinstance(ent, dict) and isinstance(ent.get("path"), str) else []
+        missing = "DL-PLAN"
+    else:
+        return None, "DL-TOKEN"
+    hits = [v for v in values if path_ref(sid, kind, v) == ref]
+    if not hits:
+        return None, missing
+    if len(set(hits)) > 1:
+        return None, "DL-AMBIGUOUS"
+    return hits[0], None
 
 
 def search_all(q):

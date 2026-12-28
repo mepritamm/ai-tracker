@@ -1,7 +1,7 @@
 import glob, json, os, re, sys, time
 from ..config import NARRATION_CAP
 from .. import config
-from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, context_window, todo_summary, todo_times_approximate, now_phrase, usage_identifier, usage_number, cost_add, cost_summary, is_tracker_line
+from ..util import _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, note_pr_states, prs_sorted, pr_worked, push_when, PR_CREATE_RE, unified, safe_path_component, path_ref, context_window, todo_summary, todo_times_approximate, now_phrase, usage_identifier, usage_number, cost_add, cost_summary, is_tracker_line
 from ..util import usage_mix_new, usage_mix_add, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT
 from ..overview import build_overview, build_heartbeat, empty_heartbeat
 from ..store import load_titles, load_tasks, load_notes
@@ -855,7 +855,9 @@ def parse_auggie(session_id):
         # todo timings above (when not None) came from a NAME match, not an exact id join
         # like Claude's — the UI uses this to mark the progress spine approximate.
         "todo_times_approximate": todo_times_approximate("auggie"),
-        "files": sorted(files.values(), key=lambda x: x.get("last") or "", reverse=True),
+        # Deep links: same shared ref as Claude's files[] (both providers, one shape).
+        "files": [dict(f, ref=path_ref(AuggieProvider.prefix + session_id, "file", f.get("path") or ""))
+                  for f in sorted(files.values(), key=lambda x: x.get("last") or "", reverse=True)],
         "reads": [{"path": p, "t": t} for p, t in
                   sorted(reads.items(), key=lambda kv: kv[1] or "", reverse=True)],
         "commands": cmds[-60:][::-1],

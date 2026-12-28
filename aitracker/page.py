@@ -2,9 +2,11 @@
 import json
 import os
 
-from . import config
+from . import config, deeplink
 
 LIVE_MARK = "300/*__LIVE_WINDOW__*/"
+DEEPLINK_CODES_MARK = "{}/*__DEEPLINK_CODES__*/"
+SHELL_ROOTS_MARK = "[]/*__SHELL_ROOTS__*/"
 TERM_TAB_MARK = "false/*__TERM_TAB_HOSTS__*/"
 TERM_THEME_MARK = '<html data-term-theme="black">'
 UI_VIEW_MARK = "var v='cr'/*__UI_VIEW__*/"
@@ -39,6 +41,10 @@ def build_page():
     # Login cookie is host-only (no Domain= attribute, see server.py) so *.localhost subdomains
     # would all hit the login page while auth is on -- force the flag off whenever AUTH is set.
     js = js.replace(TERM_TAB_MARK, "true" if (config.TERM_TAB_HOSTS and not config.AUTH) else "false")
+    # Deep-link policy is server-owned: the error-code registry and the shell
+    # view list are substituted here exactly like LIVE_WINDOW, so JS holds no copy.
+    js = js.replace(DEEPLINK_CODES_MARK, json.dumps(deeplink.CODES, sort_keys=True))
+    js = js.replace(SHELL_ROOTS_MARK, json.dumps(list(deeplink.SHELL_ROOTS)))
     css = "\n".join(read(n) for n in SHARED_CSS) + "\n" + read("app.css") + read_ext(".css")
     return (html.replace("__CSS__", css)
                 .replace("__JS__", js))

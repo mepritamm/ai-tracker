@@ -44,6 +44,11 @@ NOTES_FILE = os.path.join(_HERE, "notes.json")
 NOTE_QUEUE_FILE = os.path.join(_HERE, "note_queue.json")
 PROMPTS_FILE = os.path.join(_HERE, "prompts.json")
 SEEN_FILE = os.path.join(_HERE, "seen.json")
+# Deep-link failures (code/kind/view/resolver counts, never a path or token) --
+# app-owned, gitignored, written only through store.record_deeplink_error.
+DEEPLINK_ERRORS_FILE = os.path.join(_HERE, "deeplink_errors.json")
+DEEPLINK_MAX_ERRORS = 200   # keys in deeplink_errors.json; oldest `last` evicted
+DEEPLINK_MAX_SIDS = 5       # session ids remembered per record
 
 
 # {session_id: model_id} -- the newest-per-family model id the user deliberately chose to

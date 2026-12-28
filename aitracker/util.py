@@ -1,4 +1,4 @@
-import collections, datetime, difflib, json, os, pickle, re, subprocess, sys, threading, time, zlib
+import collections, datetime, difflib, hashlib, json, os, pickle, re, subprocess, sys, threading, time, zlib
 from urllib.parse import unquote, urlparse
 
 from . import config
@@ -12,6 +12,19 @@ def is_tracker_line(text):
 def usage_identifier(value):
     """Keep only bounded identifier-shaped metadata, never arbitrary text."""
     return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_./:+\[\]-]{1,256}', value) else ''
+
+
+def path_ref(sid, kind, value):
+    """Opaque, session-salted reference for a filesystem path (deep links).
+
+    First 16 hex of sha256(sid NUL kind NUL value). The salt is the session id,
+    so a ref means nothing outside its session and cannot be reversed into the
+    path; the server resolves it by scanning that session's own items. os.fsencode
+    keeps surrogate-escaped filesystem names hashable.
+    """
+    raw = str(sid).encode("utf-8", "surrogatepass") + b"\0" + str(kind).encode("ascii", "replace") \
+        + b"\0" + os.fsencode(value if isinstance(value, str) else str(value))
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def usage_number(value):
