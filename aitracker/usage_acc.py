@@ -24,12 +24,16 @@ _SCHEMA = (
     'CREATE TABLE IF NOT EXISTS usage_latest (doc TEXT NOT NULL, mid TEXT NOT NULL, minute INTEGER NOT NULL, model TEXT NOT NULL, who TEXT NOT NULL, signature TEXT NOT NULL, rates_json TEXT NOT NULL, priced INTEGER NOT NULL, usd REAL NOT NULL, PRIMARY KEY(doc, mid))',
     'CREATE TABLE IF NOT EXISTS usage_prices (doc TEXT NOT NULL, mid TEXT NOT NULL, model TEXT NOT NULL, speed TEXT NOT NULL, mode TEXT NOT NULL, rates_json TEXT NOT NULL, PRIMARY KEY(doc, mid, model, speed, mode))',
     'CREATE TABLE IF NOT EXISTS arts (doc TEXT NOT NULL, slug TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(doc, slug))',
+    'CREATE TABLE IF NOT EXISTS plans (doc TEXT NOT NULL, path TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(doc, path))',
 )
 
 
 _SCHEMA_VERSION = '3'  # Rebuild cached synthetic usage rows from the source (adds the artifact rollup).
+# `plans` is ADDITIVE: created by _SCHEMA's CREATE TABLE IF NOT EXISTS on an existing
+# cache, and filled for transcripts already swept by the one-time _backfill_plans pass,
+# so adding it never forces a whole-store rebuild.
 _TABLES = ('ucur', 'oversized', 'minute', 'tools', 'cmds', 'spans', 'imgs',
-           'usage_latest', 'usage_prices', 'arts')
+           'usage_latest', 'usage_prices', 'arts', 'plans')
 
 
 def _ensure_schema(db):
@@ -178,6 +182,7 @@ def _apply_usage(db, doc, mid, timestamp, model, who, usage, speed=None, cost_mo
 
 _STATE = {'state': 'idle', 'docs': 0, 'oversized': 0, 'built_pct': 0, 'reason': '', 'swept_at': None}
 ARTS_SEQ = 0   # bumps whenever a sweep inserted or updated an `arts` row (the events counter)
+PLANS_SEQ = 0  # bumps whenever a sweep inserted or updated a `plans` row (the events counter)
 _SWEEP_LOCK = threading.Lock()
 _START_LOCK = threading.Lock()
 _STARTED = False
@@ -199,10 +204,28 @@ def _cursor_crc(path, offset, n):
 
 
 def _clear_doc(db, doc, preserve_prices=False):
-    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur', 'arts'):
-        db.execute('DELETE FROM %s WHERE doc=?' % table, (doc,))
+    global PLANS_SEQ
+    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur', 'arts', 'plans'):
+        cur = db.execute('DELETE FROM %s WHERE doc=?' % table, (doc,))
+        if table == 'plans' and cur.rowcount:
+            PLANS_SEQ += 1
     if not preserve_prices:
         db.execute('DELETE FROM usage_prices WHERE doc=?', (doc,))
+
+
+def _apply_plan(db, doc, path, at):
+    """Record one repo-plan write. Idempotent: an older write never moves `at` back."""
+    global PLANS_SEQ
+    if not isinstance(path, str) or not path or not os.path.isabs(path) \
+            or len(path) > 1024 or not path.endswith('.md'):
+        return
+    at = _time(at)
+    old = db.execute('SELECT at FROM plans WHERE doc=? AND path=?', (doc, path)).fetchone()
+    if old and old[0] >= at:
+        return
+    db.execute('INSERT INTO plans(doc,path,at) VALUES(?,?,?) '
+               'ON CONFLICT(doc,path) DO UPDATE SET at=MAX(at,excluded.at)', (doc, path, at))
+    PLANS_SEQ += 1
 
 
 def _time(value):
@@ -271,7 +294,91 @@ def _apply_events(db, doc, sid, who, events):
             db.execute('INSERT OR REPLACE INTO arts(doc,slug,title,url,at) VALUES(?,?,?,?,?)',
                        (doc, slug, title, url, at or 0.0))
             ARTS_SEQ += 1
+        elif kind == 'plan':
+            _apply_plan(db, doc, event.get('path'), event.get('time'))
     return sid
+
+
+def _plan_line(raw, pending):
+    """Cheap prefilter for the one-time backfill: only a line that can carry a repo-plan
+    tool_use, or a tool_result that closes one already pending, is parsed."""
+    if b'.md"' in raw:
+        return True
+    uses = pending.get('uses') if isinstance(pending, dict) else None
+    return bool(uses) and b'"tool_result"' in raw and \
+        any(isinstance(v, dict) and v.get('plan') for v in uses.values())
+
+
+def _backfill_plans(db, max_bytes, deadline):
+    """One-time pass: fill the `plans` rollup for transcripts the live sweep already read,
+    within this sweep's own byte/time budget. Cursor in cache_meta."""
+    docs = db.execute('SELECT doc, sid, path, offset FROM ucur ORDER BY doc').fetchall()
+    if not docs:
+        db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_done','1')")
+        return 0
+    from .providers import claude as _claude
+    blobs = getattr(_claude, '_BLOB_TYPES', ())
+    meta = dict(db.execute("SELECT key,value FROM cache_meta WHERE key IN "
+                           "('plans_backfill_doc','plans_backfill_off')"))
+    start_doc = meta.get('plans_backfill_doc')
+    off = int(meta.get('plans_backfill_off') or 0)
+    at = next((i for i, r in enumerate(docs) if r[0] == start_doc), 0)
+    used = 0
+    while at < len(docs):
+        doc, sid, path, end = docs[at]
+        if off >= end:
+            at += 1
+            off = 0
+            continue
+        if used >= max_bytes or time.monotonic() >= deadline:
+            break
+        pos = off
+        pending = {}
+        number = 0
+        try:
+            fh = open(path, 'rb')
+        except OSError:
+            at += 1
+            off = 0
+            continue
+        try:
+            # Re-read a small window before the cursor so a tool_use whose tool_result
+            # straddles a sweep boundary is still paired (re-emits are idempotent).
+            scan_from = max(0, off - (128 << 10)) if off else 0
+            lines = util.complete_lines(fh, scan_from, end, chunk=1 << 20)
+            while True:
+                try:
+                    raw, pos = next(lines)
+                except StopIteration:
+                    break
+                used += len(raw) + 1
+                if _plan_line(raw, pending):
+                    try:
+                        row = json.loads(raw.decode('utf-8'))
+                    except (ValueError, UnicodeError):
+                        row = None
+                    if isinstance(row, dict) and row.get('type') not in blobs:
+                        for ev in _claude._usage_line_events(row, number, pos, pending):
+                            if ev.get('kind') == 'plan':
+                                _apply_plan(db, doc, ev.get('path'), ev.get('time'))
+                number += 1
+                if used >= max_bytes or time.monotonic() >= deadline:
+                    break
+        finally:
+            fh.close()
+        off = pos
+        if off >= end:
+            at += 1
+            off = 0
+        else:
+            break                            # budget/deadline hit mid-document
+    db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_doc',?)",
+               (docs[at][0] if at < len(docs) else '',))
+    db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_off',?)",
+               (str(off),))
+    if at >= len(docs):
+        db.execute("INSERT OR REPLACE INTO cache_meta(key,value) VALUES('plans_backfill_done','1')")
+    return used
 
 
 def sweep(budget_bytes=50 << 20, budget_s=2.0):
@@ -389,6 +496,10 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
                     db.execute('RELEASE usage_doc')
             if next_at is not None:
                 _NEXT = next_at
+            try:
+                remaining -= _backfill_plans(db, max(0, remaining), deadline)
+            except Exception:
+                pass  # best-effort backfill: the live sweep already covers new lines
             skipped = db.execute('SELECT COUNT(*) FROM oversized').fetchone()[0]
             cursors = db.execute('SELECT size,offset,pending_json FROM ucur').fetchall()
             count = len(cursors)
@@ -519,6 +630,19 @@ def artifacts_by_session(limit_per=20):
         entries.sort(key=lambda e: e['at'] or '', reverse=True)
         del entries[limit_per:]
     return by_session, totals
+
+
+def plan_paths_by_session():
+    """{sid: [(absolute repo-plan path, last write epoch)]}, read-only. `{}` when the
+    cache is missing or stale."""
+    rows = _read_snapshot('SELECT u.sid, p.path, MAX(p.at) AS at FROM plans p '
+                          'JOIN ucur u ON u.doc=p.doc GROUP BY u.sid, p.path')
+    out = {}
+    for sid, path, at in rows or []:
+        if not isinstance(sid, str) or not sid or not isinstance(path, str) or not path:
+            continue
+        out.setdefault(sid, []).append((path, _time(at)))
+    return out
 
 
 def artifact_count():

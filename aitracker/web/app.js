@@ -1404,11 +1404,10 @@ function planSetStatus(plan){
 }
 function planSetFlag(plan){
   const el=$("planflag"); if(!el)return;
-  const on=!!plan.edited_outside;
+  const on=!!(plan.edited_outside||plan.file_missing);
   el.hidden=!on;
   if(!on){ el.textContent=""; return; }
-  const t=planClock(plan.edited_outside_at);
-  el.textContent="edited outside the session"+(t?" ("+t+")":"")+" — the file on disk wins";
+  el.textContent=PlanReader.flagText(plan,planClock(plan.edited_outside_at));
 }
 function planSetTitle(card,plan){
   let el=$("plantitle");

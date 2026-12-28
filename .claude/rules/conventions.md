@@ -62,7 +62,7 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
 > `index.db-wal`, `index.db-shm` and `index.db.bad` siblings (mode 0600, gitignored). It holds only data derived from
 > the session logs the tracker already reads — trigram postings of the text `search()` matches (contentless: the
 > text itself is not stored), per-chunk source-line byte offsets and lengths, per-file byte cursors, and token, cost, tool, command, turn-span, image-metadata
-> and artifact (slug, title, claude.ai url, time) rollups. It is a cache: deleting it loses nothing; a schema-version mismatch drops and rebuilds it; a corrupt file is
+> and artifact (slug, title, claude.ai url, time) and repo-plan-file (absolute path, time) rollups. It is a cache: deleting it loses nothing; a schema-version mismatch drops and rebuilds it; a corrupt file is
 > renamed to `index.db.bad` (one kept) and rebuilt. Each sweep reads at most 50 MB and runs at most 2 s. It never
 > writes, moves or truncates a session log, opens no socket and starts no process.*
 > *Data note (setup health and retention): `aitracker/health.py` and `aitracker/retention.py` may read
@@ -76,13 +76,17 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
    > *Data note (unread markers and prompt library, user-approved 2026-12-19: "Add a data note"): two more app-owned, gitignored state files are written through `store._load_json`/`_save_json` (atomic, read live), like `flags.json`/`titles.json`. `aitracker/seen.json` maps a session id to its last-seen time; `store.load_seen` initializes it on a list read and `store.mark_seen`/`mark_unread` (via `_mark_seen`) update it when a local caller opens a session or marks it unread. `aitracker/prompts.json` is the prompt library; only `store.save_prompt`, `delete_prompt` and `use_prompt`, from a local caller's save, delete or use, write it. Neither holds a credential or any transcript text beyond the prompt the user saved, and neither touches session logs.*
    > *Data note (Setup and Help state): `aitracker/help_state.py` reads only what `GET /api/config`, `/api/health`, `/api/usage/openrouter?peek=1`, `/api/tunnel`, `/api/update` and the providers' `available()` already read. It starts no process of its own (Claude auth comes from the 60 s cache only); for a local caller only, it runs the same read-only git queries `GET /api/update` already runs. It opens no socket and writes nothing. Its non-local answer carries no health, auth, agent, service, tunnel or update field, and blanks `NOTIFY_CMD`.*
    > *Data note (deep-link errors): one more app-owned, gitignored state file, `aitracker/deeplink_errors.json`, is written only through `store.record_deeplink_error` (via `deeplink.record_error`) and `store.clear_deeplink_errors` (`store._update_json`, atomic, read live), plus `.claude/skills/fix-flags/resolve.py clear-links`, which takes the same `<file>.lock` flock and only writes when the file already exists. `record_deeplink_error` is called from: a local caller (`server._local_caller`; not read-only, proxied or tunnelled) posting `/api/deeplink-error`; the server itself when it serves the DL-ROUTE 404 page for an unknown non-API path (`server._serve_deeplink_error`, any caller); and the server itself when a ref fails on `/api/diff` or `/api/file` (`server._deeplink_api_error`, any caller who can reach those routes). `clear_deeplink_errors` is called only from a local caller posting `/api/deeplink-errors/clear`. Each record holds a `deeplink.CODES` code, a route kind, the view and resolver names, a count, first/last times and at most 5 session ids; at most 200 records. The dedupe key is `code|kind|view|resolver` and holds no path, token or caller data, so junk URLs collapse into one counted entry. It never holds a path, a cwd, a link token or any transcript text, and it touches no session log.*
-   > *Data note (plan view, user-requested 2026-12-23/24): `aitracker/plans.py` may list `~/.claude/plans/` and
-   > read `<sid>-drafts/*.md` and `*-of-<sid>.md` there, and may read `~/.claude/file-history/<sid>/<16 hex>@v<N>`
-   > backups that a transcript's `file-history-snapshot`/`file-history-delta` line names for a `.md` under
-   > `~/.claude/plans/` (regular files only, no symlink followed, each ≤ 256 KiB). It returns their text through
-   > `/api/session`, `/api/plans` and `/api/plan`. From transcripts it keeps only the path, time, tool, author
-   > and written content of Write/Edit/MultiEdit/Bash calls whose target is a `.md` under `~/.claude/plans/`,
-   > and the path, version, backup name and time of those file-history lines. It also returns, per session, the slug,
+   > *Data note (plan view, user-requested 2026-12-23/24; repo plans user-approved 2026-12-28): `aitracker/plans.py` may list
+   > `~/.claude/plans/` and read `<sid>-drafts/*.md` and `*-of-<sid>.md` there; may read a session's **repo plan file**:
+   > a `.md` outside `~/.claude`, at an absolute path (or a path relative to that line's recorded `cwd`) named by a
+   > successful Write/Edit/MultiEdit/Bash call in that session's own transcript or its `subagents/*.jsonl`, or by its
+   > `file-history` line's `realParentDir` plus file name, whose file name is `plan.md`/`plans.md`, ends in a `plan`
+   > word (`*-plan.md`, `*Plan.md`) or has an all-caps `PLAN` word (`PLAN-*.md`); and may read
+   > `~/.claude/file-history/<sid>/<16 hex>@v<N>` backups that a transcript's `file-history-snapshot`/`file-history-delta`
+   > line names for any of those files (regular files only, no symlink followed at the file itself, each ≤ 256 KiB).
+   > It returns their text through `/api/session`, `/api/plans`, `/api/plan` and `/api/search/all`. From transcripts it
+   > keeps only the path, time, tool, author and written content of Write/Edit/MultiEdit/Bash calls whose target is one
+   > of those files, and the path, version, backup name and time of those file-history lines. It also returns, per session, the slug,
    > title, claude.ai url and time of each artifact that the session's transcripts (main and subagents) record as
    > created or updated by an artifacts-MCP publish call (`ART_TOOL_RE`), read from that call's successful
    > tool_result, through `/api/session`, `/api/plan` and `/api/artifacts`, and the plan and artifact totals through

@@ -63,7 +63,7 @@ class _Env(unittest.TestCase):
         self._saved = {k: getattr(config, k) for k in (
             "PLANS", "FILE_HISTORY", "PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS",
             "SEEN_FILE", "PINS_FILE", "NOTES_FILE", "FLAGS_FILE", "FORKS_FILE",
-            "HIDDEN_FILE", "TITLES_FILE", "INDEX_DB")}
+            "HIDDEN_FILE", "TITLES_FILE", "INDEX_DB", "CLAUDE_HOME")}
         config.PLANS = self.plans_dir
         config.FILE_HISTORY = self.fh_dir
         config.INDEX_DB = os.path.join(self.tmp, "index.db")
@@ -79,6 +79,8 @@ class _Env(unittest.TestCase):
         config.TITLES_FILE = os.path.join(self.tmp, "titles.json")
         plans._INDEX_MEMO["sig"] = None
         plans._INDEX_MEMO["val"] = {}
+        plans._REPO_MEMO["sig"] = None
+        plans._REPO_MEMO["val"] = {}
         plans._BODY_MEMO.clear()
         plans._REG.clear()
         C._META_CACHE.clear()
@@ -90,6 +92,8 @@ class _Env(unittest.TestCase):
             setattr(config, k, v)
         plans._INDEX_MEMO["sig"] = None
         plans._INDEX_MEMO["val"] = {}
+        plans._REPO_MEMO["sig"] = None
+        plans._REPO_MEMO["val"] = {}
         plans._BODY_MEMO.clear()
         plans._REG.clear()
         C._META_CACHE.clear()
@@ -176,6 +180,11 @@ class PlanEventTests(_Env):
         ev = plans.plan_event("Bash", {"command": "echo hi | tee %s" % p}, "t")
         self.assertIsNotNone(ev)
         self.assertIsNone(ev["body"])
+        # `>>` is an append: the body extends the file's previous text, never just the new chunk.
+        ev = plans.plan_event("Bash", {"command": "cat >> %s <<'EOF'\nmore\nEOF" % p}, "t")
+        self.assertIsNotNone(ev)
+        self.assertTrue(ev["append"])
+        self.assertEqual(ev["body"], "more\n")
 
     def test_non_plan_and_malformed(self):
         self.assertIsNone(plans.plan_event("Write", {"file_path": "/tmp/x.md", "content": "x"}, "t"))
@@ -253,6 +262,16 @@ class TailScanTests(_Env):
         self.assertEqual(ts["tail_first"], _ts_epoch(iso(base)))
         self.assertEqual(ts["last_reply"], _ts_epoch(iso(base)))
         self.assertEqual(ts["last_edit"], _ts_epoch(iso(base + 20)))
+
+    def test_repo_plan_write_is_not_last_edit(self):
+        base = time.time() - 100
+        repo = tempfile.mkdtemp(prefix="tracker-repo-tail-")
+        plan = os.path.join(repo, "PLAN-tail.md")
+        rows = [user("typed", iso(base)),
+                tool_use("Write", {"file_path": "/tmp/other.py", "content": "x"}, iso(base + 10)),
+                tool_use("Write", {"file_path": plan, "content": "# P\n"}, iso(base + 20))]
+        ts = C._tail_scan(self.transcript(rows))
+        self.assertEqual(ts["last_edit"], _ts_back(base + 10))
 
 
 class RowTests(_Env):
@@ -664,11 +683,17 @@ class RouteTests(_Env):
 
 class _FakeAcc:
     """Stand-in for usage_acc: the rollup the index reads, without a SQLite cache."""
-    def __init__(self, by_session, totals=None, pct=100, state=None):
+    def __init__(self, by_session, totals=None, pct=100, state=None,
+                 plan_paths=None, plans_seq=1):
         self._by = by_session
         self._totals = totals or {sid: len(v) for sid, v in by_session.items()}
         self._pct = pct
         self._state = state or ("ready" if pct >= 100 else "building")
+        self._plan_paths = plan_paths or {}
+        self.PLANS_SEQ = plans_seq
+
+    def plan_paths_by_session(self):
+        return {sid: list(v) for sid, v in self._plan_paths.items()}
 
     def artifacts_by_session(self, limit_per=20):
         return ({sid: list(v)[:limit_per] for sid, v in self._by.items()}, dict(self._totals))
@@ -833,6 +858,299 @@ class ArtifactRouteTests(_Env):
             h2 = _Handler()
             plans.get_plan(h2, urlparse("/api/plan?id=" + SID))
             self.assertEqual(404, h2.code)
+
+
+def _write_row(tid, path, ts, content="# Repo\n", cwd=None):
+    row = tool_use("Write", {"file_path": path, "content": content}, ts, tid=tid)
+    if cwd:
+        row["cwd"] = cwd
+    return row
+
+
+def _ok_result(tid, ts, sid=SID):
+    return {"type": "user", "timestamp": ts, "sessionId": sid,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": "File written."}]}}
+
+
+class RepoPlanTests(_Env):
+    """The plan view picks up plan files a session wrote inside its repo (decisions 1-3)."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = tempfile.mkdtemp(prefix="tracker-repo-")
+        config.CLAUDE_HOME = self.tmp
+
+    def repo_file(self, body, name="PLAN-demo.md", sub="reports"):
+        d = os.path.join(self.repo, sub)
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, name)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        return p
+
+    def test_name_rule(self):
+        for name in ("PLAN-silent-build.md", "aio-4946-plan.md", "plan.md",
+                     "MigrationPlan.md", "x-plan-v2.md", "FIX-PLAN-walkthrough.md"):
+            self.assertTrue(plans.is_plan_name(name), name)
+        for name in ("plan-view-decisions.md", "plan-artifacts-review-A.md",
+                     "ui-plan-review-fable.md", "explanation.md", "planner.md",
+                     "PLAN-x.txt"):
+            self.assertFalse(plans.is_plan_name(name), name)
+
+    def test_repo_write_gets_a_plan(self):
+        base = time.time() - 100
+        body = "# Repo plan\n\nstep\n"
+        p = self.repo_file(body, "PLAN-foo.md", "reports/x")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body}, iso(base + 5))]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["kind"], "repo")
+        self.assertEqual(plan["path"], p)
+        self.assertEqual(plan["body"], body)
+        self.assertFalse(plan["file_missing"])
+
+    def test_non_plan_md_has_no_plan(self):
+        base = time.time() - 100
+        notes = self.repo_file("# notes\n", "notes.md", "reports")
+        review = self.repo_file("# review\n", "plan-view-decisions.md", "reports")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": notes, "content": "# notes\n"}, iso(base + 5)),
+                tool_use("Write", {"file_path": review, "content": "# review\n"},
+                         iso(base + 6), tid="t2")]
+        self.assertIsNone(self.parse(self.transcript(rows))["plan"])
+
+    def test_symlinked_repo_plan_is_refused(self):
+        base = time.time() - 100
+        real = self.repo_file("# real\n", "real.md", "r")
+        d = os.path.join(self.repo, "reports")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "PLAN-x.md")
+        try:
+            os.symlink(real, p)
+        except OSError:
+            self.skipTest("no symlinks")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": "# x\n"}, iso(base + 5))]
+        self.assertIsNone(self.parse(self.transcript(rows))["plan"])
+        self.assertIsNone(plans.read_body(p))
+
+    def test_oversized_repo_plan_is_refused(self):
+        base = time.time() - 100
+        p = self.repo_file("x" * (config.PLAN_MAX_BYTES + 1), "PLAN-big.md", "reports")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": "# big\n"}, iso(base + 5))]
+        self.assertIsNone(self.parse(self.transcript(rows))["plan"])
+
+    def test_gone_file_falls_back_to_transcript(self):
+        base = time.time() - 100
+        body = "# Gone\n\ntext\n"
+        p = self.repo_file(body, "PLAN-gone.md", "reports")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body}, iso(base + 5))]
+        os.unlink(p)
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["body"], body)
+        self.assertTrue(plan["file_missing"])
+        self.assertFalse(plan["edited_outside"])
+
+    def test_relative_path_resolves_against_line_cwd(self):
+        base = time.time() - 100
+        body = "# Rel\n"
+        p = self.repo_file(body, "PLAN-r.md", "reports")
+        rel_row = {"type": "assistant", "timestamp": iso(base + 5), "sessionId": SID,
+                   "cwd": self.repo,
+                   "message": {"role": "assistant", "content": [
+                       {"type": "tool_use", "id": "r1", "name": "Write",
+                        "input": {"file_path": "reports/PLAN-r.md", "content": body}}]}}
+        plan = self.parse(self.transcript([user("go", iso(base)), rel_row]))["plan"]
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["path"], p)
+
+    def test_newest_written_wins_other_is_labelled_revision(self):
+        base = time.time() - 100
+        a_body, b_body = "# A\n\nalpha\n", "# B\n\nbeta\n"
+        pa = self.repo_file(a_body, "PLAN-a.md", "reports")
+        pb = self.repo_file(b_body, "PLAN-b.md", "reports")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": pa, "content": a_body}, iso(base + 10)),
+                tool_use("Write", {"file_path": pb, "content": b_body}, iso(base + 20),
+                         tid="t2")]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertTrue(plan["path"].endswith("PLAN-b.md"))
+        self.assertTrue(plan["revisions"][0]["path"].endswith("PLAN-a.md"))
+        self.assertEqual(plan["revisions"][1]["removed"], 0)   # b not diffed against a
+        self.assertFalse(plan["edited_outside"])
+
+    def test_subagent_write_counts(self):
+        base = time.time() - 100
+        body = "# From agent\n"
+        p = self.repo_file(body, "PLAN-agent.md", "reports")
+        main = self.transcript([user("go", iso(base))])
+        agent_dir = os.path.join(self.projects, "proj", SID, "subagents")
+        write_jsonl(os.path.join(agent_dir, "agent-x.jsonl"), [
+            {"type": "assistant", "timestamp": iso(base + 20),
+             "message": {"role": "assistant", "content": [
+                 {"type": "tool_use", "id": "a1", "name": "Write",
+                  "input": {"file_path": p, "content": body}}]}},
+            _ok_result("a1", iso(base + 21))])
+        plan = self.parse(main)["plan"]
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["path"], p)
+        self.assertEqual(plan["revisions"][-1]["by"], "agent")
+
+    def test_bash_append_is_a_revision(self):
+        base = time.time() - 100
+        body1, body2 = "# App\n\none\n", "two\n"
+        p = self.repo_file(body1 + body2, "PLAN-app.md", "reports")
+        cmd = "cat >> %s <<'EOF'\n%sEOF" % (p, body2)
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body1}, iso(base + 10)),
+                tool_use("Bash", {"command": cmd}, iso(base + 20), tid="b1")]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertEqual(len(plan["revisions"]), 2)
+        self.assertFalse(plan["edited_outside"])
+        self.assertEqual(plan["body"], body1 + body2)
+
+    def test_sed_inplace_is_a_bodyless_revision(self):
+        base = time.time() - 100
+        p = self.repo_file("# S\n\nb\n", "PLAN-sed.md", "reports")
+        os.utime(p, (base + 20, base + 20))
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": "# S\n\na\n"}, iso(base + 10)),
+                tool_use("Bash", {"command": "sed -i '' 's/a/b/' %s" % p},
+                         iso(base + 20), tid="s1")]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertEqual(len(plan["revisions"]), 2)
+        self.assertFalse(plan["revisions"][-1]["has_body"])
+        self.assertFalse(plan["edited_outside"])
+
+    def test_file_history_relative_tracking_path(self):
+        base = time.time() - 100
+        body = "# Backup body\n"
+        p = self.repo_file(body, "PLAN-r.md", "reports")
+        os.utime(p, (base + 40, base + 40))
+        name = "609e1d9cc2c651d5@v2"
+        bdir = os.path.join(self.fh_dir, SID)
+        os.makedirs(bdir)
+        with open(os.path.join(bdir, name), "w") as fh:
+            fh.write(body)
+        delta = {"type": "file-history-delta", "timestamp": iso(base + 40),
+                 "trackingPath": "reports/PLAN-r.md",
+                 "backup": {"backupFileName": name, "version": 2,
+                            "backupTime": iso(base + 40),
+                            "realParentDir": os.path.join(self.repo, "reports")}}
+        self.assertEqual(plans.backup_events(delta)[0]["path"], p)
+        rows = [user("go", iso(base)), delta]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertTrue(any(r["by"] == "outside" and r["has_body"] for r in plan["revisions"]))
+
+    def test_under_claude_home_is_refused(self):
+        base = time.time() - 100
+        d = os.path.join(config.CLAUDE_HOME, "projects")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "PLAN-x.md")
+        with open(p, "w") as fh:
+            fh.write("# x\n")
+        rows = [user("go", iso(base)),
+                tool_use("Write", {"file_path": p, "content": "# x\n"}, iso(base + 5))]
+        self.assertIsNone(self.parse(self.transcript(rows))["plan"])
+
+    def test_repo_plan_write_is_not_building(self):
+        # A rejected Edit to the plan after the reply still lands in the `files` list;
+        # it must not read as the session "building" work on it.
+        base = time.time() - 100
+        body = "# P\n\none\n"
+        p = self.repo_file(body, "PLAN-build.md", "reports")
+        os.utime(p, (base + 5, base + 5))
+        rows = [user("plan it", iso(base)),
+                tool_use("Write", {"file_path": p, "content": body}, iso(base + 5)),
+                user("go", iso(base + 20)),
+                tool_use("Edit", {"file_path": p, "old_string": "zzz", "new_string": "two"},
+                         iso(base + 30), tid="e1"),
+                tool_error("e1", iso(base + 31))]
+        plan = self.parse(self.transcript(rows))["plan"]
+        self.assertEqual(plan["status"], "replied")
+
+    def test_index_lists_repo_plan(self):
+        base = time.time() - 100
+        body = "# Indexed\n"
+        p = self.repo_file(body, "PLAN-idx.md", "reports")
+        acc = _FakeAcc({}, plan_paths={SID: [(p, base + 10)]})
+        with mock.patch.object(plans, "_usage_acc", lambda: acc):
+            idx = plans.index()
+            self.assertEqual(idx[SID]["kind"], "repo")
+            self.assertEqual(idx[SID]["path"], p)
+            with mock.patch.object(registry, "all_sessions", lambda: []):
+                self.assertEqual(plans.list_plans()["plans"][0]["path"], p)
+                self.assertEqual(plans.counts()["plans"], 1)
+        self.transcript([tool_use("Write", {"file_path": p, "content": body}, iso(base + 10))])
+        with mock.patch.object(plans, "_usage_acc", lambda: acc), \
+             mock.patch.object(registry, "_models", lambda: None):
+            rows = {r["id"]: r for r in registry.all_sessions()}
+        self.assertEqual(rows[SID]["plan"]["status"], "awaiting")
+
+    def test_index_picks_newer_of_draft_and_repo(self):
+        t = time.time() - 1000
+        self.write_plan("# draft\n", mtime=t)
+        p = self.repo_file("# repo\n", "PLAN-w.md", "reports")
+        os.utime(p, (t, t))
+        acc_repo = _FakeAcc({}, plan_paths={SID: [(p, t + 60)]})
+        with mock.patch.object(plans, "_usage_acc", lambda: acc_repo):
+            self.assertEqual(plans.index()[SID]["kind"], "repo")
+        plans._INDEX_MEMO["sig"] = None
+        acc_draft = _FakeAcc({}, plan_paths={SID: [(p, t - 60)]}, plans_seq=2)
+        with mock.patch.object(plans, "_usage_acc", lambda: acc_draft):
+            self.assertEqual(plans.index()[SID]["kind"], "draft")
+
+    def test_index_moves_on_outside_edit(self):
+        t = time.time() - 1000
+        p = self.repo_file("# first\n", "PLAN-edit.md", "reports")
+        os.utime(p, (t, t))
+        acc = _FakeAcc({}, plan_paths={SID: [(p, t + 10)]})
+        with mock.patch.object(plans, "_usage_acc", lambda: acc):
+            first = plans.index()[SID]["mtime"]
+            with open(p, "w") as fh:
+                fh.write("# second, longer\n")
+            os.utime(p, (t + 100, t + 100))
+            second = plans.index()[SID]["mtime"]
+        self.assertNotEqual(first, second)
+
+    def test_plan_rollup_skips_rejected_and_blob_writes(self):
+        from aitracker import usage_acc
+        base = time.time() - 100
+        p = self.repo_file("# rollup\n", "PLAN-roll.md", "reports")
+        blob = {"type": "api-request-blob", "timestamp": iso(base + 3),
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": "w3", "name": "Write",
+                     "input": {"file_path": p, "content": "dup"}}]}}
+        rows = [_write_row("w1", p, iso(base)),
+                tool_error("w1", iso(base + 1)),
+                _write_row("w2", p, iso(base + 2)),
+                _ok_result("w2", iso(base + 3)),
+                blob]
+        path = write_jsonl(os.path.join(self.tmp, "usage.jsonl"), rows)
+        got, _pending, events, restart = C._usage_events_claude(
+            path, 0, {}, 1 << 20, time.monotonic() + 2, 1 << 20)
+        self.assertFalse(restart)
+        plans_ev = [e for e in events if e.get("kind") == "plan"]
+        self.assertEqual([(e["path"], e["time"]) for e in plans_ev], [(p, _ts_back(base + 2))])
+        with usage_acc._transaction() as db:
+            db.execute("INSERT OR REPLACE INTO ucur(doc,sid,provider,who,path,dev,ino,size,"
+                       "mtime_ns,offset,pending_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       ("doc1", SID, "", "", path, 0, 0, 0, 0, 0, "{}"))
+            usage_acc._apply_events(db, "doc1", SID, "", events)
+        self.assertEqual(usage_acc.plan_paths_by_session(), {SID: [(p, _ts_back(base + 2))]})
+        with usage_acc._transaction() as db:
+            usage_acc._clear_doc(db, "doc1")
+        self.assertEqual(usage_acc.plan_paths_by_session(), {})
+
+
+def _ts_back(ep):
+    from aitracker.util import _ts_epoch
+    return _ts_epoch(iso(ep))
 
 
 if __name__ == "__main__":

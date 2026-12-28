@@ -609,7 +609,8 @@ def _tail_scan_raw(path, nbytes=96000):
                                 shell_launches[b["id"]] = True
                         elif b.get("name") in ("Write", "Edit", "MultiEdit"):
                             fp = (b.get("input") or {}).get("file_path")
-                            if isinstance(fp, str) and not plans.is_plan_path(fp):
+                            if isinstance(fp, str) and not plans.is_plan_target(
+                                    plans.resolve_target(fp, o.get("cwd")) or fp):
                                 _ep = _ts_epoch(o.get("timestamp"))
                                 if _ep > 0:
                                     last_edit = max(last_edit or 0.0, _ep)
@@ -2609,14 +2610,14 @@ def _agent_file_pass(af, mt):
                                     "Write" if nm == "Write" else
                                     "MultiEdit" if nm == "MultiEdit" else
                                     "Edit" if nm == "Edit" else "NotebookEdit",
-                                    finp, last_ts, by="agent", agent=aid)
+                                    finp, last_ts, by="agent", agent=aid, cwd=o.get("cwd"))
                                 if pev:
                                     pev["id"] = b.get("id")
                                     plan_events.append(pev)
                             elif nm == "Bash":                      # agents open PRs too
                                 ac = (b.get("input") or {}).get("command", "")
                                 pev = plans.plan_event("Bash", {"command": ac}, last_ts,
-                                                       by="agent", agent=aid)
+                                                       by="agent", agent=aid, cwd=o.get("cwd"))
                                 if pev:
                                     pev["id"] = b.get("id")
                                     plan_events.append(pev)
@@ -3402,7 +3403,7 @@ def _tp_step(state, raw, line_no):
             if o.get(k):
                 meta[k] = o[k]  # last value wins
         if o.get("type") in ("file-history-snapshot", "file-history-delta"):
-            state["plan_backups"].extend(plans.backup_events(o))
+            state["plan_backups"].extend(plans.backup_events(o, cwd=meta.get("cwd")))
             return
         r_ = o.get("toolUseResult")
         if isinstance(r_, dict) and r_.get("agentId") and r_.get("description"):
@@ -3616,7 +3617,7 @@ def _tp_step(state, raw, line_no):
                     if fp and isinstance(fp, str):
                         e = files.setdefault(fp, {"path": fp, "ops": 0, "created": True})
                         e["ops"] += 1; e["last"] = ts; e["created"] = True
-                    pev = plans.plan_event("Write", inp, ts)
+                    pev = plans.plan_event("Write", inp, ts, cwd=o.get("cwd"))
                     if pev:
                         pev["id"] = bid
                         state["plan_events"].append(pev)
@@ -3626,7 +3627,7 @@ def _tp_step(state, raw, line_no):
                         e = files.setdefault(fp, {"path": fp, "ops": 0, "created": False})
                         e["ops"] += 1; e["last"] = ts
                     pev = plans.plan_event(name if name in ("Edit", "MultiEdit") else "Edit",
-                                           inp, ts)
+                                           inp, ts, cwd=o.get("cwd"))
                     if pev:
                         pev["id"] = bid
                         state["plan_events"].append(pev)
@@ -3640,7 +3641,7 @@ def _tp_step(state, raw, line_no):
                     cmds.append({"id": bid, "t": ts, "cmd": c[:200], "kind": k})
                     if c:
                         bash_cmd_text[bid] = c[:60]  # for fail_cmd above, same [:60] as _tail_scan's
-                    pev = plans.plan_event("Bash", inp, ts)
+                    pev = plans.plan_event("Bash", inp, ts, cwd=o.get("cwd"))
                     if pev:
                         pev["id"] = bid
                         state["plan_events"].append(pev)
@@ -4001,16 +4002,28 @@ def _usage_line_events(row, line_no, line_start, pending):
                 uses[identifier] = {'time': epoch, 'art': 1}
             elif name == 'Bash' and isinstance(inp, dict) and identifier:
                 command = inp.get('command')
-                uses[identifier] = {'time': epoch, 'head': cmd_kind(command if isinstance(command, str) else '')}
+                start = {'time': epoch, 'head': cmd_kind(command if isinstance(command, str) else '')}
+                tp = plans.plan_target('Bash', inp, row.get('cwd'))
+                if tp:
+                    start['plan'] = tp
+                uses[identifier] = start
+            elif name in ('Write', 'Edit', 'MultiEdit') and isinstance(inp, dict) and identifier:
+                tp = plans.plan_target(name, inp, row.get('cwd'))
+                if tp:
+                    uses[identifier] = {'time': epoch, 'plan': tp}
         elif typ == 'tool_result':
             start = uses.pop(usage_identifier(block.get('tool_use_id')), None)
             if start is not None:
+                if start.get('plan') and not block.get('is_error'):
+                    events.append({'kind': 'plan', 'path': start['plan'], 'time': start['time']})
                 if start.get('art'):
                     if not block.get('is_error'):
                         for entry in artifact_entries(block.get('content'), epoch):
                             events.append({'kind': 'artifact', 'time': start['time'],
                                            'slug': entry['slug'], 'title': entry['title'],
                                            'url': entry['url'], 'at': entry['at']})
+                    continue
+                if 'head' not in start:
                     continue
                 content_text = block.get('content')
                 text = content_text if isinstance(content_text, str) else (json.dumps(content_text) if content_text else '')
@@ -4065,7 +4078,7 @@ def _usage_events_claude(path, offset, pending, max_bytes, deadline, record_budg
             number += 1
             try:
                 row = json.loads(raw.decode('utf-8'))
-                if isinstance(row, dict):
+                if isinstance(row, dict) and row.get('type') not in _BLOB_TYPES:
                     events.extend(_usage_line_events(row, number, committed, pending))
             except (ValueError, UnicodeError):
                 pass

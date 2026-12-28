@@ -414,10 +414,9 @@ window.CR.plans = (function () {
       head.appendChild(rowStatusChip(plan.status, plan.status_label));
       head.appendChild(h('span', { class: 'cr-plans-preview-title' }, [plan.title || '(untitled plan)']));
       nodes.preview.appendChild(head);
-      if (plan.edited_outside) {
+      if (plan.edited_outside || plan.file_missing) {
         nodes.preview.appendChild(h('div', { class: 'planflag' },
-          ['edited outside the session' + (plan.edited_outside_at
-            ? ' (' + relTime(nowSec() - plan.edited_outside_at) + ')' : '')]));
+          [window.PlanReader.flagText(plan, plan.edited_outside ? relTime(nowSec() - plan.edited_outside_at) : '')]));
       }
       var body = h('div', { class: 'plan-body cr-plans-preview-body' });
       var text = plan.body == null ? '' : String(plan.body);

@@ -576,8 +576,9 @@ TOPICS = [
      "caps": [], "keys": ["?", "r"], "settings": []},
     {"id": "view:plans", "group": "Views", "title": "Plans",
      "summary": "Every plan a Claude session wrote, and every artifact it published.",
-     "body": "Plans has two tabs. Plans lists the plan files under ~/.claude/plans and the "
-             "session that wrote each; Artifacts lists, one row per session, the claude.ai "
+     "body": "Plans has two tabs. Plans lists each session's plan: its plan-mode file under "
+             "~/.claude/plans, or a plan file it wrote in its repo (PLAN-*.md, *-plan.md, "
+             "plan.md), and the session that wrote it; Artifacts lists, one row per session, the claude.ai "
              "artifacts that session or its subagents published or edited. Open a row in "
              "either tab to read it and resume the session it came from; a plan also lists "
              "its session's artifacts beneath it. The Plans pill shows all plans plus all "

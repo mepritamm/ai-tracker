@@ -25,8 +25,13 @@ BACKUP_RE = re.compile(r"^[0-9a-f]{16}@v\d{1,6}$")
 _DRAFT_DIR_RE = re.compile(r"^(" + SID_RE.pattern[1:-1] + r")-drafts$")
 _NATIVE_RE = re.compile(r"^.+-of-(" + SID_RE.pattern[1:-1] + r")\.md$")
 _HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_REDIRECT_RE = re.compile(r">\s*(\"[^\"]+\"|'[^']+'|[^\s;|&]+)")
+_REDIRECT_RE = re.compile(r"(>>?)\s*(\"[^\"]+\"|'[^']+'|[^\s;|&>]+)")
 _TEE_RE = re.compile(r"\btee\s+(?:-[^\s]+\s+)*(\"[^\"]+\"|'[^']+'|[^\s;|&]+)")
+_SED_INPLACE_RE = re.compile(r"(?:\bsed\s+-i\b|\bperl\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i[A-Za-z]*\b)")
+# Decision 1: `plan.md`, a name ending in a plan word, or an all-caps PLAN word.
+_PLAN_WORD_RE = re.compile(r"(?:^|[-_.\s])plans?(?:[-_.]?v?\d+)?$", re.I)
+_PLAN_CAPS_RE = re.compile(r"(?:^|[-_.\s])PLANS?(?=$|[-_.\s])")
+_PLAN_CAMEL_RE = re.compile(r"[a-z0-9]Plans?(?:[-_.]?v?\d+)?$")
 
 STATUS_LABELS = {"awaiting": "Awaiting your review", "replied": "You replied",
                  "building": "Being built", "unknown": "—"}
@@ -51,9 +56,46 @@ def _under_root(path, root):
 
 
 def is_plan_path(path):
-    """True for a `.md` at/under config.PLANS (the only files a plan event may name)."""
+    """True for a `.md` at/under config.PLANS (a plan-mode draft/native file)."""
     return (isinstance(path, str) and path.endswith(".md")
             and _under_root(path, _plans_root()))
+
+
+def is_plan_name(name):
+    """True for a file name that IS a plan (decision 1): `plan.md`, a name ending in a
+    plan word (`*-plan.md`, `*Plan.md`), or one carrying an all-caps `PLAN` word."""
+    if not isinstance(name, str) or not name.endswith(".md"):
+        return False
+    stem = os.path.basename(name)[:-3]
+    if _PLAN_CAPS_RE.search(stem):
+        return True
+    return bool(_PLAN_WORD_RE.search(stem) or _PLAN_CAMEL_RE.search(stem))
+
+
+def resolve_target(path, cwd=None):
+    """An absolute normalized path, or None. Relative paths need an absolute `cwd`.
+    Never touches the disk."""
+    if not isinstance(path, str) or not path:
+        return None
+    if os.path.isabs(path):
+        return os.path.normpath(path)
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        return os.path.normpath(os.path.join(cwd, path))
+    return None
+
+
+def is_repo_plan_path(path):
+    """True for a plan file the session wrote inside its repo: absolute, plan-named,
+    outside config.PLANS and outside config.CLAUDE_HOME."""
+    return (isinstance(path, str) and os.path.isabs(path)
+            and is_plan_name(os.path.basename(path))
+            and not _under_root(path, _plans_root())
+            and not _under_root(path, config.CLAUDE_HOME))
+
+
+def is_plan_target(path):
+    """Every file a plan event may name (draft/native under PLANS, or a repo plan)."""
+    return is_plan_path(path) or is_repo_plan_path(path)
 
 
 def _regular(path, follow=False):
@@ -108,8 +150,63 @@ def read_body(path, mtime=None, size=None):
     return body
 
 
+_REPO_MEMO = {"sig": None, "val": {}}
+
+
+def _repo_index():
+    """sid -> candidate for repo plan files the usage rollup recorded, or {}. Stats each
+    recorded path (newest PLAN_REPO_MAX first), so an outside edit still moves the events
+    counter; memoized on the rollup sequence plus every path's (mtime_ns, size)."""
+    acc = _usage_acc()
+    getter = getattr(acc, "plan_paths_by_session", None) if acc else None
+    if getter is None:
+        return {}
+    try:
+        by_session = getter() or {}
+    except Exception:
+        return {}
+    pairs = []
+    for sid, entries in by_session.items():
+        if not isinstance(sid, str) or not isinstance(entries, (list, tuple)):
+            continue
+        for entry in entries:
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                path, at = entry[0], entry[1]
+                if isinstance(path, str) and is_repo_plan_path(path):
+                    try:
+                        at = float(at or 0)
+                    except (TypeError, ValueError):
+                        at = 0.0
+                    pairs.append((sid, path, at))
+    pairs.sort(key=lambda p: -p[2])
+    pairs = pairs[:config.PLAN_REPO_MAX]
+    sig = [("seq", getattr(acc, "PLANS_SEQ", None))]
+    for sid, path, at in pairs:
+        try:
+            st = os.lstat(path)
+            stat_sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            stat_sig = None
+        sig.append((sid, path, at, stat_sig))
+    sig = tuple(sig)
+    if _REPO_MEMO["sig"] == sig:
+        return {k: dict(v) for k, v in _REPO_MEMO["val"].items()}
+    out = {}
+    for sid, path, at in pairs:
+        cand = _candidate(path, at, "repo")
+        if not cand or not cand.get("exists"):
+            continue                        # the index lists files still on disk
+        cur = out.get(sid)
+        if cur is None or (cand["at"], cand["mtime"]) > (cur["at"], cur["mtime"]):
+            out[sid] = cand
+    _REPO_MEMO["sig"] = sig
+    _REPO_MEMO["val"] = {k: dict(v) for k, v in out.items()}
+    return {k: dict(v) for k, v in out.items()}
+
+
 def index():
-    """sid -> {path, kind, mtime, size} for every plan file, memoized on the dir tree."""
+    """sid -> {path, kind, mtime, size, at} for every plan file, memoized on the dir tree
+    and the rollup's recorded repo plans."""
     root = _plans_root()
     entries = []
     try:
@@ -140,6 +237,11 @@ def index():
                 except OSError:
                     continue
                 sig.append((e.name, k.name, kst.st_mtime_ns, kst.st_size))
+    repo = _repo_index()
+    # The rollup's repo candidates are part of the memo key: an outside edit to one of
+    # them must be visible on the next call without a rollup bump.
+    sig.extend(sorted((sid, e.get("path"), e.get("at"), e.get("mtime"), e.get("size"))
+                      for sid, e in repo.items()))
     sig = tuple(sig)
     if _INDEX_MEMO["sig"] == sig:
         return {k: dict(v) for k, v in _INDEX_MEMO["val"].items()}
@@ -176,7 +278,8 @@ def index():
                     best = (kst.st_mtime, kst.st_size, k.path)
             if best:
                 out[m.group(1)] = {"path": best[2], "kind": "draft",
-                                   "mtime": best[0], "size": best[1]}
+                                   "mtime": best[0], "size": best[1],
+                                   "at": best[0], "exists": True}
         elif stat.S_ISREG(st.st_mode) and e.name.endswith(".md") \
                 and st.st_size <= config.PLAN_MAX_BYTES:
             m = _NATIVE_RE.match(e.name)
@@ -186,7 +289,20 @@ def index():
             cur = out.get(sid)
             if cur is None or st.st_mtime > cur["mtime"]:
                 out[sid] = {"path": e.path, "kind": "native",
-                            "mtime": st.st_mtime, "size": st.st_size}
+                            "mtime": st.st_mtime, "size": st.st_size,
+                            "at": st.st_mtime, "exists": True}
+    # A repo plan a session wrote (from the usage rollup) competes with a draft/native
+    # file: the newest-written one is the session's plan (decision 3).
+    cands = {sid: [ent] for sid, ent in out.items()}
+    for sid, ent in repo.items():
+        cands.setdefault(sid, []).append(ent)
+    out = {}
+    for sid, lst in cands.items():
+        ent = _pick(lst)
+        if ent is not None:
+            e = dict(ent)
+            e.pop("exists", None)
+            out[sid] = e
     _INDEX_MEMO["sig"] = sig
     _INDEX_MEMO["val"] = {k: dict(v) for k, v in out.items()}
     return {k: dict(v) for k, v in out.items()}
@@ -199,25 +315,30 @@ def _unquote(s):
     return s
 
 
-def _bash_plan_write(command):
-    """(path, body|None) for a `cat > plan <<'EOF' …` / `tee plan` command, else None."""
+def _bash_plan_write(command, cwd=None):
+    """(path, body|None, append) for a `cat >/>> plan <<'EOF' …`, `tee plan`, or a
+    `sed -i`/`perl -pi` edit of a plan, else None. Relative targets resolve against
+    `cwd` only when the command does not `cd` (its own `cd` could move the base)."""
     if not isinstance(command, str):
         return None
+    base = None if re.search(r"(?:^|[;&|]\s*)cd\s", command) else cwd
     lines = command.split("\n")
     for i, line in enumerate(lines):
         hm = _HEREDOC_RE.search(line)
-        cands = []
+        cands, append = [], False
         m = _REDIRECT_RE.search(line)
         if m:
-            cands.append(_unquote(m.group(1)))
+            append = m.group(1) == ">>"
+            cands.append(_unquote(m.group(2)))
         m = _TEE_RE.search(line)
         if m:
             cands.append(_unquote(m.group(1)))
-        target = next((c for c in cands if is_plan_path(c)), None)
+        target = next((r for r in (resolve_target(c, base) for c in cands)
+                       if r and is_plan_target(r)), None)
         if not target:
             continue
         if not hm:
-            return target, None            # `tee plan` with no heredoc: a write we can't read
+            return target, None, append    # a write we can't read (`tee`, `>>`, `> file`)
         tag = hm.group(2)
         strip_tabs = "<<-" in line[hm.start():hm.start() + 4]
         body_lines = []
@@ -229,25 +350,30 @@ def _bash_plan_write(command):
         body = "\n".join(body_lines)
         if body_lines:
             body += "\n"
-        return target, body
+        return target, body, append
+    if _SED_INPLACE_RE.search(command):
+        for tok in re.findall(r"[^\s;|&]+", command):
+            r = resolve_target(_unquote(tok), base)
+            if r and is_plan_target(r):
+                return r, None, False      # an in-place edit: a revision we can't rebuild
     return None
 
 
-def plan_event(tool, inp, ts, by="session", agent=None):
+def plan_event(tool, inp, ts, by="session", agent=None, cwd=None):
     """The ONE recogniser for a plan write, called by the main pass and parse_agents."""
     if not isinstance(inp, dict):
         return None
     if tool == "Write":
-        fp = inp.get("file_path")
-        if not is_plan_path(fp):
+        fp = resolve_target(inp.get("file_path"), cwd)
+        if not fp or not is_plan_target(fp):
             return None
         body = inp.get("content")
         return {"t": ts, "tool": "Write", "path": fp, "by": by, "agent": agent,
                 "body": body if isinstance(body, str) else None, "old": None, "new": None,
-                "edits": None}
+                "edits": None, "append": False}
     if tool in ("Edit", "MultiEdit"):
-        fp = inp.get("file_path")
-        if not is_plan_path(fp):
+        fp = resolve_target(inp.get("file_path"), cwd)
+        if not fp or not is_plan_target(fp):
             return None
         if tool == "Edit":
             old, new = inp.get("old_string"), inp.get("new_string")
@@ -262,18 +388,40 @@ def plan_event(tool, inp, ts, by="session", agent=None):
                         pairs.append((e["old_string"], e["new_string"]))
             edits = pairs or None
         return {"t": ts, "tool": tool, "path": fp, "by": by, "agent": agent,
-                "body": None, "old": None, "new": None, "edits": edits}
+                "body": None, "old": None, "new": None, "edits": edits, "append": False}
     if tool == "Bash":
-        hit = _bash_plan_write(inp.get("command"))
+        hit = _bash_plan_write(inp.get("command"), cwd)
         if not hit:
             return None
-        path, body = hit
+        path, body, append = hit
         return {"t": ts, "tool": "Bash", "path": path, "by": by, "agent": agent,
-                "body": body, "old": None, "new": None, "edits": None}
+                "body": body, "old": None, "new": None, "edits": None, "append": append}
     return None
 
 
-def backup_events(o):
+def plan_target(tool, inp, cwd=None):
+    """The resolved absolute repo-plan path a tool call writes, or None. The usage
+    rollup's entry point: same recogniser, no duplicate parser."""
+    ev = plan_event(tool, inp, "", cwd=cwd)
+    path = (ev or {}).get("path")
+    return path if is_repo_plan_path(path) else None
+
+
+def _backup_path(path, b, cwd):
+    """The absolute path a file-history entry names. Repo entries key by a RELATIVE
+    `trackingPath` and carry the absolute `realParentDir`; file-history lines have no
+    cwd, so `cwd` is only the last fallback."""
+    rp = resolve_target(path, None)
+    if rp is None:
+        parent = b.get("realParentDir")
+        if isinstance(path, str) and isinstance(parent, str) and os.path.isabs(parent):
+            rp = os.path.normpath(os.path.join(parent, os.path.basename(path)))
+        else:
+            rp = resolve_target(path, cwd)
+    return rp
+
+
+def backup_events(o, cwd=None):
     """file-history snapshot/delta line -> the plan backups it names (see plan §1.3)."""
     if not isinstance(o, dict):
         return []
@@ -288,7 +436,10 @@ def backup_events(o):
         items = [(o.get("trackingPath"), o.get("backup"))]
     out = []
     for path, b in items:
-        if not isinstance(b, dict) or not is_plan_path(path):
+        if not isinstance(b, dict):
+            continue
+        rp = _backup_path(path, b, cwd)
+        if not rp or not is_plan_target(rp):
             continue
         name = b.get("backupFileName")
         if not isinstance(name, str) or not BACKUP_RE.match(name):
@@ -297,7 +448,7 @@ def backup_events(o):
         if not isinstance(t, str) or not t:
             t = o.get("timestamp") if isinstance(o.get("timestamp"), str) else ""
         version = b.get("version")
-        out.append({"t": t, "path": path, "file": name,
+        out.append({"t": t, "path": rp, "file": name,
                     "version": version if isinstance(version, int) else None})
     return out
 
@@ -365,8 +516,10 @@ def _apply_edits(prev, edits):
     return body
 
 
-def _merged(events, backups):
-    """Events + backups in time order, each with its reconstructed `_body` (or None)."""
+def _merged(events, backups, sid=None):
+    """Events + backups in time order, each with its reconstructed `_body` (or None).
+    Bodies chain PER PATH: a revision of plan B is never diffed against plan A, and a
+    `>>` append extends only its own file's previous body."""
     items = []
     for e in events or []:
         if isinstance(e, dict) and isinstance(e.get("path"), str):
@@ -382,39 +535,45 @@ def _merged(events, backups):
             items.append(("backup", _ts_epoch(b.get("t")), b))
     items.sort(key=lambda x: x[1])          # stable: transcript order breaks equal timestamps
     out = []
-    prev = None
+    prev_by_path = {}
     for kind, _ep, raw in items:
+        path = raw.get("path")
+        prev = prev_by_path.get(path)
         if kind == "event":
             ev = dict(raw)
             tool = ev.get("tool")
             if tool == "Write" or tool == "Bash":
                 body = ev.get("body") if isinstance(ev.get("body"), str) else None
+                if ev.get("append"):
+                    body = (prev + body) if isinstance(prev, str) and body is not None else None
             else:
                 body = _apply_edits(prev, ev.get("edits"))
             ev["_body"] = body
         else:
-            body = read_backup_from(raw)
+            body = read_backup_from(raw, sid)
             if body is not None and body == prev:
                 continue                    # a snapshot of what we already have
-            ev = {"t": raw.get("t"), "tool": "backup", "path": raw.get("path"),
+            ev = {"t": raw.get("t"), "tool": "backup", "path": path,
                   "by": "outside", "agent": None, "_body": body}
         ev["_prev"] = prev
         out.append(ev)
-        prev = body
+        prev_by_path[path] = body
     return out
 
 
-def read_backup_from(raw):
-    """read_backup for a backup_events entry; the sid comes from the plan path."""
+def read_backup_from(raw, sid=None):
+    """read_backup for a backup_events entry. A draft/native path names its sid; a repo
+    path has no sid in it, so the session's own sid is used."""
     path = raw.get("path") or ""
     name = raw.get("file")
-    parent = os.path.basename(os.path.dirname(path))
-    m = _DRAFT_DIR_RE.match(parent)
-    sid = m.group(1) if m else ""
-    if not sid:
-        m = _NATIVE_RE.match(os.path.basename(path))
+    if is_plan_path(path):
+        parent = os.path.basename(os.path.dirname(path))
+        m = _DRAFT_DIR_RE.match(parent)
         sid = m.group(1) if m else ""
-    return read_backup(sid, name)
+        if not sid:
+            m = _NATIVE_RE.match(os.path.basename(path))
+            sid = m.group(1) if m else ""
+    return read_backup(sid if isinstance(sid, str) else "", name)
 
 
 def _diff_lines(a, b):
@@ -456,7 +615,8 @@ def _revisions(merged):
             added, removed = _counts(prev, body)
         revs.append({"n": len(revs) + 1, "t": ev.get("t") or "", "tool": ev.get("tool"),
                      "by": ev.get("by") or "session", "agent": ev.get("agent"),
-                     "added": added, "removed": removed, "has_body": body is not None})
+                     "added": added, "removed": removed, "has_body": body is not None,
+                     "path": ev.get("path")})
     return revs
 
 
@@ -468,47 +628,107 @@ def _last_reply_at(requests):
     return best
 
 
-def _work_after(files, reply_at):
+def _work_after(files, reply_at, exclude=()):
     if not reply_at:
         return False
+    skip = set(exclude or ())
     for f in files or []:
         if not isinstance(f, dict):
             continue
         p = f.get("path")
-        if not isinstance(p, str) or _under_root(p, _plans_root()):
+        if not isinstance(p, str) or p in skip or _under_root(p, _plans_root()):
             continue
         if _ts_epoch(f.get("last")) > reply_at:
             return True
     return False
 
 
+def _candidate(path, at, kind):
+    """A plan-file candidate for one session. None for a symlink, a non-regular file or
+    one over the cap (refused outright); `exists: False` only when it is simply gone."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return None
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return {"path": path, "kind": kind, "mtime": 0.0, "size": 0,
+                "at": at or 0.0, "exists": False}
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > config.PLAN_MAX_BYTES:
+        return None
+    return {"path": path, "kind": kind, "mtime": st.st_mtime, "size": st.st_size,
+            "at": at or st.st_mtime, "exists": True}
+
+
+def _pick(cands):
+    """The newest-written candidate: (at, mtime), so a checkout touching mtimes cannot
+    reorder plans."""
+    best = None
+    for c in cands or []:
+        if not isinstance(c, dict):
+            continue
+        if best is None or ((c.get("at") or 0.0), (c.get("mtime") or 0.0)) > \
+                ((best.get("at") or 0.0), (best.get("mtime") or 0.0)):
+            best = c
+    return best
+
+
 def build(sid, events, backups, requests, files, idx=None):
     """The detail `plan` dict for one session, or None when it has no plan file."""
     idx = index() if idx is None else idx
-    ent = idx.get(sid)
+    cands = [dict(idx[sid])] if sid in idx else []
+    # A repo plan is only knowable from the transcript: take it from the events we were
+    # handed, so the detail view needs no rollup and has no lag.
+    last_write = {}
+    for ev in events or []:
+        if isinstance(ev, dict) and isinstance(ev.get("path"), str):
+            last_write[ev["path"]] = max(last_write.get(ev["path"], 0.0),
+                                         _ts_epoch(ev.get("t")))
+    for ev in backups or []:
+        if isinstance(ev, dict) and isinstance(ev.get("path"), str):
+            last_write.setdefault(ev["path"], 0.0)
+    for path in last_write:
+        if is_repo_plan_path(path):
+            c = _candidate(path, last_write[path], "repo")
+            if c is not None:
+                cands.append(c)
+    ent = _pick(cands)
     if not ent:
         return None
-    body = read_body(ent["path"], ent["mtime"], ent["size"])
-    if body is None:
+    exists = ent.get("exists", True)
+    body = read_body(ent["path"], ent.get("mtime"), ent.get("size")) if exists else None
+    if exists and body is None:
         body = ""
-    merged = _merged(events, backups)
+    merged = _merged(events, backups, sid)
     revs = _revisions(merged)
+    path_revs = [m for m in merged if m.get("path") == ent["path"]]
     # Only the NEWEST revision's body can say the file matches: an older one would flag an
     # unresolvable later Edit (e.g. replace_all) as an outside edit.
-    newest_body = merged[-1].get("_body") if merged else None
-    last_rev_ep = max([_ts_epoch(ev.get("t")) for ev in merged] or [0.0])
+    newest_body = path_revs[-1].get("_body") if path_revs else None
+    last_rev_ep = max([_ts_epoch(ev.get("t")) for ev in path_revs] or [0.0])
+    file_missing = False
     edited_outside = False
-    if newest_body is not None:
-        edited_outside = body != newest_body
-    elif merged and (ent["mtime"] or 0) > last_rev_ep + 2.0:
-        # No transcript-derived body to compare (e.g. an Edit whose `old` didn't
-        # match): the file was written after the last revision we can explain. The
-        # 2 s slack is the normal gap between a Write's transcript timestamp and the
-        # file's mtime (measured 1.3 s on a real session).
-        edited_outside = True
-    plan_at = max(ent["mtime"] or 0.0, last_rev_ep)
+    if not exists:
+        if newest_body is None:
+            return None                     # gone, and no transcript text to fall back to
+        file_missing = True
+        body = newest_body
+        updated_at = last_rev_ep or ent.get("at") or 0.0
+    else:
+        updated_at = ent.get("mtime")
+        if newest_body is not None:
+            edited_outside = body != newest_body
+        elif path_revs and (ent.get("mtime") or 0) > last_rev_ep + 2.0:
+            # No transcript-derived body to compare (e.g. an Edit whose `old` didn't
+            # match): the file was written after the last revision we can explain. The
+            # 2 s slack is the normal gap between a Write's transcript timestamp and the
+            # file's mtime (measured 1.3 s on a real session).
+            edited_outside = True
+    plan_at = max((ent.get("mtime") or 0.0) if exists else (updated_at or 0.0), last_rev_ep)
     reply_at = _last_reply_at(requests)
-    st, label = plans_status(plan_at, reply_at, _work_after(files, reply_at))
+    st, label = plans_status(plan_at, reply_at,
+                             _work_after(files, reply_at, {c["path"] for c in cands}))
     return {
         "path": ent["path"],
         "ref": path_ref(sid, "plan", ent["path"]),
@@ -516,18 +736,19 @@ def build(sid, events, backups, requests, files, idx=None):
         "title": _title(body, ent["path"]),
         "body": body,
         "truncated": False,
-        "updated_at": ent["mtime"],
+        "updated_at": updated_at,
         "status": st,
         "status_label": label,
         "revisions": revs,
         "edited_outside": edited_outside,
-        "edited_outside_at": ent["mtime"] if edited_outside else None,
+        "edited_outside_at": updated_at if edited_outside else None,
+        "file_missing": file_missing,
     }
 
 
 def revision(sid, n, events, backups):
     """One revision's body + unified diff vs the previous, or None when out of range."""
-    merged = _merged(events, backups)
+    merged = _merged(events, backups, sid)
     revs = _revisions(merged)
     if n < 1 or n > len(revs):
         return None
@@ -856,6 +1077,11 @@ plans_status = plan_status
 plans_plan_event = plan_event
 plans_backup_events = backup_events
 plans_is_plan_path = is_plan_path
+plans_is_plan_target = is_plan_target
+plans_resolve_target = resolve_target
+plans_plan_target = plan_target
+plans_is_repo_plan_path = is_repo_plan_path
+plans_is_plan_name = is_plan_name
 plans_is_human_reply = is_human_reply
 plans_list_plans = list_plans
 plans_list_artifacts = list_artifacts

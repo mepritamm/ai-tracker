@@ -3355,7 +3355,7 @@
     var text = plan.body == null ? "" : String(plan.body);
     var arts = (session && Array.isArray(session.artifacts)) ? session.artifacts : [];
     var sig = sid + "|" + plan.updated_at + "|" + plan.status + "|" + plan.status_label +
-      "|" + plan.edited_outside + "|" + plan.edited_outside_at + "|" + plan.title +
+      "|" + plan.edited_outside + "|" + plan.edited_outside_at + "|" + plan.file_missing + "|" + plan.title +
       "|" + JSON.stringify(revs) + "|" + text +
       "|" + JSON.stringify(arts.map(function (a) { return a && [a.slug, a.title, a.url, a.at]; }));
     if (wrap._planSig === sig) {
@@ -3373,15 +3373,16 @@
     } catch (e) {}
     var meta = [revs.length ? "v" + revs[revs.length - 1].n : "", age].filter(Boolean).join(" · ");
     var flag = "";
-    if (plan.edited_outside) {
+    if (plan.edited_outside || plan.file_missing) {
       var at = "";
       try {
         if (plan.edited_outside_at != null && typeof fmtClock === "function") {
           at = fmtClock(Number(plan.edited_outside_at) * 1000);
         }
       } catch (e2) {}
-      flag = "edited outside the session" + (at ? " (" + at + ")" : "") +
-        " — the file on disk wins";
+      flag = window.PlanReader
+        ? window.PlanReader.flagText(plan, at)
+        : "edited outside the session" + (at ? " (" + at + ")" : "") + " — the file on disk wins";
     }
     var prev = wrap._planPaint;
     var keepTop = prev && prev.sid === sid && prev.updatedAt === plan.updated_at && prev.body === text

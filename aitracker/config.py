@@ -131,10 +131,12 @@ NARR_PAGE = 60          # narration entries per /api/session page + per /api/nar
 
 # Plan view (Claude Code's "plan for review" files). Read-only; late-bound via config
 # so tests can repoint them. See aitracker/plans.py and the conventions data note.
+CLAUDE_HOME = os.path.expanduser("~/.claude")   # repo plans under it are refused
 PLANS = os.path.expanduser("~/.claude/plans")
 FILE_HISTORY = os.path.expanduser("~/.claude/file-history")
 PLAN_MAX_BYTES = 262144          # body cap (256 KiB)
 PLAN_MAX_REVISIONS = 40          # revision strip keeps the newest
+PLAN_REPO_MAX = 2000             # most repo-plan paths index() will stat per call
 PLAN_DIFF_LINES = 400            # one revision's unified diff
 PLANS_PAGE = 100                 # /api/plans page size
 PLAN_ARTIFACTS_ROW = 20          # artifacts listed per session row in /api/artifacts

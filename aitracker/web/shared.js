@@ -1677,6 +1677,23 @@ window.PlanReader=(function(){
   function revText(r){
     return "v"+(r&&r.n!=null?r.n:"?")+(r&&r.tool?" "+r.tool:"")+" · "+revWho(r||{});
   }
+  // A revision of another plan file is labelled with that file's name (decision 3).
+  function revLabel(r,plan){
+    var t=revText(r);
+    var p=r&&r.path, q=plan&&plan.path;
+    if(p&&q&&p!==q){
+      var base=String(p).split("/").pop();
+      if(base) t+=" · "+base;
+    }
+    return t;
+  }
+  // The one flag line every plan surface shows: the file is gone (transcript text
+  // shown instead), or it was edited outside the session (the file wins).
+  function flagText(plan,atText){
+    plan=plan||{};
+    if(plan.file_missing) return "file no longer on disk — showing the last text the session wrote";
+    return "edited outside the session"+(atText?" ("+atText+")":"")+" — the file on disk wins";
+  }
   function revList(plan){
     return Array.isArray(plan&&plan.revisions)?plan.revisions.filter(function(r){ return r&&typeof r==="object"; }):[];
   }
@@ -1689,7 +1706,7 @@ window.PlanReader=(function(){
     if(!revs.length){ host.textContent=""; host.hidden=true; host._planRevSig=""; return; }
     host.hidden=false;
     var sig=sid+"|"+plan.updated_at+"|"+JSON.stringify(revs.map(function(r){
-      return [r.n,r.t,r.tool,r.by,r.agent,r.added,r.removed,r.has_body];
+      return [r.n,r.t,r.tool,r.by,r.agent,r.added,r.removed,r.has_body,r.path];
     }));
     if(host._planRevSig===sig)return;
     host._planRevSig=sig;
@@ -1701,7 +1718,7 @@ window.PlanReader=(function(){
       var stats=(r.added||r.removed)?" +"+(r.added||0)+"/-"+(r.removed||0):"";
       var ts=r.t?Date.parse(r.t):NaN;
       var when=isFinite(ts)?ago(Math.max(0,(now||Date.now()/1000)-ts/1000)):"";
-      var chip=UI.chip(revText(r),{
+      var chip=UI.chip(revLabel(r,plan),{
         kind:"filter",
         class:"planrev"+(r.by==="outside"?" planrev--outside":""),
         pressed:i===revs.length-1,
@@ -1713,7 +1730,7 @@ window.PlanReader=(function(){
       });
       chip.setAttribute("data-rev",String(r.n));
       // Hover help is UI.tooltip, never a native tooltip attribute.
-      UI.tooltip(chip,[revText(r)+stats,when].filter(Boolean).join(" · "));
+      UI.tooltip(chip,[revLabel(r,plan)+stats,when].filter(Boolean).join(" · "));
       chips.push(chip);
       host.appendChild(chip);
     });
@@ -1925,6 +1942,7 @@ window.PlanReader=(function(){
   return {
     tone:tone, statusChip:statusChip, revText:revText, revisions:revList,
     renderRevisions:renderRevisions, fetchRevision:fetchRevision, diffHtml:diffHtml,
+    revLabel:revLabel, flagText:flagText,
     artifactList:artifactList,
     openWide:openWide, closeWide:closeWide, closeWideFor:closeWideFor,
     isWideOpen:function(){ return wideState.open; }
