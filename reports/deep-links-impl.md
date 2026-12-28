@@ -344,3 +344,20 @@ router itself opened the dialog from a deep link); closing calls
   `OR_KEY_CMD`/`OPENROUTER_API_KEY` from the child env in `run_wrapper` and
   `test_first_run_keeps_caller_umask`; red (real-key hash) → green, module
   30 tests OK both with and without the tracker env.
+
+## Review fixes committed + synced
+
+- Review-fix commit `d6a54a8` on `deep-links` (per-dialog history tokens,
+  step replaceState, stable indices, Config/search routes, bundle NameError
+  + runtime route coverage, shared-seam ref for all providers, KINDS served
+  to the client, server-side error recording, HEAD/read-only parity, the
+  clear-links lock).
+- `git fetch personal`; `git rebase personal/main` → already up to date, no
+  conflicts. Base SHA `5737a3732cd57a858fe0507cee6a67f4a74af144`; HEAD after
+  the fix commit `d6a54a8f677b7206415bbd0ee8a96da7bc572823` (unchanged by the
+  sync). Post-sync gate skipped per the session rule (gates run only inside
+  `/tracker-push`).
+- Targeted modules before the commit: `tests.test_deeplink` 22 OK,
+  `tests.test_ui_routes` 17 OK, `node --check aitracker/web/app.js` clean.
+  `deeplink_errors.json` (aitracker/, dist/) confirmed gitignored; review
+  reports left untracked.
