@@ -1613,6 +1613,9 @@
       '<div class="crd-phone-narration" hidden></div>' +
       '<div class="crd-card crd-searchcard" hidden>' +
         '<input class="crd-search-input" type="text" placeholder="Search this session…">' +
+        // The in-session search stays local; this opens the shared all-types
+        // results page for the same query (ext_search.js via UI.nav).
+        '<button type="button" class="crd-open-link crd-search-everywhere">Search everywhere</button>' +
         '<div class="crd-search-results"></div>' +
       "</div>" +
       '<div class="crd-card crd-flagcard" hidden>' +
@@ -2435,6 +2438,22 @@
 
     qs(node, ".crd-search-input").addEventListener("input", function (ev) {
       renderSearchResults(node, ui, ev.target.value);
+    });
+    function searchEverywhere() {
+      var q = qs(node, ".crd-search-input").value.trim();
+      if (!q || !window.UI || !UI.nav || typeof UI.nav.open !== 'function') return;
+      UI.nav.open('search', { q: q });
+    }
+    var searchEverywhereBtn = qs(node, ".crd-search-everywhere");
+    if (searchEverywhereBtn) searchEverywhereBtn.addEventListener("click", function (ev) {
+      ev.preventDefault();
+      searchEverywhere();
+    });
+    qs(node, ".crd-search-input").addEventListener("keydown", function (ev) {
+      if (ev.isComposing) return;
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      searchEverywhere();
     });
 
     // FIX 7: j/k session navigation. ext_cr_board.js's own bindKeyboard() already

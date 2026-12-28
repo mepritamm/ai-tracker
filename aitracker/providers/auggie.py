@@ -1167,8 +1167,8 @@ class AuggieProvider(Provider):
     def available(self):
         return os.path.isdir(config.AUGGIE_SESSIONS)
 
-    def list(self):
-        return list_auggie()
+    def list(self, limit=None):
+        return list_auggie()   # small local store: the whole list is always cheap
 
     def parse(self, sid):
         return parse_auggie(sid[len(self.prefix):])

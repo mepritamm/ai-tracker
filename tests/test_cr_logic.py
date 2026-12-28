@@ -210,11 +210,10 @@ def _board_driver_js():
         make_session("fresh", NOW - 5, ended=False),
     ]
 
-    # 4) The cap: default 8, configurable 3..12 via localStorage cr.boardTileCount,
-    #    always clamped (doc 04 "Board tiles | slider 3-12, default 8" -- the owner
-    #    ruled doc 04's 3-12 wins over doc 02's superseded "never more than 8").
-    #    12 sessions here so a clamp of exactly 12 (and the passthrough at 10/12)
-    #    can be told apart from "ran out of sessions to show".
+    # 4) The cap: default 8, server-owned via config.BOARD_INITIAL -> app.js's
+    #    window.boardInitial. The old per-browser cr.boardTileCount slider is
+    #    gone; 12 sessions here so a pass-through of exactly 12 can be told
+    #    apart from "ran out of sessions to show".
     cap_sessions = [make_session("s%d" % i, NOW - i, waiting=True) for i in range(12)]
 
     # 5) Regression: agent:true, group:"" must still get an individual tile (the "950
@@ -406,18 +405,23 @@ def _board_driver_js():
 
     js.append("var capSessions = %s;" % json.dumps(cap_sessions))
     js.append("OUT.cap_default = window.CR.board.boardTiles(capSessions, NOW).length;")
-    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(5));")
+    js.append("window.boardInitial = 5;")
     js.append("OUT.cap_five = window.CR.board.boardTiles(capSessions, NOW).length;")
-    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(10));")
+    js.append("window.boardInitial = 10;")
     js.append("OUT.cap_mid_ten = window.CR.board.boardTiles(capSessions, NOW).length;")
-    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(12));")
+    js.append("window.boardInitial = 12;")
     js.append("OUT.cap_twelve = window.CR.board.boardTiles(capSessions, NOW).length;")
-    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(13));")
-    js.append("OUT.cap_thirteen = window.CR.board.boardTiles(capSessions, NOW).length;")
-    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(20));")
-    js.append("OUT.cap_clamp_high = window.CR.board.boardTiles(capSessions, NOW).length;")
-    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(1));")
-    js.append("OUT.cap_clamp_low = window.CR.board.boardTiles(capSessions, NOW).length;")
+    js.append("window.boardInitial = 60;")
+    js.append("OUT.cap_sixty = window.CR.board.boardInitialCount();")
+    js.append("window.boardInitial = 0;")
+    js.append("OUT.cap_zero = window.CR.board.boardInitialCount();")
+    js.append("window.boardInitial = NaN;")
+    js.append("OUT.cap_nan = window.CR.board.boardInitialCount();")
+    js.append("delete window.boardInitial;")
+    js.append("OUT.cap_absent = window.CR.board.boardInitialCount();")
+    # The retired browser pref must not move the cap even when it is present.
+    js.append("window.localStorage.setItem('cr.boardTileCount', JSON.stringify(5));")
+    js.append("OUT.cap_stale_pref = window.CR.board.boardInitialCount();")
     js.append("window.localStorage.removeItem('cr.boardTileCount');")
 
     js.append("var agentSessions = %s;" % json.dumps(agent_sessions))
@@ -928,20 +932,20 @@ class TestCRLogic(unittest.TestCase):
         self.assertEqual(ids[:2], ["ordwork0", "ordwork1"])
 
     def test_board_tile_cap(self):
-        """Default cap is 8; cr.boardTileCount (localStorage) can move it, always
-        clamped to [3, 12] -- the ceiling was raised 8 -> 12 per doc 04
-        ("Board tiles | slider 3-12, default 8"), an owner ruling that doc 04 wins
-        over doc 02's now-superseded "hard cap 8" (ext_cr_board.js's boardTileCap(),
-        ~line 198). Full clamp behaviour pinned: below the floor clamps up to 3, a
-        mid-range value (10) and the new ceiling itself (12) both pass through
-        unchanged, and one past the ceiling (13) clamps back down to 12."""
+        """The first screen is server-owned: config.BOARD_INITIAL arrives as
+        X-Board-Initial and app.js exposes it as window.boardInitial. Positive
+        values pass through unchanged (there is no browser clamp); 0, NaN and
+        an absent value fall back to 8. A stored cr.boardTileCount is ignored --
+        the old per-browser slider is gone."""
         self.assertEqual(self.OUT["cap_default"], 8)
         self.assertEqual(self.OUT["cap_five"], 5)
-        self.assertEqual(self.OUT["cap_mid_ten"], 10)     # 10 passes through unchanged
-        self.assertEqual(self.OUT["cap_twelve"], 12)      # 12 (the new ceiling) passes through
-        self.assertEqual(self.OUT["cap_thirteen"], 12)    # 13 clamps down to 12
-        self.assertEqual(self.OUT["cap_clamp_high"], 12)  # 20 clamps down to 12
-        self.assertEqual(self.OUT["cap_clamp_low"], 3)    # 1 clamps up to 3
+        self.assertEqual(self.OUT["cap_mid_ten"], 10)
+        self.assertEqual(self.OUT["cap_twelve"], 12)
+        self.assertEqual(self.OUT["cap_sixty"], 60)       # pass-through, no clamp
+        self.assertEqual(self.OUT["cap_zero"], 8)
+        self.assertEqual(self.OUT["cap_nan"], 8)
+        self.assertEqual(self.OUT["cap_absent"], 8)
+        self.assertEqual(self.OUT["cap_stale_pref"], 8)   # localStorage is ignored
 
     def test_board_tile_cap_holds_with_failing_tiles_present(self):
         """12 sessions (2 awaiting + 4 failing + 6 working) at the default cap must

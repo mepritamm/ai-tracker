@@ -1,0 +1,106 @@
+/* Shared all-types search results page (ext_search.js).
+ *
+ * A host-region overlay, so it sits above either view without belonging to
+ * either. The page itself is the scroll container: the panel is bounded and
+ * the sentinel at its end pulls the next page. Semantic tokens only. */
+.ext-search {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: var(--space-page-y) var(--space-page-x);
+  background: var(--surface-page-tex);
+  color: var(--text-primary);
+  font: var(--fw-body) var(--fs-body-min)/var(--lh-body-max) var(--font-sans);
+}
+.ext-search[hidden] { display: none; }
+.ext-search-panel {
+  width: 100%;
+  max-width: 960px;
+  min-height: 0;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-panel);
+}
+.ext-search-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  background: var(--surface-page-tex);
+}
+.ext-search-form {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ext-search-form .ext-search-input { flex: 1 1 auto; min-width: 0; }
+.ext-search-chiprow { min-width: 0; }
+.ext-search-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.ext-search-status {
+  color: var(--text-muted);
+  font: var(--fw-trace) var(--fs-trace-max)/var(--lh-trace) var(--font-mono);
+}
+.ext-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-row);
+  min-width: 0;
+}
+.ext-search-hit { min-width: 0; }
+.ext-search-hit-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.ext-search-hit-top {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ext-search-hit-link {
+  color: var(--text-link);
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.ext-search-hit-link:hover { text-decoration: underline; }
+.ext-search-meta {
+  color: var(--text-muted);
+  font: var(--fw-trace) var(--fs-trace-max)/var(--lh-trace) var(--font-mono);
+}
+.ext-search-snippet {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.ext-search-mark {
+  background: var(--surface-signal-fill);
+  color: var(--text-on-signal);
+  border-radius: var(--radius-sm);
+  padding: 0 1px;
+}
+.ext-search-sentinel { flex: 0 0 auto; height: 1px; }
+
+@media (max-width: 900px) {
+  .ext-search { padding: var(--space-3); }
+}
+@media (max-width: 600px) {
+  .ext-search { padding: var(--space-2); }
+  .ext-search-head { flex-wrap: wrap; }
+  .ext-search-form { flex: 1 1 100%; }
+  .ext-search-hit-top { gap: var(--space-1); }
+}

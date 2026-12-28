@@ -317,6 +317,9 @@ function renderSide(){
         `</div>`;
     }).join(""):`<div class=empty>no sessions match “${esc(q)}”</div>`;
     if(searchTruncated) $("slist").innerHTML += '<div class=empty>More results — refine your search.</div>';
+    // The inline sidebar search is unchanged; this row is the way out to the
+    // shared all-types results page (ext_search.js) for the same query.
+    $("slist").innerHTML += '<div class="empty searchall"><button type="button" class="ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="openSearchAll()">See all results</button></div>';
     if(sl){ sl.scrollTop=sc; _saveSidebarScroll(sc); }
     return;
   }
@@ -664,9 +667,27 @@ function applyReadOnly(res){
   try {trackerReadOnly=res.headers.get("X-Read-Only")==="1";document.documentElement.classList.toggle("tracker-readonly",trackerReadOnly);}catch(e){}
   noteAgentJob(res.headers.get("X-Agent-Job"));   // same response, read beside X-Read-Only (kept out of loadSide's guarded try)
 }
+// Server-owned board paging (config.BOARD_INITIAL / BOARD_PAGE), set from the
+// /api/list headers by applyListHeaders below. ext_cr_board.js reads these
+// window properties so the board's first screen and its scroll step are server
+// policy, not a browser pref. Properties (not `let` bindings) so the shared
+// module can read them without a second top-level lexical declaration.
+window.boardInitial=8;
+window.boardPage=24;
+// X-List-More: 1 means Claude has transcripts past the poll's 200-row window,
+// so the board's older feed should start at offset=0. An absent header is an
+// old server that predates the signal -- try the feed once (true), exactly as
+// before; the first empty page then marks it exhausted.
+window.boardHasMore=true;
 function applyListHeaders(res){
   const t=res.headers.get("X-Server-Now"); if(t)listNow=+t;
   const st=res.headers.get("X-Snapshot-TTL"); if(st!==null)snapTtlMin=+st;
+  const bi=res.headers.get("X-Board-Initial");
+  window.boardInitial=(bi!==null && isFinite(+bi) && +bi>0) ? Math.round(+bi) : 8;
+  const bp=res.headers.get("X-Board-Page");
+  window.boardPage=(bp!==null && isFinite(+bp) && +bp>0) ? Math.round(+bp) : 24;
+  const more=res.headers.get("X-List-More");
+  window.boardHasMore=(more===null) ? true : more==='1';
   applyReadOnly(res);
   return !res.headers.get("X-Page-Hash") && serverRestarted(res);
 }
@@ -756,6 +777,19 @@ async function doSearch(){
   renderSide();
 }
 function clearSearch(){searchResults=null;searchTruncated=false;$("q").value="";$("qclear").style.display="none";uiState.set('query','');renderSide();}
+// The shared typed results page (ext_search.js) — the inline sidebar search
+// stays exactly as it is; this is the "see everything" escape hatch. Both
+// classic search boxes reach it through UI.nav, never through the other view.
+function openSearchAll(){
+  const q=$("q").value.trim();
+  if(!q) return;
+  if(window.UI && UI.nav && typeof UI.nav.open==='function') UI.nav.open('search',{q:q});
+}
+function openSearchAllDetail(){
+  const q=$("dq").value.trim();
+  if(!q) return;
+  if(window.UI && UI.nav && typeof UI.nav.open==='function') UI.nav.open('search',{q:q});
+}
 
 // in-session search — find text across THIS session's narration/prompts/files/commands/todos.
 // Server searches the full parsed detail (both providers, one endpoint); each hit carries full
@@ -777,11 +811,15 @@ function renderDetailSearch(q){
   if(dHits===null){ $("dsc").textContent=""; $("dresults").style.display="none"; return; }
   $("dresults").style.display="";
   $("dsc").textContent=dHits.length?`${dHits.length} match${dHits.length==1?"":"es"}`:"";
-  if(!dHits.length){ $("dresults").innerHTML=`<div class=empty>no matches for “${esc(q)}” in this session</div>`; return; }
+  if(!dHits.length){ $("dresults").innerHTML=`<div class=empty>no matches for “${esc(q)}” in this session</div>`+
+    '<div class="empty dsearchall"><button type="button" class="ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="openSearchAllDetail()">Search everywhere</button></div>'; return; }
   $("dresults").innerHTML=dHits.map((h,i)=>
       `<div class="item dsr clk" onclick="openHit(${i})"><span class=dsrk>${DKIND[h.kind]||h.kind}</span>`+
       `<span class=dsrt>${h.t?ago(Math.floor(listNow)-Date.parse(h.t)/1000):""}</span>`+
       `<div class=dsrsnip>${dhl(h.snippet,q)}</div><span class=chev>›</span></div>`).join("");
+  // Same escape hatch as the sidebar: the in-session search stays local; this
+  // opens the shared all-types page for the same query.
+  $("dresults").innerHTML += '<div class="empty dsearchall"><button type="button" class="ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="openSearchAllDetail()">Search everywhere</button></div>';
 }
 function openHit(i){
   const h=dHits[i]; if(!h)return;
@@ -2521,8 +2559,8 @@ function toggleRaw(){const r=$("raw");
   if(r.style.display==="none"){r.textContent=lastData?JSON.stringify(lastData,null,2):"no data yet";r.style.display="block"}
   else r.style.display="none";
 }
-$("q").addEventListener("keydown",e=>{if(e.key==="Enter")doSearch();if(e.key==="Escape")clearSearch();});
-$("dq").addEventListener("keydown",e=>{if(e.key==="Escape"){clearDetailSearch();e.stopPropagation();}});
+$("q").addEventListener("keydown",e=>{if(e.isComposing)return;if(e.key==="Enter")doSearch();if(e.key==="Escape")clearSearch();});
+$("dq").addEventListener("keydown",e=>{if(e.isComposing)return;if(e.key==="Enter"){openSearchAllDetail();}if(e.key==="Escape"){clearDetailSearch();e.stopPropagation();}});
 setBell();
 start();
 

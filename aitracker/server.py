@@ -13,8 +13,9 @@ from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, ma
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
-from .registry import all_sessions, parse_any, search_shared, search_session, drill, _attached_pty, provider_for, lineage, plan_events
+from .registry import all_sessions, parse_any, search_shared, search_session, drill, _attached_pty, provider_for, lineage, plan_events, list_page, search_everything, _search_everything
 from .providers import claude as claude_provider
+from .providers.claude import ClaudeProvider, last_fs_count, DEFAULT_LIST_LIMIT
 from .pending import start_worker, load_report, item_detail, run_async
 from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_once, _optout_path
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, SVC_WAIT, SVC_GRACE
@@ -395,7 +396,7 @@ def _load_config_strict():
 # Read-only (tunnel) mode: GET paths a remote caller may still reach. Exact allow-list -- anything
 # else (incl. /api/file, /api/tunnel/reveal, /api/term/*, and any future route) is refused.
 _RO_GET_ALLOW = frozenset((
-    "/", "/api/list", "/api/session", "/api/lineage", "/api/narration", "/api/search", "/api/session_search", "/api/insights",
+    "/", "/api/list", "/api/list/page", "/api/session", "/api/lineage", "/api/narration", "/api/search", "/api/search/all", "/api/session_search", "/api/insights",
     "/api/diff", "/api/output", "/api/shell", "/api/agent", "/api/image", "/api/flags", "/api/tunnel",
     "/api/config", "/api/events", "/api/retention", "/api/help", "/api/help/state",
     "/api/plans", "/api/plan", "/api/artifacts", "/api/plans/counts",
@@ -608,6 +609,8 @@ class Handler(BaseHTTPRequestHandler):
                        "X-Page-Hash": _page_response()[1]}
             # served live (read at request time), so a Config edit reaches every open page on its next list poll
             headers["X-Snapshot-TTL"] = str(config.SNAPSHOT_TTL_MIN)
+            headers["X-Board-Initial"] = str(config.BOARD_INITIAL)
+            headers["X-Board-Page"] = str(config.BOARD_PAGE)
             if ro:
                 headers["X-Read-Only"] = "1"    # the SPA hides write controls; the 403s are the real gate
             else:
@@ -618,10 +621,34 @@ class Handler(BaseHTTPRequestHandler):
             if ajh:
                 headers["X-Agent-Job"] = ajh
             rows = all_sessions(include_hidden=False)
+            # The older feed exists only when Claude has transcripts past the
+            # poll's 200-row window. The client starts at offset=0 of that
+            # older set (not at the polled length, which is not a prefix of the
+            # older order). A hidden-only tail can make one empty page; that is
+            # harmless, so the header follows the raw file count.
+            if (ClaudeProvider().available()
+                    and last_fs_count() > DEFAULT_LIST_LIMIT):
+                headers["X-List-More"] = "1"
             events = sys.modules.get('aitracker.events')
             if events is not None:
                 events.remember(rows)
             self._json(rows, headers=headers, etag=True)
+        elif p.path == "/api/list/page":
+            # Paged board scroll: recent-first rows beyond /api/list's 200-row
+            # poll window. `limit` is clamped to the server-owned BOARD_PAGE so a
+            # caller cannot ask for an unbounded slice.
+            qs = parse_qs(p.query, keep_blank_values=True)
+
+            def _int_arg(name, default):
+                try:
+                    return int(qs.get(name, [default])[0])
+                except (TypeError, ValueError):
+                    return default
+
+            offset = max(0, _int_arg("offset", 0))
+            limit = _int_arg("limit", config.BOARD_PAGE)
+            limit = max(1, min(config.BOARD_PAGE, limit))
+            self._json(list_page(offset, limit))
         elif p.path == "/api/retention":
             result = claude_retention()
             health = _health_module()
@@ -778,6 +805,38 @@ class Handler(BaseHTTPRequestHandler):
                 if report['truncated']:
                     headers['X-Search-Truncated'] = '1'
                 self._json(hits, headers=headers)
+        elif p.path == "/api/search/all":
+            # One typed results page over sessions, plans, artifacts and prompts.
+            # Sessions go through search_shared so the single-flight/tindex report
+            # is the same one /api/search would have produced; the report rides
+            # X-Search-Index / X-Search-Truncated. The body's `truncated` is the
+            # paging flag (more hits after this page), not the index state.
+            qs = parse_qs(p.query, keep_blank_values=True)
+            query = qs.get("q", [""])[0]
+            typ = qs.get("type", [""])[0]
+            try:
+                offset = max(0, int(qs.get("offset", ["0"])[0]))
+            except (TypeError, ValueError):
+                offset = 0
+            try:
+                limit = max(0, int(qs.get("limit", ["50"])[0]))
+            except (TypeError, ValueError):
+                limit = 50
+            # One computed search per query: the registry memoizes the ranked
+            # list, so `type`/`offset`/`limit` are applied after the scan.
+            # Read-only callers never see prompt names/bodies (the /api/prompts
+            # route is not in _RO_GET_ALLOW either).
+            limit = max(1, min(200, limit))
+            result, report = _search_everything(query, typ, offset, limit,
+                                                include_prompts=not ro)
+            if report is None:
+                headers = {"X-Search-Index": "scan:unavailable"}
+            else:
+                index_status = ('used:hybrid' if report.get('hybrid') else 'used') if report['used'] and not report['scan'] else 'scan:incomplete'
+                headers = {"X-Search-Index": index_status}
+                if report.get("truncated"):
+                    headers["X-Search-Truncated"] = "1"
+            self._json(result, headers=headers)
         elif p.path == "/api/image":
             if not _IMAGE_READS.acquire(blocking=False):
                 return self._json({"error": "image service busy"}, 503)

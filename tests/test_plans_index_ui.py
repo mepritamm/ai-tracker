@@ -115,7 +115,7 @@ class PlansIndexSourceTests(unittest.TestCase):
         self.assertIn("uiState.get('plansTab')", src)
         boot = _websrc.read("ext_cr_boot.js")
         self.assertIn("if (args && args.tab && window.CR.plans && typeof window.CR.plans.showTab === 'function')", boot)
-        self.assertIn("window.CR.plans.showTab(args.tab)", boot)
+        self.assertIn("window.CR.plans.showTab(args.tab, { q: args.q })", boot)
 
     def test_boot_routes_and_event_bridge(self):
         boot = _websrc.read("ext_cr_boot.js")

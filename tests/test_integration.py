@@ -2383,6 +2383,7 @@ class TestPollerInFlightGuardExecuted(unittest.TestCase):
 
     _MOCKS = """
 'use strict';
+var window = {};   // app.js's server-owned board paging writes window.boardInitial/boardPage
 var sessions = [];
 var listNow = 0;
 var cur = null;

@@ -386,7 +386,7 @@ class _AugmentExtBase(Provider):
         root = _ide_root(self.kind)
         return bool(root) and os.path.isdir(root)
 
-    def list(self):
+    def list(self, limit=None):
         return _list(self.kind, self.prefix, self.src_label)
 
     def parse(self, sid):

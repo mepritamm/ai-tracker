@@ -3,19 +3,20 @@ import glob
 import collections
 import functools
 import itertools
+import re
 import shlex
 import sys
 import threading
 from . import config
 import time
 
-from .providers.claude import ClaudeProvider, job_short, job_settings_path, _live_workers, find_session, _continued_in, _job_fields, _session_meta, _mtime0
+from .providers.claude import ClaudeProvider, job_short, job_settings_path, _live_workers, find_session, _continued_in, _job_fields, _session_meta, _mtime0, list_sessions, list_mtimes, last_fs_count, DEFAULT_LIST_LIMIT
 from .providers.auggie import AuggieProvider
 from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
 # `make bundle` emits a file that won't parse.
-from .store import paused_sids, notes_for
+from .store import paused_sids, notes_for, load_prompts
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync, load_seen
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
 from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component
@@ -27,33 +28,43 @@ PROVIDERS = [ClaudeProvider(), AuggieProvider(),
              AugmentVscodeProvider(), AugmentCursorProvider()]
 
 
-def all_sessions(include_hidden=True):
-    """Every available provider's sessions, pinned first then newest-first.
-    include_hidden=False drops ids the user removed (only /api/list asks for that)."""
-    out = []
-    _m = _models()
-    try:
-        recs = _m._sessions() if _m is not None else {}
-    except Exception:
-        recs = {}
-    for p in PROVIDERS:
-        try:
-            if p.available():
-                rows = p.list()
-                for r in rows:
-                    # Native resume (POST /api/term/open mode=resume) exists only for Claude
-                    # (the unprefixed provider); set at the seam so every row carries it.
-                    r["resumable"] = not p.prefix
-                    r["wrapper"] = (_m.wrapper_label(r.get("id", ""), r.get("model"), r.get("mtime", 0),
-                                                   recs.get(r.get("id", "")))
-                                    if _m is not None and not p.prefix else None)
-                out += rows
-        except Exception:
-            pass  # one broken provider must not sink the whole list
+def _label_rows(rows, claude_ids, models, recs):
+    """The single place a shared list row gets `resumable` and `wrapper`.
+
+    Claude is the only provider with native resume and a model-wrapper label;
+    every other provider's row is honestly False/None. Both the poll
+    (all_sessions) and the paged older feed (list_page) call this, so the two
+    paths cannot drift.
+    """
+    for r in rows:
+        sid = r.get("id", "")
+        if sid in claude_ids:
+            r["resumable"] = True
+            try:
+                r["wrapper"] = (models.wrapper_label(sid, r.get("model"), r.get("mtime", 0),
+                                                     recs.get(sid))
+                                if models is not None else None)
+            except Exception:
+                # A label failure must not sink the whole list (the old
+                # provider loop swallowed it); the row just gets no label.
+                r["wrapper"] = None
+        else:
+            r["resumable"] = False
+            r["wrapper"] = None
+    return rows
+
+
+def _enrich(rows, include_hidden):
+    """Everything the shared list adds after the provider loop.
+
+    The hidden filter, live state (seen/pins/notes/flags), fork lineage, plan
+    status and the per-row headline fields. The final pinned/mtime sort stays
+    in all_sessions; the paged older feed keeps its own recency order.
+    """
     if not include_hidden:
         hidden = load_hidden()
         if hidden:
-            out = [s for s in out if s.get("id") not in hidden]
+            rows = [s for s in rows if s.get("id") not in hidden]
     seen = load_seen()                           # one read for the shared list
     pins = set(load_pins())                       # user-pinned ids, read live
     notes = load_notes()                          # per-session note stacks, read live
@@ -84,7 +95,7 @@ def all_sessions(include_hidden=True):
     # seconds). Nothing about the ANSWERS changes; only the number of reads does.
     forks = load_forks()
     continued_as = {}                              # parent sid -> child sid, for sids in `out`
-    for s in out:
+    for s in rows:
         child = resolve_fork_child(s.get("id", ""), forks)
         if child:
             continued_as[s["id"]] = child
@@ -104,7 +115,7 @@ def all_sessions(include_hidden=True):
     # in the overwhelmingly common case where nothing above wrote anything.
     forks = load_forks()
     continued_from = {}
-    for s in out:
+    for s in rows:
         sid = s.get("id", "")
         parent = fork_parent_of(sid, forks)
         if parent:
@@ -116,7 +127,7 @@ def all_sessions(include_hidden=True):
     except Exception:
         plan_idx = {}
     mode = config.HEADER_LINE
-    for s in out:
+    for s in rows:
         sid = s.get("id", "")
         s.setdefault("wrapper", None)
         s.setdefault("turn_end", None)
@@ -174,8 +185,83 @@ def all_sessions(include_hidden=True):
             s["now_line"] = ""
         s.pop("job", None)
         s.pop("last_text", None)
+    return rows
+
+
+def all_sessions(include_hidden=True, limit=None):
+    """Every available provider's sessions, pinned first then newest-first.
+    include_hidden=False drops ids the user removed (only /api/list asks for that).
+    limit is passed to each provider's list() so a caller that wants to page past
+    Claude's default 200-row window can; None keeps each provider's own default.
+    """
+    rows = []
+    claude_ids = set()
+    for p in PROVIDERS:
+        try:
+            if p.available():
+                prows = p.list(limit) if limit is not None else p.list()
+                if not p.prefix:
+                    claude_ids.update(r.get("id", "") for r in prows)
+                rows += prows
+        except Exception:
+            pass  # one broken provider must not sink the whole list
+    _m = _models()
+    try:
+        recs = _m._sessions() if _m is not None else {}
+    except Exception:
+        recs = {}
+    _label_rows(rows, claude_ids, _m, recs)
+    out = _enrich(rows, include_hidden)
     out.sort(key=lambda s: (not s.get("pinned"), -s.get("mtime", 0)))   # pinned first, then newest
     return out
+
+
+def list_page(offset=0, limit=24):
+    """One page of the OLDER feed: Claude rows past the poll's 200-row window.
+
+    The poll is Claude's first DEFAULT_LIST_LIMIT transcript files plus every
+    other provider's full list. Only Claude can have an older set (the other
+    providers ignore `limit`), so this pages `fs[200:]` and never re-serves a
+    row the poll already carries. The older set is ordered by the row mtime
+    (_mtime_bg_n, the value the row itself carries), then sliced by
+    offset/limit. `total` is the size of that older set, so a client can show
+    "polled + total" as the corpus count.
+
+    Returns {"rows", "total", "next"}: `next` is the offset to request after
+    this page, or None when the page reached the end. limit <= 0 returns an
+    empty page and next=None (no self-offset loop).
+    """
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 24
+    offset = max(0, offset)
+    limit = max(0, limit)
+    hidden = set(load_hidden())
+    older = [(sid, mt) for sid, mt in list_mtimes(skip=DEFAULT_LIST_LIMIT)
+             if sid not in hidden]
+    older.sort(key=lambda sm: -sm[1])          # stable: file order breaks ties
+    total = len(older)
+    page_ids = [sid for sid, _mt in older[offset:offset + limit]] if limit else []
+    rows = []
+    if page_ids:
+        found = list_sessions(skip=DEFAULT_LIST_LIMIT, only=set(page_ids))
+        by_id = {r.get("id"): r for r in found}
+        rows = [by_id[sid] for sid in page_ids if sid in by_id]
+    _m = _models()
+    try:
+        recs = _m._sessions() if _m is not None else {}
+    except Exception:
+        recs = {}
+    _label_rows(rows, set(page_ids), _m, recs)
+    rows = _enrich(rows, False)
+    nxt = offset + len(page_ids)
+    return {"rows": rows, "total": total,
+            "next": nxt if page_ids and nxt < total else None}
 
 
 _NEWEST_MODELS_TTL = 60   # ponytail: recompute ceiling for newest_models() below
@@ -780,6 +866,36 @@ def _snip(s, terms, width=160):
     return ("…" if start else "") + out + ("…" if start + width < len(s) else "")
 
 
+def _marks(snippet, terms):
+    """[start, end] offsets of every term inside `snippet`, sorted and merged.
+
+    The server computes these so no view re-derives matching (and so a <mark>
+    never lands on a different occurrence than the one the snippet was built
+    around). Offsets index the snippet string itself, including any leading
+    ellipsis _snip added.
+
+    Offsets are Unicode CODE POINTS: matching runs on the original string
+    (re.IGNORECASE, no lower() copy), so a term after a character whose
+    lowercase mapping changes length (İ, ẞ) still slices correctly in Python.
+    The client converts to code points too (ext_search.js markedSnippet).
+    """
+    text = snippet or ""
+    spans = []
+    for t in terms:
+        if not t:
+            continue
+        for m in re.finditer(re.escape(t), text, re.IGNORECASE):
+            spans.append([m.start(), m.end()])
+    spans.sort()
+    merged = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged
+
+
 def search_detail(d, q):
     """Filter a parsed detail dict `d` for q (keyword AND, case-insensitive) across
     its narration, prompts, files, commands and todos. Pure — the testable seam."""
@@ -801,3 +917,203 @@ def search_session(sid, q):
     if not (q or "").strip():
         return {"q": q or "", "total": 0, "hits": []}
     return search_detail(parse_any(sid) or {}, q)
+
+
+SEARCH_TYPES = ("session", "plan", "artifact", "prompt")
+
+
+def _search_hit(typ, ident, title, snippet, terms, mtime, project, open_target, open_args,
+                hidden=False):
+    """One unified search hit. Every type carries the same shape so the shared
+    results page renders a session, a plan, an artifact and a prompt with one
+    row builder."""
+    return {
+        "type": typ,
+        "id": ident,
+        "title": title or "",
+        "snippet": snippet or "",
+        "marks": _marks(snippet or "", terms),
+        "mtime": mtime or 0,
+        "project": project or "",
+        "hidden": bool(hidden),
+        "open": {"target": open_target, "args": open_args},
+    }
+
+
+# One computed search per (query, prompt-visibility) for a short window. The
+# session scan is the expensive part and search_shared only coalesces callers
+# that overlap in flight; a user paging through one query would otherwise
+# re-scan it for every page. `type`/`offset`/`limit` are applied after this.
+_RANKED_TTL = 30.0
+_RANKED_MAX = 16
+_RANKED_MEMO = {}
+
+
+def _collect_ranked(ql, session_hits, include_prompts):
+    """Build the full ranked list and per-type counts for one query.
+
+    Sessions come from search_shared() (via the caller); plans, artifacts and
+    prompts are filtered here with the SAME keyword-AND semantics so all four
+    types agree. Snippets are built from the same combined text the filter
+    uses, so every mark lands on a real match.
+    """
+    terms = ql.lower().split()
+    counts = {t: 0 for t in SEARCH_TYPES}
+    if not isinstance(session_hits, list):
+        session_hits = []
+    ranked = []   # (not titleMatch, not inQuery, -mtime, hit) -- same order as search_all
+    for h in session_hits:
+        snip = h.get("snippet") or ""
+        hit = _search_hit("session", h.get("id") or "", h.get("title") or "",
+                          snip, terms, h.get("mtime") or 0, h.get("project") or "",
+                          "session", {"id": h.get("id") or ""},
+                          hidden=bool(h.get("hidden")))
+        ranked.append((not h.get("titleMatch"), not h.get("inQuery"),
+                       -(h.get("mtime") or 0), hit))
+    counts["session"] = len(session_hits)
+
+    try:
+        plan_res = plans.list_plans(q="", limit=10 ** 9)
+        plan_rows = plan_res.get("plans") or []
+        if not isinstance(plan_rows, list):
+            plan_rows = []
+    except Exception:
+        plan_rows = []
+    plan_n = 0
+    for row in plan_rows:
+        body = ""
+        try:
+            body = plans.read_body(row.get("path")) or ""
+        except Exception:
+            body = ""
+        combined = (row.get("title") or "") + " " + body
+        if not all(t in combined.lower() for t in terms):
+            continue
+        plan_n += 1
+        snip = _snip(combined, terms)
+        hit = _search_hit("plan", row.get("sid") or "", row.get("title") or "",
+                          snip, terms, row.get("updated_at") or 0, row.get("project") or "",
+                          "plans", {"tab": "plans", "q": row.get("title") or ql})
+        title_l = (row.get("title") or "").lower()
+        ranked.append((not all(t in title_l for t in terms), True,
+                       -(row.get("updated_at") or 0), hit))
+    counts["plan"] = plan_n
+
+    try:
+        art_res = plans.list_artifacts(q="", limit=10 ** 9)
+        art_rows = art_res.get("artifacts") or []
+        if not isinstance(art_rows, list):
+            art_rows = []
+    except Exception:
+        art_rows = []
+    art_n = 0
+    for row in art_rows:
+        titles = [a.get("title") or "" for a in (row.get("artifacts") or []) if isinstance(a, dict)]
+        combined = (row.get("title") or "") + " " + " ".join(titles)
+        if not all(t in combined.lower() for t in terms):
+            continue
+        art_n += 1
+        snip = _snip(combined, terms)
+        first_title = next((t for t in titles if t), "")
+        hit = _search_hit("artifact", row.get("sid") or "", row.get("title") or "",
+                          snip, terms, row.get("updated_at") or 0, row.get("project") or "",
+                          "plans", {"tab": "artifacts",
+                                    "q": row.get("title") or first_title or ql})
+        title_l = (row.get("title") or "").lower()
+        ranked.append((not all(t in title_l for t in terms), True,
+                       -(row.get("updated_at") or 0), hit))
+    counts["artifact"] = art_n
+
+    prompt_hits = []
+    prompt_rows = []
+    if include_prompts:
+        try:
+            prompt_rows = load_prompts()
+        except Exception:
+            prompt_rows = []
+        if not isinstance(prompt_rows, list):
+            prompt_rows = []
+    for row in prompt_rows:
+        if not isinstance(row, dict):
+            continue
+        name, body = row.get("name") or "", row.get("body") or ""
+        hay = (name + " " + body).lower()
+        if not all(t in hay for t in terms):
+            continue
+        text = body if body and all(t in body.lower() for t in terms) else name
+        snip = _snip(text, terms) if text else ""
+        hit = _search_hit("prompt", name, name, snip, terms,
+                          row.get("last") or 0, "", "config", {"section": "Server"})
+        prompt_hits.append(hit)
+        title_l = name.lower()
+        ranked.append((not all(t in title_l for t in terms), True,
+                       -(row.get("last") or 0), hit))
+    counts["prompt"] = len(prompt_hits)
+    ranked.sort(key=lambda r: (r[0], r[1], r[2]))
+    return ranked, counts
+
+
+def _ranked_for(ql, include_prompts=True):
+    """(ranked, counts, report) for one query, memoized for _RANKED_TTL."""
+    key = (ql, bool(include_prompts))
+    now = time.time()
+    hit = _RANKED_MEMO.get(key)
+    if hit is not None and now - hit[0] < _RANKED_TTL:
+        return hit[1], hit[2], hit[3]
+    session_hits, report = search_shared(ql)
+    ranked, counts = _collect_ranked(ql, session_hits, include_prompts)
+    if len(_RANKED_MEMO) >= _RANKED_MAX:
+        oldest = min(_RANKED_MEMO.items(), key=lambda kv: kv[1][0])[0]
+        _RANKED_MEMO.pop(oldest, None)
+    _RANKED_MEMO[key] = (now, ranked, counts, report)
+    return ranked, counts, report
+
+
+def _search_everything(q, type="", offset=0, limit=50, session_hits=None,
+                       include_prompts=True):
+    """Internal search: returns (public result, index report or None)."""
+    ql = (q or "").strip()
+    terms = ql.lower().split()
+    try:
+        offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = max(0, int(limit))
+    except (TypeError, ValueError):
+        limit = 50
+    counts = {t: 0 for t in SEARCH_TYPES}
+    if not terms:
+        return {"q": q or "", "total": 0, "counts": counts, "hits": [],
+                "truncated": False}, None
+    if session_hits is None:
+        ranked, counts, report = _ranked_for(ql, include_prompts)
+    else:
+        # The test seam: caller already ran the session search; bypass the memo.
+        ranked, counts = _collect_ranked(ql, session_hits, include_prompts)
+        report = None
+    if type:
+        ranked = [r for r in ranked if r[3]["type"] == type] if type in counts else []
+    ranked.sort(key=lambda r: (r[0], r[1], r[2]))
+    hits = [r[3] for r in ranked]
+    total = len(hits)
+    page = hits[offset:offset + limit] if limit else []
+    return {"q": q or "", "total": total, "counts": counts, "hits": page,
+            "truncated": offset + len(page) < total}, report
+
+
+def search_everything(q, type="", offset=0, limit=50, session_hits=None,
+                      include_prompts=True):
+    """One typed search across sessions, plans, artifacts and prompts.
+
+    `counts` always covers every type; `type` filters only `hits` (and `total`,
+    which is the filtered hit count used for paging). Sessions come from
+    search_shared() so the existing single-flight/tindex path is reused; the
+    full ranked result is memoized briefly so paging one query does not rescan.
+    include_prompts=False is the read-only caller: prompt names/bodies are not
+    read at all and counts["prompt"] stays 0.
+    """
+    result, _report = _search_everything(q, type, offset, limit,
+                                         session_hits=session_hits,
+                                         include_prompts=include_prompts)
+    return result

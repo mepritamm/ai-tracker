@@ -381,6 +381,10 @@ HELP_SHORTCUTS = [
             "Search sessions, help and settings"
         ],
         [
+            "All types →",
+            "Open the shared results page from any search box"
+        ],
+        [
             "r",
             "Refresh now"
         ],
@@ -532,11 +536,13 @@ TOPICS = [
     {"id": "view:board", "group": "Views", "title": "Board",
      "summary": "Every session, newest first, with live state, flags and notes.",
      "body": "Each tile is one session. A pulsing dot means it is inside the live window; a red "
-             "edge means it has an open flag. Press j/k to move, t to open a terminal on the "
-             "focused tile, and ? for this page's help.",
+             "edge means it has an open flag. The first screen shows BOARD_INITIAL tiles in "
+             "attention order; scrolling loads the rest a BOARD_PAGE at a time, in recent-use "
+             "order. Press j/k to move, t to open a terminal on the focused tile, and ? for "
+             "this page's help.",
      "caps": [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 13, 14, 17, 18, 19],
      "keys": ["?", "j / k", "t", "⌘K / Ctrl+K", "⌘Z / Ctrl+Z", "r"],
-     "settings": ["LIVE_WINDOW", "HEADER_LINE", "SNAPSHOT_TTL_MIN"]},
+     "settings": ["LIVE_WINDOW", "HEADER_LINE", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE"]},
     {"id": "view:sessions", "group": "Views", "title": "Sessions",
      "summary": "The full session rail: filter, pin, search and open any session.",
      "body": "The Sessions view is the long list behind the board. It carries the same server "
@@ -594,10 +600,14 @@ TOPICS = [
              "Reset to defaults also clears the Setup and Help browser preferences.",
      "settings": ["UI_VIEW", "ICON_STYLE", "ICON_SCALE"], "see": ["config:terminal"]},
     {"id": "config:board", "group": "Config", "title": "Config — Board",
-     "summary": "The session line, the live window and the snapshot cache.",
+     "summary": "The session line, the live window, the snapshot cache and board paging.",
      "body": "The live window is the one liveness threshold: the board, the detail view and the "
-             "server all read it from here.",
-     "settings": ["HEADER_LINE", "LIVE_WINDOW", "SNAPSHOT_TTL_MIN"], "see": ["view:board"]},
+             "server all read it from here. Board tiles is the server-owned first-screen size "
+             "(BOARD_INITIAL); the board then loads older sessions a BOARD_PAGE at a time as "
+             "you scroll. Both are served to the page on /api/list, so every browser sees the "
+             "same board.",
+     "settings": ["HEADER_LINE", "LIVE_WINDOW", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE"],
+     "see": ["view:board"]},
     {"id": "config:terminal", "group": "Config", "title": "Config — Terminal",
      "summary": "Terminal on/off, renderer, colours, gateway and launch permissions.",
      "body": "Terminal settings apply to the tracker's own terminals. Terminal enabled takes "
@@ -721,6 +731,11 @@ GUIDES = [
                   "is found, the guide on the right can ask Claude to look."},
          {"id": "board", "title": "Read the board", "check": None, "topic": "view:board",
           "body": "Open the board and find a session you recognise."},
+         {"id": "board-size", "title": "Set the board's first-screen size",
+          "check": ("always",), "topic": "config:board",
+          "goto": ["Board", "cfg:BOARD_INITIAL"],
+          "body": "Board tiles is server-wide now: the first screen shows BOARD_INITIAL tiles, "
+                  "then scrolling loads the rest a BOARD_PAGE at a time."},
      ]},
     {"id": "launch", "rank": 20, "title": "Launch and resume Claude from the browser",
      "summary": "Turn the terminal on, check the CLI, log in, and choose the permission mode.",

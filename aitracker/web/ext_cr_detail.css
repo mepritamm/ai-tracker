@@ -511,6 +511,7 @@
   background: var(--surface-page-tex);
   color: var(--text-primary);
 }
+.cr .crd-search-everywhere { display: inline-block; margin-top: 8px; }
 .cr .crd-search-results { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .cr .crd-search-hit {
   display: flex;

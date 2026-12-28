@@ -18,6 +18,11 @@ from .base import Provider
 # reconstructing todos when ~/.claude/tasks/<sid>/*.json has been pruned.
 _TASK_CREATE_ID_RE = re.compile(r"Task #(\d+) created successfully")
 
+# The /api/list poll's historical Claude window. The paged route (/api/list/page)
+# reads only the complement, so the two routes share this one number.
+DEFAULT_LIST_LIMIT = 200
+_LAST_FS_COUNT = 0
+
 
 _MCP_TYPES = ("stdio", "http", "sse", "ws", "sse-ide", "ws-ide")
 _MCP_AUTH_STUBS = ("authenticate", "complete_authentication")
@@ -1808,9 +1813,54 @@ def job_index(live):
     return {sid: _job_shape(short, f, live) for sid, (short, f) in hits.items()}
 
 
-def list_sessions(limit=200):
+def _session_files():
+    """Every Claude transcript path, newest file-mtime first. The one glob.
+
+    Shared by the poll (list_sessions), the paged older feed (list_mtimes) and
+    the wrapper-label cache's cwds scan so they can never disagree about which
+    files exist or in what order.
+    """
     fs = glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))
     fs.sort(key=_mtime0, reverse=True)
+    return fs
+
+
+def list_mtimes(skip=0):
+    """(sid, row mtime) for fs[skip:], in the poll's file order.
+
+    The row mtime is _mtime_bg_n (it folds in background-agent activity), the
+    same value list_sessions() puts on the row -- so the paged feed sorts on
+    the number the row actually carries, not the file-mtime ordering key.
+    """
+    return [(os.path.basename(f)[:-6], _mtime_bg_n(f)[0])
+            for f in _session_files()[skip:]]
+
+
+def last_fs_count():
+    """Transcript count from the most recent list_sessions() call (0 before one)."""
+    return _LAST_FS_COUNT
+
+
+def list_sessions(limit=DEFAULT_LIST_LIMIT, skip=0, only=None):
+    global _LAST_FS_COUNT
+    fs = _session_files()
+    _LAST_FS_COUNT = len(fs)
+    if only is None:
+        if limit is None:
+            limit = DEFAULT_LIST_LIMIT
+        selected = fs[skip:skip + max(0, limit)] if limit > 0 else []
+    else:
+        # Paged older feed: locate only the requested ids, skipping non-matches
+        # before any per-row work; stop as soon as every id is found.
+        wanted = set(only)
+        selected = []
+        for f in fs[skip:]:
+            if not wanted:
+                break
+            sid = os.path.basename(f)[:-6]
+            if sid in wanted:
+                selected.append(f)
+                wanted.discard(sid)
     titles = load_titles()
     blocked = _blocked_jobs()
     waits = live_waits()
@@ -1840,7 +1890,7 @@ def list_sessions(limit=200):
     # drains more of the pending backlog in one poll while a few p95-sized (~28ms) ones still
     # bail out in time — any left over just retry next poll (see _pr_pending in _session_meta).
     pr_deadline = time.time() + _PR_SCAN_BUDGET_SECS
-    for f in fs[:limit]:
+    for f in selected:
         sm = metas[f]
         sid = os.path.basename(f)[:-6]
         gkey, glabel = _agent_group(sm["cwd"], sm["source"])
@@ -4096,8 +4146,12 @@ class ClaudeProvider(Provider):
     def available(self):
         return os.path.isdir(config.PROJECTS)
 
-    def list(self):
-        return list_sessions()
+    def list(self, limit=None):
+        # The list route's poll stays at the historical 200-row window; the paged
+        # route passes its own limit so older sessions can be reached. An explicit
+        # 0 is a real zero (list_page's empty-page contract), not "use the default".
+        return list_sessions(limit=DEFAULT_LIST_LIMIT if limit is None
+                             else max(0, limit))
 
     def cwds(self):
         # first cwd of EVERY transcript (no 200-row limit); _session_meta is mtime-cached

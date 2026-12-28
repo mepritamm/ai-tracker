@@ -1839,6 +1839,12 @@
   font: var(--fw-body) var(--fs-body-min)/var(--lh-body-max) var(--font-sans);
 }
 
+/* Infinite-scroll sentinels: observed by ext_cr_board.js. They carry no
+   visual weight; they only give the IntersectionObserver a box at the end of
+   the loaded rows. */
+.tracker-next .cr-board-sentinel { flex: 0 0 auto; height: 1px; }
+.tracker-next .cr-sessions-sentinel { flex: 0 0 auto; height: 1px; }
+
 /* ============================================================
    CAP FOOTER — ~52px
    ============================================================ */

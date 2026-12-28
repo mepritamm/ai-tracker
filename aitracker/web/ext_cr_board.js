@@ -3,8 +3,10 @@
 //
 // Session-list shape consumed here (verified against the real code, not
 // guessed — see the exact key list in the module doc-comment at the bottom
-// of this file's report). No fetch() anywhere in this file: all data
-// arrives through CR.board.update(state) where state = { sessions, now }.
+// of this file's report). The live list arrives through
+// CR.board.update(state) where state = { sessions, now }; the only fetches
+// here are the older-page loader (/api/list/page) and the shared search
+// (/api/search), both server-owned shapes.
 
 window.CR = window.CR || {};
 
@@ -104,8 +106,8 @@ window.CR = window.CR || {};
   // "📌 Pinned" section (railOrder's own `pinned` bucket, rendered exactly as
   // before by renderSessionRows) — grouping only ever subdivides the UNPINNED
   // bucket, so "pinned leads regardless of grouping" holds by construction in
-  // every mode, including 'none'. Persisted the same way cr.boardTileCount /
-  // cr.sessionsPageSize already are: a JSON-encoded value under its own key.
+  // every mode, including 'none'. Persisted the same way cr.sessionsPageSize
+  // is: a JSON-encoded value under its own key.
   var RAIL_GROUP_MODES = ['directory', 'activeness', '24h', '7d', '30d', 'none'];
   var RAIL_GROUP_LABELS = {
     directory: 'Directory', activeness: 'Activeness',
@@ -260,19 +262,34 @@ window.CR = window.CR || {};
     return order;
   }
 
-  // Config now writes a user preference for the board's tile cap —
-  // `cr.boardTileCount`, a JSON-encoded integer 3-12 (localStorage). Read fresh
-  // on every call (never cached at mount) so the Config change takes effect on
-  // the next 2s poll re-render with no reload. Absent/unparseable/out-of-range
-  // always falls back to the default of 8. Ceiling is 12 per doc 04
-  // ("Board tiles | slider 3-12, default 8") — the owner ruled doc 04's 3-12
-  // wins over doc 02's "never more than 8 tiles" line, which is superseded.
-  function boardTileCap() {
-    var raw = null;
-    try { raw = JSON.parse(localStorage.getItem('cr.boardTileCount')); } catch (e) { raw = null; }
-    var n = (typeof raw === 'number' && isFinite(raw)) ? Math.round(raw) : 8;
-    return Math.max(3, Math.min(12, n));
+  // The board's first-screen size is SERVER policy now: config.BOARD_INITIAL,
+  // served on /api/list as X-Board-Initial and parsed into app.js's
+  // `boardInitial` window property. The old per-browser board-tiles slider is
+  // gone — it was a second source of truth, so two browsers could show two
+  // different boards for the same server. Read fresh on every call (never
+  // cached at mount), so a Config change lands on the next poll re-render.
+  // Fallback 8 only when the header has not arrived (or this file runs alone).
+  function boardInitialCount() {
+    var raw = (typeof window !== 'undefined') ? window.boardInitial : null;
+    var n = (typeof raw === 'number') ? raw : parseInt(raw, 10);
+    return (isFinite(n) && n > 0) ? Math.round(n) : 8;
   }
+  // The scroll step is the same server-owned shape: config.BOARD_PAGE, served
+  // as X-Board-Page into app.js's `boardPage` window property.
+  function boardPageStep() {
+    var raw = (typeof window !== 'undefined') ? window.boardPage : null;
+    var n = (typeof raw === 'number') ? raw : parseInt(raw, 10);
+    return (isFinite(n) && n > 0) ? Math.round(n) : 24;
+  }
+  // Does Claude have rows past the poll's 200-row window? app.js parses
+  // X-List-More into window.boardHasMore. Undefined (this file alone, or an
+  // old server) means "try once": the first empty page then exhausts the feed.
+  function boardHasMoreRows() {
+    var raw = (typeof window !== 'undefined') ? window.boardHasMore : undefined;
+    return raw === undefined ? true : !!raw;
+  }
+  // Kept as the name boardTiles() and the tests use for the first-screen cap.
+  function boardTileCap() { return boardInitialCount(); }
 
   // Sessions destination, requirement 1: which session (if any) the tab should
   // seed the detail view with. "Last-opened" reuses the SAME `sid`/localStorage
@@ -344,11 +361,13 @@ window.CR = window.CR || {};
 
   // THE RULE (doc 02 "Sort order — this is the design"; README decision 2),
   // as amended by the owner (supersedes doc 02's "idle sessions never get a
-  // tile", AND its "pinned group on top, unpinned below"): never more than
-  // boardTileCap() tiles — default 8, user-adjustable 3-12 per doc 04; ordered
-  // by attention rank first — waiting-on-you outranks everything, including
-  // recency — then by most recent activity, full stop; agent-group tiles sit
-  // last. Pinned is a marker and a triage filter only, not a board sort key
+  // tile", AND its "pinned group on top, unpinned below"): the first screen is
+  // boardTileCap() tiles — config.BOARD_INITIAL, default 8, server-owned —
+  // ordered by attention rank first (waiting-on-you outranks everything,
+  // including recency), then by most recent activity, full stop; agent-group
+  // tiles sit last. Scrolling appends further rows in pure recency order
+  // (renderBoard's feed), so the cap is a first-screen size, not a wall.
+  // Pinned is a marker and a triage filter only, not a board sort key
   // (see the sort comparator below for why).
   //
   // Two callers, two shapes of the same rule:
@@ -752,8 +771,8 @@ window.CR = window.CR || {};
                                        // active while drilled into 'detail' (requirement 4)
 
     // -- Sessions destination: pagination + cross-stack search state --------
-    // cr.sessionsPageSize — JSON-encoded int, same convention as cr.boardTileCount
-    // (config's tile-cap preference). 10/25/50 only; anything else falls back to 25.
+    // cr.sessionsPageSize — JSON-encoded int, same convention as the other
+    // per-browser view prefs. 10/25/50 only; anything else falls back to 25.
     function readSessionsPageSize() {
       var raw = null;
       try { raw = JSON.parse(localStorage.getItem('cr.sessionsPageSize')); } catch (e) { raw = null; }
@@ -774,6 +793,24 @@ window.CR = window.CR || {};
     var sessionsSearchSeq = 0;         // request-sequence guard: a slow response for an older
                                         // query can never overwrite a newer one's results
     var sessionsSearchDebounce = null;
+
+    // -- Infinite board/Sessions paging (server-owned first screen + step) ---
+    // The /api/list poll is capped at 200 rows; anything older is fetched from
+    // /api/list/page in recency order and kept in this page-lifetime map. The
+    // map is the ONE dedupe point: a row already seen (polled or fetched) is
+    // never appended twice, even as new polls reshuffle the 200-row window.
+    var boardShown = 0;              // 0 = first screen only (BOARD_INITIAL)
+    var boardExtra = [];             // fetched rows, recency order
+    var boardExtraIds = {};          // page-lifetime dedupe map
+    var boardExtraNext = null;       // server offset for the next page, null = none
+    var boardExtraStarted = false;   // true once we've asked /api/list/page
+    var boardExtraLoading = false;
+    var boardTotal = null;           // server's true total, once a page returns
+    var boardExhausted = false;      // no more rows to reveal or fetch
+    var sessionsExhausted = false;   // Sessions-specific end of the feed
+    var boardLastPolled = -1;        // last /api/list row count, to reset the feed
+    var boardObserver = null;
+    var sessionsObserver = null;
 
     // -- small DOM helpers ------------------------------------------------
 
@@ -926,7 +963,12 @@ window.CR = window.CR || {};
       els.boardScroll = h('div', { class: 'cr-board-scroll' });
       els.board = h('div', { class: 'cr-board', role: 'list', 'aria-label': 'Sessions needing attention' });
       els.capfooter = h('div', { class: 'cr-capfooter' });
+      // Infinite-scroll sentinel: observed against els.boardScroll. It is a
+      // permanent sibling of the grid (renderBoard only clears the grid), so
+      // the observer survives poll re-renders.
+      els.boardSentinel = h('div', { class: 'cr-board-sentinel', 'aria-hidden': 'true' });
       els.boardScroll.appendChild(els.board);
+      els.boardScroll.appendChild(els.boardSentinel);
       els.boardScroll.appendChild(els.capfooter);
       els.viewBoard.appendChild(els.triage);
       els.viewBoard.appendChild(els.boardScroll);
@@ -942,6 +984,9 @@ window.CR = window.CR || {};
       els.sessionsHeader = h('div', { class: 'cr-sessions-header' }, ['All sessions']);
 
       els.sessionsList = h('div', { class: 'cr-sessions-list' });
+      // Appended to the list by renderSessionsView after each render; observed
+      // against the list itself (the scroll container) to pull older pages.
+      els.sessionsSentinel = h('div', { class: 'cr-sessions-sentinel', 'aria-hidden': 'true' });
 
       // Pagination (requirement 4): a page-size selector (10/25/50, persisted)
       // plus next/previous — shared between the browse list and search results
@@ -1734,8 +1779,23 @@ window.CR = window.CR || {};
       if (!els.sessionsList) return;
       els.sessionsHeader.innerHTML = '';
       els.sessionsHeader.appendChild(document.createTextNode(sessionsSearchQuery ? 'Results for “' + sessionsSearchQuery + '”' : 'All sessions'));
-      if (sessionsSearchQuery) els.sessionsHeader.appendChild(h('button', {type: 'button', onclick: function () { uiState.set('query', ''); }}, ['Clear']));
-      var sessions = state.sessions || [], now = state.now;
+      if (sessionsSearchQuery) {
+        els.sessionsHeader.appendChild(h('button', {type: 'button', onclick: function () { uiState.set('query', ''); }}, ['Clear']));
+        // The Sessions search stays as it is; this is the way out to the
+        // shared all-types results page for the same query.
+        var seeAll = function () {
+          if (window.UI && UI.nav && typeof UI.nav.open === 'function') {
+            UI.nav.open('search', { q: sessionsSearchQuery });
+          }
+        };
+        var allBtn = (window.UI && typeof UI.button === 'function')
+          ? UI.button('See all results', { kind: 'ghost', size: 'sm', class: 'cr-sessions-all', onClick: seeAll })
+          : h('button', { type: 'button', class: 'cr-sessions-all', onclick: seeAll }, ['See all results']);
+        els.sessionsHeader.appendChild(allBtn);
+      }
+      // Browsing reads the polled window plus every older page fetched so far;
+      // search results stay the server's ranked hits, unchanged.
+      var sessions = sessionsWithExtras(state.sessions || []), now = state.now;
       railAgentParentIds = computeAgentParentIds(sessions, now);
       var totalCount = sessionsTotalCount(sessions);
       var maxPage = Math.max(0, Math.ceil(totalCount / sessionsPageSize) - 1);
@@ -1760,11 +1820,15 @@ window.CR = window.CR || {};
       } else {
         renderSessionRows(els.sessionsList, sessions, now,
           { page: sessionsPage, pageSize: sessionsPageSize, rich: true });
+        // The shared older-page loader: only when the pager is on its last
+        // page, so ordinary page turns never fire a request.
+        els.sessionsList.appendChild(els.sessionsSentinel);
       }
 
       els.sessionsList.scrollTop = scrollTop;
       savePaneScroll('sessions', scrollTop);
       updateSessionsPagerUI(totalCount);
+      armSessionsSentinel();
     }
 
     // Requirement 1/2 — deciding what the Sessions pill actually opens. Sets
@@ -2364,6 +2428,15 @@ window.CR = window.CR || {};
             'aria-selected': String(allIdx === topSearchActive), onclick: function () { runTopSearchAction(allIdx); }}, ['See all ' + hits.length + ' results →']));
         }
         if (matching && sessionsSearchTruncated) pop.appendChild(h('div', {class: 'cr-topsearch-empty'}, ['More results — refine your search.']));
+        // The sessions row above keeps its old behaviour; this second row is
+        // the way to the shared all-types page for the same query.
+        var allTypesIdx = topSearchActions.push(function () {
+          if (window.UI && UI.nav && typeof UI.nav.open === 'function') UI.nav.open('search', { q: q });
+        }) - 1;
+        pop.appendChild(h('button', {type: 'button', role: 'option',
+          class: 'cr-topsearch-all cr-topsearch-alltypes',
+          'aria-selected': String(allTypesIdx === topSearchActive),
+          onclick: function () { runTopSearchAction(allTypesIdx); }}, ['All types →']));
       }
       if (q) {
         var helpRows = helpSearchRows(q);
@@ -2894,11 +2967,195 @@ window.CR = window.CR || {};
     // BEFORE its cap slice (the actual bug fix: a filtered view used to filter
     // an already-capped list). There is exactly one implementation left.
 
+    // The board's first screen is the attention-ranked boardTiles() order;
+    // everything after it is one recency feed: the polled rows first (they
+    // are already newest-first), then the /api/list/page rows fetched as the
+    // user scrolls. Agent-group tiles are a first-screen concept, so the
+    // recency feed is individual sessions only. `seen` is the one dedupe
+    // point for this render; boardExtraIds is the page-lifetime one.
+    function boardFeed(sessions, now) {
+      var ranked = boardTiles(sessions, now, activeFilter, true);
+      var initial = boardTileCap();
+      var first = ranked.slice(0, initial);
+      var seen = {};
+      first.forEach(function (t) {
+        if (t.kind === 'session') seen[t.session.id] = true;
+        else if (t.sessions) t.sessions.forEach(function (s) { seen[s.id] = true; });
+      });
+      var rest = [];
+      function consider(s) {
+        if (!s || !s.id || seen[s.id] || removedStack.indexOf(s.id) >= 0) return;
+        var tile = { kind: 'session', session: s, state: sessionState(s, now) };
+        if (activeFilter && !tileMatches(tile, activeFilter, now)) return;
+        seen[s.id] = true;
+        rest.push(tile);
+      }
+      (sessions || []).filter(function (s) { return !isGroupedAgent(s); })
+        .slice().sort(function (a, b) { return (b.mtime || 0) - (a.mtime || 0); })
+        .forEach(consider);
+      // A filtered view cannot ask the server for more matches (list_page has
+      // no filter parameter), so it only pages the polled window.
+      if (!activeFilter) boardExtra.forEach(consider);
+      return { first: first, rest: rest, total: ranked.total, matched: ranked.length };
+    }
+
+    function visibleBoardTiles() {
+      var feed = boardFeed(lastState.sessions || [], lastState.now);
+      var initial = boardTileCap();
+      var shownTarget = boardShown > 0 ? boardShown : initial;
+      var restCount = Math.max(0, Math.min(feed.rest.length, shownTarget - initial));
+      return feed.first.concat(feed.rest.slice(0, restCount));
+    }
+
+    // One loader for the board and the Sessions destination. The first call
+    // starts at offset 0 of the server's OLDER set (Claude fs[200:] -- the
+    // polled window is not a prefix of that set, so its length is not a
+    // cursor); later calls follow the server's `next` offset. Rows are deduped
+    // into the page-lifetime map, so a poll that reshuffles the 200-row window
+    // can never append a duplicate.
+    function ensureOlderRows(cb) {
+      cb = cb || function () {};
+      if (boardExtraLoading) return;
+      if (boardExtraStarted && boardExtraNext == null) { cb(); return; }
+      if (!boardExtraStarted && !boardHasMoreRows()) {
+        // The server said there is no older set (X-List-More absent/0).
+        boardExhausted = true;
+        cb();
+        return;
+      }
+      var offset = boardExtraStarted ? boardExtraNext : 0;
+      if (offset == null) { cb(); return; }
+      boardExtraLoading = true;
+      fetch('/api/list/page?offset=' + encodeURIComponent(offset) + '&limit=' + boardPageStep())
+        .then(function (r) { return r && r.ok ? r.json() : null; })
+        .then(function (data) {
+          boardExtraLoading = false;
+          boardExtraStarted = true;
+          var rows = data && Array.isArray(data.rows) ? data.rows : [];
+          if (data && typeof data.total === 'number') boardTotal = data.total;
+          var added = 0;
+          rows.forEach(function (s) {
+            if (!s || !s.id || boardExtraIds[s.id]) return;
+            boardExtraIds[s.id] = true;
+            boardExtra.push(s);
+            added++;
+          });
+          if (added) sessionsExhausted = false;
+          boardExtraNext = (data && typeof data.next === 'number') ? data.next : null;
+          if (boardExtraNext == null) boardExhausted = true;
+          cb();
+        })
+        .catch(function () {
+          boardExtraLoading = false;
+          boardExtraStarted = true;
+          boardExtraNext = null;
+          boardExhausted = true;
+          cb();
+        });
+    }
+
+    function loadMoreBoard() {
+      if (boardExtraLoading) return;
+      var feed = boardFeed(lastState.sessions || [], lastState.now);
+      var initial = boardTileCap();
+      var shown = boardShown > 0 ? boardShown : initial;
+      if (shown < initial + feed.rest.length) {
+        boardShown = Math.min(initial + feed.rest.length, shown + boardPageStep());
+        renderBoard(lastState);
+        return;
+      }
+      if (activeFilter) { boardExhausted = true; renderBoard(lastState); return; }
+      var before = feed.rest.length;
+      ensureOlderRows(function () {
+        var after = boardFeed(lastState.sessions || [], lastState.now);
+        if (after.rest.length > before || boardExtraNext != null) {
+          // New rows landed, or the server still has another page to walk.
+          boardShown = shown + boardPageStep();
+        } else {
+          // No new rows and no next offset: the corpus is exhausted (the
+          // boardTotal check alone would loop forever on deduped rows).
+          boardExhausted = true;
+        }
+        renderBoard(lastState);
+      });
+    }
+
+    function armBoardSentinel() {
+      if (!els.boardSentinel || typeof IntersectionObserver !== 'function') return;
+      if (boardObserver) { try { boardObserver.disconnect(); } catch (e) {} boardObserver = null; }
+      els.boardSentinel.hidden = !!boardExhausted;
+      if (boardExhausted) return;
+      try {
+        boardObserver = new IntersectionObserver(function (entries) {
+          // The observer fires as soon as a freshly re-rendered sentinel is
+          // observed; only a user who has actually scrolled may grow the board.
+          (entries || []).forEach(function (en) {
+            if (en && en.isIntersecting && els.boardScroll && els.boardScroll.scrollTop > 0) {
+              loadMoreBoard();
+            }
+          });
+        }, { root: els.boardScroll || null, rootMargin: '200px', threshold: 0 });
+        boardObserver.observe(els.boardSentinel);
+      } catch (e) { boardObserver = null; }
+    }
+
+    function maybeLoadMoreSessions() {
+      if (sessionsSearchQuery || boardExtraLoading || sessionsExhausted) return;
+      var total = sessionsTotalCount(sessionsWithExtras(lastState.sessions || []));
+      var maxPage = Math.max(0, Math.ceil(total / sessionsPageSize) - 1);
+      if (sessionsPage < maxPage) return;   // only at the end of the loaded list
+      ensureOlderRows(function () {
+        // Do NOT advance sessionsPage: the reader stays on the page they were
+        // reading while the pager's page count grows by one.
+        if (boardExtraNext == null) sessionsExhausted = true;
+        renderSessionsView(lastState);
+      });
+    }
+
+    function armSessionsSentinel() {
+      if (!els.sessionsSentinel || typeof IntersectionObserver !== 'function') return;
+      if (sessionsObserver) { try { sessionsObserver.disconnect(); } catch (e) {} sessionsObserver = null; }
+      var show = !sessionsSearchQuery && !sessionsExhausted;
+      els.sessionsSentinel.hidden = !show;
+      if (!show) return;
+      try {
+        sessionsObserver = new IntersectionObserver(function (entries) {
+          (entries || []).forEach(function (en) {
+            if (!en || !en.isIntersecting) return;
+            var el = els.sessionsList;
+            // The observer re-fires on every poll render; only a scrolled list
+            // (or one that does not overflow) may pull the next older page.
+            if (el && (el.scrollTop > 0 || el.scrollHeight <= el.clientHeight)) {
+              maybeLoadMoreSessions();
+            }
+          });
+        }, { root: els.sessionsList || null, rootMargin: '200px', threshold: 0 });
+        sessionsObserver.observe(els.sessionsSentinel);
+      } catch (e) { sessionsObserver = null; }
+    }
+
+    function sessionsWithExtras(sessions) {
+      var seen = {}, out = [];
+      (sessions || []).forEach(function (s) {
+        if (!s || !s.id || seen[s.id] || removedStack.indexOf(s.id) >= 0) return;
+        seen[s.id] = true; out.push(s);
+      });
+      boardExtra.forEach(function (s) {
+        if (!s || !s.id || seen[s.id] || removedStack.indexOf(s.id) >= 0) return;
+        seen[s.id] = true; out.push(s);
+      });
+      return out;
+    }
+
     function renderBoard(state) {
       var sessions = state.sessions || [], now = state.now;
-      // filter runs INSIDE boardTiles, before its cap; showAll (per-tab, shared via uiState)
-      // lifts that cap for exactly this render — see boardTiles()'s own signature comment.
-      var tiles = boardTiles(sessions, now, activeFilter, uiState.get('showAll', false));
+      // The first screen keeps the attention RANK order; anything scrolled in
+      // after it comes from the recency feed (see boardFeed).
+      var feed = boardFeed(sessions, now);
+      var initial = boardTileCap();
+      var shownTarget = boardShown > 0 ? boardShown : initial;
+      var restCount = Math.max(0, Math.min(feed.rest.length, shownTarget - initial));
+      var tiles = feed.first.concat(feed.rest.slice(0, restCount));
 
       // A8: mirrors renderRail()'s / renderSessionsView()'s own scroll-position
       // preservation across a poll re-render — same pattern (snapshot scrollTop
@@ -2937,7 +3194,8 @@ window.CR = window.CR || {};
       els.boardScroll.scrollTop = scrollTop;
       savePaneScroll('board', scrollTop);
 
-      renderCapFooter(sessions, tiles);
+      renderCapFooter(sessions, tiles, feed);
+      armBoardSentinel();
     }
 
     function cssEscape(s) { return String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&'); }
@@ -3310,59 +3568,43 @@ window.CR = window.CR || {};
       ]);
     }
 
-    function renderCapFooter(sessions, tiles) {
+    function renderCapFooter(sessions, tiles, feed) {
       els.capfooter.innerHTML = '';
-      // BUG FIX / preference support: the "8" in this sentence used to be a
-      // literal, but the cap is now a user preference (cr.boardTileCount,
-      // clamped 3-12 per doc 04) — the copy's shape is doc 02's "Cap footer"
-      // verbatim, only the number is dynamic.
-      // BUG FIX (denominator honesty): this used to always read `sessions.length`
-      // — right for the unfiltered view, wrong the instant a triage cell was
-      // active (a PINNED count of 4 rendering "4 of 957" instead of "4 of 4").
-      // `tiles.total` (set by boardTiles()) is the pre-cap match count for the
-      // CURRENT view: the matched-tile count when a filter is active, else the
-      // full session count — same value either way `sessions.length` gave
-      // before for the unfiltered case, so this is a no-op there.
-      var total = (typeof tiles.total === 'number') ? tiles.total : sessions.length;
-      var showAll = !!uiState.get('showAll', false);
-      // TASK 2(c): "0 of 0" plus "the board never shows more than N tiles" reads as
-      // broken when a triage filter is legitimately, correctly empty — nothing is
-      // actually being cut off by the cap here, so that sentence (and the bare
-      // count it would otherwise pair with) is misleading rather than just terse.
-      // Reuses BOARD_EMPTY_COPY (same wording as the board's own empty state, one
-      // source of truth for "this bucket is empty") instead of a second string.
+      // Denominator honesty: unfiltered, the server's true total once a page
+      // has reported it (else the polled window); filtered, the matched count
+      // for this triage bucket. Never `sessions.length` for a filtered view.
+      // boardTotal is the OLDER set's size (the poll is not part of it), so
+      // the unfiltered denominator is the polled visible rows plus that.
+      var total = activeFilter
+        ? (feed ? feed.total : tiles.length)
+        : (boardTotal != null ? sessions.length + boardTotal : sessions.length);
       var emptyFiltered = !!activeFilter && total === 0;
+      var atEnd = boardExhausted || tiles.length >= total;
       if (emptyFiltered) {
         els.capfooter.appendChild(document.createTextNode(
           ' — ' + (BOARD_EMPTY_COPY[activeFilter] || 'Nothing matches that filter right now.') + ' — '));
       } else {
         els.capfooter.appendChild(h('span', { class: 'cr-capfooter-count' }, [tiles.length + ' of ' + total]));
         els.capfooter.appendChild(document.createTextNode(
-          showAll
-            ? ' — Showing every matching tile for this tab. — '
-            : ' — The board never shows more than ' + boardTileCap() + ' tiles — ranked by what needs attention first, then by most recent activity. Everything else lives in the rail. — '));
+          atEnd && tiles.length
+            ? ' — End of the list. — '
+            : ' — The board shows ' + boardTileCap() + ' tiles first, then loads more as you scroll — ranked by what needs attention first, then by most recent activity. — '));
       }
-      // "Scroll for the rest" still makes sense even when the filter is empty — the rail
-      // is never filtered by the board's triage tabs, so the rest of the corpus is still
-      // sitting there to browse regardless of what this triage bucket found.
+      // The rail is never filtered by the board's triage tabs, so the rest of
+      // the corpus is still there to browse even when this bucket is empty.
+      if (!emptyFiltered && !atEnd) {
+        // A non-overflowing board never intersects the sentinel, so the
+        // explicit control is what lets it grow on request.
+        els.capfooter.appendChild(
+          window.UI && typeof UI.button === 'function'
+            ? UI.button('Show more', { kind: 'ghost', size: 'sm', onClick: loadMoreBoard })
+            : h('button', { type: 'button', onclick: loadMoreBoard }, ['Show more'])
+        );
+      }
       els.capfooter.appendChild(h('button', {
         class: 'cr-capfooter-link', type: 'button',
         onclick: function () { els.rail.scrollIntoView({ block: 'nearest' }); }
       }, ['Scroll for the rest']));
-      // TASK 2 (cap + show-all toggle): only offer the affordance when something is actually
-      // hidden by the cap (total > shown) — OR showAll is already on, so the user can always
-      // turn it back off even if the match count has since dropped to/below the cap. Shared
-      // via uiState's 'showAll' (per the cross-view rule); setFilter() resets it to false on
-      // every tab switch, so the expansion really does last only "until you switch away".
-      // Suppressed entirely in the emptyFiltered case — there is nothing to show
-      // more/fewer of when the match count is already 0.
-      if (!emptyFiltered && (total > tiles.length || showAll)) {
-        els.capfooter.appendChild(document.createTextNode(' '));
-        els.capfooter.appendChild(h('button', {
-          class: 'cr-capfooter-link', type: 'button',
-          onclick: function () { uiState.set('showAll', !showAll); }
-        }, [showAll ? 'Show fewer' : 'Show all ' + total]));
-      }
     }
 
     // -- keyboard (doc 02 "Keyboard") ---------------------------------------
@@ -3423,9 +3665,9 @@ window.CR = window.CR || {};
             e.preventDefault();
             // Resolve by id, not DOM index: the pending tile is prepended outside boardTiles(), so
             // DOM index and boardTiles index differ by one while it shows.
-            // Mirrors what's actually on screen (renderBoard's own call, just above) — if
-            // showAll is on, the focused tile at `idx` came from the uncapped list too.
-            var tiles = boardTiles(lastState.sessions || [], lastState.now, activeFilter, uiState.get('showAll', false));
+            // The tiles currently on screen: the first-screen RANK order plus
+            // however much of the recency feed the user has scrolled in.
+            var tiles = visibleBoardTiles();
             var t = tiles.filter(function (x) { return tileId(x) === focusedTileId; })[0];
             if (t && t.kind === 'session') ctx && ctx.emit && ctx.emit('terminal:open', { id: t.session.id });
           }
@@ -3457,16 +3699,9 @@ window.CR = window.CR || {};
         // has to actually listen rather than assume it is the only writer.
         ctx.on('cr:pref', function (payload) {
           if (!payload) return;
-          // Config's "Board tiles" row writes cr.boardTileCount, which boardTileCap()
-          // reads fresh on every call -- but nothing repainted on the write, so the
-          // slider moved a number in localStorage and left the board untouched until
-          // some unrelated poll happened to redraw it. That is the identical
-          // dead-control bug the rail-mode branch below exists to fix, so the cap
-          // gets the same treatment: repaint the board (and its cap footer) now.
-          if (payload.key === 'cr.boardTileCount') {
-            if (lastState) renderBoard(lastState);
-            return;
-          }
+          // Board tiles is a server key now (config.BOARD_INITIAL), so there is
+          // no browser-pref write to react to; the next /api/list poll carries
+          // the new X-Board-Initial header. The rail mode is still per-browser.
           if (payload.key !== 'tracker.rail.mode') return;
           var v = payload.value;
           railMode = (v === 'open' || v === 'collapsed') ? v : 'auto';
@@ -3509,6 +3744,11 @@ window.CR = window.CR || {};
         if (key === 'filter') {
           if (activeFilter === (value || null)) return;
           activeFilter = value || null;
+          // A filter change starts a fresh first screen; the recency feed is
+          // rebuilt from the polled window (a filtered view cannot page the
+          // server route).
+          boardShown = 0;
+          boardExhausted = false;
           renderTriage(lastState);
           renderBoard(lastState);
         } else if (key === 'query') {
@@ -3528,7 +3768,9 @@ window.CR = window.CR || {};
         } else if (key === 'groupsOpen') {
           renderRail(lastState);   // isRailGroupOpen() re-reads uiState directly — no local mirror to diff
         } else if (key === 'showAll') {
-          renderBoard(lastState);   // renderBoard() reads uiState.get('showAll') fresh — see its boardTiles() call
+          // Legacy field, kept so an older caller's write still repaints. The
+          // board no longer has a show-all toggle: the sentinel loads the rest.
+          renderBoard(lastState);
         }
         // 'sid' and 'scroll' are read fresh at seed/render time (seedSessionId(), paneScroll())
         // rather than mirrored into a local var, so no branch is needed for them here.
@@ -3582,6 +3824,16 @@ window.CR = window.CR || {};
       // Client overlay: a poll already in flight may still carry a session this page just removed.
       if (removedStack.length) lastState = Object.assign({}, lastState, { sessions: (lastState.sessions || []).filter(function (x) { return removedStack.indexOf(x.id) < 0; }) });
       var sessions = lastState.sessions || [];
+      // The polled window's length changed: a new session can push a Claude
+      // row from rank 200 to 201 even while the corpus stays above the cap, so
+      // re-arm the older feed on ANY change, not only a 200-boundary crossing.
+      // Without this, an exhausted cursor never notices the new older row.
+      if (sessions.length !== boardLastPolled) {
+        boardExtraStarted = false;
+        boardExtraNext = null;
+        boardExhausted = sessionsExhausted = !boardHasMoreRows();
+        boardLastPolled = sessions.length;
+      }
       renderRail(lastState);
       renderTriage(lastState);
       renderBoard(lastState);
@@ -3627,6 +3879,12 @@ window.CR = window.CR || {};
       viewSlots: function () { return { board: els.viewBoard, sessions: els.viewSessions, detail: els.viewDetail, insights: els.viewInsights, help: els.viewHelp, plans: els.viewPlans }; },
       // exposed for tests / a bootstrap that wants the pure derivations directly
       boardTiles: boardTiles,
+      boardInitialCount: boardInitialCount,
+      boardPageStep: boardPageStep,
+      boardFeed: boardFeed,
+      visibleBoardTiles: visibleBoardTiles,
+      ensureOlderRows: ensureOlderRows,
+      loadMoreBoard: loadMoreBoard,
       sessionState: sessionState,
       railOrder: railOrder,
       agentGroups: agentGroups,

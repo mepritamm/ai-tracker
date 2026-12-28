@@ -1335,7 +1335,9 @@ window.CR = window.CR || {};
     });
     UI.nav.on('plans', function (args) {
       if (args && args.tab && window.CR.plans && typeof window.CR.plans.showTab === 'function') {
-        window.CR.plans.showTab(args.tab);
+        // A typed search hit opens the list filtered to that hit's title; the
+        // keyword-AND query itself need not appear as one substring.
+        window.CR.plans.showTab(args.tab, { q: args.q });
       }
       if (typeof window.CR.openPlans === 'function') window.CR.openPlans();
     });

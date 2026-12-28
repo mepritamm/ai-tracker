@@ -525,9 +525,20 @@
         'aria-label': 'Search Setup and Help'
       });
       input.value = q == null ? '' : String(q);
+      var all = HELP.h('a', {
+        class: 'cr-help-search-all', href: '#',
+        onclick: function (e) {
+          if (e && e.preventDefault) e.preventDefault();
+          var value = input.value || '';
+          if (window.UI && UI.nav && typeof UI.nav.open === 'function') {
+            UI.nav.open('search', { q: value });
+          }
+        }
+      }, ['Search sessions and plans']);
       var form = HELP.h('form', { class: 'cr-help-search', role: 'search' }, [
         input,
-        HELP.h('span', { class: 'cr-help-search-hints' }, ['? help · > settings'])
+        HELP.h('span', { class: 'cr-help-search-hints' }, ['? help · > settings']),
+        all
       ]);
       form.addEventListener('submit', function (e) {
         if (e && e.preventDefault) e.preventDefault();

@@ -34,7 +34,8 @@ from aitracker.providers import claude as _claude
 _PATHS = ("PROJECTS", "AUGMENT_DIR", "AUGGIE_SESSIONS", "VSCODE_WS_ROOT", "CURSOR_WS_ROOT",
           "FLAGS_FILE", "TITLES_FILE", "PINS_FILE", "NOTES_FILE", "TASKS_DIR", "PORT_FILE",
           "TOKEN_FILE", "CONFIG_FILE", "FORKS_FILE", "HIDDEN_FILE")
-_ENV_KEYS = ("TRACKER_MAX_TERMS", "TRACKER_TERM_APP", "TRACKER_TERM_ALLOW")
+_ENV_KEYS = ("TRACKER_MAX_TERMS", "TRACKER_TERM_APP", "TRACKER_TERM_ALLOW",
+             "TRACKER_BOARD_INITIAL", "TRACKER_BOARD_PAGE")
 
 
 def _snap():
@@ -80,6 +81,10 @@ def _empty_env():
     config.CONFIG_FILE = tempfile.mktemp(suffix=".json")
     config.FORKS_FILE = tempfile.mktemp(suffix=".json")
     config.AUTH = ""
+    for _k in ("TRACKER_BOARD_INITIAL", "TRACKER_BOARD_PAGE"):
+        os.environ.pop(_k, None)
+    config.BOARD_INITIAL = config.resolve_board_initial({})
+    config.BOARD_PAGE = config.resolve_board_page({})
     _auggie._AUGGIE_LIST_CACHE.clear()
     _claude._META_CACHE.clear()
 
@@ -110,6 +115,15 @@ class _ConfigCase(unittest.TestCase):
     def _saved(self):
         with open(config.CONFIG_FILE, encoding="utf-8") as fh:
             return json.load(fh)
+
+    def _get(self, path):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", path)
+        r = c.getresponse()
+        raw = r.read()
+        headers = {k.lower(): v for k, v in r.getheaders()}
+        c.close()
+        return r.status, headers, json.loads(raw)
 
 
 class TestConfigCompareAndSet(_ConfigCase):
@@ -200,6 +214,38 @@ class TestConfigCompareAndSet(_ConfigCase):
             if st == 409:
                 self.assertEqual(body, {"error": "changed", "key": "MAX_TERMS",
                                         "current": winners[0]})
+
+
+class TestBoardPagingConfig(_ConfigCase):
+    def test_board_initial_rejects_out_of_range_and_round_trips(self):
+        st, _ = self._post({"key": "BOARD_INITIAL", "value": 2})
+        self.assertEqual(st, 400)
+        st, _ = self._post({"key": "BOARD_INITIAL", "value": 61})
+        self.assertEqual(st, 400)
+        st, j = self._post({"key": "BOARD_INITIAL", "value": 12})
+        self.assertEqual(st, 200)
+        self.assertEqual(j["value"], 12)
+        self.assertEqual(self._saved()["BOARD_INITIAL"], 12)
+        self.assertEqual(config.BOARD_INITIAL, 12)   # live, no restart
+
+    def test_board_page_rejects_out_of_range_and_round_trips(self):
+        st, _ = self._post({"key": "BOARD_PAGE", "value": 7})
+        self.assertEqual(st, 400)
+        st, _ = self._post({"key": "BOARD_PAGE", "value": 101})
+        self.assertEqual(st, 400)
+        st, j = self._post({"key": "BOARD_PAGE", "value": 40})
+        self.assertEqual(st, 200)
+        self.assertEqual(j["value"], 40)
+        self.assertEqual(self._saved()["BOARD_PAGE"], 40)
+        self.assertEqual(config.BOARD_PAGE, 40)
+
+    def test_list_headers_carry_the_board_defaults(self):
+        st, headers, _body = self._get("/api/list")
+        self.assertEqual(st, 200)
+        self.assertEqual(headers.get("x-board-initial"), "8")
+        self.assertEqual(headers.get("x-board-page"), "24")
+        # No Claude transcripts in this env, so there is no older feed.
+        self.assertIsNone(headers.get("x-list-more"))
 
 
 if __name__ == "__main__":

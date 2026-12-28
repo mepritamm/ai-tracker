@@ -31,6 +31,7 @@ class ReadonlyAllowlistTests(unittest.TestCase):
             '/api/output', '/api/shell', '/api/agent', '/api/image', '/api/flags',
             '/api/tunnel', '/api/config', '/api/retention', '/api/events', '/api/help',
             '/api/help/state', '/api/plans', '/api/plan', '/api/artifacts', '/api/plans/counts',
+            '/api/list/page', '/api/search/all',
             '/vendor/xterm.js', '/vendor/xterm.css',
             '/vendor/addon-fit.js', '/vendor/mermaid.min.js',
         )))

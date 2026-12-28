@@ -281,7 +281,8 @@ CONFIG_FILE = os.path.join(_HERE, "config.json")
 # TRACKER_AUTH is deliberately not a member.
 EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
-            "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
+            "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE",
+            "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
             "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
@@ -412,6 +413,8 @@ VALIDATORS = {
     "EXTERNAL_TERMINAL": _v_bool,
     "TERM_IDLE_TTL_MIN": _v_int(1, 1440),   # minutes; 1 min .. 24h
     "SNAPSHOT_TTL_MIN": _v_int(1, 1440),    # minutes; 1 min .. 24h
+    "BOARD_INITIAL": _v_int(3, 60),         # tiles on the board's first paint
+    "BOARD_PAGE": _v_int(8, 100),           # tiles added per scroll step
     "TERM_APP":      _v_enum(("Terminal", "iTerm")),
     "TERM_ALLOW":    _v_str(4000),              # one argv prefix per line; a generous cap, not a real limit
     "PORT":          _v_int(1, 65535),
@@ -441,6 +444,8 @@ _ENV_NAME = {
     "MAX_TERMS": "TRACKER_MAX_TERMS",
     "TERM_IDLE_TTL_MIN": "TRACKER_TERM_IDLE_TTL_MIN",
     "SNAPSHOT_TTL_MIN": "TRACKER_SNAPSHOT_TTL_MIN",
+    "BOARD_INITIAL": "TRACKER_BOARD_INITIAL",
+    "BOARD_PAGE": "TRACKER_BOARD_PAGE",
     "TERMINAL": "TRACKER_TERMINAL",
     "TERM_APP": "TRACKER_TERM_APP",
     "TERM_ALLOW": "TRACKER_TERM_ALLOW",
@@ -680,6 +685,34 @@ def resolve_openrouter_launcher(overrides):
     return v.strip() if isinstance(v, str) else ""
 
 
+def _resolve_board_int(key, env_name, default, lo, hi, overrides):
+    """config.json > env > built-in default for the board paging sizes.
+
+    Both keys are plain module attributes (repointed by apply_overrides), so the
+    server reads the live value on every request — a Config edit reaches the next
+    /api/list poll without a restart, like SNAPSHOT_TTL_MIN.
+    """
+    if key in overrides:
+        try:
+            return max(lo, min(hi, int(overrides[key])))
+        except (TypeError, ValueError):
+            pass
+    try:
+        return max(lo, min(hi, int(os.environ.get(env_name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def resolve_board_initial(overrides):
+    """Tiles on the board's first paint (3..60). config.json > TRACKER_BOARD_INITIAL > 8."""
+    return _resolve_board_int("BOARD_INITIAL", _ENV_NAME["BOARD_INITIAL"], 8, 3, 60, overrides)
+
+
+def resolve_board_page(overrides):
+    """Tiles added per scroll step (8..100). config.json > TRACKER_BOARD_PAGE > 24."""
+    return _resolve_board_int("BOARD_PAGE", _ENV_NAME["BOARD_PAGE"], 24, 8, 100, overrides)
+
+
 def _resolve_mix_str(key, overrides):
     v = overrides.get(key)
     return v if isinstance(v, str) else ""
@@ -756,6 +789,8 @@ _RESOLVERS = {
     "MAX_TERMS": resolve_max_terms,
     "TERM_IDLE_TTL_MIN": resolve_term_idle_ttl_min,
     "SNAPSHOT_TTL_MIN": resolve_snapshot_ttl_min,
+    "BOARD_INITIAL": resolve_board_initial,
+    "BOARD_PAGE": resolve_board_page,
     "TERMINAL": resolve_terminal,
     "TERM_APP": resolve_term_app,
     "TERM_ALLOW": resolve_term_allow,
@@ -784,7 +819,8 @@ _RESOLVERS = {
 # big module comment above for why these specifically, and why a PEP 562 dynamic
 # attribute was reverted in favour of this).
 _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
-                    "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "GATEWAY", "OPENROUTER_LAUNCHER",
+                    "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE",
+                    "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
                     "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL",
                     "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW")
@@ -800,6 +836,8 @@ MAX_TERMS = resolve_max_terms({})
 TERMINAL = resolve_terminal({})
 TERM_IDLE_TTL_MIN = resolve_term_idle_ttl_min({})
 SNAPSHOT_TTL_MIN = resolve_snapshot_ttl_min({})
+BOARD_INITIAL = resolve_board_initial({})
+BOARD_PAGE = resolve_board_page({})
 GATEWAY = resolve_gateway({})
 HEADER_LINE = resolve_header_line({})
 TERM_THEME = resolve_term_theme({})

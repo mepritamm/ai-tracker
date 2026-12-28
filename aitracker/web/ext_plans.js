@@ -697,8 +697,25 @@ window.CR.plans = (function () {
           } catch (e) {}
         }
       });
+      // The inline Plans/Artifacts filter stays as it is; this opens the
+      // shared all-types results page for the same query (ext_search.js).
+      function seeAllResults() {
+        var q = index.els.search && index.els.search.value != null
+          ? String(index.els.search.value).trim() : '';
+        if (!q || !window.UI || !UI.nav || typeof UI.nav.open !== 'function') return;
+        UI.nav.open('search', { q: q });
+      }
+      index.els.search.addEventListener('keydown', function (e) {
+        if (e.isComposing) return;
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        seeAllResults();
+      });
       searchLabel.appendChild(index.els.search);
       bar.appendChild(searchLabel);
+      bar.appendChild(UI.button('See all results', {
+        kind: 'ghost', size: 'sm', class: 'cr-plans-allsearch', onClick: seeAllResults
+      }));
 
       var fromLabel = h('label', { class: 'cr-plans-field' }, ['From ']);
       index.els.from = h('input', { type: 'date', class: 'cr-plans-date', 'aria-label': 'From date', value: index.filters.from });
@@ -750,6 +767,14 @@ window.CR.plans = (function () {
         }
       },
       filterNode: function () { return index.els.bar; },
+      // A typed search hit lands on a filtered list: set this index's q,
+      // mirror it into the built search box and reload. Kept on the public
+      // wrapper so showTab never reaches into the private index.
+      setQuery: function (q) {
+        index.filters.q = String(q);
+        if (index.els.search) index.els.search.value = index.filters.q;
+        load(true);
+      },
       mounted: function () { return index.mounted; },
       hasRows: function () { return index.rows.length > 0; },
       hasLoaded: function () { return index.loaded; },
@@ -795,7 +820,7 @@ window.CR.plans = (function () {
     return 'plans';
   }
 
-  function showTab(tab) {
+  function showTab(tab, opts) {
     if (tab !== 'plans' && tab !== 'artifacts') return;
     activeTab = tab;
     try {
@@ -820,6 +845,13 @@ window.CR.plans = (function () {
     if (els.filterHost) {
       clear(els.filterHost);
       if (index.filterNode()) els.filterHost.appendChild(index.filterNode());
+    }
+    if (opts && opts.q != null) {
+      // A search hit lands on a filtered list: set the tab's q, mirror it into
+      // the built search box, and reload. One-arg callers keep the old
+      // load-once behavior.
+      if (typeof index.setQuery === 'function') index.setQuery(String(opts.q));
+      return;
     }
     if (!index.hasLoaded()) index.load(true);
     else index.refreshRows();

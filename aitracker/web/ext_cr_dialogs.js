@@ -727,14 +727,10 @@
     railOpen: 'cr.railOpen',
     cardsFolded: 'cr.cardsFolded',
     progressView: 'cr.progressView',
-    // Owner ruling: doc 04's board-tiles row is the authoritative spec — a 3–12 slider,
-    // default 8 — superseding doc 02's "never more than 8" cap. ext_cr_board.js's
-    // enforcement ceiling was raised to 12 in lockstep; the two MUST agree on both the
-    // key name and the value shape: a bare JSON-encoded integer (`JSON.stringify(n)`,
-    // i.e. the string "3".."12"), read back with `JSON.parse(localStorage.getItem(key))`.
-    // Client-side preference ONLY (never a server config.json key). Unset -> the board's
-    // own default (8) applies.
-    boardTiles: 'cr.boardTileCount',
+    // Board tiles is no longer a browser preference: config.BOARD_INITIAL is
+    // the server-owned first-screen size (served on /api/list as
+    // X-Board-Initial). The old `cr.boardTileCount` key is intentionally NOT
+    // listed here — renderConfig removes any stored value once on open.
     pollMs: 'cr.pollIntervalMs',
     desktopNotif: 'cr.notif.enabled',
     sound: 'cr.notif.sound',
@@ -761,6 +757,8 @@
     MAX_TERMS: 'TRACKER_MAX_TERMS',
     TERM_IDLE_TTL_MIN: 'TRACKER_TERM_IDLE_TTL_MIN',
     SNAPSHOT_TTL_MIN: 'TRACKER_SNAPSHOT_TTL_MIN',
+    BOARD_INITIAL: 'TRACKER_BOARD_INITIAL',
+    BOARD_PAGE: 'TRACKER_BOARD_PAGE',
     PENDING_INTERVAL: 'TRACKER_PENDING_INTERVAL',
     PENDING_CLEAN: 'TRACKER_PENDING_CLEAN',
     TERMINAL: 'TRACKER_TERMINAL',
@@ -2112,6 +2110,10 @@
 
   function renderConfig(payload) {
     var srv = (payload && payload.server) || {};
+    // One-shot cleanup of the retired browser-only board-tiles preference. The
+    // count is server-owned now (config.BOARD_INITIAL); a stored value is
+    // ignored and dropped, never migrated.
+    try { localStorage.removeItem('cr.boardTileCount'); } catch (e) {}
     var retentionPromise = null;
     // Header subtitle: 5c gives Config the real server address (its mock shows
     // "localhost:8790") — not "ai-tracker". The honest source for that on THIS page
@@ -2601,12 +2603,14 @@
             }
           )));
       } else if (active === 'Board') {
-        // Owner ruling: doc 04's board-tiles row wins — a 3–12 slider, default 8 —
-        // superseding doc 02's "never more than 8" cap. Client-side preference ONLY
-        // (localStorage, NOT config.json) — ext_cr_board.js reads this same key and
-        // clamps to 3..12 itself; the two ceilings must agree.
-        body.appendChild(cfgRow('Board tiles', null, 'How many session tiles the board shows before "+N more".',
-          sliderCtl(3, 12, readPref(CFG_PREF_KEYS.boardTiles, 8), function (v) { writePref(CFG_PREF_KEYS.boardTiles, v); })));
+        // Server-owned first-screen size (config.BOARD_INITIAL, 3–60). The board
+        // reads it from /api/list's X-Board-Initial header; scrolling loads the
+        // rest a BOARD_PAGE at a time, so this is no longer a hard cap.
+        body.appendChild(serverRow('Board tiles', 'BOARD_INITIAL',
+          'How many session tiles the board shows first. More load as you scroll.',
+          function (value, onCommit) {
+            return sliderCtlCommit(3, 60, value != null ? value : 8, onCommit);
+          }));
         // Fix 2b — this is the SAME poll() /api/session timer app.js's track() already
         // runs (2s by default, and the project's hard rule keeps that the default) —
         // ext_cr_boot.js re-arms that one timer at the chosen cadence instead of adding a

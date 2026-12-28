@@ -299,8 +299,9 @@ OUT.afterDoubleToggle = window.CR.board.getActiveFilter();
 
 @unittest.skipUnless(_HAS_NODE, "node not available")
 class TestCRShowAllToggle(unittest.TestCase):
-    """Cap + show-all toggle: boardTiles(sessions, now, filterKey, showAll) lifts the cap only
-    when explicitly asked; setFilter() resets 'showAll' to false on every tab switch."""
+    """Retained boardTiles(..., showAll) API: the explicit showAll argument lifts the
+    first-screen cap (the cap itself is server-owned now); setFilter() resets
+    'showAll' to false on every tab switch."""
 
     CAP_SESSIONS_JS = "var capSessions = %s;" % json.dumps(
         [make_session("s%d" % i, NOW - i, waiting=True) for i in range(12)]

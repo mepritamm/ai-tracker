@@ -245,9 +245,43 @@ def _fixture_details():
             "projects": ["demo"], "now": 1782122600, "note": "",
             "totals": plans_page["totals"],
         }
+        # The shared /api/search/all page: one hit of each type, every hit
+        # carrying server-computed marks into its snippet and an open target.
+        search_all = {
+            "q": "plan", "total": 5,
+            "counts": {"session": 2, "plan": 1, "artifact": 1, "prompt": 1},
+            "truncated": False,
+            "hits": [
+                # Astral-plane prefix: the server's marks are code-point
+                # offsets, so the mark is exactly "plan", never " pla".
+                {"type": "session", "id": "demo-claude", "title": "Demo plan session",
+                 "snippet": "🚩 plan", "marks": [[2, 6]],
+                 "mtime": 1782122520, "project": "demo", "hidden": False,
+                 "open": {"target": "session", "args": {"id": "demo-claude"}}},
+                {"type": "plan", "id": "demo-plan", "title": "Demo plan",
+                 "snippet": "the plan body", "marks": [[4, 8]],
+                 "mtime": 1782122500, "project": "demo", "hidden": False,
+                 "open": {"target": "plans", "args": {"tab": "plans", "q": "Demo plan"}}},
+                {"type": "artifact", "id": "demo-artifact", "title": "Demo artifact",
+                 "snippet": "plan artifact", "marks": [[0, 4]],
+                 "mtime": 1782122510, "project": "demo", "hidden": False,
+                 "open": {"target": "plans", "args": {"tab": "artifacts",
+                                                       "q": "Demo plan session"}}},
+                {"type": "prompt", "id": "demo-prompt", "title": "Demo prompt",
+                 "snippet": "plan the work", "marks": [[0, 4]],
+                 "mtime": 1782122400, "project": "demo", "hidden": False,
+                 "open": {"target": "config", "args": {"section": "Server"}}},
+                # XSS: the snippet must render as TEXT, never as markup.
+                {"type": "session", "id": "xss", "title": "XSS",
+                 "snippet": "<img src=x onerror=alert(1)>", "marks": [[0, 5]],
+                 "mtime": 1782122530, "project": "demo", "hidden": False,
+                 "open": {"target": "session", "args": {"id": "xss"}}},
+            ],
+        }
         return {"claude": claude, "auggie": auggie, "plan_row": plan_row,
                 "plans_page": plans_page, "plans_one": plans_one,
-                "artifacts_page": artifacts_page, "totals": plans_page["totals"]}
+                "artifacts_page": artifacts_page, "totals": plans_page["totals"],
+                "search_all": search_all}
     finally:
         for p in reversed(patches):
             p.stop()
@@ -685,15 +719,132 @@ function __rsDriver() {
   // a stub answers /api/plans and /api/plan, the list renders, and a row click
   // expands the inline preview. The marker prints once it settles.
   __rsPlansPhase(OUT).then(function () {
+    return __rsSearchPhase(OUT);
+  }).catch(function (e) {
+    // A bundle that threw at load never registered the search nav target (or
+    // the plans view); the driver must still print its marker so the
+    // non-vacuous load-throw test can read the load error.
+    __rsPush(__rsPhase, "UNCAUGHT " + String(e && e.stack || e));
+  }).then(function () {
     __rsPhase = "done";
     console.log("===RENDER_SMOKE===" + JSON.stringify(OUT));
   });
 }
 function __rsTick() { return new Promise(function (r) { __nodeST(r, 0); }); }
+function __rsSearchPhase(OUT) {
+  var all = window.__DETAILS__.search_all;
+  var obs = OUT.search = { requests: [] };
+  var realFetch = globalThis.fetch;
+  var draftMode = false;
+  var ioCb = null;
+  var RealIO = window.IntersectionObserver;
+  window.IntersectionObserver = function (cb) {
+    ioCb = cb;
+    return { observe: function () {}, disconnect: function () {}, unobserve: function () {} };
+  };
+  function answer(payload, indexState) {
+    return Promise.resolve({ok: true, status: 200,
+      headers: { get: function (k) {
+        return k === 'X-Search-Index' ? (indexState || null) : null;
+      } },
+      json: function () { return Promise.resolve(payload); }});
+  }
+  globalThis.fetch = function (url) {
+    url = String(url);
+    if (url.indexOf('/api/search/all?') === 0) {
+      obs.requests.push(url);
+      var m = /[?&]type=([^&]*)/.exec(url);
+      var type = m ? decodeURIComponent(m[1]) : '';
+      var hits = type ? all.hits.filter(function (h) { return h.type === type; }) : all.hits.slice();
+      if (draftMode) {
+        return answer({q: 'plan', total: 5, counts: all.counts,
+          hits: hits.slice(0, 4), truncated: true}, 'scan:incomplete');
+      }
+      return answer({q: 'plan', total: hits.length, counts: all.counts,
+        hits: hits, truncated: false}, 'used');
+    }
+    return realFetch.apply(this, arguments);
+  };
+  var opened = [];
+  var offSession = UI.nav.on('session', function (args) { opened.push(['session', args]); });
+  var offPlans = UI.nav.on('plans', function (args) { opened.push(['plans', args]); });
+  var offConfig = UI.nav.on('config', function (args) { opened.push(['config', args]); });
+  function restore() {
+    if (typeof offSession === 'function') offSession();
+    if (typeof offPlans === 'function') offPlans();
+    if (typeof offConfig === 'function') offConfig();
+    globalThis.fetch = realFetch;
+    window.IntersectionObserver = RealIO;
+  }
+  __rsPhase = 'search';
+  UI.nav.open('search', {q: 'plan'});
+  return __rsTick().then(__rsTick).then(__rsTick).then(function () {
+    var host = document.getElementById('search-root');
+    obs.visible = host ? host.hidden === false : null;
+    obs.rows = __rsAll(host, '.ext-search-hit').length;
+    obs.badges = __rsAll(host, '.ext-search-badge').map(function (n) { return __rsRaw(n); });
+    obs.marks = __rsAll(host, '.ext-search-mark').length;
+    obs.markTexts = __rsAll(host, '.ext-search-mark').map(function (n) { return __rsRaw(n); });
+    obs.links = __rsAll(host, '.ext-search-hit-link').length;
+    obs.chips = __rsAll(host, '.ext-search-chip').map(function (n) { return __rsRaw(n); });
+    obs.status = __rsRaw(__rsQ(host, '.ext-search-status'));
+    obs.hasSnippet = __rsAll(host, '.ext-search-snippet').length;
+    obs.xssImgs = __rsAll(host, '.ext-search-hit img').length;
+    obs.xssText = __rsAll(host, '.ext-search-snippet').map(function (n) { return __rsRaw(n); }).join(' ');
+    obs.sentinelInScroll = !!__rsQ(host, '.ext-search-sentinel');
+    // Escape closes the one shared modal layer (and hides the adopted host).
+    document.dispatchEvent({type: 'keydown', key: 'Escape', keyCode: 27,
+      preventDefault: function () {}});
+    obs.escapeHidden = host ? host.hidden === true : null;
+    obs.escapeFront = UI.modals.front() == null;
+    UI.nav.open('search', {q: 'plan'});
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    // run(true) clears the counts while the new query is in flight, so the
+    // type chips only exist again once the result has rendered.
+    var host = document.getElementById('search-root');
+    var chips = __rsAll(host, '.ext-search-chip');
+    for (var i = 0; i < chips.length; i++) {
+      if (chips[i].getAttribute('data-type') === 'plan') chips[i].click();
+    }
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    var host = document.getElementById('search-root');
+    obs.filteredRows = __rsAll(host, '.ext-search-hit').length;
+    obs.filteredBadges = __rsAll(host, '.ext-search-badge').map(function (n) { return __rsRaw(n); });
+    obs.filteredStatus = __rsRaw(__rsQ(host, '.ext-search-status'));
+    var link = __rsQ(host, '.ext-search-hit-link');
+    if (link) link.click();
+    obs.opened = opened.slice();
+    obs.hiddenAfterOpen = host ? host.hidden === true : null;
+  }).then(function () {
+    // A whitespace-only query is trimmed to the empty-query state.
+    UI.nav.open('search', {q: '  '});
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    var host = document.getElementById('search-root');
+    obs.blankStatus = __rsRaw(__rsQ(host, '.ext-search-status'));
+    // A load-more page must use the SUBMITTED query, not the draft in the box.
+    draftMode = true;
+    UI.nav.open('search', {q: 'plan'});
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    var host = document.getElementById('search-root');
+    var input = __rsQ(host, '.ext-search-input');
+    input.value = 'zzz';
+    input.dispatchEvent({type: 'input', target: input});
+    if (ioCb) ioCb([{isIntersecting: true}]);
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    obs.draftUrl = obs.requests[obs.requests.length - 1] || '';
+    var host = document.getElementById('search-root');
+    obs.draftRows = __rsAll(host, '.ext-search-hit').length;
+    obs.draftStatus = __rsRaw(__rsQ(host, '.ext-search-status'));
+    restore();
+  }).catch(function (e) {
+    restore();
+    __rsPush('search', 'UNCAUGHT ' + String(e && e.stack || e));
+  });
+}
 function __rsPlansPhase(OUT) {
   var page = window.__DETAILS__.plans_page, one = window.__DETAILS__.plans_one;
   var artsPage = window.__DETAILS__.artifacts_page, totals = window.__DETAILS__.totals;
-  var obs = OUT.plansView = {};
+  var obs = OUT.plansView = { requests: [] };
   __rsPhase = "plans";
   var slot = null;
   try {
@@ -703,6 +854,7 @@ function __rsPlansPhase(OUT) {
     };
     globalThis.fetch = function (url) {
       url = String(url);
+      obs.requests.push(url);
       if (url.indexOf("/api/plans/counts") === 0) return answer(totals);
       if (url.indexOf("/api/plans") === 0) return answer(page);
       if (url.indexOf("/api/artifacts") === 0) return answer(artsPage);
@@ -766,6 +918,15 @@ function __rsPlansPhase(OUT) {
     obs.artPreviewCopy = __rsAll(slot, ".cr-plans-panel[data-tab='artifacts'] .plan-art-copy").length;
     obs.artPreviewOpen = __rsAll(slot, ".cr-plans-panel[data-tab='artifacts'] .cr-plans-open-session").length;
     obs.artVisible = __rsVisibleSep(slot);
+    // A typed search hit opens the list filtered to that hit's title.
+    window.CR.plans.showTab('plans', {q: 'x'});
+  }).then(__rsTick).then(__rsTick).then(__rsTick).then(function () {
+    __rsPhase = "plans";
+    var search = __rsQ(slot, '.cr-plans-filterhost .cr-plans-search');
+    obs.filteredQ = search ? search.value : null;
+    obs.filteredRequest = (obs.requests || []).filter(function (u) {
+      return u.indexOf('/api/plans?') === 0;
+    }).pop() || '';
   }).catch(function (e) {
     __rsPush("plans", "UNCAUGHT " + String(e && e.stack || e));
   });
@@ -1145,6 +1306,77 @@ class TestRenderSmoke(unittest.TestCase):
             self.assertEqual(pv.get("artPreviewLinks"), 1, "%s: no Open link" % theme)
             self.assertEqual(pv.get("artPreviewCopy"), 1, "%s: no Copy-link button" % theme)
             self.assertEqual(pv.get("artPreviewOpen"), 1, "%s: no Open session button" % theme)
+            # showTab(tab, {q}) mirrors the query into the search box and
+            # reloads the list with it.
+            self.assertEqual(pv.get("filteredQ"), "x", "%s: search box not set" % theme)
+            self.assertIn("q=x", pv.get("filteredRequest", ""),
+                          "%s: filtered list did not reload" % theme)
+
+    def test_shared_search_page_renders_types_marks_and_filters(self):
+        for theme, obs in self.obs.items():
+            self._assert_no_errors(obs, ("search",))
+            s = obs.get("search") or {}
+            self.assertIs(s.get("visible"), True, "%s: search page did not open" % theme)
+            self.assertEqual(s.get("rows"), 5, "%s: mixed results missing" % theme)
+            self.assertEqual(s.get("links"), 5, "%s: hit links missing" % theme)
+            self.assertGreater(s.get("marks", 0), 0, "%s: no highlighted marks" % theme)
+            self.assertIn("plan", s.get("markTexts") or [],
+                          "%s: code-point mark split an astral character" % theme)
+            self.assertNotIn(" pla", s.get("markTexts") or [],
+                             "%s: mark used UTF-16 offsets" % theme)
+            self.assertEqual(s.get("hasSnippet"), 5, "%s: snippets missing" % theme)
+            self.assertEqual(sorted(s.get("badges") or []),
+                             ["Artifacts", "Plans", "Prompts", "Sessions", "Sessions"],
+                             "%s: type badges are not one per type" % theme)
+            self.assertIn("All (5)", s.get("chips") or [], "%s: All count missing" % theme)
+            self.assertIn("Plans (1)", s.get("chips") or [], "%s: type counts missing" % theme)
+            self.assertIn("5 results", s.get("status", ""), "%s: result count missing" % theme)
+            # The XSS fixture is text, never an element.
+            self.assertEqual(s.get("xssImgs"), 0, "%s: snippet HTML was parsed" % theme)
+            self.assertIn("<img src=x onerror=alert(1)>", s.get("xssText", ""),
+                          "%s: snippet text missing" % theme)
+            # The sentinel lives inside the scroll host.
+            self.assertIs(s.get("sentinelInScroll"), True,
+                          "%s: sentinel is outside the scroll host" % theme)
+            # Escape closes the shared modal layer and hides the host.
+            self.assertIs(s.get("escapeHidden"), True, "%s: Escape did not hide the page" % theme)
+            self.assertIs(s.get("escapeFront"), True, "%s: Escape left a modal layer" % theme)
+            self.assertEqual(s.get("blankStatus"), "Type a search above.",
+                             "%s: whitespace query was not trimmed" % theme)
+            # The Plans chip filters hits (counts stay the full set).
+            self.assertEqual(s.get("filteredRows"), 1, "%s: type filter did not narrow" % theme)
+            self.assertEqual(s.get("filteredBadges"), ["Plans"], "%s: filter badge wrong" % theme)
+            self.assertIn("1 result in Plans", s.get("filteredStatus", ""),
+                          "%s: filtered status wrong" % theme)
+            # A hit opens through the existing nav handler, and the page closes.
+            self.assertEqual(s.get("opened"), [["plans", {"tab": "plans", "q": "Demo plan"}]],
+                             "%s: hit did not use the plans nav handler" % theme)
+            self.assertIs(s.get("hiddenAfterOpen"), True, "%s: search page stayed open" % theme)
+            self.assertTrue(any("q=plan" in u for u in s.get("requests") or []),
+                            "%s: query was not sent to /api/search/all" % theme)
+            # The box is a draft: a load-more after typing still pages the
+            # submitted query at the raw offset.
+            self.assertIn("q=plan", s.get("draftUrl", ""),
+                          "%s: load-more lost the submitted query" % theme)
+            self.assertIn("offset=4", s.get("draftUrl", ""),
+                          "%s: load-more used the wrong offset" % theme)
+            self.assertNotIn("zzz", s.get("draftUrl", ""),
+                             "%s: load-more used the unsubmitted draft" % theme)
+            # A repeated page is deduped (the offset still advances), and the
+            # index's scan:incomplete header surfaces the refine line.
+            self.assertEqual(s.get("draftRows"), 4,
+                             "%s: a repeated page duplicated rows" % theme)
+            self.assertIn("More results — refine your search.", s.get("draftStatus", ""),
+                          "%s: index truncation was not surfaced" % theme)
+
+    def test_search_page_scrolls_to_its_last_item_at_every_breakpoint(self):
+        # The page is the scroll container (so the last row is reachable) and
+        # the phone/tablet tiers keep it bounded rather than clipping it.
+        css = _read(os.path.join(_ROOT, "aitracker", "web", "ext_search.css"))
+        self.assertIn("overflow-y: auto", css)
+        self.assertIn(".ext-search-sentinel", css)
+        self.assertIn("@media (max-width: 900px)", css)
+        self.assertIn("@media (max-width: 600px)", css)
 
     def test_plan_surfaces_leak_no_internal_label(self):
         # The three plan surfaces show the server's label text, never a raw

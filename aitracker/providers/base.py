@@ -14,7 +14,7 @@ class Provider:
     def available(self):     # is this tool's data present on the machine?
         return True
 
-    def list(self):          # -> [session summary dicts]
+    def list(self, limit=None):  # -> [session summary dicts]; limit=None = provider default
         return []
 
     def parse(self, sid):    # full id -> detail dict (or None if not found)

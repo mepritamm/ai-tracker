@@ -499,10 +499,11 @@ var OUT = {};
   var railMode = 'unrelated-seed-value';
   var applyRailModeCalls = 0;
   function applyRailMode() { applyRailModeCalls++; }
-  // The same subscription now also owns the board-tile-cap repaint (Config's
-  // "Board tiles" row -> cr.boardTileCount), so the harness has to supply the
-  // two names that branch closes over in mount(): the poll's last state and
-  // the board renderer. Both are counted, never asserted by identity.
+  // The cr:pref subscription no longer owns a board-tile repaint: the cap is
+  // server-owned (config.BOARD_INITIAL) and arrives on the next /api/list
+  // poll, so a cr.boardTileCount write must do NOTHING here. The harness still
+  // supplies the poll's last state and board renderer so the assertion is
+  // "no repaint", not "the branch was never reachable".
   var lastState = null;
   var renderBoardCalls = 0;
   function renderBoard(s) { renderBoardCalls++; }
@@ -524,14 +525,10 @@ var OUT = {};
 
   OUT['wrong_key_is_ignored'] = fire({ key: 'cr.pollIntervalMs', value: 1000 });
   OUT['missing_payload_is_ignored'] = fire(null);
-  // THE BOARD-TILES FIX: Config writes cr.boardTileCount, boardTileCap() reads
-  // it fresh -- but before this branch existed nothing repainted, so the slider
-  // was a dead control. With a live state the board must re-render exactly once
-  // (which also redraws the cap footer, renderBoard -> renderCapFooter), and the
-  // rail must be left completely alone.
-  OUT['board_tiles_repaints'] = fire({ key: 'cr.boardTileCount', value: 5 }, { sessions: [], now: 0 });
-  // ...and before the first poll has landed there is no state to paint from:
-  // the branch must no-op rather than throw on a null lastState.
+  // The cap is server-owned now, so the retired browser pref must not repaint
+  // the board even with a live state (and must leave the rail alone).
+  OUT['board_tiles_does_not_repaint'] = fire({ key: 'cr.boardTileCount', value: 5 }, { sessions: [], now: 0 });
+  // ...and before the first poll has landed it must no-op rather than throw.
   OUT['board_tiles_without_state_is_safe'] = fire({ key: 'cr.boardTileCount', value: 5 });
   OUT['explicit_open'] = fire({ key: 'tracker.rail.mode', value: 'open' });
   OUT['explicit_collapsed'] = fire({ key: 'tracker.rail.mode', value: 'collapsed' });
@@ -835,15 +832,13 @@ class TestBoardSubscribesToConfigPrefChanges(unittest.TestCase):
         self.assertEqual(r["applyRailModeCalls"], 0)
         self.assertEqual(r["renderBoardCalls"], 0)
 
-    def test_board_tile_count_repaints_the_board(self):
-        """THE BOARD-TILES FIX, precisely: Config's "Board tiles" slider
-        writes cr.boardTileCount and boardTileCap() already read it fresh --
-        but nothing repainted on the write, so moving the slider changed a
-        number in localStorage and left the board on screen untouched. The
-        subscription must re-render the board (which redraws the cap footer
-        with it) and must not disturb the rail."""
-        r = self.OUT["board_tiles_repaints"]
-        self.assertEqual(r["renderBoardCalls"], 1)
+    def test_board_tile_count_does_not_repaint_the_board(self):
+        """The board-tiles cap is server-owned now (config.BOARD_INITIAL on
+        /api/list), so the retired cr.boardTileCount pref is inert: writing it
+        must not re-render the board, and must not disturb the rail. The next
+        poll carries the new first-screen size instead."""
+        r = self.OUT["board_tiles_does_not_repaint"]
+        self.assertEqual(r["renderBoardCalls"], 0)
         self.assertEqual(r["railModeAfter"], "unrelated-seed-value")
         self.assertEqual(r["applyRailModeCalls"], 0)
 
