@@ -673,9 +673,17 @@
         try { layer.onClose(); } catch (e) {}
       }
       if (!layer._silent && layer.route && window.UI && UI.route) {
-        if (typeof UI.route.pushed === "function" && UI.route.pushed(layer.route)) {
-          if (typeof UI.route.back === "function") UI.route.back();
-        } else if (layer.parent && typeof UI.route.replace === "function") {
+        // History ownership is per layer, not global: only go back when the
+        // entry currently on top is the one THIS layer pushed. If the app has
+        // navigated elsewhere since, leave that URL alone.
+        var hs = null;
+        try { hs = window.history ? window.history.state : null; } catch (e) {}
+        if (hs && hs.dlk && layer._dlk && hs.dlk === layer._dlk &&
+            typeof UI.route.back === "function") {
+          UI.route.back();
+        } else if (layer.parent && typeof UI.route.replace === "function" &&
+                   typeof UI.route.same === "function" &&
+                   UI.route.same(UI.route.current(), layer.route)) {
           UI.route.replace(layer.parent);
         }
       }
@@ -697,6 +705,12 @@
       else layer.raise();
     }
 
+    var layerSeq = 0;
+    function nextLayerToken(){
+      layerSeq += 1;
+      return "dl" + layerSeq + "." + String(Date.now ? Date.now() : 0);
+    }
+
     function openModal(opts){
       opts = opts || {};
       installModalKeys();
@@ -707,9 +721,10 @@
         previousFocus: d && d.activeElement,
         adopted: false,
         // Deep-link dialog route (leg 3): opening pushes it; closing goes back
-        // when this app pushed it, else replaces to the parent route.
+        // only when the history entry it pushed is still the current one.
         route: opts.route || null,
-        parent: opts.parent || null
+        parent: opts.parent || null,
+        _dlk: null
       };
       if (opts.adopt) {
         var root = opts.adopt;
@@ -726,8 +741,12 @@
                 typeof UI.route.same === "function" && UI.route.same(open.route, opts.route));
               open.route = opts.route;
               open.parent = opts.parent || open.parent;
+              // Stepping inside an already-open dialog replaces its entry; it
+              // must never add another one (one Close returns to the parent).
               if (!sameRoute && opts.routePush !== false && window.UI && UI.route &&
-                  typeof UI.route.go === "function") UI.route.go(open.route);
+                  typeof UI.route.sync === "function") {
+                UI.route.sync(open.route, { replace: true, layerId: open._dlk });
+              }
             }
             raiseLayer(open);
             return open;
@@ -803,7 +822,8 @@
       }
       if (layer.route && opts.routePush !== false && window.UI && UI.route &&
           typeof UI.route.go === "function") {
-        UI.route.go(layer.route);
+        layer._dlk = nextLayerToken();
+        UI.route.go(layer.route, { layerId: layer._dlk });
       }
       return layer;
     }
@@ -1164,14 +1184,8 @@
       var started = false;
       var standalone = false;
       var suppressed = 0;
-      var lastPushed = null;
       var reportBlocked = false;
       var reported = {};
-      var PANEL_NAMES = ["decisions", "agentplan", "prs", "links", "summary",
-        "plan", "files", "commands", "agents", "run", "terminal", "images",
-        "timeline", "heartbeat", "spine"];
-      var CONFIG_SECTIONS = ["Interface", "Board", "Terminal", "Agents", "Usage",
-        "Models", "Notifications", "Server", "Tunnel", "Data files"];
 
       function deeplinkCodes(){
         try { return (window.DEEPLINK && window.DEEPLINK.codes) || {}; } catch (e) { return {}; }
@@ -1223,6 +1237,11 @@
         }
         var n = segs.length, first = segs[0] || "";
         if (n === 0) return route("board", { root: true });
+        // Shell roots are server-owned (window.DEEPLINK.views); an unknown
+        // first segment is a dead route, not a view we half-render.
+        var roots = [];
+        try { roots = (window.DEEPLINK && window.DEEPLINK.views) || []; } catch (e0) {}
+        if (roots.length && roots.indexOf(first) < 0) return route("error", { code: "DL-ROUTE" });
         if (first === "board" && n === 1) return route("board");
         if (first === "sessions" && n === 1) return route("sessions", { q: q.q || "" });
         if (first === "search" && n === 1) {
@@ -1237,7 +1256,9 @@
               lineage: "session.lineage", cost: "session.cost",
               rename: "session.rename", model: "session.model", effort: "session.effort"
             };
-            if (bare[segs[2]]) return route(bare[segs[2]], { sid: segs[1] });
+            if (Object.prototype.hasOwnProperty.call(bare, segs[2])) {
+              return route(bare[segs[2]], { sid: segs[1] });
+            }
             return route("error", { code: "DL-ROUTE" });
           }
           if (n === 4) {
@@ -1247,7 +1268,7 @@
               task: "session.task", plan: "session.plan", diagram: "session.diagram",
               image: "session.image", run: "session.run"
             };
-            if (one[segs[2]]) {
+            if (Object.prototype.hasOwnProperty.call(one, segs[2])) {
               var oneRoute = route(one[segs[2]], { sid: segs[1], value: segs[3] });
               if (segs[2] === "plan" && q.rev) oneRoute.rev = q.rev;
               return oneRoute;
@@ -1381,12 +1402,17 @@
             String(window.location ? window.location.search || "" : "");
         } catch (e) { return "/"; }
       }
-      function writeHistory(replace, url){
+      function historyState(){
+        try { return (window.history && window.history.state) || null; } catch (e) { return null; }
+      }
+      function writeHistory(replace, url, state){
         try {
           var h = window.history;
           if (!h) return;
           var fn = replace ? h.replaceState : h.pushState;
-          if (typeof fn === "function") fn.call(h, { route: current && current.name }, "", url);
+          if (typeof fn === "function") {
+            fn.call(h, state || { route: current && current.name }, "", url);
+          }
         } catch (e) {}
       }
       function fromHash(hash){
@@ -1417,8 +1443,17 @@
         }
         return null;
       }
+      function panelList(){
+        // The owning view exports its panel keys; ui.js never keeps a second
+        // copy that can drift from the detail renderer.
+        try {
+          var d = window["CR"] && window["CR"].detail;
+          if (d && d.panelNames && d.panelNames.length) return d.panelNames;
+        } catch (e) {}
+        return [];
+      }
       function validPanel(panel){
-        return PANEL_NAMES.indexOf(String(panel)) >= 0;
+        return panelList().indexOf(String(panel)) >= 0;
       }
       function sectionList(){
         try {
@@ -1427,7 +1462,7 @@
             return cr.configSections;
           }
         } catch (e) {}
-        return CONFIG_SECTIONS;
+        return [];
       }
       function validSection(section){
         return sectionList().indexOf(String(section)) >= 0;
@@ -1462,13 +1497,22 @@
           suppressed--;
         }
       }
+      function layerHistoryState(r, opts){
+        var token = opts && opts.layerId;
+        if (!token && opts && opts.keepLayer) {
+          var hs = historyState();
+          token = hs && hs.dlk;
+        }
+        var state = { route: r.name };
+        if (token) state.dlk = token;
+        return state;
+      }
       function go(r, opts){
         if (typeof r === "string") r = parse(r);
         if (!r) return null;
         opts = opts || {};
         var url = format(r);
-        writeHistory(!!opts.replace, url);
-        lastPushed = opts.replace ? null : r;
+        writeHistory(!!opts.replace, url, layerHistoryState(r, opts));
         dispatch(r, { initial: false });
         return r;
       }
@@ -1478,8 +1522,7 @@
         var url = format(r);
         if (url === currentUrl()) { current = r; return; }
         var replaceIt = !!(opts && opts.replace);
-        writeHistory(replaceIt, url);
-        lastPushed = replaceIt ? null : r;
+        writeHistory(replaceIt, url, layerHistoryState(r, opts));
         current = r;
       }
       function back(){
@@ -1490,9 +1533,6 @@
           }
         } catch (e) {}
         return false;
-      }
-      function pushed(r){
-        return !!(lastPushed && r && same(lastPushed, r));
       }
       function suppress(fn){
         suppressed++;
@@ -1509,27 +1549,28 @@
       }
       function start(){
         if (started) return current;
-        started = true;
-        try {
-          window.addEventListener("popstate", function(){
-            var loc2 = window.location || {};
-            lastPushed = null;
-            dispatch(parse(loc2.pathname, loc2.search), { initial: false, pop: true });
-          });
-        } catch (e) {}
         var loc = window.location || {};
         var qs = "";
         var hash = "";
         try { qs = String(loc.search || ""); hash = String(loc.hash || ""); } catch (e2) {}
-        // The standalone terminal tab owns its own query/hash contract.
+        // The standalone terminal tab owns its own query/hash contract: do not
+        // even install the router's popstate listener there.
         if (/[?&]tty=/.test(qs) || /[?&#]tty=/.test(hash)) {
           standalone = true;
+          started = true;
           return null;
         }
+        started = true;
+        try {
+          window.addEventListener("popstate", function(){
+            if (standalone) return;
+            var loc2 = window.location || {};
+            dispatch(parse(loc2.pathname, loc2.search), { initial: false, pop: true });
+          });
+        } catch (e) {}
         var migrated = migrateHash();
         var r = migrated || parse(loc.pathname, loc.search);
-        if (!migrated) writeHistory(true, r.name === "error" ? currentUrl() : format(r));
-        lastPushed = null;
+        if (!migrated) writeHistory(true, r.name === "error" ? currentUrl() : format(r), { route: r.name });
         dispatch(r, { initial: true });
         return r;
       }
@@ -1543,14 +1584,14 @@
         reported[key] = true;
         if (reportBlocked) return;
         try { if (typeof trackerReadOnly !== "undefined" && trackerReadOnly) return; } catch (e) {}
-        // The server only accepts a local caller; a tunnel/LAN page would 403.
-        try {
-          var host = String(window.location ? window.location.hostname || "" : "");
-          if (host && host !== "localhost" && host !== "127.0.0.1" && host !== "::1") return;
-        } catch (e2) {}
-        if (!/^[a-z][a-z0-9_.-]{0,40}$/.test(view)) return;
-        if (!/^[a-z][a-z0-9_.-]{0,40}$/.test(resolver)) return;
-        if (sid && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(sid)) sid = "";
+        // The server owns the accepted-kind registry and the caller gate; the
+        // client only reports what it was asked to report.
+        var kinds = [];
+        try { kinds = (window.DEEPLINK && window.DEEPLINK.kinds) || []; } catch (e2) {}
+        if (kinds.length && kinds.indexOf(kind) < 0) {
+          try { if (typeof console !== "undefined" && console.warn) console.warn("unknown deep-link kind", kind); } catch (e3) {}
+          return;
+        }
         var body = { code: code, kind: kind, view: view, resolver: resolver };
         if (sid) body.sid = sid;
         try {
@@ -1594,7 +1635,7 @@
           actions: [{
             label: "Back to " + label,
             kind: "outline",
-            onClick: function(){ go(target); }
+            onClick: function(){ go(target, { replace: true }); }
           }]
         });
         try { el.setAttribute("data-code", code); } catch (e) {}
@@ -1610,14 +1651,13 @@
         return el;
       }
 
-      return {
+      var api = {
         parse: parse,
         format: format,
         go: go,
         replace: replace,
         sync: sync,
         back: back,
-        pushed: pushed,
         suppress: suppress,
         start: start,
         migrateHash: migrateHash,
@@ -1636,12 +1676,22 @@
         validPanel: validPanel,
         validSection: validSection,
         sections: sectionList,
-        panels: PANEL_NAMES.slice(),
+        panels: [],
         report: report,
         checkSession: checkSession,
         errorState: errorState,
         mountError: mountError
       };
+      // Read the owning view's panel keys at call time (it loads after ui.js).
+      try {
+        Object.defineProperty(api, "panels", {
+          enumerable: true,
+          get: function(){ return panelList(); }
+        });
+      } catch (e) {
+        api.panels = panelList();
+      }
+      return api;
     })();
 
     // ---- view switcher (S4) -----------------------------------------------

@@ -1450,10 +1450,9 @@ function openCostModal(c,mix,opts){
 
 /* ---- openMsg (lifted verbatim from app.js, S4) ---- */
 
-// The narration key the Control Room timeline uses ("n<index>" in the full
-// newest-first narrative). Older paginated entries fall back to their index in
-// the accumulator, which is still a stable key for the session being read.
- function openMsg(i,opts){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); let key="n"+i; try{const arr=(typeof lastData!=="undefined"&&lastData&&lastData.narrative)||[]; const at=arr.indexOf(n); if(at>=0)key="n"+at;}catch(e){} const ro=opts||{route:{name:"session.msg",sid:cur,value:key},parent:{name:"session",sid:cur}}; openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text,ro);}
+// The narration key is chronological (0 = oldest) in the FULL narration, so
+// new arrivals and older-page loads never move an existing link.
+ function openMsg(i,opts){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); let key="n"+i; try{const total=(typeof lastData!=="undefined"&&lastData&&lastData.narrative_total!=null)?lastData.narrative_total:curNarr.length; key="n"+Math.max(0,total-1-i);}catch(e){} const ro=opts||{route:{name:"session.msg",sid:cur,value:key},parent:{name:"session",sid:cur}}; openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text,ro);}
 
 /* ---- closeMsg (lifted verbatim from app.js, S4) ---- */
 

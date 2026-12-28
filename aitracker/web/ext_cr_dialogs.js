@@ -615,7 +615,12 @@
         var sameTop = !!(top.route && typeof UI.route.same === 'function' && UI.route.same(top.route, payload.route));
         top.route = payload.route;
         top.parent = payload.parent || top.parent;
-        if (!sameTop && payload.routePush !== false && typeof UI.route.go === 'function') UI.route.go(payload.route);
+        if (top.layer) top.layer.route = payload.route;
+        // A richer payload for the same open dialog replaces its entry; it is
+        // not a new history stop.
+        if (!sameTop && payload.routePush !== false && typeof UI.route.sync === 'function') {
+          UI.route.sync(payload.route, { replace: true, layerId: top.layer && top.layer._dlk });
+        }
       }
       top.update(payload || {});
       return;
@@ -2167,6 +2172,7 @@
     // instead of the default Interface tab. Every other existing caller omits `section`
     // and gets the unchanged default.
     var active = (payload && payload.section) || 'Interface';
+    var hiddenSection = null;   // requested section hidden by server policy (Models without a key)
     var wantModels = active === 'Models';   // Models is hidden until GET /api/config says a key is saved (fail closed)
     var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false, mdlCatRefresh = false;   // Config -> Models: the last GET /api/models body
     var orNote = null;   // the OpenRouter 'launcher not configured' note, toggled in place
@@ -2189,7 +2195,7 @@
     var roError = null;
     // Deep-link error records (Config → Data files). Local-only route: a tunnel
     // or read-only caller gets a 403 and the block says so, never a fake empty.
-    var linkErrors = { loaded: false, denied: false, rows: [] };
+    var linkErrors = { loaded: false, denied: false, rows: [], clearError: '' };
 
     // --- P8: "Show me" -----------------------------------------------------
     // A `#config/<Section>?show=<anchor>` link opens Config and, only because
@@ -2533,6 +2539,13 @@
 
     function renderSection() {
       body.innerHTML = '';
+      // Re-read on every entry to Data files; a previous visit's rows are stale.
+      if (active !== 'Data files' && linkErrors.loaded) {
+        linkErrors.loaded = false;
+        linkErrors.denied = false;
+        linkErrors.rows = [];
+        linkErrors.clearError = '';
+      }
       // Setup and Help context: the panel names the topic for `?`, and each
       // section header carries its own ? icon (plan §4.1, decision 4/11).
       var helpSlug = String(active).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -3046,28 +3059,91 @@
           leCtl.appendChild(leList);
           leCtl.appendChild(crBtn('Clear', function () {
             crCall('/api/deeplink-errors/clear', 'POST', {}).then(function (r) {
-              if (!r.ok) return;
+              if (!r.ok) {
+                linkErrors.clearError = 'Could not clear link errors (' +
+                  ((r.body && r.body.error) || ('HTTP ' + r.status)) + ').';
+                renderSection();
+                return;
+              }
+              linkErrors.clearError = '';
               linkErrors.rows = [];
               renderSection();
             });
           }));
         }
+        if (linkErrors.clearError) {
+          leCtl.appendChild(h('div', { class: 'cr-help-note', role: 'alert', text: linkErrors.clearError }));
+        }
         leWrap.appendChild(leCtl);
         body.appendChild(leWrap);
+      }
+      // A requested section the server hides (Models without a key) is a stale
+      // section, not a silent fallback: say so and move the URL to Interface.
+      if (hiddenSection) {
+        hiddenSection = null;
+        active = 'Interface';
+        syncActiveRoute();
+        if (window.UI && UI.route) {
+          if (typeof UI.route.mountError === 'function') {
+            UI.route.mountError(body, 'DL-SECTION', {
+              label: 'Config', route: { name: 'config', section: 'Interface' }
+            });
+          }
+          if (typeof UI.route.report === 'function') {
+            UI.route.report('DL-SECTION', 'section', { view: 'config', resolver: 'section' });
+          }
+        }
       }
       // A section re-render replaces the anchored node; re-apply the ring.
       if (showMeState && showMeState.anchor) applyShowMe();
     }
     // Server-owned flag only (GET /api/config OPENROUTER_ENABLED): never re-derived from the key status here.
     function orEnabled() { return !!(srv.cfg && srv.cfg.OPENROUTER_ENABLED === true); }
+    function sectionRoute() {
+      return { name: 'config', section: active };
+    }
+    // The URL and the open layer follow the visible section. Replace, not push:
+    // switching tabs is one dialog, not a stack of history entries.
+    function syncActiveRoute() {
+      var route = sectionRoute();
+      var top = typeof topEntry === 'function' ? topEntry() : null;
+      if (top && top.name === 'config') {
+        top.route = route;
+        top.parent = top.parent || { name: 'board' };
+        if (top.layer) top.layer.route = route;
+      }
+      if (!(window.UI && UI.route && typeof UI.route.sync === 'function')) return;
+      var token = top && top.layer && top.layer._dlk;
+      // During a router dispatch sync is suppressed; defer the URL correction
+      // so a hidden/stale section still lands on its real path.
+      if (typeof UI.route.isRouting === 'function' && UI.route.isRouting()) {
+        setTimeout(function () { UI.route.sync(route, { replace: true, layerId: token }); }, 0);
+      } else {
+        UI.route.sync(route, { replace: true, layerId: token });
+      }
+    }
     function buildNav() {
       nav.innerHTML = '';
       var visible = sections.filter(function (s) { return s !== 'Models' || orEnabled(); });
       if (wantModels && orEnabled()) { active = 'Models'; wantModels = false; }
-      if (visible.indexOf(active) < 0) active = 'Interface';
+      if (visible.indexOf(active) < 0) {
+        // Models is hidden until GET /api/config answers. On the first render
+        // that answer is not here yet, so keep the requested section and let
+        // refreshFromServer() decide; only a loaded config can make it stale.
+        if (active === 'Models' && !srv.cfg) {
+          // leave active as requested
+        } else {
+          hiddenSection = active;
+          active = 'Interface';
+        }
+      }
       visible.forEach(function (s) {
         var btn = h('button', { class: 'cr-cfg-nav-btn' + (s === active ? ' is-active' : ''), type: 'button', text: s });
-        btn.addEventListener('click', function () { active = s; renderSection(); });
+        btn.addEventListener('click', function () {
+          active = s;
+          syncActiveRoute();
+          renderSection();
+        });
         nav.appendChild(btn);
       });
     }
@@ -3183,6 +3259,7 @@
           active = p.section;
           wantModels = active === 'Models';
           buildNav();
+          syncActiveRoute();
           renderSection();
         }
         if (p.show) showMe(String(p.show));

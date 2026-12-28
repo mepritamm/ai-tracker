@@ -6,6 +6,7 @@ from . import config, deeplink
 
 LIVE_MARK = "300/*__LIVE_WINDOW__*/"
 DEEPLINK_CODES_MARK = "{}/*__DEEPLINK_CODES__*/"
+DEEPLINK_KINDS_MARK = "[]/*__DEEPLINK_KINDS__*/"
 SHELL_ROOTS_MARK = "[]/*__SHELL_ROOTS__*/"
 TERM_TAB_MARK = "false/*__TERM_TAB_HOSTS__*/"
 TERM_THEME_MARK = '<html data-term-theme="black">'
@@ -44,6 +45,7 @@ def build_page():
     # Deep-link policy is server-owned: the error-code registry and the shell
     # view list are substituted here exactly like LIVE_WINDOW, so JS holds no copy.
     js = js.replace(DEEPLINK_CODES_MARK, json.dumps(deeplink.CODES, sort_keys=True))
+    js = js.replace(DEEPLINK_KINDS_MARK, json.dumps(list(deeplink.KINDS)))
     js = js.replace(SHELL_ROOTS_MARK, json.dumps(list(deeplink.SHELL_ROOTS)))
     css = "\n".join(read(n) for n in SHARED_CSS) + "\n" + read("app.css") + read_ext(".css")
     return (html.replace("__CSS__", css)

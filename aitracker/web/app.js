@@ -10,7 +10,8 @@ try{ cur=localStorage.getItem("sid")||""; }catch(e){ cur=""; }
 // anchors on app.js's original opening bytes to find the baked script body.
 const DEEPLINK_CODES = {}/*__DEEPLINK_CODES__*/;
 const DEEPLINK_VIEWS = []/*__SHELL_ROOTS__*/;
-window.DEEPLINK = Object.freeze({codes: DEEPLINK_CODES, views: DEEPLINK_VIEWS});
+const DEEPLINK_KINDS = []/*__DEEPLINK_KINDS__*/;
+window.DEEPLINK = Object.freeze({codes: DEEPLINK_CODES, views: DEEPLINK_VIEWS, kinds: DEEPLINK_KINDS});
 // ---- Shared UI-state store (window.uiState) ----
 // The user's ruling: any UI state set in one view (classic dashboard / control room) must be
 // shared across the whole app. Before this, the same concept had two variables -- app.js's
@@ -1887,10 +1888,29 @@ function syncModal(){
   if(curModal.key){
     const now=curModal.key();
     if(now!==curModal.expect){
-      curModal.moved=true;
-      const item=curModal.kind==="task"?curTodos[curModal.routeIndex]:curReqs[curModal.routeIndex];
-      openMoved(curModal.kind,curModal.routeIndex,item);
-      return;
+      // The list grew or re-sorted under the open dialog. Find the SAME item
+      // at its new position and re-point the URL at it; only a genuinely gone
+      // item is DL-MOVED.
+      const list=curModal.kind==="task"?curTodos:curReqs;
+      const keyFn=curModal.kind==="task"?_todoKey:_reqKey;
+      let found=-1;
+      for(let j=0;j<list.length;j++){ if(keyFn(j)===curModal.expect){ found=j; break; } }
+      if(found<0){
+        curModal.moved=true;
+        const raw=(curModal.kind==="task"?((typeof lastData!=="undefined"&&lastData&&lastData.todos)||[]):((typeof lastData!=="undefined"&&lastData&&lastData.requests)||[]));
+        openMoved(curModal.kind,curModal.routeIndex,raw[curModal.routeIndex]);
+        return;
+      }
+      curModal.i=found;
+      curModal.fromEnd=list.length-1-found;
+      curModal.routeIndex=curModal.kind==="task"?_todoRouteIndex(found):_reqRouteIndex(found);
+      curModal.key=curModal.kind==="task"?()=>_todoKey(found):()=>_reqKey(found);
+      curModal.expect=curModal.key();
+      const route={name:curModal.kind==="task"?"session.task":"session.prompt",sid:cur,value:String(curModal.routeIndex)};
+      const layer=(window.UI&&UI.modals&&UI.modals.front)?UI.modals.front():null;
+      if(window.UI&&UI.route&&UI.route.sync){
+        UI.route.sync(route,{replace:true,layerId:layer&&layer._dlk});
+      }
     }
   }
   const newN=curModal.len();
@@ -2195,12 +2215,16 @@ function openLastFile(e){
   openDiff(0);                          // curFiles[0] = most recently updated file
 }
 function _reqKey(i){const r=curReqs[i];return r?(String(r.t||"")+"."+String(r.text||"")):null;}
+// Prompt routes count from the OLDEST request in the server's chronological
+// array, so appending a newer prompt never moves an existing link.
+function _reqRouteIndex(i){ return Math.max(0, curReqs.length-1-i); }
 function openReq(i,opts){
   const r=curReqs[i]; if(!r)return;
   const key=_reqKey(i);
-  if(opts&&opts.expect!==undefined&&opts.expect!==key){openMoved("prompt",i,r);return;}
-  const ro=opts&&opts.route?opts:{route:{name:"session.prompt",sid:cur,value:String(i)},parent:{name:"session",sid:cur}};
-  _setNav(openReq,i,curReqs.length,{len:()=>curReqs.length,live:true,key:()=>_reqKey(i),expect:key,kind:"prompt",routeIndex:i});
+  if(opts&&opts.expect!==undefined&&opts.expect!==key){openMoved("prompt",_reqRouteIndex(i),r);return;}
+  const ri=_reqRouteIndex(i);
+  const ro=opts&&opts.route?opts:{route:{name:"session.prompt",sid:cur,value:String(ri)},parent:{name:"session",sid:cur}};
+  _setNav(openReq,i,curReqs.length,{len:()=>curReqs.length,live:true,key:()=>_reqKey(i),expect:key,kind:"prompt",routeIndex:ri});
   openText("Prompt",tago(r.t),r.text,ro);
 }
 async function openCmd(i,opts){
@@ -2225,13 +2249,23 @@ let showAgentsDone=false, showShellsDone=false, showAgentSessDone=false;
 function toggleAgentsDone(){showAgentsDone=!showAgentsDone; if(lastData)render(lastData);}
 function toggleShellsDone(){showShellsDone=!showShellsDone; if(lastData)render(lastData);}
 function toggleAgentSessDone(){showAgentSessDone=!showAgentSessDone; if(lastData)render(lastData);}
-function _todoKey(i){const t=curTodos[i];return t?(String(t.content||"")+"."+String(t.status||"")):null;}
+// Task identity is its content; a status change must not mark a link as moved.
+function _todoKey(i){const t=curTodos[i];return t?String(t.content||""):null;}
+// Task routes index the server's UNSORTED todos array; the status sort is a
+// display concern only.
+function _todoRouteIndex(i){
+  const t=curTodos[i]; if(!t) return i;
+  const raw=(typeof lastData!=="undefined"&&lastData&&lastData.todos)||[];
+  const at=raw.indexOf(t);
+  return at>=0?at:i;
+}
 function openTodo(i,opts){
   const t=curTodos[i]; if(!t)return;
   const key=_todoKey(i);
-  if(opts&&opts.expect!==undefined&&opts.expect!==key){openMoved("task",i,t);return;}
-  const ro=opts&&opts.route?opts:{route:{name:"session.task",sid:cur,value:String(i)},parent:{name:"session",sid:cur}};
-  _setNav(openTodo,i,curTodos.length,{key:()=>_todoKey(i),expect:key,kind:"task",routeIndex:i});
+  if(opts&&opts.expect!==undefined&&opts.expect!==key){openMoved("task",_todoRouteIndex(i),t);return;}
+  const ri=_todoRouteIndex(i);
+  const ro=opts&&opts.route?opts:{route:{name:"session.task",sid:cur,value:String(ri)},parent:{name:"session",sid:cur}};
+  _setNav(openTodo,i,curTodos.length,{key:()=>_todoKey(i),expect:key,kind:"task",routeIndex:ri});
   openText("Task",t.status,"**"+(t.content||"")+"**"+(t.desc?"\n\n"+t.desc:""),ro);
 }
 async function openShell(i,quiet,opts){

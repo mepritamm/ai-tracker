@@ -30,12 +30,23 @@
   // changes replace it, so a typing run never spams Back. Router-driven opens
   // are dispatched suppressed, so their sync is a no-op and the deep-linked
   // q/type survives.
-  function syncRoute(replace) {
-    if (!(window.UI && UI.route && typeof UI.route.sync === 'function')) return;
+  function currentRoute() {
     var route = { name: 'search' };
     if (state.q) route.q = state.q;
     if (state.type) route.type = state.type;
-    UI.route.sync(route, { replace: !!replace });
+    return route;
+  }
+
+  function syncRoute(replace) {
+    if (!(window.UI && UI.route && typeof UI.route.sync === 'function')) return;
+    var route = currentRoute();
+    // Keep the open layer's route current, and keep its history token when the
+    // query/type replaces the entry.
+    if (searchLayer) searchLayer.route = route;
+    UI.route.sync(route, {
+      replace: !!replace,
+      layerId: searchLayer && searchLayer._dlk
+    });
   }
 
   function syncDraftRoute() {
@@ -46,7 +57,11 @@
     var q = els.input ? (els.input.value || '') : state.q;
     if (q) route.q = q;
     if (state.type) route.type = state.type;
-    UI.route.sync(route, { replace: true });
+    if (searchLayer) searchLayer.route = route;
+    UI.route.sync(route, {
+      replace: true,
+      layerId: searchLayer && searchLayer._dlk
+    });
   }
 
   function h(tag, attrs, children) {
@@ -396,18 +411,28 @@
         // Adopt the host while it is still hidden: the modal layer unhides it
         // and captures previousHidden/previousFocus, traps Tab and routes
         // Escape through the one shared modal key handler.
-        searchLayer = UI.modals.open({ adopt: host, size: 'full', onClose: function () {
-          searchLayer = null;
-          hideHost();
-        } });
+        searchLayer = UI.modals.open({
+          adopt: host,
+          size: 'full',
+          route: currentRoute(),
+          parent: { name: 'board' },
+          // A user-opened search adds the entry; a router-driven open keeps
+          // the deep-linked URL.
+          routePush: (window.UI && UI.route && UI.route.isRouting && UI.route.isRouting())
+            ? false : undefined,
+          onClose: function () {
+            searchLayer = null;
+            hideHost();
+          }
+        });
       }
     } else if (host) {
       host.hidden = false;   // no UI.modals: keep the plain show/hide fallback
     }
     run(true);
-    // User-opened (UI.nav): add the /search entry. A router-driven open is
-    // suppressed, so this leaves the deep-linked URL alone.
-    syncRoute(false);
+    // The open above already pushed (or kept) the route; this only refreshes
+    // the entry when an already-open search gets a new query/type.
+    syncRoute(true);
     try { if (els.input && els.input.focus) els.input.focus(); } catch (e) {}
   }
 

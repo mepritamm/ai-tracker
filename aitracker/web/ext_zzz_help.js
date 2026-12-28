@@ -212,13 +212,30 @@
     };
     HELP.gotoHref = function (goto) {
       if (!goto || !goto[0]) return '';
+      var route = { name: 'config', section: goto[0], show: goto[1] || '' };
+      if (window.UI && UI.route && typeof UI.route.format === 'function') {
+        return UI.route.format(route);
+      }
       var href = '#config/' + goto[0];
       if (goto[1]) href += '?show=' + goto[1];
       return href;
     };
+    // In-app help links are real paths; legacy hash hrefs are converted through
+    // the same router so the hash migration stays only for old bookmarks.
+    HELP.href = function (href) {
+      if (window.UI && UI.route && typeof UI.route.fromHref === 'function' &&
+          typeof UI.route.format === 'function') {
+        var r = UI.route.fromHref(href);
+        if (r && r.name !== 'error') return UI.route.format(r);
+      }
+      return href;
+    };
     HELP.goDoIt = function (goto) {
-      var href = HELP.gotoHref(goto);
-      if (!href) return false;
+      if (!goto || !goto[0]) return false;
+      // The named app tab is a separate top-level navigation, not an in-app
+      // link; keep its legacy hash form (the router migrates it on arrival).
+      var href = '#config/' + goto[0];
+      if (goto[1]) href += '?show=' + goto[1];
       try { window.open(href, 'aitracker-app'); } catch (e) {}
       return true;
     };
@@ -268,7 +285,7 @@
           kind: 'Topic', id: t.id, title: t.title || t.id,
           summary: t.summary || '',
           body: [t.body || '', (t.settings || []).join(' '), (t.see || []).join(' ')].join(' '),
-          href: '#help/topic/' + t.id
+          href: HELP.href('#help/topic/' + t.id)
         });
       });
       (manifest.guides || []).forEach(function (g) {
@@ -276,7 +293,7 @@
           kind: 'Guide', id: g.id, title: g.title || g.id,
           summary: g.summary || '',
           body: (g.steps || []).map(function (s) { return s.title; }).join(' '),
-          href: '#help/guide/' + g.id
+          href: HELP.href('#help/guide/' + g.id)
         });
         (g.steps || []).forEach(function (s, idx) {
           add({
@@ -284,7 +301,7 @@
             title: s.title || s.id,
             summary: g.title + ' · Step ' + (idx + 1) + ' of ' + g.steps.length,
             body: [s.body || '', s.summary || '', g.summary || ''].join(' '),
-            href: '#help/guide/' + g.id + '/' + s.id,
+            href: HELP.href('#help/guide/' + g.id + '/' + s.id),
             guide: g.id, step: s.id
           });
         });
@@ -308,7 +325,7 @@
           value: entry.value, valueText: valueText,
           default: entry.default, defaultText: defaultText,
           modified: !HELP.sameValue(entry.value, entry.default),
-          href: topic ? '#help/topic/' + topic.id : '#help',
+          href: HELP.href(topic ? '#help/topic/' + topic.id : '#help'),
           action: topic ? { kind: 'config', section: section, topic: topic.id } : null
         });
       });
@@ -328,7 +345,7 @@
           body: [id, action.key || '', HELP.fmt(action.value), title,
                  uses.map(function (u) { return u.step.title; }).join(' ')].join(' '),
           value: action.value, key: action.key || '',
-          href: first ? '#help/guide/' + first.guide.id + '/' + first.step.id : '#help',
+          href: HELP.href(first ? '#help/guide/' + first.guide.id + '/' + first.step.id : '#help'),
           action: first ? { kind: 'step', guide: first.guide.id, step: first.step.id } : null
         });
       });
@@ -339,7 +356,7 @@
         add({
           kind: 'Shortcut', id: 'shortcut:' + idx, title: desc,
           summary: keys, body: keys + ' ' + desc, value: keys,
-          href: '#help/topic/ref:keyboard'
+          href: HELP.href('#help/topic/ref:keyboard')
         });
       });
       (ref.capabilities || []).forEach(function (row, idx) {
@@ -348,7 +365,7 @@
         add({
           kind: 'Capability', id: 'capability:' + (row[0] == null ? idx : row[0]),
           title: label, summary: 'Capability coverage', body: label + ' ' + where,
-          where: where, href: '#help/topic/ref:coverage'
+          where: where, href: HELP.href('#help/topic/ref:coverage')
         });
       });
       var hints = manifest.hints || {};
@@ -357,7 +374,7 @@
           kind: 'Hint', id: 'hint:' + key,
           title: 'Page hint: ' + key,
           summary: 'First-visit hint', body: String(hints[key] || ''),
-          href: '#help/topic/view:' + key
+          href: HELP.href('#help/topic/view:' + key)
         });
       });
       return entries;
@@ -576,7 +593,7 @@
         var out = [];
         names.forEach(function (name) {
           (groups[name] || []).forEach(function (t) {
-            out.push(HELP.navLink('#help/topic/' + t.id, t.title,
+            out.push(HELP.navLink(HELP.href('#help/topic/' + t.id), t.title,
               current && current.kind === 'topic' && current.id === t.id));
           });
         });
@@ -589,7 +606,7 @@
         var counts = HELP.guideCounts(g);
         var badge = HELP.h('span', { class: 'cr-help-nav-count' },
           [counts.done + '/' + counts.total]);
-        return HELP.navLink('#help/guide/' + g.id, g.title,
+        return HELP.navLink(HELP.href('#help/guide/' + g.id), g.title,
           current && current.kind === 'guide' && current.id === g.id, badge);
       });
       var guides = HELP.navGroup('Guides', guideLinks);
@@ -709,13 +726,13 @@
           var g = HELP.guide(ref.slice(6));
           if (!g) return null;
           label = 'Guide: ' + g.title;
-          href = '#help/guide/' + g.id;
+          href = HELP.href('#help/guide/' + g.id);
         } else if (ref.indexOf('view:') === 0 || ref.indexOf('config:') === 0 ||
                    ref.indexOf('concept:') === 0 || ref.indexOf('ref:') === 0) {
           var t = HELP.topic(ref);
           if (!t) return null;
           label = t.title;
-          href = '#help/topic/' + ref;
+          href = HELP.href('#help/topic/' + ref);
         } else {
           return null;
         }
@@ -730,7 +747,7 @@
       if (!topic) { HELP.renderHome(); return; }
       var main = HELP.h('div', { class: 'cr-help-main' }, [
         HELP.h('div', { class: 'cr-help-crumbs' }, [
-          HELP.h('a', { href: '#help', class: 'cr-help-link' }, ['Help']),
+          HELP.h('a', { href: HELP.href('#help'), class: 'cr-help-link' }, ['Help']),
           ' › ' + (topic.group || '') + ' › ' + topic.title
         ])
       ]);
@@ -785,7 +802,7 @@
         } else {
           node = HELP.h('a', {
             class: 'cr-help-step' + (isCurrent ? ' is-current' : ''),
-            href: '#help/guide/' + guide.id + '/' + step.id,
+            href: HELP.href('#help/guide/' + guide.id + '/' + step.id),
             'aria-current': isCurrent ? 'step' : null
           }, [label, chip]);
         }
@@ -1587,12 +1604,12 @@
       var foot = HELP.h('div', { class: 'cr-help-prevnext' });
       if (idx > 0) {
         foot.appendChild(HELP.h('a', {
-          class: 'cr-help-link', href: '#help/guide/' + guide.id + '/' + steps[idx - 1].id
+          class: 'cr-help-link', href: HELP.href('#help/guide/' + guide.id + '/' + steps[idx - 1].id)
         }, ['‹ Previous: ' + steps[idx - 1].title]));
       }
       if (idx < steps.length - 1) {
         foot.appendChild(HELP.h('a', {
-          class: 'cr-help-link cr-help-next', href: '#help/guide/' + guide.id + '/' + steps[idx + 1].id
+          class: 'cr-help-link cr-help-next', href: HELP.href('#help/guide/' + guide.id + '/' + steps[idx + 1].id)
         }, ['Next: ' + steps[idx + 1].title + ' ›']));
       }
       main.appendChild(foot);
@@ -1658,7 +1675,7 @@
       results.forEach(function (entry) {
         var link = HELP.h('a', {
           class: 'cr-help-result',
-          href: entry.href || '#help',
+          href: HELP.href(entry.href || '#help'),
           'data-kind': entry.kind
         }, [
           HELP.h('span', { class: 'cr-help-kind cr-help-kind--' + entry.kind.toLowerCase() }, [
@@ -1761,7 +1778,7 @@
             'data-kind': idx === 0 ? 'solid' : 'outline',
             'data-size': 'md',
             style: 'text-decoration:none',
-            href: '#help/guide/' + gid + '/' + sid
+            href: HELP.href('#help/guide/' + gid + '/' + sid)
           }, [idx === 0 ? 'Start this step' : 'Open step'])
         ]);
       }).filter(Boolean);
@@ -1791,7 +1808,7 @@
           return HELP.h('div', { class: 'cr-help-guide-card is-blocked' }, body);
         }
         return HELP.h('a', {
-          class: 'cr-help-guide-card', href: '#help/guide/' + guide.id
+          class: 'cr-help-guide-card', href: HELP.href('#help/guide/' + guide.id)
         }, body);
       });
 
@@ -1827,7 +1844,7 @@
           'Open a guide to see live checks.'
         ]));
       }
-      asideKids.push(HELP.h('a', { class: 'cr-help-link', href: '#help/guide/first-run' }, [
+      asideKids.push(HELP.h('a', { class: 'cr-help-link', href: HELP.href('#help/guide/first-run') }, [
         'Open the full checklist'
       ]));
       HELP.frame(HELP.renderNav({ kind: 'home' }), main,
@@ -1943,7 +1960,7 @@
         class: 'cr-hint', role: 'note', 'data-view': view
       }, [
         HELP.h('span', { class: 'cr-hint-text' }, [String(text) + ' ']),
-        HELP.h('a', { class: 'cr-help-link cr-hint-more', href: '#help/topic/view:' + view }, [
+        HELP.h('a', { class: 'cr-help-link cr-hint-more', href: HELP.href('#help/topic/view:' + view) }, [
           'Learn more'
         ]),
         UI.button('Got it', { kind: 'ghost', size: 'sm', class: 'cr-hint-got' })
@@ -2079,6 +2096,23 @@
     HELP.mount = function (slot, ctx) {
       HELP.slot = slot;
       HELP.ctx = ctx || null;
+      // In-app links are real paths; route them through the SPA instead of
+      // letting the browser reload the shell. Legacy hash links still work
+      // through the router's migration.
+      if (HELP.slot && HELP.slot.addEventListener && !HELP.slot._helpRouteClicks) {
+        HELP.slot._helpRouteClicks = true;
+        HELP.slot.addEventListener('click', function (e) {
+          if (e && e.defaultPrevented) return;
+          var a = e && e.target;
+          while (a && a !== HELP.slot && a.tagName !== 'A') a = a.parentNode;
+          if (!a || a.tagName !== 'A') return;
+          var href = a.getAttribute ? (a.getAttribute('href') || '') : '';
+          if (href.charAt(0) !== '/') return;
+          if (!(window.UI && UI.route && typeof UI.route.goHref === 'function')) return;
+          if (e && e.preventDefault) e.preventDefault();
+          UI.route.goHref(href);
+        });
+      }
       HELP.sync.start();
       if (!HELP.manifest) HELP.load();
       else HELP.route();

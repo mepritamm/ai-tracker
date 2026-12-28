@@ -18,9 +18,11 @@ def path_ref(sid, kind, value):
     """Opaque, session-salted reference for a filesystem path (deep links).
 
     First 16 hex of sha256(sid NUL kind NUL value). The salt is the session id,
-    so a ref means nothing outside its session and cannot be reversed into the
-    path; the server resolves it by scanning that session's own items. os.fsencode
-    keeps surrogate-escaped filesystem names hashable.
+    so a ref means nothing outside its session. It is opaque, not secret: the sid
+    rides in the same URL, so a caller who can guess a path can confirm it offline
+    (it cannot be reversed into an unguessed path). The server resolves it by
+    scanning that session's own items. os.fsencode keeps surrogate-escaped
+    filesystem names hashable.
     """
     raw = str(sid).encode("utf-8", "surrogatepass") + b"\0" + str(kind).encode("ascii", "replace") \
         + b"\0" + os.fsencode(value if isinstance(value, str) else str(value))

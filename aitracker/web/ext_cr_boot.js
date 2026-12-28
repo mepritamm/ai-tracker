@@ -1598,13 +1598,20 @@ window.CR = window.CR || {};
     });
   }
   function resolveNarrationIndex(sid, idx) {
+    // `idx` is chronological (0 = oldest) in the FULL narration, while the
+    // server's pages are newest-first. Convert once, then page until that
+    // newest-first position is loaded.
     var items = [];
+    var total = 0;
     try {
       var d = sessionData(sid);
       if (d && Array.isArray(d.narrative)) items = d.narrative.slice();
+      total = d && d.narrative_total != null ? d.narrative_total : items.length;
     } catch (e) {}
+    var want = total - 1 - idx;
+    if (want < 0) return Promise.resolve(null);
     function more() {
-      if (idx < items.length) return Promise.resolve({ item: items[idx], index: idx });
+      if (want < items.length) return Promise.resolve({ item: items[want], index: want });
       var req;
       if (typeof sessJSON === 'function') {
         req = sessJSON('/api/narration?id=' + encodeURIComponent(sid) + '&offset=' + items.length + '&limit=60');
@@ -1650,7 +1657,10 @@ window.CR = window.CR || {};
     ensureMounted();
     function step(i) {
       return function () {
-        UI.route.go({ name: 'session.diagram', sid: sid, value: String(i) });
+        // Prev/Next/Latest are steps inside one dialog: replace its entry so a
+        // single Close returns to the session, not through every diagram.
+        UI.route.go({ name: 'session.diagram', sid: sid, value: String(i) },
+          { replace: true, keepLayer: true });
       };
     }
     CR.dialogs.open('narration-diagram', {
@@ -1766,17 +1776,31 @@ window.CR = window.CR || {};
           return;
         }
         case 'session.prompt': {
+          // Route index is chronological (0 = oldest) into d.requests; the
+          // classic list is newest-first, so map back to its display index.
           idx = parseIndex(route.value);
           if (idx === null) return err('DL-TOKEN', 'prompt', 'Prompt', 'prompt');
-          if (idx >= curReqs.length) { openMoved('prompt', idx, curReqs[idx]); return; }
-          openReq(idx, { route: route, parent: parent, routePush: false });
+          var reqs = d.requests || [];
+          var reqDisp = reqs.length - 1 - idx;
+          if (idx < 0 || idx >= reqs.length || reqDisp < 0) {
+            openMoved('prompt', idx, reqs[idx]);
+            return;
+          }
+          openReq(reqDisp, { route: route, parent: parent, routePush: false });
           return;
         }
         case 'session.task': {
+          // Route index is into the UNSORTED d.todos array.
           idx = parseIndex(route.value);
           if (idx === null) return err('DL-TOKEN', 'task', 'Task', 'task');
-          if (idx >= curTodos.length) { openMoved('task', idx, curTodos[idx]); return; }
-          openTodo(idx, { route: route, parent: parent, routePush: false });
+          var rawTodos = d.todos || [];
+          var todo = rawTodos[idx];
+          var todoDisp = curTodos.indexOf(todo);
+          if (idx < 0 || idx >= rawTodos.length || todoDisp < 0) {
+            openMoved('task', idx, todo);
+            return;
+          }
+          openTodo(todoDisp, { route: route, parent: parent, routePush: false });
           return;
         }
         case 'session.plan': {

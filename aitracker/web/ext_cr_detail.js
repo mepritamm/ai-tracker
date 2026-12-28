@@ -897,9 +897,13 @@
       var t = parseT(r.t);
       out.push({ kind: "prompt", t: t == null ? 0 : t, text: r.text, from_tracker: !!r.from_tracker, at: r.at, key: "p" + i });
     });
+    var narrTotal = session.narrative_total != null ? session.narrative_total : (session.narrative || []).length;
     (session.narrative || []).forEach(function (n, i) { // newest-first in the dict; order fixed by sort below
       var t = parseT(n.t);
-      out.push({ kind: "narration", t: t == null ? 0 : t, text: n.text, from: n.from_agent || null, key: "n" + i });
+      // Chronological key in the full narration (0 = oldest), stable as new
+      // entries prepend and older pages append.
+      out.push({ kind: "narration", t: t == null ? 0 : t, text: n.text, from: n.from_agent || null,
+        key: "n" + Math.max(0, narrTotal - 1 - i) });
     });
     (session.decisions || []).forEach(function (d, i) {
       var t = parseT(d.t);
@@ -2589,6 +2593,9 @@
       var root = this._root, d = root && root._crDetail;
       if (d && d.ui && d.ui.sid === sid) revealPending(sid, d.ui);
     },
+    // The router reads panel validity from the view that owns the panels.
+    panelNames: STATE_PANELS.concat(EVIDENCE_PANELS).map(function (p) { return p[0]; })
+      .concat(["images", "timeline", "heartbeat", "spine"]),
     resumeHandlers: function (ctx, sid) {
       return crResumeHandlers(ctx, function () { return sid; });
     },
@@ -4625,12 +4632,12 @@
       var pi = parseInt(String(e.key).slice(1), 10);
       var reqs = (typeof curReqs !== "undefined" && curReqs) || [];
       var ri = reqs.length - 1 - pi;
-      if (ri >= 0 && ri < reqs.length) route = { name: "session.prompt", sid: ui.sid, value: String(ri) };
+      if (ri >= 0 && ri < reqs.length) route = { name: "session.prompt", sid: ui.sid, value: String(pi) };
     } else if (e.kind === "command" || e.kind === "command-fail") {
       if (e.cmd && e.cmd.id) route = { name: "session.cmd", sid: ui.sid, value: String(e.cmd.id) };
     }
     if (route && route.name === "session.prompt") {
-      var pidx = parseInt(route.value, 10);
+      var pidx = reqs.length - 1 - parseInt(route.value, 10);
       var pkey = function () {
         var r = (typeof curReqs !== "undefined") ? curReqs[pidx] : null;
         return r ? (String(r.t || "") + "." + String(r.text || "")) : null;

@@ -26,10 +26,10 @@ SHELL_ROOTS = ("board", "sessions", "session", "insights", "plans", "config",
 # kinds, not URLs: a record says WHERE resolution failed without saying what was
 # linked (no path, no token).
 KINDS = ("route", "view", "session", "panel", "diff", "file", "plan", "rev",
-         "item", "cmd", "agent", "shell", "msg", "prompt", "task", "image", "diagram",
+         "item", "cmd", "output", "agent", "shell", "msg", "prompt", "task", "image", "diagram",
          "artifacts", "agents", "lineage", "cost", "rename", "model", "effort",
          "run", "config", "flags", "terminals", "term", "tty", "job",
-         "new", "folder", "pending", "help", "section", "artifact")
+         "new", "folder", "pending", "pending.item", "help", "section", "artifact")
 
 CODES = {
     "DL-ROUTE": "This page does not exist.",
@@ -50,8 +50,11 @@ CODES = {
 REF_RE = re.compile(r"^[0-9a-f]{16}$")
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,40}$")
 _SID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-MAX_ERRORS = config.DEEPLINK_MAX_ERRORS
-MAX_SIDS = config.DEEPLINK_MAX_SIDS
+_HEX_RUN_RE = re.compile(r"[0-9a-f]{16}")
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+# Provider id namespaces whose own ids legitimately contain a long hex run
+# (Auggie uuids, Augment workspace hashes). They are ids, not link tokens.
+_PROVIDER_SID_PREFIXES = ("auggie:", "augment-vscode:", "augment-cursor:")
 
 
 def is_shell_path(raw):
@@ -99,8 +102,21 @@ p{color:#8b98a8}a{color:#4c8dff}
 </main></body></html>""" % (code, code, msg)
 
 
+def _ref_shaped(value):
+    """True when a name/sid carries a 16-hex ref run but is not itself a ref.
+
+    A link token with a suffix (``abcdef0123456789x``) must not reach the record
+    as a view/resolver/sid. UUIDs and the provider id namespaces that legitimately
+    embed a long hex run are ids, not tokens.
+    """
+    if _UUID_RE.fullmatch(value) or value.startswith(_PROVIDER_SID_PREFIXES):
+        return False
+    return bool(_HEX_RUN_RE.search(value.lower()))
+
+
 def _name(value, what):
-    if not isinstance(value, str) or not _NAME_RE.fullmatch(value) or REF_RE.fullmatch(value):
+    if not isinstance(value, str) or not _NAME_RE.fullmatch(value) or REF_RE.fullmatch(value) \
+            or _ref_shaped(value):
         raise ValueError("bad %s" % what)
     return value
 
@@ -108,7 +124,8 @@ def _name(value, what):
 def _sid(value):
     if value in (None, ""):
         return ""
-    if not isinstance(value, str) or not _SID_RE.fullmatch(value) or REF_RE.fullmatch(value):
+    if not isinstance(value, str) or not _SID_RE.fullmatch(value) or REF_RE.fullmatch(value) \
+            or _ref_shaped(value):
         raise ValueError("bad sid")
     return value
 
@@ -126,7 +143,7 @@ def record_error(code, kind, sid, view, resolver, now=None):
     """Validate and record one link failure. Returns the stored record.
 
     Deduped by code|kind|view|resolver; count/first/last and at most five session
-    ids. The store writer evicts the oldest `last` beyond MAX_ERRORS.
+    ids. The store writer evicts the oldest `last` beyond config.DEEPLINK_MAX_ERRORS.
     """
     code, kind, sid, view, resolver = validate(code, kind, sid, view, resolver)
     rec = {"code": code, "kind": kind, "sid": sid, "view": view,

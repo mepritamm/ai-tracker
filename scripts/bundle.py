@@ -77,6 +77,7 @@ def inlined_page():
     css = "\n".join(read(n) for n in SHARED_CSS) + "\n" + read("app.css")
     js = "\n".join(read(n) for n in SHARED_JS) + "\n" + read("app.js")
     js = js.replace("{}/*__DEEPLINK_CODES__*/", json.dumps(deeplink.CODES, sort_keys=True))
+    js = js.replace("[]/*__DEEPLINK_KINDS__*/", json.dumps(list(deeplink.KINDS)))
     js = js.replace("[]/*__SHELL_ROOTS__*/", json.dumps(list(deeplink.SHELL_ROOTS)))
     page = html.replace("__CSS__", css).replace("__JS__", js)
     assert '"""' not in page, "page contains triple-quotes; bundler needs a different quoting"

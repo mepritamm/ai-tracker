@@ -45,7 +45,10 @@ NOTE_QUEUE_FILE = os.path.join(_HERE, "note_queue.json")
 PROMPTS_FILE = os.path.join(_HERE, "prompts.json")
 SEEN_FILE = os.path.join(_HERE, "seen.json")
 # Deep-link failures (code/kind/view/resolver counts, never a path or token) --
-# app-owned, gitignored, written only through store.record_deeplink_error.
+# app-owned, gitignored. Written through store.record_deeplink_error (the
+# /api/deeplink-error route, the server's own DL-ROUTE page and bad-ref records)
+# and store.clear_deeplink_errors, plus fix-flags' resolve.py clear-links under
+# the same .lock flock. See the rule-6 data note.
 DEEPLINK_ERRORS_FILE = os.path.join(_HERE, "deeplink_errors.json")
 DEEPLINK_MAX_ERRORS = 200   # keys in deeplink_errors.json; oldest `last` evicted
 DEEPLINK_MAX_SIDS = 5       # session ids remembered per record

@@ -571,6 +571,14 @@ def parse_any(sid):
     if d.get("files"):
         meta = d.get("meta") or {}
         d["files"] = annotate_liveness(d["files"], meta.get("cwd"), meta.get("first_cwd"))
+        # Deep-link refs are stamped HERE, at the one seam every provider's detail
+        # dict passes through, so a third provider (Augment VS Code/Cursor) gets the
+        # same openable Files rows as Claude and Auggie. Salted with the REQUESTED sid
+        # — the same value resolve_ref() and the router use — never the provider's own
+        # id spelling. `path` itself is untouched (display/back-compat).
+        for f in d["files"]:
+            if isinstance(f, dict) and isinstance(f.get("path"), str):
+                f["ref"] = path_ref(sid, "file", f["path"])
     # Board "failing" tile signal (ext_cr_board.js's sessionState()) — the SAME field name
     # as all_sessions()'s list dict, so the client derives "failing" off one field regardless
     # of which view it's looking at. Claude/Auggie's parse() now sets this themselves (off
@@ -793,7 +801,8 @@ def resolve_ref(sid, kind, ref):
     Returns (value, None) on a unique match, else (None, error code). The ref is
     recomputed from each candidate path with the same session-salted path_ref,
     so there is no reverse map and no disk lookup outside that session. A 64-bit
-    collision inside one session is DL-AMBIGUOUS, never guessed.
+    collision inside one session is DL-AMBIGUOUS, never guessed. Only `file` has
+    a server caller; plan refs are resolved client-side from the plan shape.
     """
     if not isinstance(ref, str) or not re.fullmatch(r"[0-9a-f]{16}", ref):
         return None, "DL-TOKEN"
@@ -807,10 +816,6 @@ def resolve_ref(sid, kind, ref):
         values = [f.get("path") for f in (detail.get("files") or [])
                   if isinstance(f, dict) and isinstance(f.get("path"), str)]
         missing = "DL-FILE"
-    elif kind == "plan":
-        ent = plans.index().get(sid)
-        values = [ent["path"]] if isinstance(ent, dict) and isinstance(ent.get("path"), str) else []
-        missing = "DL-PLAN"
     else:
         return None, "DL-TOKEN"
     hits = [v for v in values if path_ref(sid, kind, v) == ref]

@@ -50,8 +50,9 @@ window.history = (function () {
       window.location.search + window.location.hash;
   }
   return {
-    pushState: function (s, t, u) { set(u); },
-    replaceState: function (s, t, u) { set(u); }
+    state: null,
+    pushState: function (s, t, u) { this.state = s; set(u); },
+    replaceState: function (s, t, u) { this.state = s; set(u); }
   };
 })();
 window.__listeners = {};
@@ -150,6 +151,23 @@ out.errorState = {
   svgs: countTag(host, "svg"),
   code: host._children[0] && host._children[0].getAttribute("data-code")
 };
+
+// Prototype-chain segments are not route names.
+out.proto = ["constructor", "toString", "hasOwnProperty", "__proto__"].map(function (seg) {
+  return UI.route.parse("/session/abc/" + seg).name;
+});
+// Panel validity comes from the detail view's exported keys.
+out.panelNames = UI.route.panels;
+
+// The report gate is the server's: a loopback alias must still reach the API.
+window.__reportPosts = 0;
+window.fetch = function () {
+  window.__reportPosts++;
+  return Promise.resolve({ status: 200 });
+};
+window.location.hostname = "[::1]";
+UI.route.report("DL-ROUTE", "route", { view: "probe", resolver: "probe" });
+out.remoteReport = window.__reportPosts;
 console.log("===UI_ROUTES===" + JSON.stringify(out));
 """
 
@@ -160,6 +178,26 @@ def _run_routes():
     if rc != 0:
         raise AssertionError("ui-routes harness failed (exit %d)\n%s\n%s" % (rc, stdout, stderr))
     return _extract_marker_json(stdout, "===UI_ROUTES===")
+
+
+_STANDALONE_TAIL = r"""
+var calls = 0;
+UI.route.on(function () { calls++; });
+var started = UI.route.start();
+(window.__listeners.popstate || []).forEach(function (fn) { fn({}); });
+console.log("===STANDALONE===" + JSON.stringify({
+  calls: calls, started: started, current: UI.route.current()
+}));
+"""
+
+
+def _run_standalone_terminal():
+    pre = _PRE.replace('search: "", pathname: "/"', 'search: "?tty=t1", pathname: "/"')
+    script = "\n".join([_dom_preamble(), pre, _bundle_js(), _DOM_MID, _STANDALONE_TAIL])
+    rc, stdout, stderr = _run_node(script)
+    if rc != 0:
+        raise AssertionError("standalone harness failed (exit %d)\n%s\n%s" % (rc, stdout, stderr))
+    return _extract_marker_json(stdout, "===STANDALONE===")
 
 
 @unittest.skipUnless(_HAS_NODE, "node not installed")
@@ -224,6 +262,25 @@ class UiRouteTests(unittest.TestCase):
         self.assertEqual(self.out["errorState"]["svgs"], 0)
         self.assertEqual(self.out["errorState"]["code"], "DL-SESSION")
         self.assertIn("DL-SESSION", self.out["errorState"]["text"])
+
+    def test_prototype_segments_are_not_route_names(self):
+        self.assertEqual(self.out["proto"], ["error", "error", "error", "error"])
+
+    def test_panel_names_come_from_the_detail_view(self):
+        self.assertEqual(self.out["panelNames"], [
+            "decisions", "agentplan", "prs", "links", "summary", "plan",
+            "files", "commands", "agents", "run", "terminal",
+            "images", "timeline", "heartbeat", "spine",
+        ])
+
+    def test_report_gate_is_server_owned(self):
+        self.assertEqual(self.out["remoteReport"], 1)
+
+    def test_standalone_terminal_tab_has_no_router_listener(self):
+        out = _run_standalone_terminal()
+        self.assertEqual(out["calls"], 0)
+        self.assertIsNone(out["started"])
+        self.assertIsNone(out["current"])
 
 
 class UiRouteSourceTests(unittest.TestCase):

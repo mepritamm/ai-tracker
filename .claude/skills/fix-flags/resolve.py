@@ -39,14 +39,19 @@ def load(path):
 
 
 def deeplink_path():
+    # An explicit override is honoured even when the file does not exist yet:
+    # list/links then print "no link errors" and clear-links does nothing rather
+    # than falling through to (and possibly creating/clearing) the repo's file.
+    env = os.environ.get("DEEPLINK_ERRORS_FILE")
+    if env:
+        return env
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = (
-        os.environ.get("DEEPLINK_ERRORS_FILE"),
         os.path.join("aitracker", "deeplink_errors.json"),
         os.path.normpath(os.path.join(here, "..", "..", "..", "aitracker", "deeplink_errors.json")),
     )
     for p in candidates:
-        if p and os.path.exists(p):
+        if os.path.exists(p):
             return p
     return os.path.join("aitracker", "deeplink_errors.json")
 
@@ -82,6 +87,28 @@ def save(path, flags):
     os.replace(tmp, path)
 
 
+def clear_links(path):
+    """Empty the link-error file under the SAME flock the server's
+    store._update_json takes (``<path>.lock``), so a concurrent record is not
+    lost. A missing file is left missing — clear-links never creates one."""
+    if not os.path.exists(path):
+        return False
+    try:
+        import fcntl
+    except ImportError:                       # Windows: no flock; best effort
+        fcntl = None
+    lockfh = open(path + ".lock", "a")
+    try:
+        if fcntl is not None:
+            fcntl.flock(lockfh.fileno(), fcntl.LOCK_EX)
+        save(path, {"errors": {}})
+    finally:
+        if fcntl is not None:
+            fcntl.flock(lockfh.fileno(), fcntl.LOCK_UN)
+        lockfh.close()
+    return True
+
+
 def main(argv):
     cmd = argv[0] if argv else "list"
     if cmd == "selfcheck":
@@ -109,8 +136,10 @@ def main(argv):
         return 0
     if cmd == "clear-links":
         p = deeplink_path()
-        save(p, {"errors": {}})
-        print("cleared link errors in %s" % p)
+        if clear_links(p):
+            print("cleared link errors in %s" % p)
+        else:
+            print("no link errors (%s)" % p)
         return 0
     if cmd == "resolve":
         try:
@@ -131,6 +160,50 @@ def main(argv):
     return 1
 
 
+def _selfcheck_links():
+    import tempfile
+    import threading
+    import time
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "deeplink_errors.json")
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump({"errors": {"k": {"code": "DL-FILE"}}}, fh)
+    os.environ["DEEPLINK_ERRORS_FILE"] = p
+    try:
+        import fcntl
+    except ImportError:                       # Windows: no flock to contend
+        fcntl = None
+    if fcntl is not None:
+        # Hold the store's lock: clear-links must wait for it, not race it.
+        held = open(p + ".lock", "a")
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+
+        def release():
+            time.sleep(0.4)
+            fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+
+        th = threading.Thread(target=release)
+        t0 = time.time()
+        th.start()
+        assert main(["clear-links"]) == 0
+        waited = time.time() - t0
+        th.join()
+        held.close()
+        assert waited >= 0.3, "clear-links did not wait for the lock"
+    else:
+        assert main(["clear-links"]) == 0
+    with open(p, encoding="utf-8") as fh:
+        assert json.load(fh)["errors"] == {}
+    # A missing file stays missing: no stray file, no crash.
+    missing = os.path.join(d, "missing", "deeplink_errors.json")
+    os.environ["DEEPLINK_ERRORS_FILE"] = missing
+    assert main(["clear-links"]) == 0
+    assert not os.path.exists(missing)
+    os.environ.pop("DEEPLINK_ERRORS_FILE", None)
+    print("resolve.py link selfcheck ok")
+    return 0
+
+
 def _selfcheck():
     import tempfile
     p = tempfile.mktemp(suffix=".json")
@@ -142,6 +215,7 @@ def _selfcheck():
     fs = load(p)
     assert fs[0]["resolved"] is True and fs[1]["resolved"] is False, fs
     os.unlink(p)
+    _selfcheck_links()
     print("resolve.py selfcheck ok")
     return 0
 

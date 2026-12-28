@@ -14,7 +14,9 @@ from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
 from .registry import all_sessions, parse_any, search_shared, search_session, drill, resolve_ref, _attached_pty, provider_for, lineage, plan_events, list_page, search_everything, _search_everything
-from .deeplink import CODES as DL_CODES, SHELL_ROOTS, is_shell_path, error_page, record_error, list_errors, clear_errors
+# CODES is imported UNALIASED on purpose: scripts/bundle.py flattens modules into one
+# namespace and drops import lines, so an `as` alias would not exist in dist/tracker.py.
+from .deeplink import CODES, SHELL_ROOTS, is_shell_path, error_page, record_error, list_errors, clear_errors
 from .providers import claude as claude_provider
 from .providers.claude import ClaudeProvider, last_fs_count, DEFAULT_LIST_LIMIT
 from .pending import start_worker, load_report, item_detail, run_async
@@ -407,6 +409,24 @@ _RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": 
 _IMAGE_READS = threading.BoundedSemaphore(2)
 
 
+def _record_link_failure(code, kind, sid, view, resolver):
+    """Best-effort server-side link-failure record (rule-6 data note).
+
+    The server records two kinds of failure itself: an unknown page path
+    (DL-ROUTE) and a bad ref on /api/diff or /api/file. The dedupe key is
+    code|kind|view|resolver and holds no path, token or caller data, so junk
+    URLs collapse into one counted entry. Never breaks the response: an invalid
+    sid is retried as empty, and any store error is swallowed.
+    """
+    try:
+        record_error(code, kind, sid, view, resolver)
+    except Exception:
+        try:
+            record_error(code, kind, "", view, resolver)
+        except Exception:
+            pass
+
+
 def _note_scope(sid, scope):
     if not isinstance(sid, str) or not sid or sid.startswith("scope:") or scope not in ("session", "repo", "global"):
         return None, ""
@@ -483,8 +503,12 @@ class Handler(BaseHTTPRequestHandler):
         """Unknown non-API path: a real 404 page carrying the registered code.
 
         The requested path is never reflected into the HTML (no XSS, no path
-        disclosure); the code is the engineer's handle on the record.
+        disclosure); the code is the engineer's handle on the record. The hit is
+        recorded server-side (GET only) with constant key fields, so every junk
+        URL collapses into one counted entry.
         """
+        if code == "DL-ROUTE" and self.command == "GET":
+            _record_link_failure("DL-ROUTE", "route", "", "route", "route")
         body = error_page(code).encode()
         try:
             self.send_response(status)
@@ -497,10 +521,16 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _deeplink_api_error(self, code, sid=""):
-        """A ref resolution failure: the code the client renders, no path/token."""
+    def _deeplink_api_error(self, code, sid="", resolver=""):
+        """A ref resolution failure: the code the client renders, no path/token.
+
+        Also recorded server-side (any caller who can reach the route) with the
+        resolver name only — never the ref or the resolved path.
+        """
+        if resolver:
+            _record_link_failure(code, "file", sid, "session.detail", resolver)
         status = 400 if code == "DL-TOKEN" else 404
-        return self._json({"error": DL_CODES.get(code, "link error"),
+        return self._json({"error": CODES.get(code, "link error"),
                            "code": code, "id": sid}, status)
 
     def do_HEAD(self):
@@ -515,6 +545,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(_RO_BODY, 403)
             body, page_hash = _page_response()
             return self._send_html(body, page_hash, head_only=True)
+        # HEAD mirrors GET for page-shaped paths: an unknown one is the same
+        # 404 DL-ROUTE page (headers only), not a 405. /api/* and /vendor/* keep
+        # the pre-existing 405.
+        if not (p.path == "/api" or p.path.startswith("/api/")
+                or p.path == "/vendor" or p.path.startswith("/vendor/")):
+            if not self._authok():
+                return self._send_html(login_page().encode(), head_only=True)
+            self._serve_deeplink_error("DL-ROUTE", 404)
+            return
         self.send_error(405)
 
     def _readonly(self):
@@ -620,7 +659,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "auth required"}, 401) if p.path.startswith("/api") else self._serve_login()
         ro = self._readonly()
         shell = is_shell_path(self.path)
-        if ro and p.path not in _RO_GET_ALLOW and not shell:
+        # Page-shaped non-API paths fall through to the same DL-ROUTE 404 page
+        # for every caller (it reveals nothing); only /api/* and /vendor/* stay
+        # behind the read-only allow-list.
+        page_like = not (p.path == "/api" or p.path.startswith("/api/")
+                         or p.path == "/vendor" or p.path.startswith("/vendor/"))
+        if ro and p.path not in _RO_GET_ALLOW and not shell and not page_like:
             return self._json(_RO_BODY, 403)
         if p.path == "/" or shell:
             body, page_hash = _page_response()
@@ -910,7 +954,7 @@ class Handler(BaseHTTPRequestHandler):
             # selector is the session-salted opaque ref.
             fp, err = resolve_ref(sid, "file", ref)
             if err:
-                return self._deeplink_api_error(err, sid)
+                return self._deeplink_api_error(err, sid, "diff")
             ops = drill(sid, "diff", fp)          # provider seam, not one source's lookup
             if ops is None:
                 self._json({"error": "session not found", "id": sid}, 404)
@@ -927,7 +971,7 @@ class Handler(BaseHTTPRequestHandler):
             # Same contract as /api/diff: no raw path parameter exists.
             fp, err = resolve_ref(sid, "file", ref)
             if err:
-                return self._deeplink_api_error(err, sid)
+                return self._deeplink_api_error(err, sid, "file")
             try:
                 if not fp or not os.path.isfile(fp):
                     self._json({"error": "not found", "content": ""}, 404)

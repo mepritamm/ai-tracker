@@ -19,8 +19,6 @@ from unittest import mock
 
 from aitracker import config, deeplink, plans, registry
 from aitracker.page import build_page
-from aitracker.providers.claude import parse_session
-from aitracker.providers.auggie import parse_auggie
 from aitracker.util import path_ref
 from tests.test_cr_routes import _ServerCase
 
@@ -71,35 +69,67 @@ class PathRefTests(unittest.TestCase):
              mock.patch.object(registry, "path_ref", return_value="0" * 16):
             self.assertEqual(registry.resolve_ref("sid", "file", "0" * 16),
                              (None, "DL-AMBIGUOUS"))
-        with mock.patch.object(registry.plans, "index",
-                               return_value={"sid": {"path": "/p/plan.md"}}):
-            ref = path_ref("sid", "plan", "/p/plan.md")
-            self.assertEqual(registry.resolve_ref("sid", "plan", ref), ("/p/plan.md", None))
-            self.assertEqual(registry.resolve_ref("sid", "plan", "1" * 16), (None, "DL-PLAN"))
+        # Plan refs are resolved client-side from the plan shape; the server
+        # resolver has no plan branch.
+        self.assertEqual(registry.resolve_ref("sid", "plan", "1" * 16),
+                         (None, "DL-TOKEN"))
 
     def test_provider_shapes_carry_ref(self):
+        # Refs are stamped at the shared seam (registry.parse_any), so every
+        # provider — including the Augment VS Code/Cursor extension, which has no
+        # per-provider stamp — resolves through the real resolver.
         sid = "11111111-2222-3333-4444-555555555555"
         with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, sid + ".jsonl")
-            with open(p, "w") as fh:
+            proj = os.path.join(d, "proj")
+            os.makedirs(proj)
+            with open(os.path.join(proj, sid + ".jsonl"), "w") as fh:
                 fh.write(json.dumps({"type": "assistant", "timestamp": "2026-06-22T10:00:00Z",
                                      "message": {"content": [
                                          {"type": "tool_use", "name": "Write",
                                           "input": {"file_path": "/x/proj/foo.py", "content": "x"}}]}})
                          + "\n")
-            detail = parse_session(p)
-            self.assertEqual(detail["files"][0]["ref"],
-                             path_ref(sid, "file", "/x/proj/foo.py"))
+            with mock.patch.object(config, "PROJECTS", d):
+                detail = registry.parse_any(sid)
+                self.assertEqual(detail["files"][0]["ref"],
+                                 path_ref(sid, "file", "/x/proj/foo.py"))
+                self.assertEqual(
+                    registry.resolve_ref(sid, "file", detail["files"][0]["ref"]),
+                    ("/x/proj/foo.py", None))
 
         from tests.test_auggie_drilldown import _session
         with tempfile.TemporaryDirectory() as d, \
              mock.patch.object(config, "AUGGIE_SESSIONS", d):
             with open(os.path.join(d, "s1.json"), "w") as fh:
                 json.dump(_session("s1"), fh)
-            detail = parse_auggie("s1")
+            detail = registry.parse_any("auggie:s1")
             by = {f["path"]: f for f in detail["files"]}
             self.assertEqual(by["/work/repo/rel/app.py"]["ref"],
                              path_ref("auggie:s1", "file", "/work/repo/rel/app.py"))
+            self.assertEqual(
+                registry.resolve_ref("auggie:s1", "file",
+                                     by["/work/repo/rel/app.py"]["ref"]),
+                ("/work/repo/rel/app.py", None))
+
+    def test_augment_ext_shape_carries_ref(self):
+        from tests.test_augment_ext import _mk_workspace
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.object(config, "VSCODE_WS_ROOT", d):
+            _mk_workspace(d, "wshash1", "file:///Users/me/proj%20one",
+                          tasks=[{"uuid": "root", "name": "Current Task List",
+                                  "state": "NOT_STARTED", "subTasks": ["s1"],
+                                  "lastUpdated": 1700000000000},
+                                 {"uuid": "s1", "name": "add helper",
+                                  "state": "COMPLETE", "lastUpdated": 1700000100000}],
+                          shards=[{"id": "shard-a", "checkpoints": {
+                              "u:/Users/me/proj one/foo.py": {}},
+                              "metadata": {"lastModified": 1700000300000}}])
+            sid = "augment-vscode:wshash1:s1"
+            detail = registry.parse_any(sid)
+            self.assertTrue(detail["files"])
+            f = detail["files"][0]
+            self.assertEqual(f["ref"], path_ref(sid, "file", f["path"]))
+            self.assertEqual(registry.resolve_ref(sid, "file", f["ref"]),
+                             (f["path"], None))
 
     def test_plan_rows_carry_ref(self):
         ent = {"path": "/p/plan.md", "kind": "native", "mtime": 1, "size": 1}
@@ -109,6 +139,16 @@ class PathRefTests(unittest.TestCase):
              mock.patch.object(plans, "_all_sessions", return_value=[]):
             row = plans.list_plans()["plans"][0]
             self.assertEqual(row["ref"], path_ref("sid", "plan", "/p/plan.md"))
+
+
+class KindTests(unittest.TestCase):
+    def test_client_route_kinds_are_registered(self):
+        # The client reports these two literals (classic pending link and the
+        # command-output drill); both must validate or the record is lost.
+        for kind in ("pending.item", "output"):
+            self.assertIn(kind, deeplink.KINDS)
+            deeplink.validate("DL-PENDING" if kind == "pending.item" else "DL-ITEM",
+                              kind, "s1", "session.detail", "resolver")
 
 
 class ErrorRecordTests(unittest.TestCase):
@@ -130,7 +170,7 @@ class ErrorRecordTests(unittest.TestCase):
             deeplink.record_error("DL-ITEM", "item", "s1", "session.detail",
                                   "item%d" % i, now=10 + i)
         rows = deeplink.list_errors()
-        self.assertEqual(rows["total"], deeplink.MAX_ERRORS)
+        self.assertEqual(rows["total"], config.DEEPLINK_MAX_ERRORS)
         resolvers = {r["resolver"] for r in rows["errors"]}
         self.assertNotIn("item0", resolvers)      # oldest `last` evicted
         self.assertIn("item249", resolvers)
@@ -182,17 +222,32 @@ class DeeplinkServerTests(_ServerCase):
         self.assertEqual(hheaders.get("Cache-Control"), "no-store")
         self.assertEqual(_req(self.port, "HEAD", "/")[0], 200)
         self.assertEqual(_req(self.port, "HEAD", "/api/list")[0], 405)
+        # HEAD mirrors GET for an unknown page path: 404 DL-ROUTE, no body.
+        hst, hbody, _h = _req(self.port, "HEAD", "/nope")
+        self.assertEqual((hst, hbody), (404, b""))
+        self.assertEqual(_req(self.port, "HEAD", "/api/nope")[0], 405)
 
     def test_404s_and_dl_route_page(self):
         for path in ("/api/nope", "/vendor/../server.py"):
             st, body, _h = _get(self.port, path)
             self.assertEqual(st, 404, path)
             self.assertNotIn(b"DL-ROUTE", body, path)
-        # A leading // is not a shell path (urlsplit would call it a netloc); it
-        # still gets a real 404, never the SPA and never a redirect.
+        # Python 3.12's http.server collapses a leading // to / before
+        # self.path, so this arrives as /evil.com/x: not a shell root, a real
+        # 404, never the SPA and never a redirect. (The raw-// refusal inside
+        # is_shell_path is defence in depth, not what this request exercises.)
         st, body, _h = _get(self.port, "//evil.com/x")
         self.assertEqual(st, 404)
         self.assertNotIn(b"DEEPLINK_VIEWS", body)
+
+    def test_api_lookalike_paths_reach_their_json_handlers(self):
+        # Dispatcher order, not just is_shell_path: these are API routes whose
+        # first segment would look page-ish, and must never get the SPA shell.
+        for path in ("/api/list/page", "/api/search/all"):
+            st, body, headers = _get(self.port, path)
+            self.assertEqual(st, 200, path)
+            self.assertIn("application/json", headers.get("Content-Type", ""), path)
+            self.assertNotIn(b"<!doctype", body[:40].lower(), path)
         st, body, _h = _get(self.port, "/nope")
         self.assertEqual(st, 404)
         self.assertIn(b"DL-ROUTE", body)
@@ -232,7 +287,11 @@ class DeeplinkServerTests(_ServerCase):
                 "view": "session.detail", "resolver": "files"}
         for patch in ({"code": "NOPE"}, {"kind": "nope"}, {"view": "../x"},
                       {"resolver": "a/b"}, {"sid": "/etc/passwd"},
-                      {"view": "abcdef0123456789"}, {"sid": "abcdef0123456789"}):
+                      {"view": "abcdef0123456789"}, {"sid": "abcdef0123456789"},
+                      # A 16-hex ref with a suffix is still token-shaped.
+                      {"view": "abcdef0123456789z"},
+                      {"resolver": "abcdef0123456789z"},
+                      {"sid": "abcdef0123456789x"}):
             body = dict(base)
             body.update(patch)
             st, _b, _h = _post(self.port, "/api/deeplink-error", body)
@@ -253,6 +312,11 @@ class DeeplinkServerTests(_ServerCase):
                 self.assertEqual(_get(self.port, "/api/deeplink-errors", proxied)[0], 403)
                 self.assertEqual(_post(self.port, "/api/deeplink-error", payload, proxied)[0], 403)
                 self.assertEqual(_post(self.port, "/api/deeplink-errors/clear", {}, proxied)[0], 403)
+                # A page-shaped unknown path is the same DL-ROUTE 404 for a
+                # read-only caller; no /api route is opened to it.
+                st, body, _h = _get(self.port, "/nope", proxied)
+                self.assertEqual(st, 404)
+                self.assertIn(b"DL-ROUTE", body)
 
     def test_api_file_and_diff_ref_only(self):
         with tempfile.TemporaryDirectory() as d:
@@ -293,6 +357,58 @@ class DeeplinkServerTests(_ServerCase):
         self.assertEqual(tuple(views), deeplink.SHELL_ROOTS)
         self.assertNotIn("__DEEPLINK_CODES__", page)
         self.assertNotIn("__SHELL_ROOTS__", page)
+        # KINDS has a marker too; it only substitutes once the client adds the
+        # matching literal (see the client follow-up in reports/deep-links-reconcile.md).
+        self.assertNotIn("__DEEPLINK_KINDS__", page)
+
+    def test_real_ref_round_trip_through_routes(self):
+        # No mocked resolve_ref: /api/session emits the ref, /api/diff resolves it.
+        sid = "11111111-2222-3333-4444-555555555555"
+        proj = os.path.join(config.PROJECTS, "proj")
+        os.makedirs(proj, exist_ok=True)
+        with open(os.path.join(proj, sid + ".jsonl"), "w") as fh:
+            fh.write(json.dumps({"type": "assistant", "timestamp": "2026-06-22T10:00:00Z",
+                                 "message": {"content": [
+                                     {"type": "tool_use", "name": "Write",
+                                      "input": {"file_path": "/x/proj/foo.py",
+                                                "content": "hello"}}]}}) + "\n")
+        st, raw, _h = _get(self.port, "/api/session?id=" + sid)
+        self.assertEqual(st, 200)
+        detail = json.loads(raw)
+        ref = detail["files"][0]["ref"]
+        self.assertEqual(ref, path_ref(sid, "file", "/x/proj/foo.py"))
+        st, raw, _h = _get(self.port, "/api/diff?id=%s&ref=%s" % (sid, ref))
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["file"], "/x/proj/foo.py")
+
+    def test_dl_route_hits_collapse_to_one_record(self):
+        for i in range(50):
+            st, body, _h = _get(self.port, "/junk-%d" % i)
+            self.assertEqual(st, 404)
+            self.assertIn(b"DL-ROUTE", body)
+        data = json.loads(_get(self.port, "/api/deeplink-errors")[1])
+        self.assertEqual(data["total"], 1)
+        rec = data["errors"][0]
+        self.assertEqual((rec["code"], rec["kind"], rec["count"]),
+                         ("DL-ROUTE", "route", 50))
+
+    def test_bad_ref_recorded_without_token(self):
+        token = "deadbeefdeadbeef"
+        for route, resolver in (("diff", "diff"), ("file", "file")):
+            st, raw, _h = _get(
+                self.port, "/api/%s?id=no-such-session&ref=%s" % (route, token))
+            self.assertEqual(st, 404)
+            self.assertEqual(json.loads(raw)["code"], "DL-SESSION")
+        with open(self.errfile) as fh:
+            raw_file = fh.read()
+        self.assertNotIn(token, raw_file)
+        data = json.loads(_get(self.port, "/api/deeplink-errors")[1])
+        by = {r["resolver"]: r for r in data["errors"]}
+        self.assertEqual(set(by), {"diff", "file"})
+        for rec in by.values():
+            self.assertEqual((rec["code"], rec["kind"], rec["view"]),
+                             ("DL-SESSION", "file", "session.detail"))
+            self.assertEqual(rec["sids"], ["no-such-session"])
 
 
 from aitracker import server as _server  # noqa: E402  (after the test classes' imports)
