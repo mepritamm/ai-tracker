@@ -1183,9 +1183,41 @@ _STATE_FILES = (
 )
 
 
+_MIGRATED_MARKER = ".bob-migrated"
+
+
 def legacy_package_dir():
     """The pre-rename package dir (<repo>/aitracker), a sibling of this one."""
     return os.path.join(os.path.dirname(_HERE), "aitracker")
+
+
+def _real_legacy_dir():
+    """The legacy dir when it is a real directory (never a symlink) and not this package;
+    None otherwise. The one precondition every migration path shares."""
+    old = legacy_package_dir()
+    if os.path.abspath(old) == os.path.abspath(_HERE):
+        return None
+    if os.path.islink(old) or not os.path.isdir(old):
+        return None
+    return old
+
+
+def legacy_state_pending():
+    """True only when a package checkout's pre-rename dir still holds app-owned state to move:
+    an app-owned state file, index.db, or a real (non-symlink) gateway-settings/ directory.
+    Pure lstats — no socket, no side effect. False for the bundle, a missing/symlinked old dir,
+    and for the tracked alias files + .bob-migrated marker + gateway-settings symlink that a
+    finished migration leaves behind."""
+    if not os.path.isfile(os.path.join(_HERE, "__init__.py")):
+        return False                       # the standalone bundle: no package state to migrate
+    old = _real_legacy_dir()
+    if old is None:
+        return False
+    for name in _STATE_FILES + ("index.db",):
+        if os.path.lexists(os.path.join(old, name)):
+            return True
+    gs = os.path.join(old, "gateway-settings")
+    return os.path.isdir(gs) and not os.path.islink(gs)
 
 
 def _listening_state_port(old):
@@ -1206,27 +1238,73 @@ def _listening_state_port(old):
     return None
 
 
-def migrate_state():
+def _write_migrated_marker(old):
+    """Drop the empty marker that records "this old dir belongs to a pre-rename install".
+    Written before the first move, so a crash mid-loop still leaves it; the symlink repair
+    below runs only while it exists. O_EXCL: an existing marker is left alone."""
+    try:
+        fd = os.open(os.path.join(old, _MIGRATED_MARKER),
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _move_index_cache(old, rows):
+    """The startup run only (Decision 1): move the rebuildable index.db* cache as one unit.
+    All three files or none: a destination that exists, a non-empty old WAL (a live writer's
+    split), or a non-regular source keeps the whole set where it is. Rows name the outcome."""
+    names = ("index.db", "index.db-wal", "index.db-shm")
+    srcs = {n: os.path.join(old, n) for n in names}
+    dsts = {n: os.path.join(_HERE, n) for n in names}
+    present = [n for n in names if os.path.lexists(srcs[n])]
+    if not present:
+        return
+    wal = srcs["index.db-wal"]
+    try:
+        wal_busy = (os.path.isfile(wal) and not os.path.islink(wal)
+                    and os.path.getsize(wal) > 0)
+    except OSError:
+        wal_busy = True
+    if any(os.path.lexists(dsts[n]) for n in names):
+        rows.append(("index.db", "kept (destination exists)"))
+    elif wal_busy:
+        rows.append(("index.db", "kept (old WAL is non-empty)"))
+    elif any(os.path.islink(srcs[n]) or not os.path.isfile(srcs[n]) for n in present):
+        rows.append(("index.db", "kept (not a regular file)"))
+    else:
+        for name in present:          # index.db first, then its WAL/SHM siblings
+            os.replace(srcs[name], dsts[name])
+            rows.append((name, "moved"))
+
+
+def migrate_state(include_index=False):
     """Move app-owned state from <repo>/aitracker/ into this package dir.
 
-    CLI-only. Never overwrites an existing destination, never follows a symlink, and keeps
-    each file's mode (config.json stays 0600). gateway-settings/ moves as a whole directory
-    with os.replace (modes kept, no copying) and the old path is left as a relative symlink
-    to the new one, because background jobs' respawnFlags still name the old absolute path.
-    A missing symlink is repaired on a later run. Refuses, moving nothing, while either
-    package dir's port file names a live listener. Returns a list of (name, action) rows; an
-    absent old dir, or a non-package (bundle) layout, is a no-op.
+    Reached by the CLI (`python3 -m bob --migrate-state`) and by server.run() at first start.
+    Never overwrites an existing destination, never follows a symlink, and keeps each file's
+    mode (config.json stays 0600). A run that moves anything first writes the empty
+    .bob-migrated marker. gateway-settings/ moves as a whole directory with os.replace (modes
+    kept, no copying) and the old path is left as a relative symlink to the new one, because
+    background jobs' respawnFlags still name the old absolute path; a missing symlink is
+    repaired only while the marker exists. include_index=True (the startup run) also moves the
+    rebuildable index.db* cache as one unit, and only with an empty WAL and absent
+    destinations. Refuses, moving nothing, while either package dir's port file names a live
+    listener. Returns a list of (name, action) rows; an absent old dir, or a non-package
+    (bundle) layout, is a no-op.
     """
     old = legacy_package_dir()
     rows = []
     if not os.path.isfile(os.path.join(_HERE, "__init__.py")):
         return rows                       # the standalone bundle: no package state to migrate
-    if (os.path.abspath(old) == os.path.abspath(_HERE)
-            or os.path.islink(old) or not os.path.isdir(old)):
+    old = _real_legacy_dir()
+    if old is None:
         return rows
     busy = _listening_state_port(old)
     if busy is not None:
         return [("all", "refused: a tracker is still running on :%d; stop it first" % busy)]
+    if legacy_state_pending():
+        _write_migrated_marker(old)
     for name in _STATE_FILES:
         src = os.path.join(old, name)
         dst = os.path.join(_HERE, name)
@@ -1240,6 +1318,8 @@ def migrate_state():
             continue
         os.replace(src, dst)          # same filesystem: atomic, mode preserved
         rows.append((name, "moved"))
+    if include_index:
+        _move_index_cache(old, rows)
     src = os.path.join(old, "gateway-settings")
     dst = GATEWAY_SETTINGS_DIR
     rel = os.path.join(os.pardir, os.path.basename(_HERE), "gateway-settings")
@@ -1250,8 +1330,11 @@ def migrate_state():
             os.replace(src, dst)      # the directory itself: modes kept, nothing copied
             os.symlink(rel, src)
             rows.append(("gateway-settings", "moved; old path symlinked"))
-    elif not os.path.lexists(src) and os.path.isdir(dst) and not os.path.islink(dst):
-        # a previous run moved the dir but died before linking it (or the link was removed)
+    elif (not os.path.lexists(src) and os.path.isdir(dst) and not os.path.islink(dst)
+          and os.path.lexists(os.path.join(old, _MIGRATED_MARKER))):
+        # a previous run moved the dir but died before linking it (or the link was removed).
+        # Only a dir that already went through the migration gets the link: a fresh clone's
+        # tracked aitracker/ alias must not grow one just because bob/gateway-settings exists.
         os.symlink(rel, src)
         rows.append(("gateway-settings", "old path symlinked"))
     return rows

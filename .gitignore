@@ -39,8 +39,12 @@ bob/*.lock
 config.json
 token
 gateway-settings/
-# Legacy pre-rename package dir: --migrate-state leaves a gateway-settings symlink here
-aitracker/
+# Legacy pre-rename package dir: only the two alias files are tracked; state left behind by a
+# pre-rename install (moved by the startup migration), its gateway-settings symlink and the
+# .bob-migrated marker stay ignored.
+aitracker/*
+!aitracker/__init__.py
+!aitracker/__main__.py
 # State left at the repo root by the old single-file layout
 /flags.json
 /titles.json

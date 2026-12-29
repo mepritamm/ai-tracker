@@ -86,7 +86,7 @@ Settings, Server tab, **Background service** (or `make service-install`; also `s
 
 ### Upgrading from ai-tracker
 
-If you used this dashboard before it was renamed to Bob, your saved state (the OpenRouter key, flags, titles and mix records) is still in the old `aitracker/` directory, and an installed `com.aitracker.server` LaunchAgent still runs `python3 -m aitracker`. From the new checkout:
+If you used this dashboard before it was renamed to Bob, your saved state (the OpenRouter key, flags, titles and mix records) is still in the old `aitracker/` directory, and an installed `com.aitracker.server` LaunchAgent still runs `python3 -m aitracker`. An install on a pre-rename version updates in place with Config → Update and restart; its state moves into `bob/` on first start, and the LaunchAgent re-registers itself as `com.bob.server`. From the new checkout:
 
 1. Stop the old service: `make service-uninstall`.
 2. Migrate the state into `bob/`: `python3 -m bob --migrate-state`.

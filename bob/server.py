@@ -1766,17 +1766,83 @@ def _on_sigterm(signum, frame):
     raise SystemExit(0)
 
 
+def _auto_migrate_state():
+    """First start after the rename: move <repo>/aitracker/ state into bob/ before config.json
+    is applied or anything binds. Never raises, never blocks startup; a refusal (a live old
+    port, a pre-rename pending scan still running) is logged and retried at the next start."""
+    try:
+        from . import schedule
+        if schedule._under_test() or not config.legacy_state_pending():
+            return
+        lock = os.path.join(os.path.expanduser("~"), ".ai-tracker-pending.lock")
+        if os.path.exists(lock):
+            # An old-code pending run still in memory holds this flock; its state files are
+            # mid-read. Opened read-only and never created. Any other error: proceed.
+            try:
+                import fcntl
+                with open(lock) as fh:
+                    try:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError:
+                        print("bob: state migration deferred: a pre-rename pending scan is running",
+                              file=sys.stderr, flush=True)
+                        return
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        rows = config.migrate_state(include_index=True)
+        for name, action in rows:
+            print("bob: state %-24s %s" % (name, action), file=sys.stderr, flush=True)
+        if any(name in ("config.json", "mix.json") and action == "moved"
+               for name, action in rows):
+            m = sys.modules.get("bob.models")     # bundler-safe lookup, same style as bob.tindex
+            if m is not None:
+                for row in m._upgrade_created():
+                    print("bob: wrapper %s %s" % (
+                        row.get("path"),
+                        "re-baked" if row.get("ok") else "skipped: %s" % row.get("error")),
+                        file=sys.stderr, flush=True)
+    except Exception as e:
+        print("bob: state migration failed: %s: %s" % (type(e).__name__, e),
+              file=sys.stderr, flush=True)
+
+
+def _auto_reregister_service(port, host):
+    """First service start after the rename: move the legacy com.aitracker.server LaunchAgent
+    onto com.bob.server. Never raises; a refusal leaves the legacy job running through the
+    aitracker alias and is retried at the next start."""
+    try:
+        from . import schedule
+        result = schedule.reregister_legacy_service(port, host)
+        action = result.get("action")
+        if action == "reregistered":
+            print("bob: service re-registered as com.bob.server", flush=True)
+        elif action == "failed":
+            print("bob: service re-registration failed: %s" % result.get("reason"),
+                  file=sys.stderr, flush=True)
+        else:
+            print("bob: service re-registration skipped: %s" % result.get("reason"), flush=True)
+    except Exception as e:
+        print("bob: service re-registration failed: %s: %s" % (type(e).__name__, e),
+              file=sys.stderr, flush=True)
+
+
 def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     # FIRST, before any thread or subprocess: an in-place exec (the in-app Update) keeps this PID, so the
     # children the previous image left are ours and nobody else waits on them. Wait on them by name.
     tv = sys.modules.get("bob.term_vt")     # literal module name (the bundler forbids package-relative lookups here)
     if tv is not None:
         tv.adopt_inherited(float(_STARTED))       # via the module attribute, so tests/__init__.py's stub applies
+    config.SERVICE = service
     config.BIND_HOST = host    # term_gate reads this to know whether we're loopback-only
     config.BIND_PORT = port
-    config.SERVICE = service
     if service:     # dashboard terminals inherit this, so a CLI install run inside one knows it must defer
         os.environ["BOB_SERVICE_PID"] = str(os.getpid())
+    # Both bridges run before config.json is applied and before the bind. The old image's
+    # listening socket died at exec, so the port guard sees a genuinely free port.
+    _auto_migrate_state()
+    if service:
+        _auto_reregister_service(port, host)
     # Fold in any config.json overrides left over from a previous run (LIVE_WINDOW/
     # TERM_RENDERER/MAX_TERMS/TERMINAL are plain module globals seeded from env/default at
     # config.py's own import time -- see its module comment -- so a pre-existing config.json
@@ -1817,9 +1883,9 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
               "Config → Tunnel if you didn't mean that")
     url = f"http://localhost:{actual}"
     if actual != port:
-        print(f"Starting AI session tracker on http://localhost:{actual} ({port}-{actual-1} were busy)")
+        print(f"Starting Bob on http://localhost:{actual} ({port}-{actual-1} were busy)")
     else:
-        print(f"Starting AI session tracker on http://localhost:{actual}")
+        print(f"Starting Bob on http://localhost:{actual}")
     if open_browser:
         try:
             webbrowser.open(url)

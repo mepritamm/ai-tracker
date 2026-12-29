@@ -32,13 +32,15 @@ def _legacy_plists():
             for label in (LEGACY_LABEL, LEGACY_SVC_LABEL)]
 
 
-def _remove_legacy_jobs(run=subprocess.run, labels=(LEGACY_LABEL, LEGACY_SVC_LABEL), bootout=True):
+def _remove_legacy_jobs(run=subprocess.run, labels=(LEGACY_LABEL, LEGACY_SVC_LABEL), bootout=True,
+                        backup=False):
     """Boot out and delete the old com.aitracker.* jobs in `labels`. Best effort: never raises.
 
     Only a plist that is actually present is booted out, so a clean machine (and the
     tests' temp HOME) sees no extra launchctl calls. bootout=False removes the files only:
     that is the deferred path, where this process IS the old service and an inline bootout
-    would kill us before the new plist is bootstrapped.
+    would kill us before the new plist is bootstrapped. backup=True renames the plist to
+    `<path>.bob-bak` instead of deleting it, so a failed re-registration can restore it.
     """
     if sys.platform != "darwin":
         return
@@ -48,7 +50,10 @@ def _remove_legacy_jobs(run=subprocess.run, labels=(LEGACY_LABEL, LEGACY_SVC_LAB
         if bootout:
             _sched_run(run, ["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), label)])
         try:
-            os.remove(path)
+            if backup:
+                os.replace(path, path + ".bob-bak")
+            else:
+                os.remove(path)
         except OSError:
             pass
 
@@ -346,16 +351,21 @@ def _svc_refusal(host):
     return ""
 
 
-def svc_install(port, host, run=subprocess.run):
+def svc_install(port, host, run=subprocess.run, legacy_backup=False):
     """Write the plist, bootout any loaded copy, bootstrap. 0 ok, 1 launchctl failed, 2 refused,
-    3 deferred (this process IS the service: plist written; the caller must svc_spawn_deferred after replying)."""
+    3 deferred (this process IS the service: plist written; the caller must svc_spawn_deferred after replying).
+
+    legacy_backup=True (the automatic re-registration) renames a pre-rename server plist to
+    `.bob-bak` instead of deleting it, so the deferred helper can restore it if the new job
+    fails to bootstrap."""
     why = _svc_refusal(host)
     if why:
         print("bob: " + why)
         return 2
     # in-service (config.SERVICE) this process may BE the legacy job: remove its plist now,
     # but boot it out only from the detached helper, after the reply.
-    _remove_legacy_jobs(run, labels=(LEGACY_SVC_LABEL,), bootout=not config.SERVICE)
+    _remove_legacy_jobs(run, labels=(LEGACY_SVC_LABEL,), bootout=not config.SERVICE,
+                       backup=legacy_backup)
     path = svc_plist_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     os.makedirs(os.path.dirname(svc_log_path()), exist_ok=True)
@@ -399,18 +409,30 @@ def svc_uninstall(run=subprocess.run):
     return 0
 
 
-def svc_spawn_deferred(reinstall, popen=subprocess.Popen):
+def svc_spawn_deferred(reinstall, popen=subprocess.Popen, restore=""):
     """Run bootout (+ bootstrap) from a detached helper that outlives this process (launchd SIGTERMs us).
 
     The helper boots out the legacy com.aitracker.server target first: when this process is the
-    old service, that bootout has to happen here, after the reply, not inline.
+    old service, that bootout has to happen here, after the reply, not inline. With restore (a
+    `.bob-bak` path from the automatic re-registration) it also guards the new job: the legacy
+    plist is restored and bootstrapped if com.bob.server will not bootstrap, so the service is
+    never left with no job at all. Without restore the helper is exactly the historical one.
     """
-    popen(["/bin/sh", "-c",
-           'sleep 1; launchctl bootout "$1"; launchctl bootout "$2"; '
-           '[ -z "$4" ] || launchctl bootstrap "$3" "$4" '
-           '|| { sleep 2; launchctl bootstrap "$3" "$4"; }',
-           "sh", "gui/%d/%s" % (os.getuid(), LEGACY_SVC_LABEL), _svc_target(),
-           "gui/%d" % os.getuid(), svc_plist_path() if reinstall else ""],
+    if restore:
+        script = ('sleep 1; launchctl bootout "$1"; launchctl bootout "$2"; '
+                  'if launchctl bootstrap "$3" "$4" || { sleep 2; launchctl bootstrap "$3" "$4"; }; then '
+                  'rm -f "$5"; '
+                  'else mv -f "$5" "${5%.bob-bak}" && launchctl bootstrap "$3" "${5%.bob-bak}"; fi')
+    else:
+        script = ('sleep 1; launchctl bootout "$1"; launchctl bootout "$2"; '
+                  '[ -z "$4" ] || launchctl bootstrap "$3" "$4" '
+                  '|| { sleep 2; launchctl bootstrap "$3" "$4"; }')
+    argv = ["/bin/sh", "-c", script,
+            "sh", "gui/%d/%s" % (os.getuid(), LEGACY_SVC_LABEL), _svc_target(),
+            "gui/%d" % os.getuid(), svc_plist_path() if reinstall else ""]
+    if restore:
+        argv.append(restore)
+    popen(argv,
           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
           close_fds=True, start_new_session=True)
 
@@ -436,6 +458,48 @@ def svc_baked():
         return int(env["PORT"]), env["HOST"]
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def legacy_service_pending():
+    """True when this process should move the pre-rename LaunchAgent onto com.bob.server:
+    macOS, not a test run, running AS the service, a legacy com.aitracker.server plist whose
+    WorkingDirectory is this checkout, and no com.bob.server plist yet. Read-only."""
+    if sys.platform != "darwin" or _under_test() or not config.SERVICE:
+        return False
+    legacy = dict(_legacy_plists())[LEGACY_SVC_LABEL]
+    if not os.path.isfile(legacy) or os.path.lexists(svc_plist_path()):
+        return False
+    try:
+        with open(legacy, "rb") as f:
+            wd = plistlib.load(f).get("WorkingDirectory")
+        return bool(wd) and os.path.realpath(wd) == os.path.realpath(_root())
+    except Exception:
+        return False
+
+
+def reregister_legacy_service(port, host, run=subprocess.run, popen=subprocess.Popen):
+    """Move a pre-rename com.aitracker.server job onto com.bob.server, once, at start.
+
+    {"action": "skipped"|"reregistered"|"failed", "reason": str}; never raises. The legacy
+    plist is renamed to `.bob-bak` (never deleted); the detached helper restores and
+    bootstraps it if the new job will not bootstrap. A refusal (temp python, linked worktree,
+    non-loopback HOST) touches nothing: the legacy job keeps running through the aitracker
+    alias, and the next start retries.
+    """
+    try:
+        if not legacy_service_pending():
+            return {"action": "skipped", "reason": "no legacy com.aitracker.server for this checkout"}
+        legacy = dict(_legacy_plists())[LEGACY_SVC_LABEL]
+        rc = svc_install(port, host, run, legacy_backup=True)
+        if rc == 3:
+            svc_spawn_deferred(True, popen, restore=legacy + ".bob-bak")
+            return {"action": "reregistered", "reason": "com.bob.server installed"}
+        if rc == 2:
+            return {"action": "skipped",
+                    "reason": _svc_refusal(host) or "the service install was refused"}
+        return {"action": "failed", "reason": "svc_install returned %s" % rc}
+    except Exception as e:
+        return {"action": "failed", "reason": "%s: %s" % (type(e).__name__, e)}
 
 
 def svc_status(run=subprocess.run):

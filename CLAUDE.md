@@ -11,6 +11,7 @@ bob/            the Python package
   cli.py server.py page.py registry.py store.py overview.py util.py config.py
   providers/base.py providers/claude.py providers/auggie.py
   web/index.html app.css app.js        the SPA as real files (inlined at serve time by page.py)
+aitracker/       pre-rename alias -> bob (lets old installs' Update and plists run Bob)
 tests/test_selfcheck.py                 the self-check, as stdlib unittest
 scripts/bundle.py                       make bundle -> dist/bob.py (standalone single file)
 pyproject.toml  Makefile  README.md
