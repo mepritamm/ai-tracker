@@ -92,6 +92,8 @@ If you used this dashboard before it was renamed to Bob, your saved state (the O
 2. Migrate the state into `bob/`: `python3 -m bob --migrate-state`.
 3. Reinstall the service from the new checkout: `make service-reinstall`.
 
+On every start Bob also checks for old-name leftovers: it removes its own (orphaned bytecode, the old search index once `bob/index.db` exists, old logs after a 7-day grace) and lists anything only you can change — with the exact command — in Setup status.
+
 ## View it on your phone or tablet
 
 Locally it's just `make serve` (localhost, no tunnel, no login). To reach it from a phone, pick a connectivity option — a free **Cloudflare tunnel** (`make tunnel`; works through most corporate firewalls where ngrok/Tailscale are blocked), a private **Tailscale** mesh, an **ngrok** tunnel, or your **LAN** — then install it as a home-screen app (fullscreen, responsive phone/tablet layout) and require a password with `BOB_AUTH`. It's all opt-in — the tracker stays localhost-only until you choose one.

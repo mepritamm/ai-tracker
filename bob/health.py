@@ -11,6 +11,7 @@ TTL = 60.0
 _LOCK = threading.Lock()
 _CACHE = {'at': 0.0, 'value': None}
 _SERVICE = None
+_SERVICE_WATCH = None
 _RETENTION = None
 _AGENT_AVAILABLE = {}
 MANAGED_SETTINGS = '/Library/Application Support/ClaudeCode/managed-settings.json'
@@ -21,6 +22,18 @@ def note_service(status):
     global _SERVICE
     with _LOCK:
         _SERVICE = {k: status.get(k) for k in ('supported', 'installed', 'loaded', 'error')}
+        _CACHE['value'] = None
+
+
+def note_service_watch(status):
+    global _SERVICE_WATCH
+    clean = {}
+    if isinstance(status, dict):
+        for label, row in status.items():
+            if isinstance(row, dict):
+                clean[str(label)] = {k: row.get(k) for k in ("ok", "state", "detail")}
+    with _LOCK:
+        _SERVICE_WATCH = clean
         _CACHE['value'] = None
 
 
@@ -208,9 +221,36 @@ def checks(now=None):
                               '%d sessions at risk of cleanup.' % risk if risk is not None else '', 'Server')
         if risk == 0 and unknown:
             retention_row['detail'] = '%d sessions have unknown retention.' % unknown
+        watch = _SERVICE_WATCH
+        if watch is not None:
+            bad = {k: v for k, v in watch.items() if not v.get('ok')}
+            detail = '; '.join('%s: %s' % (k, (v or {}).get('state') or '') for k, v in watch.items())
+            rows.append(_item('service-watch', not bad, 'Background job watch',
+                              detail or 'Jobs are healthy.', 'Server', optional=not bad))
         rows.append(retention_row)
         rows.append(_index_row(idx))
         usage = sys.modules.get('bob.usage_acc')
         rows.append(_usage_row(usage.status() if usage is not None else None))
+        rs = sys.modules.get("bob.rename_sweep")
+        if rs is not None:
+            s = rs.summary()
+            if s is not None:
+                action = s.get("action") or []
+                required = int(s.get("required_action") or 0)
+                cleaned = int(s.get("cleaned") or 0)
+                if not action:
+                    rows.append(_item('rename', True, 'Rename leftovers',
+                                      'No old-name leftovers.', None))
+                else:
+                    row = _item('rename', False if required else True, 'Rename leftovers',
+                                'Cleaned %d old-name items; %d need your action.' % (cleaned, len(action)),
+                                None, optional=not required)
+                    row['fix'] = {'kind': 'commands', 'items': [
+                        ({'title': i.get('title') or '', 'command': i['command']}
+                         if i.get('command')
+                         else {'title': i.get('title') or '',
+                               'dialog': (i.get('fix') or {}).get('dialog') or 'Server'})
+                        for i in action]}
+                    rows.append(row)
         _CACHE = {'at': now, 'value': rows}
         return [dict(x, fix=dict(x['fix']) if x['fix'] else None) for x in rows]

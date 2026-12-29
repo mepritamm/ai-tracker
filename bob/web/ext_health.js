@@ -62,6 +62,36 @@
             }
           }));
         }
+        if (item.fix && item.fix.kind === 'commands') {
+          var box = document.createElement('div');
+          box.hidden = true;
+          (item.fix.items || []).forEach(function (entry) {
+            var line = document.createElement('div');
+            var label = document.createElement('span');
+            label.textContent = entry.title || '';
+            line.appendChild(label);
+            if (entry.command) {
+              var code = document.createElement('code');
+              code.textContent = entry.command;
+              line.appendChild(code);
+              line.appendChild(healthButton('Copy', function () {
+                if (typeof navigator !== 'undefined' && navigator.clipboard &&
+                    typeof navigator.clipboard.writeText === 'function') {
+                  navigator.clipboard.writeText(entry.command);
+                }
+              }));
+            } else if (entry.dialog) {
+              line.appendChild(healthButton('Fix', function () {
+                if (window.UI && window.UI.nav && typeof window.UI.nav.open === 'function') {
+                  window.UI.nav.open('config', {section: entry.dialog});
+                }
+              }));
+            }
+            box.appendChild(line);
+          });
+          row.appendChild(healthButton('Show', function () { box.hidden = !box.hidden; }));
+          row.appendChild(box);
+        }
         root.appendChild(row);
       });
       root.appendChild(healthButton('Dismiss', function () { dismissed = true; mount(); }));

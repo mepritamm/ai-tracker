@@ -85,7 +85,7 @@ class IndexAvailabilityTest(unittest.TestCase):
              mock.patch.object(tindex, '_STATE', dict(tindex._STATE)), \
              mock.patch.object(tindex, 'available', return_value=(True, '')), \
              mock.patch.object(tindex, 'sweep', side_effect=[RuntimeError('private'), lambda: None]) as sweep, \
-             mock.patch.object(tindex.time, 'sleep', side_effect=[None, StopIteration]), \
+             mock.patch.object(tindex._WAKE, 'wait', side_effect=[None, StopIteration]), \
              mock.patch.object(tindex.threading, 'Thread', FakeThread):
             self.assertTrue(tindex._real_start())
             self.assertEqual(2, sweep.call_count)

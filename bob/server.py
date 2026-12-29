@@ -373,13 +373,31 @@ def _svc_body(this_port, rc=None):
     return st
 
 
-def _autoinstall_thread():
+def _autoinstall_thread(reregistered=False, done=None):
     try:
         r = autoinstall_once()
         if r.get("action") != "skipped":
             print("bob: scheduled scan %s (%s)" % (r.get("action"), r.get("reason")), flush=True)
     except BaseException as e:      # never stop the server over the scheduler
         print("bob: scheduled-scan auto-install failed: %s" % e, flush=True)
+    if done is not None:
+        done.set()
+    schedule = sys.modules.get("bob.schedule")
+    if schedule is None:                 # the standalone bundle has no scheduler
+        return
+    if config.env("SERVICE_WATCH") == "0":
+        return
+    time.sleep(120)
+    first = True
+    while True:
+        schedule = sys.modules.get("bob.schedule")
+        if schedule is not None:
+            try:
+                schedule.watch_once(reregistered=reregistered if first else False)
+            except BaseException as e:
+                print("bob: service-watch failed: %s" % type(e).__name__, flush=True)
+        first = False
+        time.sleep(schedule.SERVICE_WATCH_INTERVAL if schedule is not None else 1800)
 
 
 def _load_config_strict():
@@ -1767,6 +1785,7 @@ def _on_sigterm(signum, frame):
 
 
 MIGRATE_LOCK_WAIT = 150   # s to wait for a pre-rename pending scan (its own bound is 120 s + slack)
+_MIGRATION_MOVED_INDEX = False   # A1: this start's migration moved aitracker/index.db -> bob/index.db
 
 
 def _run_state_migration():
@@ -1803,12 +1822,14 @@ def _auto_migrate_state():
     """First start after the rename: move <repo>/aitracker/ state into bob/ before config.json
     is applied or anything binds. Never raises; a refusal (a live old port, a pre-rename pending
     scan still running after MIGRATE_LOCK_WAIT) is logged and retried at the next start."""
+    global _MIGRATION_MOVED_INDEX
+    _MIGRATION_MOVED_INDEX = False
     try:
         if not config.legacy_state_pending():
-            return
+            return "none"
         schedule = sys.modules.get("bob.schedule")     # bundler-safe lookup, same style as bob.models
         if schedule is None or schedule._under_test():
-            return
+            return "none"
         lock = os.path.join(os.path.expanduser("~"), ".ai-tracker-pending.lock")
         if os.path.exists(lock):
             # An old-code pending run still in memory holds this flock; its state files are
@@ -1826,14 +1847,16 @@ def _auto_migrate_state():
                             if time.monotonic() >= deadline:
                                 print("bob: state migration deferred: a pre-rename pending scan "
                                       "is still running", file=sys.stderr, flush=True)
-                                return
+                                return "deferred"
                             time.sleep(1)
                     fcntl.flock(fh, fcntl.LOCK_UN)
             except (OSError, ImportError):
                 pass
         rows = _run_state_migration()
         if rows is None:
-            return                      # another Bob is migrating; skip this start
+            return "busy"               # another Bob is migrating; skip this start
+        if any(name == "index.db" and action == "moved" for name, action in rows):
+            _MIGRATION_MOVED_INDEX = True
         for name, action in rows:
             print("bob: state %-24s %s" % (name, action), file=sys.stderr, flush=True)
         if any(name in ("config.json", "mix.json") and action == "moved"
@@ -1845,9 +1868,13 @@ def _auto_migrate_state():
                         row.get("path"),
                         "re-baked" if row.get("ok") else "skipped: %s" % row.get("error")),
                         file=sys.stderr, flush=True)
+        if any(action.startswith("refused:") for _name, action in rows):
+            return "refused"
+        return "migrated"
     except Exception as e:
         print("bob: state migration failed: %s: %s" % (type(e).__name__, e),
               file=sys.stderr, flush=True)
+        return "failed"
 
 
 def _auto_reregister_service(port, host):
@@ -1889,9 +1916,10 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
         os.environ["BOB_SERVICE_PID"] = str(os.getpid())
     # Both bridges run before config.json is applied and before the bind. The old image's
     # listening socket died at exec, so the port guard sees a genuinely free port.
-    _auto_migrate_state()
+    migrate_status = _auto_migrate_state()
+    rereg = None
     if service:
-        _auto_reregister_service(port, host)
+        rereg = _auto_reregister_service(port, host)
     # Fold in any config.json overrides left over from a previous run (LIVE_WINDOW/
     # TERM_RENDERER/MAX_TERMS/TERMINAL are plain module globals seeded from env/default at
     # config.py's own import time -- see its module comment -- so a pre-existing config.json
@@ -1921,8 +1949,23 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     notify = sys.modules.get("bob.notify")
     if notify is not None:
         notify.start()
+    autoinstall = None
+    autoinstall_done = None
     if config.env("SCHEDULER_AUTOINSTALL") != "0":
-        threading.Thread(target=_autoinstall_thread, name="sched-autoinstall", daemon=True).start()
+        autoinstall_done = threading.Event()
+        autoinstall = threading.Thread(
+            target=_autoinstall_thread,
+            args=(bool(rereg and rereg.get("action") == "reregistered"), autoinstall_done),
+            name="sched-autoinstall", daemon=True)
+        autoinstall.start()
+    rs = sys.modules.get("bob.rename_sweep")     # bundler-safe lookup; the bundle has no sweep
+    if rs is not None:
+        threading.Thread(
+            target=rs.run_at_start,
+            kwargs={"reregistered": bool(rereg and rereg.get("action") == "reregistered"),
+                    "migration": migrate_status, "autoinstall": autoinstall_done,
+                    "migration_moved_index": _MIGRATION_MOVED_INDEX},
+            name="rename-sweep", daemon=True).start()
     if service:
         print("tunnel autostart skipped in service mode", flush=True)
     else:

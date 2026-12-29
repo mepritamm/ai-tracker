@@ -48,6 +48,7 @@ _RECLAIM_S = 60  # two sweeps: soon enough once the other copy exits, no rebuild
 _OURS = None  # (path, time.time()) when this process last saw the index at SCHEMA
 
 _INTERVAL = 30
+_WAKE = threading.Event()
 _LOCK = threading.Lock()
 DB_LOCK = threading.Lock()
 _STARTED = False
@@ -526,6 +527,12 @@ def status():
     return dict(_STATE)
 
 
+def wake():
+    """Shorten the worker's current wait. No-op before start() (its first loop sweeps at once)."""
+    if _STARTED:
+        _WAKE.set()
+
+
 def start():
     global _STARTED
     if _STARTED or fcntl is None:
@@ -547,7 +554,8 @@ def start():
                 _SWEEP_LOG.after(status(), started)
             except Exception:
                 pass  # a logging bug must never stop the worker
-            time.sleep(_INTERVAL)
+            _WAKE.wait(_INTERVAL)
+            _WAKE.clear()
 
     threading.Thread(target=run, name='tindex', daemon=True).start()
     return True

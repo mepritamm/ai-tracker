@@ -188,7 +188,7 @@ class MigrateFixture(unittest.TestCase):
         self.assertFalse(os.path.lexists(os.path.join(self.old, ".bob-migrated")))
         self.assertFalse(os.path.lexists(os.path.join(self.old, "gateway-settings")))
 
-    def test_successful_migration_removes_only_orphaned_legacy_bytecode(self):
+    def test_successful_migration_leaves_bytecode_for_the_sweep(self):
         self._write_old("__init__.py", "")
         self._write_old("__main__.py", "")
         self._write_old("config.json", "{}")
@@ -204,21 +204,56 @@ class MigrateFixture(unittest.TestCase):
         rows = dict(config.migrate_state())
         self.assertEqual(rows["config.json"], "moved")
         cache = os.path.join(self.old, "__pycache__")
-        self.assertTrue(os.path.isfile(os.path.join(cache, "__init__.cpython-311.pyc")))
-        self.assertTrue(os.path.isfile(os.path.join(cache, "__main__.cpython-311.pyc")))
+        # migrate_state() no longer purges bytecode; the sweep owns that path.
+        for name in ("__init__.cpython-311.pyc", "__main__.cpython-311.pyc",
+                     "server.cpython-311.pyc", "cli.cpython-311.pyc", "notes.txt"):
+            self.assertTrue(os.path.isfile(os.path.join(cache, name)), name)
+        self.assertTrue(os.path.islink(os.path.join(cache, "linked.cpython-311.pyc")))
+        self.assertTrue(os.path.isfile(outside))
+
+        from bob import rename_sweep
+        home = os.path.join(self.tmp.name, "home")
+        agents = os.path.join(home, "Library", "LaunchAgents")
+        logs = os.path.join(home, "Library", "Logs")
+        tdir = os.path.join(self.tmp.name, "t")
+        for d in (home, agents, logs, tdir):
+            os.makedirs(d, exist_ok=True)
+        roots = rename_sweep.Roots(
+            os.path.dirname(config._HERE), config._HERE, self.old,
+            home, agents, logs, tdir, os.getuid(),
+            tmp_root=os.path.join(self.tmp.name, "tmproot"),
+            uv_tools=os.path.join(self.tmp.name, "uv"),
+            localappdata=os.path.join(self.tmp.name, "local"),
+            report_file=os.path.join(self.new, "rename_sweep.json"))
+        with mock.patch("bob.models._cached", lambda: []):
+            report = rename_sweep.check(roots)
+            rename_sweep.sweep(roots, report)
         self.assertFalse(os.path.exists(os.path.join(cache, "server.cpython-311.pyc")))
         self.assertFalse(os.path.exists(os.path.join(cache, "cli.cpython-311.pyc")))
+        self.assertTrue(os.path.isfile(os.path.join(cache, "__init__.cpython-311.pyc")))
+        self.assertTrue(os.path.isfile(os.path.join(cache, "__main__.cpython-311.pyc")))
         self.assertTrue(os.path.isfile(os.path.join(cache, "notes.txt")))
         self.assertTrue(os.path.islink(os.path.join(cache, "linked.cpython-311.pyc")))
         self.assertTrue(os.path.isfile(outside))
-        # a symlinked __pycache__ is never traversed
+
+        # a symlinked __pycache__ is never traversed by the sweep either
         other = os.path.join(self.tmp.name, "other")
         os.makedirs(other)
         real_cache = os.path.join(self.tmp.name, "real-cache")
         os.makedirs(real_cache)
         _write(os.path.join(real_cache, "server.cpython-311.pyc"), "orphan")
         os.symlink(real_cache, os.path.join(other, "__pycache__"))
-        self.assertEqual(config._purge_orphan_pycache(other), [])
+        other_roots = rename_sweep.Roots(
+            os.path.dirname(config._HERE), config._HERE, other,
+            home, agents, logs, tdir, os.getuid(),
+            tmp_root=os.path.join(self.tmp.name, "tmproot"),
+            uv_tools=os.path.join(self.tmp.name, "uv"),
+            localappdata=os.path.join(self.tmp.name, "local"),
+            report_file=os.path.join(self.new, "rename_sweep.json"))
+        with mock.patch("bob.models._cached", lambda: []):
+            other_report = rename_sweep.check(other_roots)
+            rename_sweep.sweep(other_roots, other_report)
+        self.assertTrue(os.path.islink(os.path.join(other, "__pycache__")))
         self.assertTrue(os.path.isfile(os.path.join(real_cache, "server.cpython-311.pyc")))
 
     def test_half_migrated_completes_and_repairs_the_link(self):
@@ -722,7 +757,8 @@ class OldVersionRehearsalTests(unittest.TestCase):
             PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
             TRACKER_PENDING_INTERVAL="off", TRACKER_SCHEDULER_AUTOINSTALL="0",
             BOB_PENDING_INTERVAL="off", BOB_SCHEDULER_AUTOINSTALL="0",
-            BOB_NO_BROWSER="1", TRACKER_NO_BROWSER="1", BOB_LOG_STAMP="0")
+            BOB_NO_BROWSER="1", TRACKER_NO_BROWSER="1", BOB_LOG_STAMP="0",
+            BOB_RENAME_SWEEP_TMP_ROOT=self.tmp.name, TMPDIR=self.tmp.name)
         env.update(extra)
         return env
 

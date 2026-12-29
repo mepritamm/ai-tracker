@@ -178,3 +178,110 @@ Pattern: `git grep -nIiE 'aitracker|ai-tracker|ai session tracker|ai tracker|tra
   symlinked `.pyc` is followed), and nothing else. One test was added to
   `tests/test_bob_update_bridge.py` (not run, per the instruction); the state-migration
   exception in `conventions.md` now states exactly this.
+
+## Runtime check + sweep (2026-12-29)
+
+Branch `chore/bob-update-bridge`, on top of `d69606c`. Implements
+`reports/bob-runtime-sweep-plan.md` (base plan) plus Amendment 1's A1 (indexer wake),
+A2 (log format) and A4 (service watch). The amendment's A3 user-file rewrite class was
+**not** implemented: it appeared in the plan file mid-run and conflicts with the user's
+binding decision (3) — shell profiles, `~/.claude/CLAUDE.md`, `~/.claude/rules/*.md` and
+`.git/config` are read for file:line reports only and never edited — and with the base
+plan's rule that user-owned files outside the app are report-only. `skill-link`,
+`local-skill-dir`, `claude-md`, `shell-profile` and `git-remote` therefore stay `user`
+items with their exact commands; `_safe_rewrite`, the `edit` class and the user-file
+exception were not added.
+
+### What landed
+
+- `bob/rename_sweep.py` (new): one read-only CHECK over the exact-path inventory, then a
+  SWEEP that acts only on the check's `auto`/`update` items. Classes:
+  - **auto**: `pyc` (top-level and `providers/__pycache__`, source-absent only), `husk`
+    (empty dirs, bottom-up, with a second pass after pyc removal), `old-index`,
+    `legacy-pending`, `legacy-server-dup`, `legacy-server-bak`, `old-logs`, `old-lock`,
+    `old-bundle`, `old-tmp`.
+  - **update**: `wrapper-keycmd` (re-bakes through `models._upgrade_created()`), `moved-root`
+    (`last_terms.json` / `mix.json` `sessions[*].cwd`).
+  - **user** (read-only, with exact commands): `kept-state`, `skill-link`,
+    `local-skill-dir`, `claude-md`, `shell-profile`, `git-remote`, `launch-json`,
+    `uv-tool`, `projects-slug`, `foreign-legacy-plist`, `wrapper-edited`,
+    `reregister-failed`.
+  - **keep**: alias files, `.bob-migrated`, the `gateway-settings` symlink, the opt-out
+    marker, `*.ai-tracker.bak` and `litellm.yaml.ai-tracker.bak`.
+- Two phases share one item shape; every auto/update item carries a
+  `[dev, ino, size, mtime_ns]` signature that the sweep re-checks before acting. Check
+  uses lstat/listdir/readlink and bounded reads only — no subprocess, no socket, no write.
+  Sweep re-applies the guards (live-port probes, `sched_status`, `launchctl print`,
+  plist/WorkingDirectory checks) and logs one line per action/failure.
+- **Bug fixed:** `com.aitracker.pending` is now removed when `com.bob.pending` is already
+  installed. `autoinstall_once()` returns `present` without touching the legacy job; the
+  sweep's `legacy-pending` classifier finds it and `_remove_legacy_jobs` removes it. The
+  A4 watcher also repairs pending drift through the existing `sched_install`.
+- **pyc cleanup folded in:** `_purge_orphan_pycache` was removed from `config.migrate_state()`;
+  the sweep owns it (same source-absent/regular-file/no-symlink rules, now also covering
+  `aitracker/providers/__pycache__`). `migrate_state()` deletes nothing.
+- **Gating:** `server.run()` starts the `rename-sweep` thread after bind, next to
+  `sched-autoinstall`. It runs only when migration was `none`/`migrated`, the start did not
+  re-register the service, `legacy_state_pending()` is false, `BOB_RENAME_SWEEP != 0`, the
+  check has auto/update items, and `bob/migrate.lock` is free. It never blocks or fails
+  startup/update; failures are one stderr line each.
+- **A1 indexer wake:** `bob/tindex.py` gained `_WAKE`/`wake()`; the worker waits on the event
+  instead of `time.sleep`, so cadence is unchanged unless woken. `run_at_start` wakes it once
+  after an `old-index` removal or a migration that moved `index.db`. The autoinstall thread
+  now signals a `done` event after `autoinstall_once()`, so the sweep waits for the install
+  decision rather than the watcher's 120 s first sleep.
+- **A2 log format:** `bob: rename-sweep <id> <action> <path>`; old-log deletions include
+  `(<size> bytes)`; `recent` entries carry `path`.
+- **A4 service watch:** `bob/schedule.py` `watch_once()` checks `com.bob.pending` and
+  `com.bob.server` (plist shape, WorkingDirectory, log paths, loaded state), repairs only
+  through `sched_install`/`svc_install`, never installs a server job that was never
+  installed, never calls `svc_spawn_deferred`, never boots out the job it is, and does
+  nothing while bridge files (`.bob-bak`, `.failed`, legacy server plist) exist. Rate limited
+  to one repair per job per hour and three per 24 h in `bob/service_watch.json` (0600);
+  past the limit it reports `repair paused`. `_autoinstall_thread` runs
+  `autoinstall_once()` first (unchanged), then watches after 120 s and every
+  `SERVICE_WATCH_INTERVAL` (1800 s), with `BOB_SERVICE_WATCH=0` as the kill switch.
+- **Setup status:** `health.checks()` gains a `rename` row (only once a check exists) with
+  `Cleaned N old-name items; M need your action.` and `fix.kind = "commands"` (each command
+  or a Models/Server dialog), and a `service-watch` row. `ext_health.js` renders a Show
+  toggle with Copy buttons; `help_state.py` needs no change (it reads health rows).
+  `help_content.py` gained `stay-current.rename` and `keep-running.watch`. `/api/health`
+  stays local-only.
+- **CLI:** `--migrate-state` appends sweep rows; new read-only `--rename-check`.
+- **Docs/state:** `.gitignore` gained `bob/rename_sweep.json` and
+  `bob/service_watch.json`; README's "Upgrading from ai-tracker" notes the automatic
+  cleanup; `conventions.md` gained the stale-name exception, the watcher paragraph and the
+  `tindex.wake()` sentence.
+
+### Tests written (not run, per instruction)
+
+`tests/test_rename_sweep.py`, `tests/test_rename_sweep_edit.py`,
+`tests/test_service_watch.py`, `tests/test_tindex_wake.py`, plus the retargeted pycache test
+in `tests/test_bob_update_bridge.py`, the selfcheck assertion in `tests/test_selfcheck.py`,
+the commands-toggle render test in `tests/test_health.py`, and the cadence update in
+`tests/test_tindex.py`. All fixtures are temp-dir hermetic; the guards wrap
+`os.unlink/remove/rmdir/replace`, `shutil.rmtree`, and `subprocess.run/Popen`, and
+`test_rename_sweep_edit.py` / `test_service_watch.py` use temp HOME/roots. No test touches
+the real `~/.claude`, `~/Library/LaunchAgents`, `~/Library/Logs`, shell profiles or real
+wrappers.
+
+### Verification
+
+No tests, selfcheck, server or gate were run (explicit instruction). Every changed Python
+file was `ast.parse`-checked; `bob/schedule.py` was also checked to contain no indented
+relative import, so the standalone bundle stays free of `from .` (the watcher is
+package-only and `sys.modules.get("bob.schedule")` is None in the bundle).
+
+### Deviations from the plan
+
+- A3 (user-file `edit` class, `_safe_rewrite`, skill re-link/copy, CLAUDE.md/rules/shell
+  profile/git-remote rewrites) is **not implemented** for the reason above; those items
+  remain report-only. A3's `tindex.wake()` (A1) and log format (A2) are implemented.
+- `run_at_start` waits on a `threading.Event` set after `autoinstall_once()` rather than
+  joining the (now long-lived) sched-autoinstall thread.
+- `rename_sweep` uses roots-based port probes instead of
+  `config._listening_state_port`, so tests never connect to the real checkout's port.
+- `husk` is classified only when empty at check time; a second husk pass in the same
+  sweep removes directories emptied by the pyc action.
+- The `rename` Setup row is absent until the first check (rather than an `ok: None`
+  placeholder), so the existing "healthy setup" health test stays green.

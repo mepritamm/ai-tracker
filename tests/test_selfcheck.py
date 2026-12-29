@@ -1935,3 +1935,38 @@ class OpenRouterTierSelfcheck(unittest.TestCase):
         _acct_orm_classify(keyrows, list(pub.values()) + keyrows, by_id)
         self.assertEqual([(r["id"], r["tier"]) for r in keyrows],
                          [("openai/gpt-6.3-astra", "opus"), ("~openai/astra-latest", "opus")])
+
+
+class RenameSweepSelfCheck(unittest.TestCase):
+    def test_one_orphan_legacy_pyc_is_one_auto_item(self):
+        from bob import rename_sweep
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "ai-tracker")
+            pkg = os.path.join(repo, "bob")
+            legacy = os.path.join(repo, "aitracker")
+            home = os.path.join(tmp, "home")
+            agents = os.path.join(home, "Library", "LaunchAgents")
+            logs = os.path.join(home, "Library", "Logs")
+            tdir = os.path.join(tmp, "t")
+            for d in (pkg, legacy, agents, logs, tdir):
+                os.makedirs(d, exist_ok=True)
+            with open(os.path.join(pkg, "__init__.py"), "w"):
+                pass
+            with open(os.path.join(legacy, "__init__.py"), "w"):
+                pass
+            os.makedirs(os.path.join(legacy, "__pycache__"))
+            with open(os.path.join(legacy, "__pycache__",
+                                   "server.cpython-311.pyc"), "w"):
+                pass
+            roots = rename_sweep.Roots(
+                repo, pkg, legacy, home, agents, logs, tdir, os.getuid(),
+                tmp_root=os.path.join(tmp, "tmproot"),
+                uv_tools=os.path.join(tmp, "uv"),
+                localappdata=os.path.join(tmp, "local"),
+                report_file=os.path.join(pkg, "rename_sweep.json"))
+            with mock.patch("bob.models._cached", lambda: []):
+                report = rename_sweep.check(roots)
+        autos = [i for i in report["items"] if i.get("cls") == "auto"]
+        self.assertEqual(len(autos), 1, autos)
+        self.assertTrue(autos[0]["id"].startswith("pyc:"), autos[0])
+        self.assertTrue(autos[0]["id"].endswith("server.cpython-311.pyc"), autos[0])

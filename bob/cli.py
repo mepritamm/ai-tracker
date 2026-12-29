@@ -4,6 +4,7 @@ import os
 import sys
 
 from . import __version__, config
+from . import rename_sweep
 from .server import run, _port_busy
 from .pending import cli_main
 from .store import secure_config_file
@@ -18,7 +19,9 @@ Usage: bob [--serve | --selfcheck | --version | --help]
        bob [--install-service | --reinstall-service | --uninstall-service | --service-status]   (macOS LaunchAgent)
        bob --pending [--dry-run] [--json] [--if-due] [--install-scheduler] [--uninstall-scheduler] [--scheduler-status]
        bob --migrate-state   move app state from the pre-rename package dir into bob/ (never overwrites),
-                             then re-bake every tracker-created wrapper's key command
+                             then re-bake every tracker-created wrapper's key command and sweep
+                             old-name leftovers
+       bob --rename-check    read-only report of old-name leftovers; changes nothing
 Env:   PORT          (default 8790)
        HOST          bind address (default 127.0.0.1; use 0.0.0.0 for LAN/Tailscale access)
        BOB_AUTH  "user:pass" to require HTTP Basic Auth on every route (default off)
@@ -251,8 +254,17 @@ def main():
         for row in rebaked:
             print("bob: wrapper %-38s %s" % (
                 row["path"], "re-baked" if row["ok"] else "skipped: " + row.get("error", "")))
-        if not rows and not rebaked:
+        rs = sys.modules.get("bob.rename_sweep")
+        swept = rs.run_cli() if rs is not None else []
+        if not rows and not rebaked and not swept:
             print("bob: no legacy state to migrate")
+        return
+    if "--rename-check" in sys.argv:
+        rs = sys.modules.get("bob.rename_sweep")
+        if rs is None:
+            print("bob: rename check unavailable in this build")
+        else:
+            rs.run_cli(check_only=True)
         return
     if "--pending" in sys.argv:
         sys.exit(cli_main(sys.argv[1:]))

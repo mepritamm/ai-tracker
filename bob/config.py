@@ -113,6 +113,11 @@ LAST_TERMS_FILE = os.path.join(_HERE, "last_terms.json")
 # terminal. Written only by term_vt via store.record_login; read live (GET /api/claude/auth).
 LAST_LOGIN_FILE = os.path.join(_HERE, "last_login.json")
 
+# {"v", "swept": {...}} -- the rename sweep's report + cumulative counters. Written only by
+# rename_sweep through store._update_json; app-owned, gitignored, deliberately NOT in
+# _STATE_FILES (a fresh install must not migrate or carry it).
+RENAME_SWEEP_FILE = os.path.join(_HERE, "rename_sweep.json")
+
 # Model picker (models.py). MIX_FILE = {"sessions": {sid: {wrapper, roles, ...}}, "created": {...}}: the launch
 # record that keeps a session's wrapper + role models across resume; written only by models.py through
 # store._update_json, read live. WRAPPER_BIN_DIR / WRAPPER_CONFIG_ROOT are where a tracker-created wrapper and its
@@ -1281,40 +1286,6 @@ def _move_index_cache(old, rows):
             rows.append((name, "moved"))
 
 
-def _purge_orphan_pycache(old):
-    """Delete orphaned bytecode from the pre-rename package's __pycache__.
-
-    After the rename `old` keeps only the tracked __init__.py/__main__.py alias files, so
-    every other module's bytecode is orphaned. Removes only `<old>/__pycache__/*.pyc` whose
-    source module no longer exists in `old`, and only regular files, never through a
-    symlink; nothing else in the directory is touched. Returns (name, action) rows.
-    """
-    cache = os.path.join(old, "__pycache__")
-    if os.path.islink(cache) or not os.path.isdir(cache):
-        return []
-    try:
-        names = sorted(os.listdir(cache))
-    except OSError:
-        return []
-    rows = []
-    for name in names:
-        if not name.endswith(".pyc"):
-            continue
-        path = os.path.join(cache, name)
-        if os.path.islink(path) or not os.path.isfile(path):
-            continue
-        module = name[:-4].split(".")[0]
-        src = os.path.join(old, module + ".py")
-        if os.path.isfile(src) and not os.path.islink(src):
-            continue
-        try:
-            os.unlink(path)
-        except OSError:
-            continue
-        rows.append((os.path.join("__pycache__", name), "removed (orphaned bytecode)"))
-    return rows
-
-
 def migrate_state(include_index=False):
     """Move app-owned state from <repo>/aitracker/ into this package dir.
 
@@ -1376,7 +1347,6 @@ def migrate_state(include_index=False):
         # tracked aitracker/ alias must not grow one just because bob/gateway-settings exists.
         os.symlink(rel, src)
         rows.append(("gateway-settings", "old path symlinked"))
-    rows.extend(_purge_orphan_pycache(old))
     kept = [name for name, action in rows if action == "kept (destination exists)"]
     if kept:
         # Never overwrite a user-authored file, but never let the split be silent either:

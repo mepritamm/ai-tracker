@@ -315,3 +315,47 @@ setImmediate(()=>{
 """
         result = subprocess.run(['node', '-e', script, path], capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commands_toggle_shows_command_and_buttons(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'bob', 'web', 'ext_health.js')
+        script = r"""
+class E {
+  constructor() { this.children=[]; this.className=''; this.events={}; this.hidden=false; this.nextElementSibling=null; this.parentNode=null; this.textContent=''; this.classList={contains:x=>this.className.split(' ').includes(x)}; }
+  setAttribute() {}
+  appendChild(e) { this.children.push(e); return e; }
+  set innerHTML(value) { if (value === '') this.children=[]; }
+  addEventListener(k,f) { this.events[k]=f; }
+  insertBefore(e, n) { this.children.push(e); e.parentNode=this; this.header.nextElementSibling=e; }
+}
+const a=new E(),b=new E(),pa=new E(); pa.header=a; a.parentNode=pa;
+global.opened=null;
+global.window={UI:{nav:{open:(target,args)=>{global.opened=[target,args.section]}}};
+global.document={readyState:'complete',querySelector:s=>s==='main > .hd'?a:b,createElement:()=>new E()};
+global.setInterval=()=>{};
+const row={id:'rename',ok:false,optional:false,title:'Rename leftovers',
+  detail:'Cleaned 3 old-name items; 1 need your action.',
+  fix:{kind:'commands',items:[{title:'Old skill link',command:'rm x && ln -s y z'},
+                              {title:'Service',dialog:'Server'}]}};
+global.fetch=()=>Promise.resolve({ok:true,json:()=>Promise.resolve([row])});
+require(process.argv[1]);
+setImmediate(()=>{
+  const root=a.nextElementSibling;
+  if(!root || root.hidden) throw Error('rename row hidden');
+  const line=root.children[1];
+  if(line.children[0].textContent !== 'Rename leftovers: Cleaned 3 old-name items; 1 need your action.') throw Error('row text missing: '+line.children[0].textContent);
+  if(line.children[1].textContent !== 'Show') throw Error('Show button missing');
+  const box=line.children[2];
+  if(box.hidden !== true) throw Error('commands box starts visible');
+  line.children[1].events.click();
+  if(box.hidden !== false) throw Error('Show did not open the commands');
+  const cmd=box.children[0];
+  if(cmd.children[1].textContent !== 'rm x && ln -s y z') throw Error('command missing: '+cmd.children[1].textContent);
+  if(cmd.children[2].textContent !== 'Copy') throw Error('Copy button missing');
+  const svc=box.children[1];
+  if(svc.children[1].textContent !== 'Fix') throw Error('dialog Fix button missing');
+  svc.children[1].events.click();
+  if(JSON.stringify(global.opened)!=='["config","Server"]') throw Error('wrong dialog target: '+JSON.stringify(global.opened));
+});
+"""
+        result = subprocess.run(['node', '-e', script, path], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
