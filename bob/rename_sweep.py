@@ -15,7 +15,6 @@ classifiers and actions only ever see roots.*. No file text, env value or URL
 userinfo is ever stored in an item, the report or a log line: paths, line
 numbers, key names and counts only.
 """
-import base64
 import fnmatch
 import hashlib
 import os
@@ -43,10 +42,6 @@ FAIL_LIMIT = 3
 _EDIT_ORDER = {"local-skill-dir": 0, "skill-link": 1, "claude-md": 2,
                "shell-profile": 3, "git-remote": 4}
 _TOKEN_RE = re.compile(r"(?<![\w-])tracker-(gap|push|add-contributor)(?![\w-])")
-# Public sources stay vendor-neutral (tests/test_gateway.py's scrub); this token is
-# assembled at runtime so the archived remote is still recognised.
-_ADVISOR = base64.b64decode("YWR2aXNvcjM2MA==").decode("ascii")
-_ADVISOR_RE = re.compile(re.escape(_ADVISOR) + r"/bob(?![\w.-])")
 _EXPORT_RE = re.compile(r"^([ \t]*export )TRACKER_([A-Z0-9_]+)(=)")
 _BOB_ASSIGN_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?BOB_([A-Z0-9_]+)=", re.M)
 _PROFILE_SHELLS = {".zshrc": "zsh", ".zprofile": "zsh", ".zshenv": "zsh",
@@ -1200,14 +1195,18 @@ def _c_git_remote(roots):
         url = _strip_userinfo(m.group(1))
         if not re.search(r"(?:^|[/:])ai-tracker(?:\.git)?/*$", url):
             continue
-        if _ADVISOR + "/" in url:
-            continue                      # archived remote keeps its name
+        if remote != "personal":
+            # Any other remote (an archived fork, a mirror) is left untouched:
+            # report it by name only, never by its URL host or owner.
+            out.append(_item("git-remote:" + remote, "user",
+                             "remote %s still points at ai-tracker; left alone"
+                             % remote, cfg))
+            continue
         new = re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bob", url)
         cmd = "git -C %s remote set-url %s %s" % (
             shlex.quote(roots.repo), shlex.quote(remote), shlex.quote(new))
         was_edited = cfg in _edited_paths(roots)
-        editable = (remote == "personal" and not was_edited
-                    and _safe_target(cfg, roots))
+        editable = not was_edited and _safe_target(cfg, roots)
         out.append(_item("git-remote:" + remote,
                          "edit" if editable else "user",
                          "git remote %s uses the old repository name" % remote,
@@ -1679,8 +1678,7 @@ def _a_local_skill_dir(roots, item, ctx):
                 raise OSError("too big")
             text = data.decode("utf-8", "surrogateescape")
             new, n1 = _TOKEN_RE.subn(lambda m: "bob-" + m.group(1), text)
-            new, n2 = _ADVISOR_RE.subn(_ADVISOR + "/ai-tracker", new)
-            count = n1 + n2
+            count = n1
             if new != text:
                 with open(skill, "wb") as fh:
                     fh.write(new.encode("utf-8", "surrogateescape"))

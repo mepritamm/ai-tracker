@@ -27,8 +27,8 @@ These are invariants, not suggestions. Breaking one is a regression even if the 
    > `<repo>/.claude/skills/tracker-push` and `tracker-add-contributor` to `bob-push` /
    > `bob-add-contributor` when those are missing (copytree with symlinks kept, into a temp dir then
    > renamed), replacing in the copy's `SKILL.md` only the tokens `tracker-push`, `tracker-gap`,
-   > `tracker-add-contributor` and restoring `advisor360/bob` to `advisor360/ai-tracker`, and leaving
-   > the source untouched; in `~/.claude/CLAUDE.md` and `~/.claude/rules/*.md` replace only those three
+   > `tracker-add-contributor`, and leaving the source untouched; in `~/.claude/CLAUDE.md` and
+   > `~/.claude/rules/*.md` replace only those three
    > tokens with their `bob-` forms; in `~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.bashrc`, `~/.bash_profile` and
    > `~/.profile` rewrite only whole lines matching `^\s*export TRACKER_[A-Z0-9_]+=` for the closed
    > set of names `config.env()` reads, changing the `TRACKER_` prefix to `BOB_`, skipping a name whose

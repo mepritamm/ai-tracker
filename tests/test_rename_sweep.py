@@ -987,9 +987,10 @@ class RenameSweepTests(unittest.TestCase):
         cfg = os.path.join(r.repo, ".git", "config")
         write(cfg, '[remote "origin"]\n\turl = git@github.com:acme/ai-tracker.git\n')
         before = _snapshot_path(cfg)
-        item = _item(self.check(r), "git-remote:origin", ("user", "edit"))
-        self.assertIn("remote set-url origin", item["command"])
-        self.assertIn("git@github.com:acme/bob.git", item["command"])
+        item = _item(self.check(r), "git-remote:origin", "user")
+        self.assertEqual(item["title"],
+                         "remote origin still points at ai-tracker; left alone")
+        self.assertIsNone(item["command"])
         self.assertEqual(_snapshot_path(cfg), before)
 
         # a linked worktree's .git FILE + commondir resolves the real config

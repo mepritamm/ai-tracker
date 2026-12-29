@@ -52,7 +52,7 @@ bundle ORDER files, and one direct call of `rename_sweep._c_pyc` on a temp fixtu
 | 7 | `svc_install`/`sched_install`/`svc_spawn_deferred`/`_remove_legacy_jobs` not modified by the amendment | **preserved** | `git diff d69606c..HEAD -- bob/schedule.py` changes only the import and the appended watch block. Against 14041ec their defaults are unchanged: `legacy_backup=False` and `restore=""` take the historical path. |
 | 8 | tindex cadence is 30 s when `wake()` is not called; one worker, same lock and budgets | **preserved** | `bob/tindex.py:557-558` (`_WAKE.wait(_INTERVAL)`). A wake can be lost in the wait→clear race, which costs at most one 30 s interval. |
 | 9 | `/api/health` still local-only; the `service` row unchanged; banner behaviour for existing rows unchanged | **partially broken** | Existing rows are unchanged, but a healthy watch row now keeps the banner visible on every page (M1), and a false crash-loop row turns it red (M2) |
-| 10 | KEEP list: `TRACKER_*` fallback, `AITRACKER_SERVICE_PID`, fences, `.ai-tracker.bak`, the stand-in, the advisor360 remote and its name | **partially broken** | Nothing is acted on, but the sweep tells the user to rename the advisor360 remote (L2) |
+| 10 | KEEP list: `TRACKER_*` fallback, `AITRACKER_SERVICE_PID`, fences, `.ai-tracker.bak`, the stand-in, the example-org remote and its name | **partially broken** | Nothing is acted on, but the sweep tells the user to rename the example-org remote (L2) |
 | 11 | Bundle installs: no sweep, no watcher | **preserved** | `bob/server.py:385-387, 1961`; see section 0 |
 
 **Total: 9 preserved, 2 partially broken.** Two further current behaviours are outside A8 but broken:
@@ -212,15 +212,15 @@ two installs sharing one Mac (H1), and d69606c's orphaned-bytecode rule (H2).
 - **Test:** an old dir with an extra file, no marker, `bob/gateway-settings` present and no link → the
   link is recreated. A pristine stand-in → no link.
 
-### L2 — the sweep advises renaming the advisor360 remote, which is on the KEEP list (Low)
+### L2 — the sweep advises renaming the example-org remote, which is on the KEEP list (Low)
 
 - **Where:** `bob/rename_sweep.py:1090-1126` matches every remote ending in `ai-tracker`. Only
   `personal` is editable; every other remote becomes a user item whose command is
-  `git remote set-url advisor360 …/bob`. The archived advisor360 repository keeps its name
+  `git remote set-url example-org …/bob`. The archived example-org repository keeps its name
   (see `_ADVISOR_RE` restore at `:1572`), so following that command breaks the remote.
-- **Fix direction / way:** skip URLs containing `advisor360/` (put them in the `keep` class), or only
+- **Fix direction / way:** skip URLs containing `example-org/` (put them in the `keep` class), or only
   report remotes named `personal`.
-- **Test:** a git config with an advisor360 remote produces no `git-remote:advisor360` user item.
+- **Test:** a git config with an example-org remote produces no `git-remote:example-org` user item.
 
 ### L3 — the new Setup steps stay "Not checked yet" for good in several setups (Low)
 
@@ -293,7 +293,7 @@ two installs sharing one Mac (H1), and d69606c's orphaned-bytecode rule (H2).
 5. **M3:** ignore `*.lock` in `legacy_state_pending`/`_c_kept_state`, and unlink zero-byte legacy
    locks whose destination exists in `migrate_state`. Add a bridge test.
 6. **L1:** repair the gateway-settings link for a non-pristine old dir without the marker.
-7. **L2:** keep advisor360 remotes out of the git-remote user items.
+7. **L2:** keep example-org remotes out of the git-remote user items.
 8. **L3:** report watch `off`/`unsupported` immediately, and run the watch on its own thread.
 9. **L4:** pop `BOB_AUTH`/`TRACKER_AUTH` in `tests/__init__.py`.
 10. **L5:** wrap the rename block in `health.checks()`.

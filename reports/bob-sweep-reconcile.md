@@ -16,6 +16,6 @@ These cover reviews A (`bob-sweep-review-A.md`) and B (`bob-sweep-review-B.md`).
 8. B-M1: a healthy watch row adds no banner item.
 9. B-M2 (= A-L4): detect a crash loop from `state`/`runs` growth, not a stale exit code; drop `has_state` from the drift test.
 10. B-M3: ignore `*.lock` in the pending and kept-state checks, and unlink zero-byte legacy locks whose destination exists.
-11. Lows, all accepted: A-L1 (backups ≤0600), L2, L3, L5, L6, L7 (`shlex.quote`), L8; HOME patching in `test_rename_sweep.py` setUp; B-L1, L2 (no advisor360 remote items), L3, L4 (pop `BOB_AUTH`/`TRACKER_AUTH` in `tests/__init__.py`), L5, L6.
+11. Lows, all accepted: A-L1 (backups ≤0600), L2, L3, L5, L6, L7 (`shlex.quote`), L8; HOME patching in `test_rename_sweep.py` setUp; B-L1, L2 (no example-org remote items), L3, L4 (pop `BOB_AUTH`/`TRACKER_AUTH` in `tests/__init__.py`), L5, L6.
 
 Preserved, so don't touch: `bob/update.py`, the `run()` order, the bridge re-register and `.failed` handling, `autoinstall_once`, the tindex cadence, and bundle isolation.

@@ -304,7 +304,7 @@ its exact command, so the base plan's fallback is unchanged.
   edit names path, replacement count and backup, never text.
 - **Skills**: `local-skill-dir` copies `tracker-push`/`tracker-add-contributor` into a temp
   dir, replaces only the three `tracker-*` tokens in the copy's `SKILL.md`, reverts the
-  `advisor360/bob` repo slug to `advisor360/ai-tracker`, then renames the temp dir; the
+  `example-org/bob` repo slug to `example-org/ai-tracker`, then renames the temp dir; the
   source is never modified. `skill-link` creates a missing `bob-*` symlink only when its
   target has `SKILL.md`, verifies it resolves, and only then removes the old `tracker-*`
   symlink (which must resolve into this checkout). Existing `bob-*` entries and real
@@ -323,7 +323,7 @@ its exact command, so the base plan's fallback is unchanged.
   `refs/heads/main` sha, at most once per 24 h (`remote_check_at` in
   `bob/rename_sweep.json`, `GIT_TERMINAL_PROMPT=0`, ssh BatchMode, no credential prompt,
   20 s). Only then `git remote set-url personal <new>`; the config is backed up first and
-  its mode restored. Any mismatch/failure keeps the report-only item. The advisor360 remote
+  its mode restored. Any mismatch/failure keeps the report-only item. The example-org remote
   and every other remote are never touched.
 - **Setup**: edits count toward `swept.rewritten`, so the health row's "Cleaned N" includes
   them; refused/failed edits are added to `user_extra` (id `<item>:manual`) and appear in
@@ -331,12 +331,12 @@ its exact command, so the base plan's fallback is unchanged.
 
 Tests added to `tests/test_rename_sweep_edit.py` (fake `HOME`/`USERPROFILE`, fake
 `zsh`/`bash`/`git` on `PATH`, hermetic wrappers): link create-then-remove, existing `bob-*`
-kept, real `tracker-*` dir kept; copy tokens + `advisor360/bob` revert + source
+kept, real `tracker-*` dir kept; copy tokens + `example-org/bob` revert + source
 byte-identical; exact tokens, symlinked rule untouched, 0600/0644 backups, second sweep no
 new backup, hard-linked file refused, concurrent-change skip; export-only profile rewrite
 with the value never logged, duplicate `BOB_` skip, non-export report-only, failing
 `zsh -n` leaves bytes and a manual item; `bash -n` path; git-remote mismatched shas -> no
-`set-url`, matching -> once, advisor360 untouched, 24 h rate limit. No tests, selfcheck,
+`set-url`, matching -> once, example-org untouched, 24 h rate limit. No tests, selfcheck,
 server or gate were run (explicit instruction); changed Python was `ast.parse`-checked only.
 
 ## Sweep review fixes (2026-12-29, reconcile items 1-11)
@@ -390,7 +390,7 @@ changed Python was `ast.parse`-checked and imported only.
     `:1217`, `:1230`, `:1252`, `:1830`); A-L8 `:1638` (stale `.bob-tmp` cleanup) +
     `.gitignore`; HOME patching `tests/test_rename_sweep.py:130`; B-L1
     `bob/config.py:1252` (`_legacy_has_extra`) with test `tests/test_bob_update_bridge.py:285`;
-    B-L2 `bob/rename_sweep.py:1169` (advisor360 remote skipped); B-L3 `bob/server.py:387`,
+    B-L2 `bob/rename_sweep.py:1169` (example-org remote skipped); B-L3 `bob/server.py:387`,
     `:401` (watch on its own thread, immediate `off`/`not supported` row) with test
     `tests/test_health.py:120`; B-L4 `tests/__init__.py:29` (auth env popped); B-L5
     `bob/health.py:256` (rename block guarded) with test `tests/test_health.py:141`; B-L6

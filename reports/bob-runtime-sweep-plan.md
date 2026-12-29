@@ -551,10 +551,10 @@ the rails below; anything a rail refuses falls back to the base plan's `user` it
 | id | Action | Extra rails |
 |---|---|---|
 | `skill-link` (was `user`) | for each of `bob-gap`, `bob-push`, `bob-add-contributor`: when `~/.claude/skills/<new>` does not exist (`lexists` false) and its target dir exists with a `SKILL.md`, `os.symlink(<repo>/.claude/skills/<new>, ~/.claude/skills/<new>)`. Then, and only if `os.path.realpath` of the new link is that dir and it has `SKILL.md`, `os.unlink` the old `~/.claude/skills/tracker-*` **symlink** | the old entry must be a symlink whose `readlink` resolves into `<repo>/.claude/skills/tracker-*` (dangling allowed); a real dir or a link elsewhere is never removed; an existing `bob-*` entry is never replaced |
-| `local-skill-dir` (was `user`) | when `<repo>/.claude/skills/bob-push` (or `bob-add-contributor`) is missing and `tracker-push` (or `tracker-add-contributor`) is a real untracked dir: `shutil.copytree(src, dst + ".bob-tmp", symlinks=True)`, then in the copy's `SKILL.md` replace the exact tokens (`tracker-push`→`bob-push`, `tracker-gap`→`bob-gap`, `tracker-add-contributor`→`bob-add-contributor`), then **revert** `advisor360/bob` (as a whole repo slug, `advisor360/bob(?![\w.-])`) back to `advisor360/ai-tracker` (the archived advisor360 repo keeps its name), then `os.rename` the temp dir to `dst`. The `tracker-*` source dir is left untouched (user-owned; nothing deleted) | source not a symlink, owned by this user; `dst` absent; `SKILL.md*` backups in the source are copied as they are; runs before `skill-link` so the new link has a target |
+| `local-skill-dir` (was `user`) | when `<repo>/.claude/skills/bob-push` (or `bob-add-contributor`) is missing and `tracker-push` (or `tracker-add-contributor`) is a real untracked dir: `shutil.copytree(src, dst + ".bob-tmp", symlinks=True)`, then in the copy's `SKILL.md` replace the exact tokens (`tracker-push`→`bob-push`, `tracker-gap`→`bob-gap`, `tracker-add-contributor`→`bob-add-contributor`), then **revert** `example-org/bob` (as a whole repo slug, `example-org/bob(?![\w.-])`) back to `example-org/ai-tracker` (the archived example-org repo keeps its name), then `os.rename` the temp dir to `dst`. The `tracker-*` source dir is left untouched (user-owned; nothing deleted) | source not a symlink, owned by this user; `dst` absent; `SKILL.md*` backups in the source are copied as they are; runs before `skill-link` so the new link has a target |
 | `claude-md` (was `user`) | `~/.claude/CLAUDE.md` and `~/.claude/rules/*.md`: replace only `(?<![\w-])tracker-(gap\|push\|add-contributor)(?![\w-])` with `bob-\1`, and, only when `moved-root` is active (the checkout dir was renamed), the exact old checkout path string `<parent>/ai-tracker` followed by `/` or end of token with `<repo>` | shared rails; symlinked rules files stay `user` |
 | `shell-profile` (was `user`) | non-comment lines of `~/.zshrc ~/.zprofile ~/.zshenv ~/.bashrc ~/.bash_profile ~/.profile`: replace `\bTRACKER_(<KNOWN>)\b` with `BOB_\1`, where `<KNOWN>` is the closed set of names Bob reads through `config.env()` (`rename_sweep.KNOWN_ENV`, pinned by an AST test that collects every literal passed to `config.env(`) | a name whose `BOB_` form is already assigned in that file is skipped and reported (no duplicate exports); shared rails incl. the `-n` syntax check; fish stays `user` |
-| `git-remote` (was `user`) | remote **`personal` only**, URL whose repo segment is `ai-tracker` or `ai-tracker.git`: new URL = same with segment `bob`. Run `git ls-remote --heads <old-url> main` and `git ls-remote --heads <new-url> main`; only when both succeed and return the **same** `refs/heads/main` sha (i.e. GitHub resolves both to one renamed repo, not an unrelated `bob` repo) run `git -C <repo> remote set-url personal <new-url>` | at most once per 24 h (stamp in `rename_sweep.json`); `update._run` with `GIT_TERMINAL_PROMPT=0`, `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`, `-c credential.interactive=never`, 20 s timeout, `GIT_DIR`/`GIT_WORK_TREE` removed; any failure or mismatch keeps the base `user` item ("rename the GitHub repo first"); other remotes (the archived advisor360 one) are never touched |
+| `git-remote` (was `user`) | remote **`personal` only**, URL whose repo segment is `ai-tracker` or `ai-tracker.git`: new URL = same with segment `bob`. Run `git ls-remote --heads <old-url> main` and `git ls-remote --heads <new-url> main`; only when both succeed and return the **same** `refs/heads/main` sha (i.e. GitHub resolves both to one renamed repo, not an unrelated `bob` repo) run `git -C <repo> remote set-url personal <new-url>` | at most once per 24 h (stamp in `rename_sweep.json`); `update._run` with `GIT_TERMINAL_PROMPT=0`, `GIT_SSH_COMMAND="ssh -o BatchMode=yes"`, `-c credential.interactive=never`, 20 s timeout, `GIT_DIR`/`GIT_WORK_TREE` removed; any failure or mismatch keeps the base `user` item ("rename the GitHub repo first"); other remotes (the archived example-org one) are never touched |
 | `projects-slug` | unchanged: **report only** (a moving project key is out of scope) | — |
 | `launch-json`, `uv-tool`, `kept-state`, `foreign-legacy-plist`, `reregister-failed`, `wrapper-edited` | unchanged: report only | — |
 
@@ -619,7 +619,7 @@ Sweep order: `local-skill-dir` → `skill-link` → `claude-md` → `shell-profi
 - **A2** log line format, plist log paths, deletion in `recent`.
 - **A3** per item: link created then old link removed only after the new one resolves; an existing
   `bob-*` entry kept; a real `tracker-*` dir never removed; copytree + token replace + the
-  `advisor360/bob` → `advisor360/ai-tracker` revert (fixture with both strings) and the source left
+  `example-org/bob` → `example-org/ai-tracker` revert (fixture with both strings) and the source left
   byte-identical; `claude-md` replaces `tracker-gap` but not `stack-gap`/`tracker-gapless`, a
   symlinked rules file is untouched and reported; `shell-profile` renames only known names on
   non-comment lines, skips a name whose `BOB_` form exists, refuses a temp that fails `zsh -n`
@@ -627,7 +627,7 @@ Sweep order: `local-skill-dir` → `skill-link` → `claude-md` → `shell-profi
   backup exists with the original mode (0600 case and 0644 case) and original bytes; a second sweep
   makes no write and no second backup; a hard-linked file is refused; a concurrent change between
   read and replace is skipped; `git-remote` with a fake `git` on PATH: mismatched shas → no
-  `set-url`, matching → `set-url personal` once, an advisor360 remote never touched, second run
+  `set-url`, matching → `set-url personal` once, an example-org remote never touched, second run
   within 24 h makes no network call.
 - **A4** watch: healthy jobs → no install call; pending drift → `sched_install` once; server drift
   in-service → `svc_install` called, `svc_spawn_deferred` never called, no `bootout` of
@@ -667,7 +667,7 @@ Sweep order: `local-skill-dir` → `skill-link` → `claude-md` → `shell-profi
 > `<repo>/.claude/skills/tracker-push` and `tracker-add-contributor` to `bob-push` /
 > `bob-add-contributor` when those are missing (copytree with symlinks kept, into a temp dir then
 > renamed), replacing in the copy's `SKILL.md` only the tokens `tracker-push`, `tracker-gap`,
-> `tracker-add-contributor` and restoring `advisor360/bob` to `advisor360/ai-tracker`, and leaving
+> `tracker-add-contributor` and restoring `example-org/bob` to `example-org/ai-tracker`, and leaving
 > the source untouched; in `~/.claude/CLAUDE.md` and `~/.claude/rules/*.md` replace only those three
 > tokens with their `bob-` forms and, only after the checkout directory was renamed, the exact old
 > checkout path; in `~/.zshrc`, `~/.zprofile`, `~/.zshenv`, `~/.bashrc`, `~/.bash_profile` and
@@ -743,7 +743,7 @@ Each line must still hold, unchanged, after the amendment (verify against `d6960
   behaviour for existing rows unchanged.
 - Compatibility KEEP list (impl.md + base plan §1) untouched: `TRACKER_*` fallback still read (the
   profile rename is additive), `AITRACKER_SERVICE_PID`, fences, `.ai-tracker.bak`, the `aitracker/`
-  stand-in, the advisor360 remote and its `ai-tracker` name.
+  stand-in, the example-org remote and its `ai-tracker` name.
 - Bundle installs: no sweep, no watcher (package-only modules; `svc_refusal` refuses the bundle).
 
 ### A9. Risks and fallbacks (added)

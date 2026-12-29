@@ -333,11 +333,11 @@ class HermeticSweepTests(unittest.TestCase):
         rename_sweep.sweep(roots, report)
         self.assertTrue(os.path.isdir(real))
 
-    def test_local_skill_copy_replaces_tokens_and_restores_advisor_slug(self):
+    def test_local_skill_copy_replaces_tokens_and_keeps_other_slugs(self):
         roots = self._roots()
         src = os.path.join(roots.repo, ".claude", "skills", "tracker-push")
         payload = ("tracker-push tracker-gap tracker-add-contributor\n"
-                   "advisor360/bob\nadvisor360/bob-extra\nadvisor360/bob.git\n")
+                   "example-org/bob\nexample-org/bob-extra\nexample-org/bob.git\n")
         _write(os.path.join(src, "SKILL.md"), payload)
         _write(os.path.join(src, "SKILL.md.bak"), "tracker-push\n")
         before = _read(os.path.join(src, "SKILL.md"))
@@ -349,9 +349,9 @@ class HermeticSweepTests(unittest.TestCase):
         dst = os.path.join(roots.repo, ".claude", "skills", "bob-push")
         text = _read(os.path.join(dst, "SKILL.md")).decode()
         self.assertIn("bob-push bob-gap bob-add-contributor", text)
-        self.assertIn("advisor360/ai-tracker\n", text)
-        self.assertIn("advisor360/bob-extra", text)
-        self.assertIn("advisor360/bob.git", text)
+        self.assertIn("example-org/bob\n", text)
+        self.assertIn("example-org/bob-extra", text)
+        self.assertIn("example-org/bob.git", text)
         self.assertEqual(_read(os.path.join(dst, "SKILL.md.bak")),
                          b"tracker-push\n")
         self.assertEqual(_read(os.path.join(src, "SKILL.md")), before)
@@ -540,8 +540,8 @@ class HermeticSweepTests(unittest.TestCase):
         cfg = os.path.join(roots.repo, ".git", "config")
         original = ('[remote "personal"]\n'
                     '\turl = https://example.com/acme/ai-tracker.git\n'
-                    '[remote "advisor360"]\n'
-                    '\turl = https://example.com/advisor360/ai-tracker.git\n')
+                    '[remote "example-org"]\n'
+                    '\turl = https://example.com/example-org/ai-tracker.git\n')
         _write(cfg, original, 0o600)
         bindir, log = self._fake_git()
         env = {"PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
@@ -550,8 +550,11 @@ class HermeticSweepTests(unittest.TestCase):
                "FAKE_NEW_SHA": "b" * 40}
         report = rename_sweep.check(roots)
         self.assertEqual(_find(report, "git-remote:personal")["cls"], "edit")
-        self.assertNotIn("git-remote:advisor360",
-                         [i.get("id") for i in report["items"]])
+        other = _find(report, "git-remote:example-org")
+        self.assertEqual(other["cls"], "user")
+        self.assertEqual(other["title"],
+                         "remote example-org still points at ai-tracker; left alone")
+        self.assertIsNone(other["command"])
         with mock.patch.dict(os.environ, env):
             rename_sweep.sweep(roots, report)
         with open(log) as fh:
@@ -566,7 +569,7 @@ class HermeticSweepTests(unittest.TestCase):
             rename_sweep.sweep(roots, report)
         with open(log) as fh:
             self.assertEqual(fh.read().count("ls-remote"), 2)
-        # Past the stamp, matching shas set the URL once; advisor360 is untouched.
+        # Past the stamp, matching shas set the URL once; example-org is untouched.
         data = __import__("json").loads(_read(roots.report_file))
         data["swept"]["remote_check_at"] = 0
         _write(roots.report_file, __import__("json").dumps(data))
@@ -581,7 +584,7 @@ class HermeticSweepTests(unittest.TestCase):
         self.assertIn("https://example.com/acme/bob.git", calls)
         for line in calls.splitlines():
             if "set-url" in line:
-                self.assertNotIn("advisor360", line)
+                self.assertNotIn("example-org", line)
         backups = glob.glob(cfg + ".bob-bak-*")
         self.assertEqual(len(backups), 1)
         self.assertEqual(_read(backups[0]).decode(), original)
