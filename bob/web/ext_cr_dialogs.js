@@ -229,7 +229,7 @@
     var providerLabel = opts.providerLabel || '';
     var pill = opts.pill || 'NOT ON DISK';
     var message = opts.message ||
-      "This tool's chat transcript isn't stored anywhere the tracker can read. The tracker " +
+      "This tool's chat transcript isn't stored anywhere Bob can read. Bob " +
       "is stdlib-only, so it can't decode a proprietary/binary store.";
     var readable = opts.readable ||
       'What IS readable is shown in full: todos and files touched. Nothing is being hidden ' +
@@ -735,7 +735,7 @@
   var PROVIDER_NOTES = [
     { name: 'Claude Code', ids: ['', 'cli', 'claude-desktop', 'sdk-cli', 'claude-vscode'], ok: 'Full support, incl. background agents & shells and PR attribution.' },
     { name: 'Auggie', ids: ['auggie'], ok: 'Full narration/todos/files/commands.', degraded: 'No background-work model — capability 48 shows empty-because-it-cannot-exist, not broken.' },
-    { name: 'Augment (VS Code)', ids: ['augment-vscode'], degraded: 'Chat transcript lives in a per-workspace LevelDB the tracker cannot decode — narration degrades honestly; todos and files still read in full.' },
+    { name: 'Augment (VS Code)', ids: ['augment-vscode'], degraded: 'Chat transcript lives in a per-workspace LevelDB Bob cannot decode — narration degrades honestly; todos and files still read in full.' },
     { name: 'Augment (Cursor)', ids: ['augment-cursor'], degraded: 'Same LevelDB limitation as Augment (VS Code).' },
   ];
 
@@ -1949,7 +1949,7 @@
     function paint() {
       wrap.innerHTML = '';
       var status = denied ? 'Key status is shown on this machine only' : (msg || (peek ? 'API key: ' + (peek.key_set ? 'set' : 'not set') : 'Loading…'));
-      var sub = peek && peek.file ? 'Saved to ' + peek.file + ' (owner-only), the config of the checkout this dashboard runs from. Never shown again. Every wrapper the tracker launches or restarts reads it from there.' : '';
+      var sub = peek && peek.file ? 'Saved to ' + peek.file + ' (owner-only), the config of the checkout this dashboard runs from. Never shown again. Every wrapper Bob launches or restarts reads it from there.' : '';
       wrap.appendChild(h('div', { class: 'cr-cfg-row-label' }, [
         h('div', { class: 'cr-cfg-row-name' }, ['OpenRouter API key']),
         h('div', { class: 'cr-cfg-row-sub cr-or-key-status' }, [status]),
@@ -2005,7 +2005,7 @@
       ws.forEach(function (w) {
         if (w.kind === 'mix' && w.proxy && w.proxy.running) {
           var live = w.proxy.live || [];
-          names.push(w.name + ' (port ' + w.port + (live.length ? '; ' + live.length + ' live tracker pane' + (live.length === 1 ? '' : 's') + ': ' + live.map(function (x) { return x.title || x.id; }).join(', ') : '') + ')');
+          names.push(w.name + ' (port ' + w.port + (live.length ? '; ' + live.length + ' live Bob pane' + (live.length === 1 ? '' : 's') + ': ' + live.map(function (x) { return x.title || x.id; }).join(', ') : '') + ')');
         } else if (w.kind === 'or-lib' && w.live_sessions > 0) orLive += w.live_sessions;
       });
       if (!names.length) return '';
@@ -2724,12 +2724,12 @@
             return sliderCtlCommit(5, 240, value != null ? value : 30, onCommit, ' min');
           }));
         body.appendChild(serverRow('Terminal enabled', 'TERMINAL',
-          'The kill-switch. ON means the tracker can start real shell processes on this machine, not just read logs — turn it OFF if you only want the read-only dashboard.',
+          'The kill-switch. ON means Bob can start real shell processes on this machine, not just read logs — turn it OFF if you only want the read-only dashboard.',
           function (value, onCommit) {
             return toggleCtl(value !== false, onCommit);
           }));
         body.appendChild(serverRow('Offer bypass permissions', 'BYPASS_PERMISSIONS',
-          'ON: Claude sessions the tracker opens or resumes get --allow-dangerously-skip-permissions, so "bypass permissions" is one of the modes in Shift+Tab (a session never starts in it). OFF: sessions the tracker opens or resumes from now on do not offer it, and the copy-paste resume commands leave it out. Takes effect on the next launch or resume; a session already running keeps the modes it started with. Can be changed only from this machine.',
+          'ON: Claude sessions Bob opens or resumes get --allow-dangerously-skip-permissions, so "bypass permissions" is one of the modes in Shift+Tab (a session never starts in it). OFF: sessions Bob opens or resumes from now on do not offer it, and the copy-paste resume commands leave it out. Takes effect on the next launch or resume; a session already running keeps the modes it started with. Can be changed only from this machine.',
           function (value, onCommit) {
             return toggleCtl(value !== false, onCommit);
           }));

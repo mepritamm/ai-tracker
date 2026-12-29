@@ -234,7 +234,7 @@ class UpgradeCandidates(_Base):
         self.pane("b", 101)
         r1, r2 = self.cands()
         for r in (r1, r2):
-            self.assertTrue(r["reason"].startswith("the tracker cannot tell"), r["reason"])
+            self.assertTrue(r["reason"].startswith("Bob cannot tell"), r["reason"])
             self.assertEqual((r["dup_group"], r["primary"]), ([], True))
 
     def test_row_keys_are_the_contract(self):

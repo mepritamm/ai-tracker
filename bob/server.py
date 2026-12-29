@@ -223,7 +223,7 @@ def _sync_title_to_claude(sid, title):
 # this machine and connects to the server over loopback. Any of these present => not local.
 _PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded",
                   "CF-Connecting-IP", "CF-Ray", "X-Real-IP")
-_NOT_LOCAL = "; this opens a terminal on the tracker's own Mac"
+_NOT_LOCAL = "; this opens a terminal on Bob's own Mac"
 
 
 def _proxy_header(handler):
@@ -458,7 +458,7 @@ _RO_GET_ALLOW = frozenset((
     "/api/plans", "/api/plan", "/api/artifacts", "/api/plans/counts",
     "/vendor/xterm.js", "/vendor/xterm.css", "/vendor/addon-fit.js", "/vendor/mermaid.min.js",
 ))
-_RO_BODY = {"error": "read-only: this tracker is shared view-only", "readonly": True}
+_RO_BODY = {"error": "read-only: this Bob dashboard is shared view-only", "readonly": True}
 _IMAGE_READS = threading.BoundedSemaphore(2)
 
 

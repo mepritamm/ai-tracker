@@ -875,7 +875,7 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
         self.assertNotIn("Decided:", m["c2"])
         self.assertEqual(
             m["o1"],
-            "**Auggie open?**\n- x\n\n_View-only — answer in the session itself; the tracker never writes to it._")
+            "**Auggie open?**\n- x\n\n_View-only — answer in the session itself; Bob never writes to it._")
 
     def test_auggie_and_empty_degrade(self):
         h = self._mq("single")

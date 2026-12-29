@@ -256,7 +256,7 @@ def _parse(kind, prefix, src_label, sid):
     # entry per file-touched shard so the timeline shows *something* rather than being
     # empty. The SPA renders narrative as-is (newest-first), so no client change needed.
     NOTE = ("Augment %s extension session. Chat transcript lives in the extension's "
-            "augment-kv-store (LevelDB) which the tracker cannot read stdlib-only. "
+            "augment-kv-store (LevelDB) which Bob cannot read stdlib-only. "
             "What follows is what IS available on disk: todos from task-storage, and "
             "files touched from agent-edit checkpoints." % kind.upper())
     narrative = [{"t": now, "text": NOTE}]

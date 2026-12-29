@@ -227,7 +227,7 @@
         }
       });
     };
-    var text = (body.error || "") + "\n\nRebuild the wrapper " + path + " from the tracker's template?";
+    var text = (body.error || "") + "\n\nRebuild the wrapper " + path + " from Bob's template?";
     var yes = false;
     try { yes = window.confirm(text); } catch (e) {}
     if (yes) go();
@@ -354,7 +354,7 @@
     var parts = splitBgSnippet(full);
     var wrap = el("div", "mixbg");
     wrap.appendChild(el("div", "mixbg-title", "Make " + w.name + " work in the background"));
-    wrap.appendChild(el("div", "mixnote", "Background sessions work when the tracker launches " + w.name + ". To make a hand-typed " + w.name + " work in the background too, add these lines after its ANTHROPIC_CUSTOM_HEADERS export. The tracker never edits your wrapper."));
+    wrap.appendChild(el("div", "mixnote", "Background sessions work when Bob launches " + w.name + ". To make a hand-typed " + w.name + " work in the background too, add these lines after its ANTHROPIC_CUSTOM_HEADERS export. Bob never edits your wrapper."));
     var det = el("details", "mixbg-details");
     det.appendChild(el("summary", "mixbg-summary", "Show the lines to add"));
     var body = el("div", "mixbg-body");
@@ -386,7 +386,7 @@
     var list = (d.wrappers || []).filter(function (w) { return w.kind !== "plain"; });
     if (!list.length) note("No wrappers found" + (d.scanning ? " yet; the scan is still running." : "."));
     list.forEach(function (w) {
-      var status = w.missing ? "missing (" + (w.recreatable === "auto" ? "tracker-made, recreates without a prompt" : "your own wrapper, needs your confirm") + ")" : w.proxy_in_pane ? "proxy runs inside the terminal pane" : "installed";
+      var status = w.missing ? "missing (" + (w.recreatable === "auto" ? "Bob-made, recreates without a prompt" : "your own wrapper, needs your confirm") + ")" : w.proxy_in_pane ? "proxy runs inside the terminal pane" : "installed";
       var card = el("div", "mixwrapper");
       var head = el("div", "mixrow");
       head.appendChild(el("span", "mixrole", w.name));
@@ -405,14 +405,14 @@
       if (w.auto_sync && w.auto_sync.state === "error") card.appendChild(el("div", "mixnote", "automatic alias sync did not run: " + (w.auto_sync.error || "")));
       if (w.upgradable) {
         sub.line(null, "Upgrade", function (b, s) { sub.run(b, s, { action: "upgrade", path: w.path }, function (j) { return "upgraded" + (j.sync && j.sync.error ? " (alias sync: " + j.sync.error + ")" : ""); }); });
-        card.appendChild(el("div", "mixnote", "Rewrites this tracker-made wrapper to the current template (a .ai-tracker.bak copy is kept; its config, hooks and master key are untouched)."));
+        card.appendChild(el("div", "mixnote", "Rewrites this Bob-made wrapper to the current template (a .ai-tracker.bak copy is kept; its config, hooks and master key are untouched)."));
       }
       if (px && px.running) {
         sub.line(null, "Restart proxy", function (b, s) {
           var live = px.live || [];
           if (live.length || w.live_sessions > 0) {
             var ok = false;
-            try { ok = window.confirm("Restarting " + w.name + "'s proxy cuts " + (live.length || w.live_sessions) + " live tracker pane(s)" + (live.length ? " (" + live.map(function (x) { return x.title || x.id; }).join(", ") + ")" : "") + " off it for a few seconds. Continue?"); } catch (e) {}
+            try { ok = window.confirm("Restarting " + w.name + "'s proxy cuts " + (live.length || w.live_sessions) + " live Bob pane(s)" + (live.length ? " (" + live.map(function (x) { return x.title || x.id; }).join(", ") + ")" : "") + " off it for a few seconds. Continue?"); } catch (e) {}
             if (!ok) return;
           }
           sub.run(b, s, { action: "restart_proxy", path: w.path, confirm: true }, function () { return "restarting\u2026"; });

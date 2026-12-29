@@ -19,7 +19,7 @@ Usage: bob [--serve | --selfcheck | --version | --help]
        bob [--install-service | --reinstall-service | --uninstall-service | --service-status]   (macOS LaunchAgent)
        bob --pending [--dry-run] [--json] [--if-due] [--install-scheduler] [--uninstall-scheduler] [--scheduler-status]
        bob --migrate-state   move app state from the pre-rename package dir into bob/ (never overwrites),
-                             then re-bake every tracker-created wrapper's key command and sweep
+                             then re-bake every Bob-created wrapper's key command and sweep
                              old-name leftovers
        bob --rename-check    read-only report of old-name leftovers; changes nothing
 Env:   PORT          (default 8790)

@@ -20,7 +20,7 @@ from tests.test_tunnel import _ServerCase, _get, _post
 
 PROXIED = {"Cf-Connecting-Ip": "1.2.3.4"}
 CRED = "u:p"
-RO_ERR = "read-only: this tracker is shared view-only"
+RO_ERR = "read-only: this Bob dashboard is shared view-only"
 
 
 class ReadonlyAllowlistTests(unittest.TestCase):

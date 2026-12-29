@@ -1325,7 +1325,7 @@ def migrate_state(include_index=False):
         return rows
     busy = _listening_state_port(old)
     if busy is not None:
-        return [("all", "refused: a tracker is still running on :%d; stop it first" % busy)]
+        return [("all", "refused: a Bob server is still running on :%d; stop it first" % busy)]
     if legacy_state_pending():
         _write_migrated_marker(old)
     for name in _STATE_FILES:

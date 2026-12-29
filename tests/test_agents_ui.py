@@ -179,7 +179,7 @@ console.log(JSON.stringify(calls));""")
                 "function toast(o) { toasts.push(o.title); }\nfunction agentWatchJob(id) { watched.push(id); }\n" + code + "\n")
         out = self.node(base + """
 (async function () {
-  JOB = {id: 7, state: "running", step: "claude-a: aliases changed - restarting its LiteLLM proxy; tracker terminals x close and resume in 10 s"};
+  JOB = {id: 7, state: "running", step: "claude-a: aliases changed - restarting its LiteLLM proxy; Bob terminals x close and resume in 10 s"};
   agentAnnounceJob(7); await new Promise(r => setTimeout(r, 5));
   var a = [toasts.slice(), watched.slice()];
   JOB = {id: 7, state: "done", step: "x", summary: "done"}; agentAnnounceJob(7); await new Promise(r => setTimeout(r, 5));
@@ -187,7 +187,7 @@ console.log(JSON.stringify(calls));""")
   JOB = {id: 9, state: "running", step: "other"}; agentAnnounceJob(7); await new Promise(r => setTimeout(r, 5));
   console.log(JSON.stringify([a, b, [toasts.length, watched.length]]));
 })();""")
-        self.assertEqual(out[0], [["claude-a: aliases changed - restarting its LiteLLM proxy; tracker terminals x close and resume in 10 s"], [7]])
+        self.assertEqual(out[0], [["claude-a: aliases changed - restarting its LiteLLM proxy; Bob terminals x close and resume in 10 s"], [7]])
         self.assertEqual(out[1][0], out[0][0])     # a finished job: no step toast, but still watched (its summary toast follows)
         self.assertEqual(out[1][1], [7, 7])
         self.assertEqual(out[2], [1, 2])           # a different job id: ignored

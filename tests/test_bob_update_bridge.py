@@ -323,7 +323,7 @@ class MigrateFixture(unittest.TestCase):
         self._write_old("port", str(port))
         self.assertEqual(
             config.migrate_state(),
-            [("all", "refused: a tracker is still running on :%d; stop it first" % port)])
+            [("all", "refused: a Bob server is still running on :%d; stop it first" % port)])
         self.assertTrue(os.path.isfile(os.path.join(self.old, "flags.json")))
         self.assertFalse(os.path.exists(os.path.join(self.old, ".bob-migrated")))
 

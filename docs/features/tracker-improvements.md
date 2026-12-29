@@ -1,4 +1,4 @@
-# Tracker improvements
+# Bob improvements
 
 ## Header session search
 Search from the header across providers and projects, with name matches first. The index combines cached hits with direct checks of changed or unindexed sessions. Short or non-ASCII terms and an unavailable index use a bounded scan; refine searches with too many candidates.
@@ -16,7 +16,7 @@ Unseen completions are marked in lists and the board. Keeping a session open in 
 Save reusable quick prompts in the settings page and expand them by name in a note or terminal compose card. Notes can also be session-specific, project-wide or global, with optional expiry; scoped reminders are not automatically delivered.
 
 ## Queued notes delivered to an idle session
-Push a note to queue it without interrupting work. An eligible tracker terminal receives one note on a verified idle turn after a quiet period; pause holds delivery, and Send now bypasses pause for that note. Automatic typing is limited to printable ASCII fitting one prompt row; other notes remain queued for hook delivery or copying, and a note already being typed cannot be recalled.
+Push a note to queue it without interrupting work. An eligible Bob terminal receives one note on a verified idle turn after a quiet period; pause holds delivery, and Send now bypasses pause for that note. Automatic typing is limited to printable ASCII fitting one prompt row; other notes remain queued for hook delivery or copying, and a note already being typed cannot be recalled.
 
 ## Desktop notifications
 Enable browser notifications and sound in settings and grant browser permission to receive completion alerts while the tab is in the background. A separate optional local command can notify after a long turn while no dashboard is polling; it is configured and tested locally, supports session context, and applies only to the supported command-line session type. Do not put secrets in its arguments.

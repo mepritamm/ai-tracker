@@ -20,11 +20,11 @@ AGENT_OUTPUT_CAP = 8000         # chars of ANSI-stripped output kept on the job
 AGENT_RESTART_DAEMON = True     # V6d passed (S5)
 AGENT_DAEMON_STOP_WAIT = 8      # s for both recorded worker pids to be gone after `claude stop`
 
-AGENT_AUTO_UPDATE_NOTE = ("Note: Claude Code also updates itself in the background; the tracker leaves that alone. "
+AGENT_AUTO_UPDATE_NOTE = ("Note: Claude Code also updates itself in the background; Bob leaves that alone. "
                           "A new version only takes effect when a session restarts.")
 # _agent_message(names, restarts):
 AGENT_MSG_STOP = ("The following sessions: {list} will be stopped, you might have to continue again with a prompt "
-                  "once the upgrade lands. The tracker restarts each one on the new version as soon as the update "
+                  "once the upgrade lands. Bob restarts each one on the new version as soon as the update "
                   "finishes. A session that is working, or waiting on you for a permission or an answer, when it is "
                   "stopped is resumed with the prompt “continue, re-read CLAUDE.md”; an idle one is resumed and "
                   "left waiting for you. A session already on the new version is left running. Even if nothing new "
@@ -33,14 +33,14 @@ AGENT_MSG_NO_STOP = "No session started from this dashboard will be stopped."
 # version_text per stop row (D8):
 AGENT_VER_OLD = "runs v{v}, older than the installed v{i} — restarted even if nothing new is installed"
 AGENT_VER_CURRENT = "already on the installed v{i} — restarted only if a newer version installs"
-AGENT_VER_NEWER = ("runs v{v}, newer than the tracker's v{i} — left running (another claude may be first on "
+AGENT_VER_NEWER = ("runs v{v}, newer than Bob's v{i} — left running (another claude may be first on "
                    "your shell's PATH)")
 AGENT_VER_NEWER_WARN = AGENT_VER_NEWER + ", unless the update installs a newer one"     # warning only
 AGENT_VER_UNKNOWN = "version unknown — restarted only if a newer version installs"
 AGENT_VER_UNKNOWN_SKIPPED = "version unknown and nothing new was installed, so it was left running"
 AGENT_OUT_OF_DATE = "out of date (installed v%s)"
 AGENT_RELABELLED = "now runs this session (the terminal was opened on %s)"
-AGENT_MSG_NO_RESTART = ("Auggie sessions are not restarted by the tracker; restart them yourself once the upgrade "
+AGENT_MSG_NO_RESTART = ("Auggie sessions are not restarted by Bob; restart them yourself once the upgrade "
                         "lands.")
 # state_text per stop row (from session_state at warning time; the prompt decision is re-taken at stop time):
 AGENT_STATE_BUSY = "working now — its current turn will be interrupted, then resumed with the prompt."
@@ -48,19 +48,19 @@ AGENT_STATE_WAITING = "waiting on you (a permission or a question) — that prom
 AGENT_STATE_IDLE = "idle — resumed without a prompt."
 AGENT_STATE_UNKNOWN = "state unknown — resumed with the prompt only if it is working when stopped."
 AGENT_STATE_KIDS = " Commands it started (tool runs, background shells such as a dev server) are stopped too."  # appended to every state_text
-AGENT_STATE_DAEMON_MOVE = (" It runs in Claude's background daemon now; it comes back as a session in this tracker "
-                           "terminal, which ends if the tracker stops.")  # appended for daemon rows (S3)
+AGENT_STATE_DAEMON_MOVE = (" It runs in Claude's background daemon now; it comes back as a session in this Bob "
+                           "terminal, which ends if Bob stops.")  # appended for daemon rows (S3)
 # cannot_stop:
-AGENT_REASON_DAEMON = "runs in the Claude background daemon; the tracker does not restart it — restart it yourself:"  # only if V6d fails
+AGENT_REASON_DAEMON = "runs in the Claude background daemon; Bob does not restart it — restart it yourself:"  # only if V6d fails
 AGENT_DUP_WARN = ("the same session as terminal %s — this terminal is stopped; the "
-                  "session comes back once, in a tracker terminal")
+                  "session comes back once, in a Bob terminal")
 AGENT_DUP_PARTIAL = "its other copy (terminal %s) was not confirmed, so neither copy was stopped"
 AGENT_DUP_CLOSED = "stopped; the session was resumed in terminal %s"
 AGENT_DUP_BLOCKED = ("the same session also runs in terminal %s, which cannot be restarted, so this one was not "
                      "stopped — close it and press Upgrade again")
 AGENT_DUP_NOT_RESUMED = ("stopped, but not resumed, because terminal %s could not be stopped — close that terminal, "
                          "then press Upgrade again")
-AGENT_RESUME_REUSED = ("another tracker terminal (%s) still runs this session, so it was not resumed — close it and "
+AGENT_RESUME_REUSED = ("another Bob terminal (%s) still runs this session, so it was not resumed — close it and "
                        "press Upgrade again")
 AGENT_PROMPT_NOT_SEEN = ("resumed, but the prompt was not confirmed in its transcript — check its terminal")
 AGENT_REASON_NOJOB = "its background job is gone from the daemon roster"
@@ -92,12 +92,12 @@ AGENT_VERSION_MISMATCH = ("resumed on v%s, expected v%s — another claude may b
 AGENT_NOT_CONFIRMED = "resumed, but not yet seen running on v%s — open its terminal"
 AGENT_DOCTOR_DONE, AGENT_DOCTOR_FAILED = "Doctor finished.", "Doctor exited with an error; see its output."
 # resume all prior terminals (every user-facing string is server-written):
-AGENT_RA_MESSAGE = ("These Claude sessions ran in a tracker terminal from this checkout (newest first, closed ones "
+AGENT_RA_MESSAGE = ("These Claude sessions ran in a Bob terminal from this checkout (newest first, closed ones "
                     "included) and are not open now. Resume opens the ticked ones in the background with claude "
                     "--resume, each in its folder's terminal. No terminal window opens and no prompt is sent; they "
                     "appear in Manage terminals.")
-AGENT_RA_NONE = ("Nothing to resume: no Claude session that is not open now has run in a tracker terminal from "
-                 "this checkout. The tracker keeps this record from this version on.")
+AGENT_RA_NONE = ("Nothing to resume: no Claude session that is not open now has run in a Bob terminal from "
+                 "this checkout. Bob keeps this record from this version on.")
 AGENT_RA_NONE_OPENABLE = " None of them can be reopened here; the reasons are below."
 AGENT_RA_PICK = ("Only %d terminal slot%s free (%d of %d in use), so the newest that fit are ticked; tick others "
                  "instead, or close a terminal first. Each new folder, and each further session in a folder whose "
@@ -109,7 +109,7 @@ AGENT_RA_TOO_MANY = ("The %d you ticked need %d terminal slot%s, but only %d %s 
                      "terminal, then press Resume again. The list below is current.")
 AGENT_RA_NONE_PICKED = "None of the sessions you ticked can be opened now. The list below is current."
 AGENT_RA_GONE = "no longer in the list (it is open now, or its transcript is gone)"
-AGENT_RA_REUSED = "already open in tracker terminal %s, so it was not opened again"
+AGENT_RA_REUSED = "already open in Bob terminal %s, so it was not opened again"
 AGENT_RA_STEP = "Opening %d of %d: %s"
 AGENT_RA_NO_TERMS = "This build has no in-browser terminals, so there is nothing to resume."
 AGENT_RA_DISABLED = "Terminals are disabled here (BOB_TERMINAL=0, or a network bind without BOB_AUTH)."
@@ -262,16 +262,16 @@ def mcp_reload_start(sid, confirm):
     if tv is None or not tv.term_gate.allowed():
         return 409, {"error": AGENT_RA_DISABLED}
     if confirm is not True:
-        return 409, {"needs_confirm": True, "message": "This stops the background job and kills its running turn, then resumes it in a tracker terminal. Continue?"}
+        return 409, {"needs_confirm": True, "message": "This stops the background job and kills its running turn, then resumes it in a Bob terminal. Continue?"}
     if not _AGENT_JOB_LOCK.acquire(blocking=False):
         return 409, {"error": "an agent job or MCP reload is already running"}
     token, handed_off = None, False
     try:
         if _APPLY.locked():
-            return 409, {"error": "the tracker is updating itself"}
+            return 409, {"error": "Bob is updating itself"}
         token = tv.mcp_reload_reserve(sid)
         if token is None:
-            return 409, {"error": "a tracker terminal is already attached or opening for this session"}
+            return 409, {"error": "a Bob terminal is already attached or opening for this session"}
         path = shutil.which("claude")
         if not path:
             return 409, {"error": "claude not found on the server's PATH"}
@@ -318,7 +318,7 @@ def _agent_mcp_run(sid, token, path, tv):
             return
         plan = tv.resume_all_plan()
         if tv._ra_need([pl["shell"]], set(plan["idle"])) > plan["free"]:
-            _agent_mcp_status(sid, "failed", "No free tracker terminal; close one and retry. Nothing was stopped.")
+            _agent_mcp_status(sid, "failed", "No free Bob terminal; close one and retry. Nothing was stopped.")
             return
         _agent_mcp_status(sid, "stopping", "Stopping background job; its running turn is interrupted.")
         outcome = _agent_stop_daemon_job(path, short, pids)
@@ -327,13 +327,13 @@ def _agent_mcp_run(sid, token, path, tv):
                    if outcome == "unconfirmed" else "Stop failed; check the job before resuming manually.")
             _agent_mcp_status(sid, "failed", msg)
             return
-        _agent_mcp_status(sid, "resuming", "Opening the resumed session in a tracker terminal.")
+        _agent_mcp_status(sid, "resuming", "Opening the resumed session in a Bob terminal.")
         code, result = tv.call_route(tv.open_pty, {"session": sid, "mode": "resume", "cols": 120,
                                                   "rows": 32, "_mcp_reload_token": token})
         if code != 200 or result.get("attached"):
             _agent_mcp_status(sid, "failed", result.get("error") or "Could not open a new resume; run the resume command manually.")
             return
-        _agent_mcp_status(sid, "done", "Resume requested in tracker terminal; check it for errors.", result.get("tty"))
+        _agent_mcp_status(sid, "done", "Resume requested in Bob terminal; check it for errors.", result.get("tty"))
     except Exception:
         _agent_mcp_status(sid, "failed", "MCP reload failed; check the session and resume it manually.")
     finally:
@@ -395,7 +395,7 @@ def agent_status():
             stale = True
         rows.append({"id": spec["id"], "label": spec["label"], "path": spec["path"] or "",
                      "installed": c.get("version"), "checked_at": c.get("checked_at"),
-                     "error": "" if spec["path"] else "%s not found on the tracker's PATH" % spec["bin"],
+                     "error": "" if spec["path"] else "%s not found on Bob's PATH" % spec["bin"],
                      "can_doctor": bool(spec["doctor"] and spec["path"]), "can_upgrade": bool(spec["path"]),
                      "restarts_sessions": bool(spec["restarts_sessions"]),
                      "note": AGENT_AUTO_UPDATE_NOTE if spec["id"] == "claude" else "",
@@ -519,7 +519,7 @@ def agent_start(agent_id, action, confirm):
             for c in confirm)):
         return 400, {"error": "confirm must be a list of {tty, session}"}
     if not spec["path"]:
-        return 409, {"error": "%s not found on the tracker's PATH" % spec["bin"]}
+        return 409, {"error": "%s not found on Bob's PATH" % spec["bin"]}
     fn, args = (_agent_job_doctor, (spec,)) if action == "doctor" else (_agent_job_upgrade, (spec, confirm))
     return _agent_launch(agent_id, action, fn, args)
 
@@ -531,7 +531,7 @@ def _agent_launch(agent, action, fn, args):
         return 409, {"error": "an agent job is already running", "job": _agent_snapshot()}
     if _APPLY.locked():
         _AGENT_JOB_LOCK.release()
-        return 409, {"error": "the tracker is updating itself — try again after it restarts"}
+        return 409, {"error": "Bob is updating itself — try again after it restarts"}
     _AGENT_SEQ += 1
     job = {"id": _AGENT_SEQ, "agent": agent, "action": action, "state": "running", "step": "",
            "started": time.time(), "finished": None, "old": None, "new": None, "output": "", "items": [],
@@ -564,9 +564,9 @@ def _agent_fail(job, summary, label="agent upgrade"):
 
 # --------------------------------------------------------------------------- proxy cycle (alias auto-sync)
 AGENT_CYCLE_NOTICE_S = 10       # s the notice (the job step) is up before the first stop
-AGENT_STEP_CYCLE = ("{name}: aliases changed — restarting its LiteLLM proxy; tracker terminals {titles} close and "
+AGENT_STEP_CYCLE = ("{name}: aliases changed — restarting its LiteLLM proxy; Bob terminals {titles} close and "
                     "resume in {secs} s")
-AGENT_STEP_CYCLE_NONE = "{name}: aliases changed — restarting its LiteLLM proxy (no tracker terminals are on it)"
+AGENT_STEP_CYCLE_NONE = "{name}: aliases changed — restarting its LiteLLM proxy (no Bob terminals are on it)"
 
 
 def _agent_job_proxy_cycle(job, path, reason):
@@ -673,7 +673,7 @@ def _agent_ra_gate():
     if agent_job_running():
         return None, (409, {"error": "an agent job is already running", "job": _agent_snapshot()})
     if _APPLY.locked():
-        return None, (409, {"error": "the tracker is updating itself — try again after it restarts"})
+        return None, (409, {"error": "Bob is updating itself — try again after it restarts"})
     return tv, None
 
 

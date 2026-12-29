@@ -139,7 +139,7 @@ class TestAgentsRoutes(_Routes):
         self.patch(ac, "AGENT_RESTART_DAEMON", True)
         st, j = self.req("POST", "/api/agents/run", {"agent": "claude", "action": "upgrade"})
         self.assertEqual(st, 409)
-        self.assertIn("comes back as a session in this tracker terminal", j["stop"][0]["state_text"])
+        self.assertIn("comes back as a session in this Bob terminal", j["stop"][0]["state_text"])
 
     def test_job_running_gives_already_running_not_needs_confirm(self):
         self.plan_env([_CAND])
@@ -157,7 +157,7 @@ class TestAgentsRoutes(_Routes):
         self.plan_env([_CAND])
         plan = mock.Mock()
         self.patch(_server, "agent_plan_upgrade", plan)
-        self.patch(_server, "agent_start", lambda a, b, c: (409, {"error": "the tracker is updating itself"}))
+        self.patch(_server, "agent_start", lambda a, b, c: (409, {"error": "Bob is updating itself"}))
         self.assertTrue(_server._APPLY.acquire(blocking=False))
         try:
             st, j = self.req("POST", "/api/agents/run", {"agent": "claude", "action": "upgrade"})

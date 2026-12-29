@@ -817,7 +817,7 @@
       var t = parseT(r.t);
       if (t != null) markers.push({ t: t, kind: "prompt", glyph: "chat", label: "",
         // FIX (design-audit drift 7): 5b's prompt marker tooltip reads "You asked · <clock>".
-        title: (r.from_tracker ? "Note delivered by tracker · " : "You asked · ") + fmtClock(t) });
+        title: (r.from_tracker ? "Note delivered by Bob · " : "You asked · ") + fmtClock(t) });
     });
     (session.commands || []).forEach(function (c) {
       if (!c.ok) {
@@ -1437,9 +1437,9 @@
     }
     var claudeTitle = meta.title_claude || "";
     var text = claudeTitle ?
-      'Renamed in the tracker only — Claude still calls this session "' + claudeTitle +
+      'Renamed in Bob only — Claude still calls this session "' + claudeTitle +
         '". Rename again while its Claude terminal is open to sync.' :
-      "Renamed in the tracker only — this session's own name wasn't changed.";
+      "Renamed in Bob only — this session's own name wasn't changed.";
     el2.hidden = false;
     el2.innerHTML =
       '<span class="crd-titlenote-text"></span>' +
@@ -1633,7 +1633,7 @@
         '<div class="crd-flag-text" hidden></div>' +
         '<textarea class="crd-flag-input" rows="2" placeholder="What needs a second look?"></textarea>' +
         '<div class="crd-flag-row">' +
-          '<span class="crd-flag-note">View-only — this creates a flag entry; the tracker never writes to the session.</span>' +
+          '<span class="crd-flag-note">View-only — this creates a flag entry; Bob never writes to the session.</span>' +
           uiButtonHtml("Flag it", {
             kind: "solid", size: "md", class: "crd-btn crd-btn-solid"
           }, 'data-act="submit-flag"') +
@@ -3496,7 +3496,7 @@
     if (open.length) html += open.map(function (d) { return renderQ(d, true); }).join("");
     if (open.length) {
       html += '<div class="crd-decision-footrule">View-only — answer in the session itself. ' +
-        "The tracker never writes to it.</div>";
+        "Bob never writes to it.</div>";
     }
     if (closed.length) {
       html += '<div class="crd-decision-divider">Decided earlier</div>' +
@@ -4240,7 +4240,7 @@
     };
     if (e.kind === "prompt") {
       return '<div class="crd-entry crd-entry-prompt"' + entryOpenAttrs(e) + '><span class="crd-entry-ts mono">' + fmtClock(e.t) + "</span>" +
-        '<div class="crd-bubble crd-bubble-prompt">' + (e.from_tracker ? chipHtml("note delivered by tracker" + (e.at ? " at " + new Date(e.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : ""), { kind: "badge", tone: "scope" }) : '') + mdHtml(ctx, e.text) + "</div></div>";
+        '<div class="crd-bubble crd-bubble-prompt">' + (e.from_tracker ? chipHtml("note delivered by Bob" + (e.at ? " at " + new Date(e.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : ""), { kind: "badge", tone: "scope" }) : '') + mdHtml(ctx, e.text) + "</div></div>";
     }
     if (e.kind === "narration") {
       var agentClass = e.from ? ' crd-entry-agentmsg' : '';
@@ -4299,7 +4299,7 @@
         (nq > 1 ? questionPagerHtml(d, ctx, ui, "crd-ask-pill", true) + (!d.open && !anyOwn ? answerHtml(ctx, d.answer) : "")
           : '<div class="crd-ask-q">' + mdHtml(ctx, q0.q) + "</div>" +
             '<div class="crd-ask-opts">' + opts + "</div>" + (d.open ? "" : answerHtml(ctx, qAnswer(d, q0, 1)))) +
-        (d.open ? '<div class="crd-ask-note">View-only — answer in the session. The tracker never writes to it.</div>' : "") + "</div></div>";
+        (d.open ? '<div class="crd-ask-note">View-only — answer in the session. Bob never writes to it.</div>' : "") + "</div></div>";
     }
     if (e.kind === "command" || e.kind === "command-fail") {
       var c = e.cmd;
@@ -4598,7 +4598,7 @@
         (q0.options || []).forEach(function (o) { lines.push("- " + o); });
         if (!d.open && qAnswer(d, q0, 1)) lines.push("\n\u2192 " + qAnswer(d, q0, 1));
       }
-      if (d.open) lines.push("\n_View-only — answer in the session itself; the tracker never writes to it._");
+      if (d.open) lines.push("\n_View-only — answer in the session itself; Bob never writes to it._");
       return { title: "Decision", when: when, text: lines.join("\n") };
     }
     if (e.kind === "command" || e.kind === "command-fail") {

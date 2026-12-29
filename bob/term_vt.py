@@ -5249,7 +5249,7 @@ def upgrade_candidates(light=False):
             if light:
                 stoppable = False
             elif not sid:
-                stoppable, reason = False, ("the tracker cannot tell which session this terminal runs "
+                stoppable, reason = False, ("Bob cannot tell which session this terminal runs "
                                             "(for example Claude's agent view)")
             elif not term_gate.allowed():
                 stoppable, reason = False, ("terminals are disabled here (BOB_TERMINAL=0, or a network "
@@ -5409,12 +5409,12 @@ def remembered_terminals():
 
 
 # --- the "Resume all prior terminals" plan (read-only; plan 3.3) ---------------------------------------
-RA_ONLY_CLAUDE = "only Claude Code sessions can be resumed in a tracker terminal"
+RA_ONLY_CLAUDE = "only Claude Code sessions can be resumed in a Bob terminal"
 RA_DAEMON = ("still running in Claude's background daemon; nothing was lost. Open it from its session row "
              "to watch it")
 RA_DESKTOP = "open in the Claude desktop app"
-RA_TUI = ("running in another terminal (pid %d), outside this tracker's terminals; resuming it here would run it "
-          "twice. If you just restarted the tracker, wait a few seconds and press again")
+RA_TUI = ("running in another terminal (pid %d), outside Bob's terminals; resuming it here would run it "
+          "twice. If you just restarted Bob, wait a few seconds and press again")
 RA_ERROR = "could not check this session: %s"
 RA_NO_CWD = "its transcript or its folder no longer exists"
 

@@ -1,6 +1,6 @@
 # Remote & mobile access — track your agents on the go
 
-The tracker is a **local, read-only** dashboard. By default it binds to `127.0.0.1` (localhost only) with
+Bob is a **local, read-only** dashboard. By default it binds to `127.0.0.1` (localhost only) with
 no login — nothing is reachable off your machine. This guide shows how to safely reach it from a phone or
 tablet, install it as an app, and require a password.
 
@@ -15,7 +15,7 @@ Three things combine here, each independent:
 ## TL;DR
 
 **Just running it locally? `make serve` — done** (http://localhost:8790, no tunnel, no login). Everything
-below is only for reaching it from *another* device; the tracker stays localhost-only until you opt in.
+below is only for reaching it from *another* device; Bob stays localhost-only until you opt in.
 
 ```bash
 # Free tunnel that works through most corporate firewalls (ngrok/Tailscale blocked): set a password, then
@@ -48,7 +48,7 @@ opt in.
 - **Auth is one gate for every path.** `BOB_AUTH` is checked in the HTTP handler, so it covers every
   route (`/`, `/api/*`) and both providers (Claude, Auggie) uniformly — localhost, LAN, Tailscale, or
   ngrok. Credentials are compared in constant time.
-- **The tracker only reads** your session logs and makes **no outbound network calls.** The only way data
+- **Bob only reads** your session logs and makes **no outbound network calls.** The only way data
   leaves the machine is through the tunnel/network path *you* set up below.
 - **Flagging is desk-only.** The "🚩 Flag an issue or gap" button is hidden automatically when the
   dashboard is opened from any non-localhost host (phone/tablet). Existing flags stay **viewable** —
@@ -62,7 +62,7 @@ opt in.
 
 ## Read-only mode (sharing a tunnel with friends and colleagues)
 
-Turn this on before you hand someone the tunnel URL. A read-only tracker lets a visitor **look at**
+Turn this on before you hand someone the tunnel URL. A read-only Bob server lets a visitor **look at**
 sessions but not change anything or reach a shell.
 
 - **Enable:** **Config → Tunnel → "Read-only for remote visitors"**, or set `BOB_TUNNEL_READONLY=1`
@@ -85,7 +85,7 @@ sessions but not change anything or reach a shell.
   turn it off from the Mac to edit from the phone.
 - **What it cannot protect:** forwarders that add no proxy header and connect over loopback — `ssh -R`
   reverse tunnels, VS Code port-forwarding, and similar — look exactly like a local user, so they are
-  **not** read-only. Only expose the tracker through paths you control.
+  **not** read-only. Only expose Bob through paths you control.
 - **Fails closed:** if `config.json` is unreadable, corrupt, not a JSON object, or holds a non-boolean
   `TUNNEL_READONLY`, remote callers are treated as read-only. A local caller is never affected.
 
@@ -96,7 +96,7 @@ sessions but not change anything or reach a shell.
 A free, private WireGuard mesh: only *your* devices can see each other, from anywhere. No public exposure.
 
 1. Install Tailscale on the **Mac** and the **phone/tablet**, sign in to the same account on both.
-2. On the Mac, start the tracker bound for the mesh, with a password:
+2. On the Mac, start Bob bound for the mesh, with a password:
    ```bash
    BOB_AUTH="you:pick-a-strong-pass" HOST=0.0.0.0 make serve
    ```
@@ -104,7 +104,7 @@ A free, private WireGuard mesh: only *your* devices can see each other, from any
 4. On the phone open `http://pritams-mac:8790`, enter the username/password.
 
 The Tailscale name never changes, so the Home-Screen icon (below) keeps working across restarts. This is
-the best fit for the tracker's "nothing leaves the machine to strangers" design.
+the best fit for Bob's "nothing leaves the machine to strangers" design.
 
 ---
 
@@ -115,7 +115,7 @@ A public URL that forwards to your localhost. Convenient, but it puts your dashb
 
 1. One-time: sign up free at `dashboard.ngrok.com`, then `ngrok config add-authtoken <YOUR_TOKEN>`.
    (Optional but recommended: claim your one free **static domain** so the URL is stable.)
-2. Start the tracker **with a password** (no `HOST` change needed — ngrok reaches it via localhost):
+2. Start Bob **with a password** (no `HOST` change needed — ngrok reaches it via localhost):
    ```bash
    BOB_AUTH="you:pick-a-strong-pass" make serve
    ```
@@ -128,7 +128,7 @@ A public URL that forwards to your localhost. Convenient, but it puts your dashb
    password.
 
 Because the app enforces `BOB_AUTH`, you don't also need ngrok's `--basic-auth` — one password covers
-it. Never run an ngrok tunnel to the tracker **without** `BOB_AUTH`.
+it. Never run an ngrok tunnel to Bob **without** `BOB_AUTH`.
 
 ---
 
@@ -155,12 +155,12 @@ it commonly works where ngrok/Tailscale are blocked.
 **Shell alternative:** Once `cloudflared` is installed, run:
 
 ```bash
-make tunnel   # authed tracker (:8790) + Cloudflare tunnel; prints the URL and tunnel credentials
-make stop     # stops the tracker AND the tunnel
+make tunnel   # authed Bob server (:8790) + Cloudflare tunnel; prints the URL and tunnel credentials
+make stop     # stops Bob AND the tunnel
 ```
 
 Or manually:
-1. Start an **authed** tracker on a dedicated port (keeps your local `:8790` untouched):
+1. Start an **authed** Bob on a dedicated port (keeps your local `:8790` untouched):
    ```bash
    BOB_AUTH="you:pick-a-strong-pass" PORT=8790 python3 -m bob &
    ```
@@ -195,19 +195,19 @@ your Cloudflare account plus a one-time browser login:
 ```bash
 cloudflared tunnel login                              # one-time, opens a browser
 cloudflared tunnel create bob
-cloudflared tunnel route dns bob tracker.<yourdomain>
+cloudflared tunnel route dns bob bob.<yourdomain>
 # ~/.cloudflared/config.yml:
 #   tunnel: bob
 #   credentials-file: ~/.cloudflared/<UUID>.json
 #   ingress:
-#     - hostname: tracker.<yourdomain>
+#     - hostname: bob.<yourdomain>
 #       service: http://localhost:8790
 #     - service: http_status:404
 cloudflared tunnel run bob                     # same URL every time (or: sudo cloudflared service install)
 ```
 
-`https://tracker.<yourdomain>` never rotates — add it to the home screen once, keep `BOB_AUTH` on the
-tracker. No domain? `zrok` (free, needs an account) gives a reserved stable URL as an alternative.
+`https://bob.<yourdomain>` never rotates — add it to the home screen once, keep `BOB_AUTH` on the
+Bob. No domain? `zrok` (free, needs an account) gives a reserved stable URL as an alternative.
 
 ---
 
@@ -226,7 +226,7 @@ landscape) gets the master-detail sidebar-beside-content layout.
 
 ## Notifications?
 
-There are none by design — the tracker makes no outbound calls, so it won't push to your phone when an
+There are none by design — Bob makes no outbound calls, so it won't push to your phone when an
 agent finishes. The in-app completion 🔔 only fires with a tab open. "On the go" means *you glance at it*,
 not *it pings you*. Adding push would mean an outbound integration, a deliberate departure from the
 read-only, nothing-leaves-the-machine model.

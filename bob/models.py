@@ -1796,12 +1796,12 @@ def start_wrapper_test(body):
     if entry is None or entry["kind"] not in ("mix", "or-lib"):
         raise ModelError("%s has no Test" % os.path.basename(path))
     if entry["kind"] == "mix" and (not entry.get("config_dir") or not isinstance(entry.get("port"), int)):
-        raise ModelError("%s has no LiteLLM proxy the tracker can test" % entry["name"])
+        raise ModelError("%s has no LiteLLM proxy Bob can test" % entry["name"])
     real = body.get("real") is True
     ids = []
     if real:
         if not gateway._saved_or_key():
-            raise ModelError("save your OpenRouter key in the tracker first (Config → Server)")
+            raise ModelError("save your OpenRouter key in Bob first (Config → Server)")
         est = _test_estimate(entry)
         if not est["rows"]:
             raise ModelError("no model passed the free checks; run Test first")
@@ -1878,7 +1878,7 @@ def _mix_proxy_entry(path):
         raise ModelError("unknown wrapper (not found by the scan; Refresh in Config → Models)")
     e = wrapper_entry(path)
     if e is None or e["kind"] != "mix" or not e.get("config_dir") or not isinstance(e.get("port"), int):
-        raise ModelError("%s has no LiteLLM proxy the tracker can restart" % os.path.basename(path))
+        raise ModelError("%s has no LiteLLM proxy Bob can restart" % os.path.basename(path))
     return e
 
 
@@ -1954,7 +1954,7 @@ def _restart_target(path):
     e = _mix_proxy_entry(path)
     port, hint = e["port"], "stop it by hand with `%s --stop`" % path
     if not gateway.or_key_env():
-        raise ModelError("save your OpenRouter key in the tracker first (Config -> Server)")
+        raise ModelError("save your OpenRouter key in Bob first (Config -> Server)")
     pid = _read_pid(os.path.join(e["config_dir"], "litellm.pid"))
     if pid is None:
         raise ModelError("%s has no usable litellm.pid; %s" % (e["name"], hint))
@@ -2202,7 +2202,7 @@ WRAPPER_TEMPLATE = r"""#!/usr/bin/env bash
 # @NAME@ -- managed by bob (wrapper template 3). One Claude Code session: subscription Claude models plus
 # OpenRouter models through a local LiteLLM proxy. The proxy starts detached from the terminal, so closing a pane never
 # stops it for the other sessions, and only one launcher starts it at a time. The OpenRouter key comes from
-# $OR_KEY_CMD (the tracker sets it) or, from a plain shell, the tracker's saved key; save one in Config > Server.
+# $OR_KEY_CMD (Bob sets it) or, from a plain shell, Bob's saved key; save one in Config > Server.
 set -euo pipefail
 D="$HOME/.config/@NAME@"; PID="$D/litellm.pid"; LOG="$D/litellm.log"; PORT="${CLAUDE_WRAPPER_PORT:-@PORT@}"; LOCK="$D/start.lock"; held=0
 LITELLM="$HOME/.local/bin/litellm"; [ -x "$LITELLM" ] || LITELLM=$(command -v litellm || true)
@@ -2212,8 +2212,8 @@ stop() {
 [ "${1:-}" = "--stop" ] && { stop; exit 0; }
 release() { if [ "$held" = 1 ]; then rm -rf "$LOCK"; held=0; fi; }
 trap release EXIT
-[ -d "$D" ] || { echo "@NAME@: $D is missing; Recreate it in the tracker (Config > Models)" >&2; exit 1; }
-{ [ -n "$LITELLM" ] && [ -x "$LITELLM" ]; } || { echo "@NAME@: LiteLLM is not installed (the tracker's Config > Models installs it)" >&2; exit 1; }
+[ -d "$D" ] || { echo "@NAME@: $D is missing; Recreate it in Bob (Config > Models)" >&2; exit 1; }
+{ [ -n "$LITELLM" ] && [ -x "$LITELLM" ]; } || { echo "@NAME@: LiteLLM is not installed (Bob's Config > Models installs it)" >&2; exit 1; }
 acquire() {
   local i lp
   for i in $(seq 1 240); do
@@ -2243,7 +2243,7 @@ if [ "$need_start" = 1 ]; then
   [ -z "$(listener)" ] || { echo "@NAME@: port $PORT still busy; refusing" >&2; exit 1; }
   KEYCMD_DEFAULT=@KEYCMD@
   key=$(sh -c "${OR_KEY_CMD:-$KEYCMD_DEFAULT}" 2>/dev/null) || key=""
-  [ -n "$key" ] || { echo "@NAME@: no OpenRouter key: save one in the tracker (Config > Server)" >&2; exit 1; }
+  [ -n "$key" ] || { echo "@NAME@: no OpenRouter key: save one in Bob (Config > Server)" >&2; exit 1; }
   # Corporate TLS inspection: python's CA store lacks the org root; export the macOS system roots (public certs) once.
   [ -s "$D/ca-bundle.pem" ] || { command -v security >/dev/null 2>&1 && security find-certificate -a -p /Library/Keychains/System.keychain /System/Library/Keychains/SystemRootCertificates.keychain >"$D/ca-bundle.pem" 2>/dev/null; chmod 600 "$D/ca-bundle.pem" 2>/dev/null; true; }
   CA=(); if [ -s "$D/ca-bundle.pem" ]; then CA=(SSL_CERT_FILE="$D/ca-bundle.pem" REQUESTS_CA_BUNDLE="$D/ca-bundle.pem"); fi
@@ -2260,7 +2260,7 @@ release
 # LiteLLM requires a master key; Claude Code sends it in x-litellm-api-key (its own OAuth token stays in Authorization).
 export ANTHROPIC_CUSTOM_HEADERS="x-litellm-api-key: Bearer $(cat "$D/master.key")"
 @GATEWAY_SNIPPET@
-# Role -> tier defaults (caller env wins): main model only; the tiers stay on Claude unless the tracker's picker sets them.
+# Role -> tier defaults (caller env wins): main model only; the tiers stay on Claude unless Bob's picker sets them.
 exec env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u OPENROUTER_API_KEY -u CLAUDE_CODE_SUBAGENT_MODEL \
   ANTHROPIC_BASE_URL="http://127.0.0.1:$PORT" \
   CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS="${CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS:-1}" \
@@ -2419,7 +2419,7 @@ def _write_files(name, port, missing_ok):
     yaml/hooks that already exist -- the user's own config survives -- but never overwrites the wrapper itself."""
     keycmd = gateway.or_key_cmd()
     if not keycmd:
-        raise ModelError("save your OpenRouter key in the tracker first (Config → Server): a created wrapper reads it from there")
+        raise ModelError("save your OpenRouter key in Bob first (Config → Server): a created wrapper reads it from there")
     root = config.WRAPPER_CONFIG_ROOT
     cfg, binp = os.path.join(root, name), os.path.join(config.WRAPPER_BIN_DIR, name)
     ids = _or_alias_ids(_cached())
@@ -2479,7 +2479,7 @@ def _check_created_bin(path, rec):
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
         raise ModelError("%s is not a regular file of yours" % path)
     if rec.get("sha256") and rec["sha256"] != _sha256_file(path):
-        raise ModelError("%s was edited since the tracker wrote it; not overwriting" % os.path.basename(path))
+        raise ModelError("%s was edited since Bob wrote it; not overwriting" % os.path.basename(path))
 
 
 def _record_created(path, cfg, port, **extra):
@@ -2519,13 +2519,13 @@ def upgrade_wrapper(path):
     old file; litellm.yaml, hooks.py and master.key are never touched. Then one alias sync (its refusal is reported, not raised)."""
     rec = _created().get(path) if isinstance(path, str) else None
     if not isinstance(rec, dict):
-        raise ModelError("only a wrapper the tracker created can be upgraded")
+        raise ModelError("only a wrapper Bob created can be upgraded")
     if int(rec.get("template") or 1) >= TEMPLATE_VERSION:
         raise ModelError("%s is already on the current template" % os.path.basename(path))
     _check_created_bin(path, rec)
     keycmd = gateway.or_key_cmd()
     if not keycmd:
-        raise ModelError("save your OpenRouter key in the tracker first (Config → Server)")
+        raise ModelError("save your OpenRouter key in Bob first (Config → Server)")
     port = rec.get("port") if isinstance(rec.get("port"), int) else None
     if port is None:
         raise ModelError("the record for %s has no port" % os.path.basename(path))
@@ -2574,7 +2574,7 @@ def _upgrade_created():
             if not isinstance(rec, dict):
                 raise ModelError("bad created record")
             if not keycmd:
-                raise ModelError("save your OpenRouter key in the tracker first (Config → Server)")
+                raise ModelError("save your OpenRouter key in Bob first (Config → Server)")
             port = rec.get("port") if isinstance(rec.get("port"), int) else None
             if port is None:
                 raise ModelError("the record has no port")
@@ -2639,14 +2639,14 @@ def recreate_wrapper(path, confirm=False, token=""):
     rec = _created().get(path)
     recorded = any(isinstance(r, dict) and r.get("wrapper") == path for r in store._load_json(config.MIX_FILE, {}).get("sessions", {}).values())
     if not isinstance(rec, dict) and not recorded:
-        raise ModelError("%s is neither a tracker-created wrapper nor one a recorded launch used" % name)
+        raise ModelError("%s is neither a Bob-created wrapper nor one a recorded launch used" % name)
     if os.path.lexists(path) or shutil.which(name):
         raise ModelError("%s already exists" % name)
     if not isinstance(rec, dict):
         if not confirm and not token:
-            raise NeedsConfirm("%s is your own wrapper and it is missing. The tracker can build a tracker-managed wrapper "
+            raise NeedsConfirm("%s is your own wrapper and it is missing. Bob can build a Bob-managed wrapper "
                                "at the same path from its template (your existing ~/.config/%s files are kept; it "
-                               "reads the OpenRouter key you saved in the tracker (Config -> Server)). Nothing "
+                               "reads the OpenRouter key you saved in Bob (Config -> Server)). Nothing "
                                "else changes." % (name, name),
                                "confirm", token=_token(path, int(time.time()) + CONFIRM_TTL))
         if not (confirm and _token_ok(path, token)):
@@ -2828,7 +2828,7 @@ def api_wrapper_action(body):
             e = _mix_proxy_entry(body.get("path"))
             live = live_panes(e["path"])
             if live and body.get("confirm") is not True:
-                raise NeedsConfirm("Restarting %s's LiteLLM proxy interrupts %d live tracker pane(s) for a few seconds: %s." % (
+                raise NeedsConfirm("Restarting %s's LiteLLM proxy interrupts %d live Bob pane(s) for a few seconds: %s." % (
                     e["name"], len(live), ", ".join(str(x.get("title") or x.get("id")) for x in live)), "confirm")
             return 202, {"ok": True, "restarting": start_proxy_restart([e["path"]])}
         if act == "upgrade":

@@ -9,7 +9,7 @@ help:
 serve:
 	@$(if $(filter command line environment,$(origin PORT)),PORT=$(PORT) ,)python3 -m bob --serve
 
-# stop everything: local tracker, the authed tunnel instance, and the Cloudflare tunnel
+# stop everything: local Bob server, the authed tunnel instance, and the Cloudflare tunnel
 stop:
 	@for p in $(PORT) $(TUNNEL_PORT); do \
 	  pid=$$(lsof -nP -iTCP:$$p -sTCP:LISTEN -t 2>/dev/null); \
@@ -17,7 +17,7 @@ stop:
 	done
 	@pkill -f "cloudflared tunnel --url http://(localhost|127.0.0.1):$(TUNNEL_PORT)" 2>/dev/null && echo "Stopped Cloudflare tunnel" || true
 
-# public remote access — authed tracker on TUNNEL_PORT + a free Cloudflare quick tunnel; prints the URL.
+# public remote access — authed Bob server on TUNNEL_PORT + a free Cloudflare quick tunnel; prints the URL.
 # Needs BOB_AUTH="user:pass" (the URL is public) and cloudflared (brew install cloudflared).
 # The legacy TRACKER_AUTH is accepted as a fallback, same as config.env().
 tunnel:

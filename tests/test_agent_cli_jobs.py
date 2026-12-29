@@ -546,7 +546,7 @@ class DuplicateGroupTests(JobBase):
         rows = {r["tty"]: r for r in ac.agent_plan_upgrade("claude")["stop"]}
         self.assertEqual(sorted(rows), ["t1", "t2"])                          # both are in stop[], not cannot_stop[]
         self.assertEqual(rows["t2"]["dup_text"], ac.AGENT_DUP_WARN % "t1")
-        self.assertTrue(rows["t2"]["dup_text"].endswith("comes back once, in a tracker terminal"))   # never names the landing
+        self.assertTrue(rows["t2"]["dup_text"].endswith("comes back once, in a Bob terminal"))   # never names the landing
         self.assertNotIn("t1,", ac.AGENT_DUP_WARN % "t1")
         self.assertNotIn("dup_text", rows["t1"])
 
@@ -650,7 +650,7 @@ class PlanAndStatusTests(JobBase):
         plan = ac.agent_plan_upgrade("claude")                   # default True (S5)
         self.assertTrue(ac.AGENT_RESTART_DAEMON)
         dm = next(r for r in plan["stop"] if r["session"] == "DMN")
-        self.assertIn("comes back as a session in this tracker terminal", dm["state_text"])
+        self.assertIn("comes back as a session in this Bob terminal", dm["state_text"])
 
     def test_plan_auggie_and_unknown(self):
         self.tv.cands = [cand("t1", "S1")]
@@ -682,7 +682,7 @@ class PlanAndStatusTests(JobBase):
             st = ac.agent_status()
         for a in st["agents"]:
             self.assertFalse(a["can_upgrade"])
-            self.assertIn("not found on the tracker's PATH", a["error"])
+            self.assertIn("not found on Bob's PATH", a["error"])
 
     def test_r2_snapshot_and_set_take_the_job_lock(self):
         # json.dumps runs under the GIL, so the mutation race cannot be provoked reliably; pin the lock itself.

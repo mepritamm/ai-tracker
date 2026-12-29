@@ -148,7 +148,7 @@
     },
     series: _paletteSeries,
     palettes: [
-      { id: "tracker", name: "Tracker", modes: ["light", "dark"] },
+      { id: "tracker", name: "Bob", modes: ["light", "dark"] },
       { id: "classic", name: "Classic", modes: ["light", "dark"] }
     ]
   };
@@ -1627,7 +1627,7 @@
       }
       function errorState(code, back){
         var msg = deeplinkCodes()[code] || "";
-        var label = (back && back.label) || "tracker";
+        var label = (back && back.label) || "Bob";
         var target = (back && back.route) || { name: "board" };
         var el = banner({
           kind: "error",

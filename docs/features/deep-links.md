@@ -1,6 +1,6 @@
 # Deep links
 
-Every view, panel and dialog in the tracker has its own real-path URL, so you can copy the address
+Every view, panel and dialog in Bob has its own real-path URL, so you can copy the address
 from your browser into a new tab, a note or a chat and land in the same place. The browser's back and
 forward buttons move through views and dialogs, and closing a dialog returns to the view it sits on.
 
@@ -18,8 +18,8 @@ forward buttons move through views and dialogs, and closing a dialog returns to 
 
 A link never carries a file or plan location. Where a link names a file, a plan or a plan revision,
 the URL holds a short server-issued code instead, so a link says which item is meant without saying
-where it lives on disk. Those links resolve against this tracker's own session data; opening one on a
-tracker that has never seen that session cannot resolve it and shows the matching error below.
+where it lives on disk. Those links resolve against Bob's own session data; opening one on a
+Bob server that has never seen that session cannot resolve it and shows the matching error below.
 
 ## Broken and stale links
 

@@ -6,7 +6,7 @@ Control Room has a **Setup and Help** screen in place of the old Help button and
 - `#help` and `#help/<topic>` are linkable. Opening one in the classic UI switches to Control Room, which is the only UI that has Setup and Help.
 - Guide steps tick themselves off from live state: the server decides whether a step is done from what it already reads, so a step completes when the thing is actually set up.
 - **Do it here** changes the setting a step describes, with the same compare-and-set protection as Config and an Undo. Steps can also mount Config's own action blocks — service install, tunnel start, update, wrapper create/recreate and Claude login — with the same confirm and warning text. Service install, tunnel start and Claude login now confirm in Config too.
-- **Ask Claude to set this up** appears on every step with a fixed prompt and opens a real Claude session in a tracker terminal on this machine.
+- **Ask Claude to set this up** appears on every step with a fixed prompt and opens a real Claude session in a Bob terminal on this machine.
 - **Go do it** opens the exact Config section in one reused tab; **Show me** rings the control without running it.
 - The top-bar ⌘K/Ctrl+K search also searches help. `? help` limits it to help, `> settings` to settings and actions.
 - Each view shows a one-line hint on first visit. Dismiss it, turn hints off, or show them again from Setup and Help.

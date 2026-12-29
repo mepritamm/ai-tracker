@@ -108,7 +108,7 @@ if(a<0||b<0)throw Error('classic request renderer not found');
 const expr=app.slice(a+'  winList("reqs", curReqs, '.length,b);
 const r={text:'queued task',from_tracker:true,at:1};
 const classic=vm.runInNewContext('('+expr+')(r,0)',{r,md:esc,esc,ago:()=>'',d:{now:1}});
-if(!classic.includes('note delivered by tracker'))throw Error('classic delivered-note label missing');
+if(!classic.includes('note delivered by Bob'))throw Error('classic delivered-note label missing');
 const cr=fs.readFileSync(root+'/ext_cr_detail.js','utf8');
 const c=cr.indexOf('  function entryHtml('),d=cr.indexOf('  function renderTimelineEntries(',c);
 if(c<0||d<0)throw Error('control-room timeline renderer not found');
@@ -116,7 +116,7 @@ const m=cr.indexOf('  function mergeTimeline('),n=cr.indexOf('  // Derives the L
 if(m<0||n<0)throw Error('control-room timeline merge not found');
 const ctx={esc,parseT:()=>1,fmtClock:()=>'',entryOpenAttrs:()=>'',mdHtml:(_,s)=>esc(s),r};
 const rendered=vm.runInNewContext(cr.slice(m,n)+'\n'+cr.slice(c,d)+'\nentryHtml(mergeTimeline({requests:[r]})[0],{},null,{});',ctx);
-if(!rendered.includes('note delivered by tracker'))throw Error('control-room delivered-note label missing');
+if(!rendered.includes('note delivered by Bob'))throw Error('control-room delivered-note label missing');
 console.log('both request views label delivered notes');
 '''
         run = subprocess.run(['node', '-e', script, web], text=True, capture_output=True, timeout=10)

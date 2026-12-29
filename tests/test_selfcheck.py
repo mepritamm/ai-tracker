@@ -1672,7 +1672,7 @@ def _run():
             and _ac.agent_parse_version("0.36.0 (commit x)") == "0.36.0"
             and "will be stopped" in _ac._agent_message(["A"], True)
             and _ac.AGENT_RESUME_PROMPT in _ac._agent_message(["A"], True)
-            and "not restarted by the tracker" in _ac._agent_message([], False)
+            and "not restarted by Bob" in _ac._agent_message([], False)
             and _ac._agent_was_busy("waiting", 0) and not _ac._agent_was_busy("idle", 0)
             and __import__("bob.providers.claude", fromlist=["x"]).session_state("x", "shell") == "busy"), \
         "agent upgrade: descriptors / version parser / warning text / busy rule"

@@ -1,4 +1,4 @@
-# Tracker improvements design
+# Bob improvements design
 
 ## Search index
 Provider adapters supply searchable records through the shared registry. A private, rebuildable index supplies candidates; changed, unindexed, oversized and duplicate-identity records are read directly. Matches are verified before the server returns them to the page. This hybrid avoids relying on stale index entries without rescanning the entire corpus for every change.

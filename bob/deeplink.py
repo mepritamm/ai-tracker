@@ -98,7 +98,7 @@ p{color:#8b98a8}a{color:#4c8dff}
 </style></head><body><main>
 <code>%s</code>
 <p>%s</p>
-<p><a href="/">Back to the tracker</a></p>
+<p><a href="/">Back to Bob</a></p>
 </main></body></html>""" % (code, code, msg)
 
 

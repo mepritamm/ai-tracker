@@ -178,7 +178,7 @@ class JobTests(Base):
         self.assertEqual(job["summary"], ac._agent_ra_summary(job["items"]))
         self.assertEqual(job["summary"], (
             "Started resuming 1 of 4 prior terminals in the background: TA. Not opened: TC (cant, tui); TB (too many "
-            "running terminals (max 2)); TD (already open in tracker terminal t4, so it was not opened again). "
+            "running terminals (max 2)); TD (already open in Bob terminal t4, so it was not opened again). "
             + ac.AGENT_RA_NOTE % config.TERM_IDLE_TTL_MIN))
 
     def test_s4_summary_says_started_and_names_a_fork(self):

@@ -1351,8 +1351,8 @@ function paintTitleNote(m,sid){
   if(dismissed){el.style.display="none";el.innerHTML="";return;}
   const claudeTitle=m.title_claude||"";
   const text=claudeTitle?
-    `Renamed in the tracker only — Claude still calls this session "${esc(claudeTitle)}". Rename again while its Claude terminal is open to sync.`:
-    "Renamed in the tracker only — this session's own name wasn't changed.";
+    `Renamed in Bob only — Claude still calls this session "${esc(claudeTitle)}". Rename again while its Claude terminal is open to sync.`:
+    "Renamed in Bob only — this session's own name wasn't changed.";
   el.style.display="flex";
   el.innerHTML=`<span class=titlenote-text>${text}</span><button type=button class=titlenote-x aria-label=Dismiss>&times;</button>`;
   el.querySelector(".titlenote-x").onclick=()=>{
@@ -1594,7 +1594,7 @@ function render(d){
   const m=d.meta||{}, c=d.counts||{};
   const title=m.title||m.customTitle||m.aiTitle||cur.slice(0,8);
   const src=srcLabel(m.entrypoint);
-  if(title)document.title=title+" · tracker";
+  if(title)document.title=title+" · Bob";
   renderPlanCard(d.plan,d.now);
 
   // progress ring
@@ -1838,7 +1838,7 @@ function render(d){
   curReqs=[...(d.requests||[])].reverse();
   $("reqc").textContent=curReqs.length||"";
   winList("reqs", curReqs, (r,i)=>
-    `<div class="item clk" onclick="openReq(${i})">${r.from_tracker?`<div class="muted">note delivered by tracker${r.at?' at '+esc(new Date(r.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})):''}</div>`:''}<div class="mdtext clamp3">${md(r.text)}</div><div class="muted mono" style=font-size:11px;margin-top:3px>${r.t?ago(d.now-Date.parse(r.t)/1000):""}</div></div>`, "—");
+    `<div class="item clk" onclick="openReq(${i})">${r.from_tracker?`<div class="muted">note delivered by Bob${r.at?' at '+esc(new Date(r.at*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})):''}</div>`:''}<div class="mdtext clamp3">${md(r.text)}</div><div class="muted mono" style=font-size:11px;margin-top:3px>${r.t?ago(d.now-Date.parse(r.t)/1000):""}</div></div>`, "—");
 
   // files
   const fs=d.files||[];
@@ -2315,7 +2315,7 @@ onSessionReset(function(){
   const scope=$("note-scope"), expiry=$("note-expiry");
   if(scope)scope.value="session"; if(expiry)expiry.value="";
   notifSession=null; notifRunning=null;          // re-baseline: never announce A's completions under B
-  document.title="tracker";
+  document.title="Bob - The Builder";
 });
 function copyModal(bodyId,btn){
   const el=$(bodyId); if(!el)return;
@@ -2459,8 +2459,8 @@ document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeBgDrawer();}})
 // "turn" = live, its next turn-end delivers; "wake" = idle, waits for the next prompt
 // or resume; "none" = this tool has no drain hook at all.
 const PUSH_SAYS={
-  term:{toast:"Queued — the tracker types it in when this session goes idle",
-        tip:"Queued — this session runs in a tracker terminal; the note is typed in when idle. Click to un-queue.",
+  term:{toast:"Queued — Bob types it in when this session goes idle",
+        tip:"Queued — this session runs in a Bob terminal; the note is typed in when idle. Click to un-queue.",
         chip:ico('hourglass')+" queued · on idle"},
   turn:{toast:"Queued — lands when the session finishes this turn",
         tip:"Queued — the session picks it up when it finishes this turn. Click to un-queue.",
