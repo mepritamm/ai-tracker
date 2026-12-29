@@ -27,12 +27,14 @@ class WakeTest(unittest.TestCase):
                 return True
             raise StopIteration
 
+        case = self
+
         class FakeThread:
             def __init__(self, target, **kwargs):
                 self.target = target
 
             def start(self):
-                with self.assertRaises(StopIteration):
+                with case.assertRaises(StopIteration):
                     self.target()
 
         with mock.patch.object(tindex, '_STARTED', False), \

@@ -782,10 +782,13 @@ def _c_wrapper_keycmd(roots):
 def _c_moved_root(roots):
     if not _repo_item_ok(roots):
         return []
-    real_repo = os.path.realpath(roots.repo)
-    if os.path.basename(real_repo) == "ai-tracker":
+    # Compare the paths as the checkout and its state files spell them. realpath()
+    # would rewrite a symlinked temp/checkout root (macOS /var -> /private/var) and
+    # miss the old prefix the state actually records.
+    repo = os.path.abspath(roots.repo)
+    if os.path.basename(repo) == "ai-tracker":
         return []
-    old_root = os.path.join(os.path.dirname(real_repo), "ai-tracker")
+    old_root = os.path.join(os.path.dirname(repo), "ai-tracker")
     if os.path.exists(old_root):
         return []
     prefix = old_root + os.sep
@@ -793,7 +796,7 @@ def _c_moved_root(roots):
     def moved(value):
         if not isinstance(value, str) or not value.startswith(prefix):
             return None
-        new = roots.repo + value[len(old_root):]
+        new = repo + value[len(old_root):]
         return new if os.path.isdir(new) else None
 
     out = []
@@ -1243,12 +1246,14 @@ def _slug(path):
 
 @_classifier("projects-slug")
 def _c_projects_slug(roots):
-    real_repo = os.path.realpath(roots.repo)
-    if os.path.basename(real_repo) == "ai-tracker":
+    # Same logical-path basis as _c_moved_root: the slug comes from the checkout
+    # path the user (and Claude's project dir) actually used, not its realpath.
+    repo = os.path.abspath(roots.repo)
+    if os.path.basename(repo) == "ai-tracker":
         return []
-    old_root = os.path.join(os.path.dirname(real_repo), "ai-tracker")
+    old_root = os.path.join(os.path.dirname(repo), "ai-tracker")
     old_slug = _slug(old_root)
-    new_slug = _slug(real_repo)
+    new_slug = _slug(repo)
     base = os.path.join(roots.home, ".claude", "projects")
     old_mem = os.path.join(base, old_slug, "memory")
     new_base = os.path.join(base, new_slug)
@@ -1976,12 +1981,21 @@ def sweep(roots, report):
         rows.append((iid, action))
         removed += r
         rewritten += w
-    # Second pass: removing orphaned bytecode may have emptied a husk.
-    for item in _c_husk(roots):
-        iid, action, r, w = _run_item(roots, item, ctx)
-        rows.append((iid, action))
-        removed += r
-        rewritten += w
+    # Second pass: removing orphaned bytecode may have emptied a husk, and
+    # removing that husk may empty its parent (providers/__pycache__ then
+    # providers). Re-check until no new husk appears; `seen` stops a husk that
+    # cannot be removed (not empty) from looping forever.
+    seen_husks = set()
+    while True:
+        fresh = [it for it in _c_husk(roots) if it["id"] not in seen_husks]
+        if not fresh:
+            break
+        for item in fresh:
+            seen_husks.add(item["id"])
+            iid, action, r, w = _run_item(roots, item, ctx)
+            rows.append((iid, action))
+            removed += r
+            rewritten += w
     present = {it.get("id") for it in (report.get("items") or []) if isinstance(it, dict)}
     ctx["failed"] = {k: v for k, v in ctx["failed"].items() if k in present}
     dirty = ctx["failed"] != prev_failed

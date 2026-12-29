@@ -694,7 +694,9 @@ class ReregisterTests(unittest.TestCase):
 
         with mock.patch.object(schedule, "_svc_refusal", lambda host: ""), \
              mock.patch.object(schedule.os, "replace", side_effect=flaky):
-            result = schedule.reregister_legacy_service(8790, "127.0.0.1")
+            # run= is stubbed so even a future reorder cannot reach launchctl.
+            result = schedule.reregister_legacy_service(
+                8790, "127.0.0.1", run=lambda *a, **k: None)
         self.assertEqual(result["action"], "failed", result)
         self.assertFalse(os.path.exists(schedule.svc_plist_path()))
         self.assertTrue(os.path.exists(self.legacy))
@@ -749,10 +751,13 @@ class BundleBridgeTests(unittest.TestCase):
             "    pass\n"
             "def stop(*a, **k):\n"
             "    raise Stop()\n"
-            "ns['bind'] = stop\n"
-            "ns['secure_config_file'] = lambda: None\n"
-            "ns['_page_response'] = lambda: None\n"
-            "ns['signal'].signal = lambda *a: None\n"
+            # runpy.run_path returns a COPY of the module globals, so patching\n"
+            # ns[...] would leave run() with the real bind and serve forever.
+            "g = ns['run'].__globals__\n"
+            "g['bind'] = stop\n"
+            "g['secure_config_file'] = lambda: None\n"
+            "g['_page_response'] = lambda: None\n"
+            "g['signal'].signal = lambda *a: None\n"
             "err = io.StringIO()\n"
             "try:\n"
             "    with contextlib.redirect_stderr(err):\n"

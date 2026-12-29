@@ -854,10 +854,13 @@ class RenameSweepTests(unittest.TestCase):
 
     def test_update_wrapper_edited_is_required_user_item(self):
         r = self.roots("update-wrapper-edited")
-        wrapper = self.wrapper(r)
-        with mock.patch.object(models, "_check_created_bin",
-                               side_effect=RuntimeError("edited")):
-            report = self.check(r)
+        # The classifier no longer calls models._check_created_bin (its sha read
+        # was unbounded); a record whose sha256 no longer matches the file is
+        # the edited case.
+        wrapper = self.wrapper(r, rec={"config_dir": os.path.join(r.repo, "cfg"),
+                                      "port": 4010, "template": 0,
+                                      "sha256": "0" * 64})
+        report = self.check(r)
         item = _item(report, "wrapper-edited:" + wrapper, "user")
         self.assertTrue(item["required"])
         self.assertEqual(item.get("lines"), [2])

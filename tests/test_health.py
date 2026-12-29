@@ -399,7 +399,7 @@ class E {
 }
 const a=new E(),b=new E(),pa=new E(); pa.header=a; a.parentNode=pa;
 global.opened=null;
-global.window={UI:{nav:{open:(target,args)=>{global.opened=[target,args.section]}}};
+global.window={UI:{nav:{open:(target,args)=>{global.opened=[target,args.section]}}}};
 global.document={readyState:'complete',querySelector:s=>s==='main > .hd'?a:b,createElement:()=>new E()};
 global.setInterval=()=>{};
 const row={id:'rename',ok:false,optional:false,title:'Rename leftovers',

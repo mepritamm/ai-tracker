@@ -218,14 +218,16 @@ class WatchTest(WatchBase):
     def test_crash_loop_reports_only_after_two_nonzero_checks(self):
         self.write_pending()
         self.write_server()
-        first_run = Rec(stdout="\tstate = running\n\truns = 3\n\tlast exit code = 7\n")
-        second_run = Rec(stdout="\tstate = running\n\truns = 4\n\tlast exit code = 7\n")
+        # The first check only establishes the runs baseline (its exit code may
+        # belong to an older instance). A crash counts when runs GREW with a
+        # non-zero exit; two such checks in a row are a crash loop.
+        runs = [Rec(stdout="\tstate = running\n\truns = %d\n\tlast exit code = 7\n" % n)
+                for n in (3, 4, 5)]
         with mock.patch.object(schedule, "sched_install", return_value=0), \
              mock.patch.object(schedule, "svc_install") as vi:
-            first = schedule.watch_once(run=first_run, now=1000)
-            second = schedule.watch_once(run=second_run, now=1001)
-        self.assertEqual(first[schedule.SVC_LABEL]["state"], "ok")
-        self.assertEqual(second[schedule.SVC_LABEL]["state"], "crash-loop")
+            states = [schedule.watch_once(run=r, now=1000 + i)[schedule.SVC_LABEL]["state"]
+                      for i, r in enumerate(runs)]
+        self.assertEqual(states, ["ok", "ok", "crash-loop"])
         vi.assert_not_called()
 
     def test_stale_exit_code_on_a_running_job_is_not_a_crash_loop(self):

@@ -397,8 +397,9 @@ class HermeticSweepTests(unittest.TestCase):
         self.assertEqual(glob.glob(cmd + ".bob-bak-*"), backups)
         self.assertEqual(glob.glob(a + ".bob-bak-*"), backups_a)
         # A hard-linked file is refused and stays report-only.
-        hard = os.path.join(roots.home, ".claude", "hard.md")
-        hard2 = os.path.join(roots.home, ".claude", "hard2.md")
+        # Under rules/: the classifier scans CLAUDE.md and rules/*.md only.
+        hard = os.path.join(rules, "hard.md")
+        hard2 = os.path.join(rules, "hard2.md")
         _write(hard, "tracker-gap\n")
         os.link(hard, hard2)
         report3 = rename_sweep.check(roots)
@@ -438,7 +439,10 @@ class HermeticSweepTests(unittest.TestCase):
         item = _find(report, "shell-profile:" + path)
         self.assertEqual(item["cls"], "user")
         self.assertEqual(item["names"], ["AUTH", "TERM_APP"])
-        self.assertEqual(item["lines"], [3, 5, 6])
+        # Line 2 is the blocked export (its `echo $TRACKER_AUTH` use keeps it
+        # from being renamed); 3 is skipped (BOB_TERM_APP exists), 5 is an
+        # unknown name, 6 is the non-export use. All are reported.
+        self.assertEqual(item["lines"], [2, 3, 5, 6])
         self.assertEqual(_find(report, "shell-profile-skip:%s:TERM_APP" % path)["cls"],
                          "user")
         self.assertFalse([i for i in report["items"]
