@@ -5,7 +5,7 @@ description: Debug and fix issues the user raised live via the 🚩 Flag button 
 
 # Fix tracker flags
 
-Resolve the open issues the user raised with the 🚩 Flag button in the session tracker. Flags live in `bob/flags.json` (the pre-rename `aitracker/flags.json` is still found); each is `{id, session, project, note, context, ts, resolved}`. The fix is almost always in the `bob/` package or in how it parses `~/.claude/projects/*/*.jsonl`.
+Resolve the open issues the user raised with the 🚩 Flag button in Bob. Flags live in `bob/flags.json`; each is `{id, session, project, note, context, ts, resolved}`. The fix is almost always in the `bob/` package or in how it parses `~/.claude/projects/*/*.jsonl`.
 
 ## Workflow
 

@@ -12,7 +12,7 @@ dynamic = ["version"]
 
 [project.scripts]
 bob = "bob.cli:main"
-# Deprecated alias kept for one release so existing `ai-tracker` invocations keep working.
+# Deprecated alias kept for one release so pre-rename command lines keep working.
 ai-tracker = "bob.cli:main"
 
 [tool.hatch.version]

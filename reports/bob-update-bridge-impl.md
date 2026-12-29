@@ -125,3 +125,56 @@ gates, selfcheck, server or launchctl were run; only `ast.parse` syntax checks.
   no-legacy-prints-nothing (`:589`), H1 bundle cases (`BundleBridgeTests`, `:596`), and the
   end-to-end `7ba524e` rehearsal (`OldVersionRehearsalTests`, `:657`, `:728`) which skips when
   the commit is absent and stubs every `launchctl` call through a PATH stub.
+
+## Stale-name sweep (2026-12-29)
+
+Pattern: `git grep -nIiE 'aitracker|ai-tracker|ai session tracker|ai tracker|tracker-(push|gap|add-contributor)|com\.aitracker|TRACKER_' -- . ':!reports'`.
+
+- **Hits before: 215. Hits after: 210.** No tests, gates, selfcheck or server were run; the only
+  checks were `ast.parse` on the edited Python and the greps quoted here.
+- **Renamed (5 files):**
+  - `README.md:133` — the model-picker prose no longer quotes the fenced
+    `# >>> ai-tracker aliases` marker; it says "the fenced managed-alias block" (the marker
+    itself is unchanged in code). The README grep now hits only lines 87 and 89, both inside
+    "Upgrading from ai-tracker".
+  - `CLAUDE.md:14` — the layout line for the sibling alias package no longer prints the old
+    directory name.
+  - `.claude/skills/fix-flags/SKILL.md:8` — "in the session tracker" → "in Bob"; the
+    old-state-path parenthetical dropped (the fallback itself stays in `resolve.py`).
+  - `bob/models.py:2069` — the fence-contract comment says "the original fence markers"; the
+    `FENCE_BEGIN`/`FENCE_END` literals are untouched.
+  - `pyproject.toml:15` — the deprecated-alias comment says "pre-rename command lines"; the
+    `ai-tracker = "bob.cli:main"` alias entry is untouched.
+- **Deleted docs: none.** `docs/` had zero hits for the pattern, and no doc there describes a
+  feature that no longer exists — the plans/designs (agent map, usage panel, terminal tiers,
+  queued notes, search, etc.) all describe shipped or in-flight features. Nothing met the
+  DELETE test, so nothing was removed.
+- **Encoded blobs:** the `bob/web/index.html` manifest decodes to
+  `{"name":"Bob - The Builder","short_name":"Bob",...}`; the apple-touch-icon is image bytes;
+  the only other `data:…;base64` is mermaid's runtime iframe template; `docs/screenshot.png`
+  has no old-name strings. No old name is carried in an encoded blob.
+- **KEEP categories (210 hits):**
+  - tests asserting legacy behaviour — **118**
+  - migration and legacy code paths (`config.py` migration, `server.py` migration/lock,
+    `models.py` legacy gateway-settings path) — **9**
+  - legacy plist removal / opt-out (`schedule.py`, `server.py` re-register) — **15**
+  - `AITRACKER_SERVICE_PID` — **2**
+  - `TRACKER_*` fallback (`config.env()` + docs, service env, Makefile, `_ENV_DENY`,
+    `hooks/pre-commit`) — **17**
+  - `# >>> ai-tracker aliases` fence markers — **2**
+  - `.ai-tracker.bak` names — **8**
+  - `util.TRACKER_LINE_PREFIX` and the bytes it emits — **9**
+  - `hooks/drain-notes.py` legacy fallbacks — **7**
+  - `.claude/skills/fix-flags/resolve.py` fallback — **5**
+  - `.gitignore` legacy lines (aitracker + pre-rename skill dirs) — **5**
+  - `conventions.md` text describing those legacy paths — **6**
+  - README "Upgrading from ai-tracker" section — **3**
+  - `aitracker/` stand-in package files — **3**
+  - `pyproject.toml` compatibility alias entry — **1**
+- **Stale bytecode on Update:** `bob/config.py` `_purge_orphan_pycache(old)` runs at the end of
+  a successful `migrate_state()` (startup and the CLI). It deletes only
+  `<repo>/aitracker/__pycache__/*.pyc` whose source module no longer exists in `aitracker/`,
+  regular files only, never through a symlink (neither a symlinked `__pycache__` nor a
+  symlinked `.pyc` is followed), and nothing else. One test was added to
+  `tests/test_bob_update_bridge.py` (not run, per the instruction); the state-migration
+  exception in `conventions.md` now states exactly this.

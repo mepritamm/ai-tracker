@@ -2066,8 +2066,8 @@ def live_panes(path):
 
 
 # ---------------------------------------------------------------- S5: alias sync (explicit button only, fenced block)
-# Stable on-disk contract with every user's litellm.yaml: keep the original ai-tracker
-# fence markers verbatim (allowlisted). Renaming them would orphan an existing managed
+# Stable on-disk contract with every user's litellm.yaml: keep the original fence markers
+# verbatim (allowlisted). Renaming them would orphan an existing managed
 # block and make sync_aliases insert a duplicate one.
 FENCE_BEGIN = "# >>> ai-tracker aliases (managed; edit in the tracker) >>>"
 FENCE_END = "# <<< ai-tracker aliases <<<"
