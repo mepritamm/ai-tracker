@@ -3,7 +3,7 @@ name: bob-gap
 description: Close a capability GAP in bob (stdlib `http.server` backend + embedded vanilla-JS SPA) with ONE change at the SHARED SEAM so every path inherits it — never two forked implementations. The paths — the SESSION-LIST shape and SESSION-DETAIL dict produced by BOTH the Claude and Auggie producers (merged in `/api/list`, dispatched by `/api/session`); the SERVER→CLIENT contract (parse/endpoint AND `render()`/`renderSide()`); background AGENTS vs background SHELLS; LOCALHOST vs REMOTE (tunnel/phone/tablet) — a control that records user data must work from a remote host, never gated to localhost. MANDATORY — an eval (self-check / `tests/test_selfcheck.py`) AND unit tests in `tests/` for its paths + edge cases (both providers when it spans them), `make check` green; then RESTART and curl the endpoint to prove it end-to-end (the page is baked at startup). For ADDING or uplifting a capability in THIS repo — not a 🚩-flagged defect (that's /fix-flags). Worktree → `/branch-sync` → `/bob-push`. UI-touching changes follow the UI contract — module placement + manifest, semantic tokens only, `UI.*` primitives, both views/modes/palettes, render-smoke proof. Keeps Setup and Help in step.
 ---
 
-# Close a Capability Gap in the tracker — universally, across every path
+# Close a Capability Gap in Bob — universally, across every path
 
 You add (or uplift) a **capability** in **bob itself** — `bob.py`, a single zero-dependency
 Python file: a stdlib `http.server` backend that parses Claude Code / Auggie session logs, plus an
@@ -14,7 +14,7 @@ this is a small **feature**, not a bug fix.
 > defect, minimal diff). Here you build a capability and make **every path** expose it. No PR gate, no
 > Jira. Work in a worktree; when verified, commit, `/branch-sync`, and push the branch to `personal` (Steps 0 and 5), then fast-forward `personal/main` via `/bob-push`.
 
-**Close the gap at the SHARED SEAM — once — so every path inherits it.** The tracker runs Claude and
+**Close the gap at the SHARED SEAM — once — so every path inherits it.** Bob runs Claude and
 Auggie sessions through parallel producers that emit the **same shapes**, and the browser renders those
 shapes. A capability belongs on the shared shape (or the shared renderer), never duplicated per source or
 split between server and client that then drift. The shared fix is almost always the *smaller* diff
@@ -52,7 +52,7 @@ next gap.
   `flags.json` (where `/fix-flags` reads them on this machine); rename → `titles.json`; 📌 pin →
   `pins.json`; 📝 notes → `notes.json`. All of it must work from a *remote* host. Treat "is this
   local-only?" as **almost always no** for a user-data capability — the only genuinely local action is one
-  that reaches out from the browser's own machine, which the tracker has none of. A capability with a
+  that reaches out from the browser's own machine, which Bob has none of. A capability with a
   button/input isn't done until it works in **all three** viewports — desktop, tablet, phone — served to a
   *remote* host, not just on localhost desktop. Verify by resizing to a mobile/tablet viewport, and (for a
   new control) grep the served page: no rule may hide it by host. (Two bugs this rule has already caught:
@@ -247,6 +247,11 @@ latest `personal/main` (rebase a solo branch, merge a shared one), re-run `make 
 - **Setup and Help stays in step.** Any user-facing functionality or behaviour change updates
   `help_content.py`, the `help_state.py` checks when setup state changes, and the help drift tests in the
   same change. Help text is built-in only: never editable in the app, with no override file or route.
+- **User-facing text uses the current name — Bob.** Anything a gap adds that a person reads (UI strings,
+  Help/Setup text, README, log messages) says "Bob", never the old name or the word "tracker". Check with
+  `grep -niE 'tracker|aitracker'` over the changed files; only code identifiers and the compatibility literals
+  (`TRACKER_*` env fallback, `# >>> ai-tracker aliases` fence, `.ai-tracker.bak`, `TRACKER_LINE_PREFIX`, the
+  `ai-tracker` command alias, the `tracker` palette key) may remain.
 - **No host gating for recorded user-data.** Flags/rename/pin/notes (anything landing in the app's JSON)
   must work from a remote host on every viewport — never gate a control by `location.hostname`.
 - **Restart to see UI/parse changes.** Only the JSON data files (`flags.json`/`titles.json`/`pins.json`/
