@@ -12,6 +12,7 @@ import io
 import json
 import os
 import plistlib
+import socket
 import stat
 import subprocess
 import sys
@@ -129,6 +130,12 @@ class RenameSweepTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        fake_home = os.path.join(self.tmp.name, "home")
+        os.makedirs(fake_home, exist_ok=True)
+        p = mock.patch.dict(os.environ, {"HOME": fake_home,
+                                         "USERPROFILE": fake_home})
+        p.start()
+        self.addCleanup(p.stop)
         self.fs_calls = []
         self.sub_calls = []
         self._guard_patches = []
@@ -1097,6 +1104,7 @@ class RenameSweepTests(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             with mock.patch.object(rename_sweep, "default_roots", return_value=r), \
+                 mock.patch.object(rename_sweep, "_sweep_refused", return_value=False), \
                  mock.patch.object(rename_sweep, "check", return_value=report), \
                  mock.patch.object(rename_sweep, "sweep",
                                    side_effect=lambda *a: calls.append(a) or []), \
@@ -1167,6 +1175,42 @@ class RenameSweepTests(unittest.TestCase):
         self.assertTrue(item["required"])
         self.assertTrue(item["command"].startswith("rm "))
         self.assertIn(pyc, item["command"])
+
+    def test_auto_old_index_ignores_own_port_file(self):
+        r = self.roots("auto-index-own-port")
+        write(os.path.join(r.pkg, "index.db"), "new")
+        for name in ("index.db", "index.db-wal", "index.db-shm"):
+            write(os.path.join(r.legacy, name), "" if name != "index.db" else "old")
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        write(os.path.join(r.pkg, "port"), str(listener.getsockname()[1]))
+        report = self.check(r)
+        self.assertEqual(len([i for i in _ids(report)
+                              if i.startswith("old-index:")]), 3)
+        self.sweep(r, report)
+        for name in ("index.db", "index.db-wal", "index.db-shm"):
+            self.assertFalse(os.path.exists(os.path.join(r.legacy, name)))
+
+    def test_run_at_start_refuses_linked_worktree(self):
+        r = self.roots("linked-worktree")
+        write(os.path.join(r.repo, ".git"), "gitdir: /elsewhere\n")
+        profile = os.path.join(r.home, ".zshrc")
+        write(profile, "export TRACKER_AUTH=x\n")
+        before = _snapshot_path(profile)
+        with mock.patch.object(rename_sweep, "default_roots", return_value=r), \
+             mock.patch.object(schedule, "_is_temp", return_value=False), \
+             mock.patch.object(rename_sweep, "sweep") as sweep:
+            rename_sweep.run_at_start()
+        sweep.assert_not_called()
+        self.assertEqual(_snapshot_path(profile), before)
+        with mock.patch.object(schedule, "_is_temp", return_value=False), \
+             mock.patch.object(rename_sweep, "sweep") as sweep:
+            rows = rename_sweep.run_cli(roots=r)
+        self.assertEqual(rows, [])
+        sweep.assert_not_called()
+        self.assertEqual(_snapshot_path(profile), before)
 
     def test_run_at_start_never_raises_when_check_raises(self):
         r = self.roots("raises")

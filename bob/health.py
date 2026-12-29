@@ -226,31 +226,34 @@ def checks(now=None):
             bad = {k: v for k, v in watch.items() if not v.get('ok')}
             detail = '; '.join('%s: %s' % (k, (v or {}).get('state') or '') for k, v in watch.items())
             rows.append(_item('service-watch', not bad, 'Background job watch',
-                              detail or 'Jobs are healthy.', 'Server', optional=not bad))
+                              detail or 'Jobs are healthy.', 'Server', optional=False))
         rows.append(retention_row)
         rows.append(_index_row(idx))
         usage = sys.modules.get('bob.usage_acc')
         rows.append(_usage_row(usage.status() if usage is not None else None))
-        rs = sys.modules.get("bob.rename_sweep")
-        if rs is not None:
-            s = rs.summary()
-            if s is not None:
-                action = s.get("action") or []
-                required = int(s.get("required_action") or 0)
-                cleaned = int(s.get("cleaned") or 0)
-                if not action:
-                    rows.append(_item('rename', True, 'Rename leftovers',
-                                      'No old-name leftovers.', None))
-                else:
-                    row = _item('rename', False if required else True, 'Rename leftovers',
-                                'Cleaned %d old-name items; %d need your action.' % (cleaned, len(action)),
-                                None, optional=not required)
-                    row['fix'] = {'kind': 'commands', 'items': [
-                        ({'title': i.get('title') or '', 'command': i['command']}
-                         if i.get('command')
-                         else {'title': i.get('title') or '',
-                               'dialog': (i.get('fix') or {}).get('dialog') or 'Server'})
-                        for i in action]}
-                    rows.append(row)
+        try:
+            rs = sys.modules.get("bob.rename_sweep")
+            if rs is not None:
+                s = rs.summary()
+                if s is not None:
+                    action = s.get("action") or []
+                    required = int(s.get("required_action") or 0)
+                    cleaned = int(s.get("cleaned") or 0)
+                    if not action:
+                        rows.append(_item('rename', True, 'Rename leftovers',
+                                          'No old-name leftovers.', None))
+                    else:
+                        row = _item('rename', False if required else True, 'Rename leftovers',
+                                    'Cleaned %d old-name items; %d need your action.' % (cleaned, len(action)),
+                                    None, optional=not required)
+                        row['fix'] = {'kind': 'commands', 'items': [
+                            ({'title': i.get('title') or '', 'command': i['command']}
+                             if i.get('command')
+                             else {'title': i.get('title') or '',
+                                   'dialog': (i.get('fix') or {}).get('dialog') or 'Server'})
+                            for i in action]}
+                        rows.append(row)
+        except Exception:
+            pass                          # a malformed sweep report must not 500 /api/health
         _CACHE = {'at': now, 'value': rows}
         return [dict(x, fix=dict(x['fix']) if x['fix'] else None) for x in rows]

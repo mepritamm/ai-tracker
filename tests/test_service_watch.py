@@ -7,6 +7,7 @@ primary checkout.
 import os
 import plistlib
 import socket
+import sys
 import tempfile
 import threading
 import unittest
@@ -96,7 +97,8 @@ class WatchTest(WatchBase):
         vi.assert_not_called()
 
     def test_pending_drift_reinstalls_once(self):
-        self.write_pending(lambda d: d.update(ProgramArguments=["/wrong"]))
+        self.write_pending(lambda d: d.update(
+            ProgramArguments=[os.path.join(self.root.name, "no-python")]))
         self.write_server()
         with mock.patch.object(schedule, "sched_install", return_value=0) as si, \
              mock.patch.object(schedule, "svc_install"):
@@ -106,7 +108,8 @@ class WatchTest(WatchBase):
 
     def test_server_drift_in_service_only_refreshes_plist(self):
         self.write_pending()
-        self.write_server(lambda d: d.update(WorkingDirectory="/wrong"))
+        self.write_server(lambda d: d.update(
+            WorkingDirectory=os.path.join(self.root.name, "missing")))
         run = self.healthy_run()
         with mock.patch.object(config, "SERVICE", True), \
              mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": "com.bob.server"}), \
@@ -180,7 +183,8 @@ class WatchTest(WatchBase):
                 os.remove(os.path.join(self.la, name))
 
     def test_rate_limit_fourth_repair_paused_then_healthy_resets(self):
-        self.write_pending(lambda d: d.update(ProgramArguments=["/wrong"]))
+        self.write_pending(lambda d: d.update(
+            ProgramArguments=[os.path.join(self.root.name, "no-python")]))
         with mock.patch.object(schedule, "sched_install", return_value=0) as si, \
              mock.patch.object(schedule, "svc_install"):
             states = [schedule.watch_once(run=self.healthy_run(), now=t)[schedule.LABEL]["state"]
@@ -189,7 +193,8 @@ class WatchTest(WatchBase):
             self.assertEqual(si.call_count, 3)
             self.write_pending()
             self.assertEqual(schedule.watch_once(run=self.healthy_run(), now=10804)[schedule.LABEL]["state"], "ok")
-            self.write_pending(lambda d: d.update(ProgramArguments=["/wrong"]))
+            self.write_pending(lambda d: d.update(
+            ProgramArguments=[os.path.join(self.root.name, "no-python")]))
             self.assertEqual(schedule.watch_once(run=self.healthy_run(), now=10805)[schedule.LABEL]["state"],
                              "repaired")
             self.assertEqual(si.call_count, 4)
@@ -213,55 +218,131 @@ class WatchTest(WatchBase):
     def test_crash_loop_reports_only_after_two_nonzero_checks(self):
         self.write_pending()
         self.write_server()
-        run = Rec(stdout="\tstate = running\n\tlast exit code = 7\n")
+        first_run = Rec(stdout="\tstate = running\n\truns = 3\n\tlast exit code = 7\n")
+        second_run = Rec(stdout="\tstate = running\n\truns = 4\n\tlast exit code = 7\n")
+        with mock.patch.object(schedule, "sched_install", return_value=0), \
+             mock.patch.object(schedule, "svc_install") as vi:
+            first = schedule.watch_once(run=first_run, now=1000)
+            second = schedule.watch_once(run=second_run, now=1001)
+        self.assertEqual(first[schedule.SVC_LABEL]["state"], "ok")
+        self.assertEqual(second[schedule.SVC_LABEL]["state"], "crash-loop")
+        vi.assert_not_called()
+
+    def test_stale_exit_code_on_a_running_job_is_not_a_crash_loop(self):
+        self.write_pending()
+        self.write_server()
+        run = Rec(stdout="\tstate = running\n\truns = 3\n\tlast exit code = 137\n")
         with mock.patch.object(schedule, "sched_install", return_value=0), \
              mock.patch.object(schedule, "svc_install") as vi:
             first = schedule.watch_once(run=run, now=1000)
             second = schedule.watch_once(run=run, now=1001)
         self.assertEqual(first[schedule.SVC_LABEL]["state"], "ok")
-        self.assertEqual(second[schedule.SVC_LABEL]["state"], "crash-loop")
+        self.assertEqual(second[schedule.SVC_LABEL]["state"], "ok")
         vi.assert_not_called()
+
+    def test_runs_growth_with_a_nonzero_exit_is_a_crash_loop(self):
+        self.write_pending()
+        self.write_server()
+        runs = []
+        for n in (3, 4, 5):
+            runs.append(Rec(stdout="\tstate = running\n\truns = %d\n"
+                                   "\tlast exit code = 1\n" % n))
+        with mock.patch.object(schedule, "sched_install", return_value=0), \
+             mock.patch.object(schedule, "svc_install"):
+            states = [schedule.watch_once(run=r, now=1000 + i)[schedule.SVC_LABEL]["state"]
+                      for i, r in enumerate(runs)]
+        self.assertEqual(states, ["ok", "ok", "crash-loop"])
+
+    def test_server_other_existing_root_is_report_only(self):
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        self.write_pending()
+        self.write_server(lambda d: d.update(
+            WorkingDirectory=other.name,
+            ProgramArguments=[sys.executable, "-m", "bob", "--service"]))
+        run = Rec(stdout="\tstate = running\n\truns = 1\n\tlast exit code = 0\n")
+        with mock.patch.object(schedule, "sched_install", return_value=0) as si, \
+             mock.patch.object(schedule, "svc_install", return_value=0) as vi:
+            st = schedule.watch_once(run=run, now=1000)
+        si.assert_not_called()
+        vi.assert_not_called()
+        self.assertFalse(st[schedule.SVC_LABEL]["ok"])
+        self.assertEqual(st[schedule.SVC_LABEL]["state"], "other install")
+        self.assertFalse(any("bootout" in call or "bootstrap" in call
+                             for call in run.calls))
+
+    def test_server_other_existing_interpreter_is_report_only(self):
+        self.write_pending()
+        self.write_server(lambda d: d.update(
+            ProgramArguments=["/bin/sh", "-m", "bob", "--service"]))
+        run = Rec(stdout="\tstate = running\n\truns = 1\n\tlast exit code = 0\n")
+        with mock.patch.object(schedule, "sched_install", return_value=0), \
+             mock.patch.object(schedule, "svc_install", return_value=0) as vi:
+            st = schedule.watch_once(run=run, now=1000)
+        vi.assert_not_called()
+        self.assertFalse(st[schedule.SVC_LABEL]["ok"])
+        self.assertEqual(st[schedule.SVC_LABEL]["state"], "drift")
+
+    def test_deleted_interpreter_for_this_root_is_repaired(self):
+        self.write_pending()
+        gone = os.path.join(self.root.name, "gone-python")
+        self.write_server(lambda d: d.update(
+            ProgramArguments=[gone, "-m", "bob", "--service"]))
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        with mock.patch.object(schedule, "svc_baked", lambda: (port, "127.0.0.1")), \
+             mock.patch.object(schedule, "sched_install", return_value=0), \
+             mock.patch.object(schedule, "svc_install", return_value=0) as vi:
+            st = schedule.watch_once(run=Rec(rcs={"print": 113}), now=1000)
+        vi.assert_called_once_with(port, "127.0.0.1")
+        self.assertEqual(st[schedule.SVC_LABEL]["state"], "repaired")
+
+    def test_repair_record_write_failure_pauses(self):
+        self.write_pending(lambda d: d.update(
+            ProgramArguments=[os.path.join(self.root.name, "gone-python")]))
+        self.write_server()
+        with mock.patch("bob.store._update_json",
+                               side_effect=OSError("read-only")), \
+             mock.patch.object(schedule, "sched_install", return_value=0) as si, \
+             mock.patch.object(schedule, "svc_install", return_value=0) as vi:
+            first = schedule.watch_once(run=self.healthy_run(), now=1000)
+            second = schedule.watch_once(run=self.healthy_run(), now=1001)
+        si.assert_not_called()
+        vi.assert_not_called()
+        self.assertEqual(first[schedule.LABEL]["state"], "repair paused")
+        self.assertEqual(second[schedule.LABEL]["state"], "repair paused")
 
 
 class AutoinstallThreadTest(WatchBase):
     def test_autoinstall_runs_first_then_watch(self):
+        # The watch has its own thread now; autoinstall only installs.
         order = []
-        sleeps = []
-
-        def fake_sleep(seconds):
-            sleeps.append(seconds)
-            if len(sleeps) > 1:
-                raise StopIteration
-
         with mock.patch.object(server, "autoinstall_once",
                                side_effect=lambda: order.append("auto") or {"action": "skipped"}), \
-             mock.patch.object(schedule, "watch_once",
-                               side_effect=lambda **kw: order.append(("watch", kw))), \
-             mock.patch.object(server.time, "sleep", side_effect=fake_sleep):
-            with self.assertRaises(StopIteration):
-                server._autoinstall_thread(reregistered=True)
-        self.assertEqual(order[0], "auto")
-        self.assertEqual(order[1], ("watch", {"reregistered": True}))
-        self.assertEqual(sleeps[0], 120)
+             mock.patch.object(schedule, "watch_once") as watch:
+            server._autoinstall_thread(reregistered=True)
+        self.assertEqual(order, ["auto"])
+        watch.assert_not_called()
 
     def test_autoinstall_signals_done_after_autoinstall_once(self):
         done = threading.Event()
         with mock.patch.object(server, "autoinstall_once",
-                               return_value={"action": "skipped"}), \
-             mock.patch.object(schedule, "watch_once"), \
-             mock.patch.object(server.time, "sleep", side_effect=StopIteration):
-            with self.assertRaises(StopIteration):
-                server._autoinstall_thread(reregistered=False, done=done)
+                               return_value={"action": "skipped"}):
+            server._autoinstall_thread(reregistered=False, done=done)
         self.assertTrue(done.is_set())
 
     def test_kill_switch_skips_watch_loop(self):
         with mock.patch.dict(os.environ, {"BOB_SERVICE_WATCH": "0"}), \
-             mock.patch.object(server, "autoinstall_once", return_value={"action": "skipped"}), \
              mock.patch.object(schedule, "watch_once") as watch, \
-             mock.patch.object(server.time, "sleep") as sleep:
-            server._autoinstall_thread()
+             mock.patch.object(server.time, "sleep") as sleep, \
+             mock.patch.object(server, "_note_watch") as note:
+            server._service_watch_thread()
         watch.assert_not_called()
         sleep.assert_not_called()
+        note.assert_called_once()
+        self.assertEqual(note.call_args[0][0], "off")
 
 
 class MigrationMovedIndexTest(WatchBase):

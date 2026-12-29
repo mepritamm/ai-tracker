@@ -1,5 +1,6 @@
 import os
 import re
+import stat
 import sys
 
 
@@ -1222,6 +1223,8 @@ def legacy_state_pending():
     if old is None:
         return False
     for name in _STATE_FILES:
+        if name.endswith(".lock"):
+            continue                      # a stale lock is not state to move
         if os.path.lexists(os.path.join(old, name)):
             return True
     gs = os.path.join(old, "gateway-settings")
@@ -1244,6 +1247,16 @@ def _listening_state_port(old):
         except OSError:
             continue
     return None
+
+
+def _legacy_has_extra(old):
+    """True when the old dir holds more than the tracked stand-in files."""
+    try:
+        names = set(os.listdir(old))
+    except OSError:
+        return False
+    return bool(names - {"__init__.py", "__main__.py", "__pycache__",
+                         _MIGRATED_MARKER})
 
 
 def _write_migrated_marker(old):
@@ -1321,6 +1334,16 @@ def migrate_state(include_index=False):
         if not os.path.lexists(src):
             continue
         if os.path.lexists(dst):
+            if name.endswith(".lock"):
+                try:
+                    st = os.lstat(src)
+                    if (stat.S_ISREG(st.st_mode) and not os.path.islink(src)
+                            and st.st_size == 0):
+                        os.unlink(src)
+                        rows.append((name, "removed (stale lock)"))
+                        continue
+                except OSError:
+                    pass
             rows.append((name, "kept (destination exists)"))
             continue
         if os.path.islink(src) or not os.path.isfile(src):
@@ -1341,13 +1364,18 @@ def migrate_state(include_index=False):
             os.symlink(rel, src)
             rows.append(("gateway-settings", "moved; old path symlinked"))
     elif (not os.path.lexists(src) and os.path.isdir(dst) and not os.path.islink(dst)
-          and os.path.lexists(os.path.join(old, _MIGRATED_MARKER))):
+          and (os.path.lexists(os.path.join(old, _MIGRATED_MARKER))
+               or _legacy_has_extra(old))):
         # a previous run moved the dir but died before linking it (or the link was removed).
         # Only a dir that already went through the migration gets the link: a fresh clone's
         # tracked aitracker/ alias must not grow one just because bob/gateway-settings exists.
+        # A pre-marker CLI migration left other state behind, which counts as migrated too.
         os.symlink(rel, src)
         rows.append(("gateway-settings", "old path symlinked"))
-    kept = [name for name, action in rows if action == "kept (destination exists)"]
+    kept = [name for name, action in rows
+            if action == "kept (destination exists)"
+            and not name.endswith(".lock")
+            and not name.startswith("index.db")]
     if kept:
         # Never overwrite a user-authored file, but never let the split be silent either:
         # one line names the files (never their contents) and the manual merge path.

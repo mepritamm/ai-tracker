@@ -382,11 +382,46 @@ def _autoinstall_thread(reregistered=False, done=None):
         print("bob: scheduled-scan auto-install failed: %s" % e, flush=True)
     if done is not None:
         done.set()
+
+
+def _note_watch(state, detail):
+    """Report a watch that cannot run (off / unsupported) to Setup."""
+    health = _health_module()
+    if health is None:
+        return
+    try:
+        health.note_service_watch({
+            "com.bob.pending": {"ok": True, "state": state, "detail": detail},
+            "com.bob.server": {"ok": True, "state": state, "detail": detail},
+        })
+    except BaseException:
+        pass
+
+
+def _service_watch_thread(reregistered=False, autoinstall=None):
+    """The background job watch, on its own thread (the scheduler opt-out must
+    not silence the server watch)."""
     schedule = sys.modules.get("bob.schedule")
     if schedule is None:                 # the standalone bundle has no scheduler
         return
     if config.env("SERVICE_WATCH") == "0":
+        _note_watch("off", "service watch is off")
         return
+    if sys.platform != "darwin":
+        _note_watch("not supported", "service watch needs macOS")
+        return
+    try:
+        refusal = schedule._svc_refusal(config.BIND_HOST or "127.0.0.1")
+    except Exception:
+        refusal = ""
+    if refusal:
+        _note_watch("not supported", refusal)
+        return
+    if autoinstall is not None:
+        try:
+            autoinstall.wait(60)
+        except Exception:
+            pass
     time.sleep(120)
     first = True
     while True:
@@ -1958,6 +1993,11 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
             args=(bool(rereg and rereg.get("action") == "reregistered"), autoinstall_done),
             name="sched-autoinstall", daemon=True)
         autoinstall.start()
+    if sys.modules.get("bob.schedule") is not None:
+        threading.Thread(
+            target=_service_watch_thread,
+            args=(bool(rereg and rereg.get("action") == "reregistered"), autoinstall_done),
+            name="service-watch", daemon=True).start()
     rs = sys.modules.get("bob.rename_sweep")     # bundler-safe lookup; the bundle has no sweep
     if rs is not None:
         threading.Thread(

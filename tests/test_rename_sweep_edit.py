@@ -7,6 +7,7 @@ reach the real ~/.claude, ~/Library, shell profiles or config.json.
 import contextlib
 import glob
 import io
+import json
 import os
 import shutil
 import stat
@@ -209,6 +210,7 @@ class HermeticSweepTests(unittest.TestCase):
         fake.wake = lambda: calls.append(1)
         sweep = mock.Mock(return_value=rows)
         with mock.patch.object(rename_sweep, "default_roots", return_value=roots), \
+                mock.patch.object(rename_sweep, "_sweep_refused", return_value=False), \
                 mock.patch.object(rename_sweep, "check", return_value=report), \
                 mock.patch.object(rename_sweep, "sweep", sweep), \
                 mock.patch.object(config, "legacy_state_pending", return_value=False), \
@@ -386,7 +388,7 @@ class HermeticSweepTests(unittest.TestCase):
         self.assertEqual(_read(backups[0]).decode(), original)
         backups_a = glob.glob(a + ".bob-bak-*")
         self.assertEqual(len(backups_a), 1)
-        self.assertEqual(stat.S_IMODE(os.stat(backups_a[0]).st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(os.stat(backups_a[0]).st_mode), 0o600)
         self.assertEqual(_read(backups_a[0]).decode(), "use tracker-gap\n")
         self.assertNotIn("tracker-gap tracker-gapless", buf.getvalue())
         # A second sweep writes nothing and makes no second backup.
@@ -434,35 +436,26 @@ class HermeticSweepTests(unittest.TestCase):
         bindir, _log = self._fake_shell("zsh", 0)
         report = rename_sweep.check(roots)
         item = _find(report, "shell-profile:" + path)
-        self.assertEqual(item["cls"], "edit")
-        self.assertEqual(item["names"], ["AUTH"])
-        self.assertEqual(item["lines"], [2])
+        self.assertEqual(item["cls"], "user")
+        self.assertEqual(item["names"], ["AUTH", "TERM_APP"])
+        self.assertEqual(item["lines"], [3, 5, 6])
         self.assertEqual(_find(report, "shell-profile-skip:%s:TERM_APP" % path)["cls"],
                          "user")
-        # The unknown TRACKER_CUSTOM export and the non-export use are
-        # report-only; only the known export line is rewritten.
-        self.assertEqual(_find(report, "shell-profile-other:" + path)["lines"], [5, 6])
+        self.assertFalse([i for i in report["items"]
+                          if i.get("cls") == "edit"
+                          and i.get("id") == "shell-profile:" + path])
+        # The `echo $TRACKER_AUTH` use keeps the export from being renamed:
+        # rewriting it would leave the alias expanding an empty name.
         buf = io.StringIO()
         with mock.patch.dict(os.environ, {
                 "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
             with contextlib.redirect_stderr(buf):
                 rename_sweep.sweep(roots, report)
         text = _read(path).decode()
-        self.assertIn("export BOB_AUTH=s3cret-XYZ", text)
-        self.assertIn("export TRACKER_CUSTOM=foo", text)
-        self.assertIn("export TRACKER_TERM_APP=iTerm", text)
-        self.assertIn("echo $TRACKER_AUTH", text)
+        self.assertEqual(text, original)
         self.assertNotIn("s3cret-XYZ", buf.getvalue())
         self.assertNotIn("s3cret-XYZ", __import__("json").dumps(report))
-        backups = glob.glob(path + ".bob-bak-*")
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(_read(backups[0]).decode(), original)
-        self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
-        # Idempotent: a second check/sweep makes no second backup.
-        with mock.patch.dict(os.environ, {
-                "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
-            rename_sweep.sweep(roots, rename_sweep.check(roots))
-        self.assertEqual(glob.glob(path + ".bob-bak-*"), backups)
+        self.assertEqual(glob.glob(path + ".bob-bak-*"), [])
 
         # A failing `zsh -n` leaves the original in place and surfaces the
         # exact command as a user item.
@@ -479,6 +472,28 @@ class HermeticSweepTests(unittest.TestCase):
         extras = rename_sweep._load_swept(roots2).get("user_extra") or []
         self.assertIn("shell-profile:%s:manual" % path2,
                       [e.get("id") for e in extras])
+
+    def test_shell_profile_use_in_another_file_blocks_export_rename(self):
+        roots = self._roots()
+        zprofile = os.path.join(roots.home, ".zprofile")
+        zshrc = os.path.join(roots.home, ".zshrc")
+        _write(zprofile, "export TRACKER_AUTH=value\n")
+        _write(zshrc, "alias bobapi='echo $TRACKER_AUTH'\n")
+        report = rename_sweep.check(roots)
+        self.assertFalse([i for i in report["items"] if i.get("cls") == "edit"])
+        item = _find(report, "shell-profile:" + zprofile)
+        self.assertEqual(item["cls"], "user")
+        self.assertIn(1, item["lines"])
+        self.assertIn("AUTH", item["names"])
+
+    def test_unknown_export_name_stays_out_of_names_and_commands(self):
+        roots = self._roots()
+        path = os.path.join(roots.home, ".zshrc")
+        _write(path, "export TRACKER_CUSTOM=x\n")
+        report = rename_sweep.check(roots)
+        for item in report["items"]:
+            self.assertNotIn("CUSTOM", item.get("names") or [])
+            self.assertNotIn("CUSTOM", item.get("command") or "")
 
     def test_bash_profile_uses_bash_n(self):
         roots = self._roots()
@@ -505,7 +520,8 @@ class HermeticSweepTests(unittest.TestCase):
                "args = sys.argv[1:]\n"
                "if 'ls-remote' in args:\n"
                "    url = args[-2]\n"
-               "    sha = (os.environ.get('FAKE_OLD_SHA', '') if 'ai-tracker' in url\n"
+               "    sha = (os.environ.get('FAKE_OLD_SHA', '')\n"
+               "           if 'ai-tracker' in url or url == 'personal'\n"
                "           else os.environ.get('FAKE_NEW_SHA', ''))\n"
                "    if sha:\n"
                "        sys.stdout.write(sha + '\\trefs/heads/main\\n')\n"
@@ -530,7 +546,8 @@ class HermeticSweepTests(unittest.TestCase):
                "FAKE_NEW_SHA": "b" * 40}
         report = rename_sweep.check(roots)
         self.assertEqual(_find(report, "git-remote:personal")["cls"], "edit")
-        self.assertEqual(_find(report, "git-remote:advisor360")["cls"], "user")
+        self.assertNotIn("git-remote:advisor360",
+                         [i.get("id") for i in report["items"]])
         with mock.patch.dict(os.environ, env):
             rename_sweep.sweep(roots, report)
         with open(log) as fh:
@@ -565,6 +582,56 @@ class HermeticSweepTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual(_read(backups[0]).decode(), original)
         self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
+
+
+    def test_backup_mode_is_0600_for_a_0644_profile(self):
+        roots = self._roots()
+        path = os.path.join(roots.home, ".zshrc")
+        _write(path, "export TRACKER_AUTH=value\n", 0o644)
+        bindir, _log = self._fake_shell("zsh", 0)
+        with mock.patch.dict(os.environ, {
+                "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
+            rename_sweep.sweep(roots, rename_sweep.check(roots))
+        backups = glob.glob(path + ".bob-bak-*")
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
+
+    def test_reverted_edit_is_user_and_keeps_one_backup(self):
+        roots = self._roots()
+        path = os.path.join(roots.home, ".zshrc")
+        original = "export TRACKER_AUTH=value\n"
+        _write(path, original, 0o600)
+        bindir, _log = self._fake_shell("zsh", 0)
+        env = {"PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
+        with mock.patch.dict(os.environ, env):
+            rename_sweep.sweep(roots, rename_sweep.check(roots))
+        self.assertIn("export BOB_AUTH=value", _read(path).decode())
+        backups = glob.glob(path + ".bob-bak-*")
+        self.assertEqual(len(backups), 1)
+        _write(path, original, 0o600)
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "shell-profile:" + path)["cls"], "user")
+        with mock.patch.dict(os.environ, env):
+            rename_sweep.sweep(roots, report)
+        self.assertEqual(_read(path).decode(), original)
+        self.assertEqual(glob.glob(path + ".bob-bak-*"), backups)
+
+    def test_manual_extra_is_pruned_when_its_base_item_is_gone(self):
+        roots = self._roots()
+        cfg = os.path.join(roots.repo, ".git", "config")
+        _write(cfg, '[remote "personal"]\n'
+                    '\turl = https://example.com/acme/bob.git\n')
+        _write(roots.report_file, json.dumps({"swept": {"user_extra": [{
+            "id": "git-remote:personal:manual", "cls": "user",
+            "title": "stale", "path": cfg, "required": True,
+            "command": "true", "reason": ""}]}}))
+        report = rename_sweep.check(roots)
+        self.assertNotIn("git-remote:personal:manual",
+                         [i.get("id") for i in report["items"]])
+        rename_sweep._cache(report, roots)
+        summary = rename_sweep.summary()
+        self.assertNotIn("git-remote:personal:manual",
+                         [i.get("id") for i in summary["action"]])
 
 
 if __name__ == "__main__":

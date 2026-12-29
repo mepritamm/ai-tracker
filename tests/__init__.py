@@ -26,6 +26,11 @@ import os as _os
 import shutil as _shutil
 import tempfile as _tempfile
 
+# The suite must not inherit the caller's auth: a shell that exports BOB_AUTH (or the
+# legacy TRACKER_AUTH) turns every route 401 and the gate fails ~33 tests.
+_os.environ.pop("BOB_AUTH", None)
+_os.environ.pop("TRACKER_AUTH", None)
+
 _ZDOTDIR = _tempfile.mkdtemp(prefix="bob-test-zdotdir-")
 _os.environ["ZDOTDIR"] = _ZDOTDIR
 # In-process cli.main() calls must not wrap the test runner's stdout/stderr with timestamps.

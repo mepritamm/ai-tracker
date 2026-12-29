@@ -16,9 +16,11 @@ userinfo is ever stored in an item, the report or a log line: paths, line
 numbers, key names and counts only.
 """
 import fnmatch
+import hashlib
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -190,6 +192,8 @@ def _legacy_pending(roots):
     if not _legacy_ok(roots):
         return False
     for name in _state_files(roots):
+        if name.endswith(".lock"):
+            continue                      # a stale lock is not state to move
         if os.path.lexists(os.path.join(roots.legacy, name)):
             return True
     gs = os.path.join(roots.legacy, "gateway-settings")
@@ -256,11 +260,23 @@ def _read_text(path, budget, limit=256 * 1024, follow=False):
     return data.decode("utf-8", "replace")
 
 
+def _parent_real(path, roots):
+    """True when the file's directory is not reached through a symlinked parent."""
+    parent = os.path.dirname(path)
+    home = os.path.realpath(roots.home)
+    try:
+        rel = os.path.relpath(parent, roots.home)
+    except ValueError:
+        return False
+    return os.path.realpath(parent) == os.path.realpath(os.path.join(home, rel))
+
+
 def _safe_target(path, roots):
     """A user file the edit rails may write: regular, owned, one link, no symlink."""
     st = _lstat(path)
     return bool(st is not None and stat.S_ISREG(st.st_mode)
-                and st.st_uid == roots.uid and st.st_nlink == 1)
+                and st.st_uid == roots.uid and st.st_nlink == 1
+                and _parent_real(path, roots))
 
 
 def _syntax_ok(path, shell):
@@ -274,14 +290,25 @@ def _syntax_ok(path, shell):
 
 
 def _backup_bytes(path, roots, data, mode):
-    """Write `<file>.bob-bak-<timestamp>` O_EXCL|O_NOFOLLOW with the original mode.
+    """Write `<file>.bob-bak-<timestamp>` O_EXCL|O_NOFOLLOW, at most 0600.
 
-    Returns the backup basename, or None when it cannot be created.
+    At most one backup per path: an existing `.bob-bak-*` sibling is reused (it
+    holds the pre-edit bytes). Returns the backup basename, or None when it
+    cannot be created.
     """
+    directory = os.path.dirname(path) or "."
+    prefix = os.path.basename(path) + ".bob-bak-"
+    try:
+        existing = sorted(n for n in os.listdir(directory)
+                          if n.startswith(prefix))
+    except OSError:
+        existing = []
+    if existing:
+        return existing[0]
     backup = path + ".bob-bak-" + time.strftime("%Y%m%dT%H%M%S")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(backup, flags, mode)
+        fd = os.open(backup, flags, mode & 0o600)
     except OSError:
         return None
     try:
@@ -319,7 +346,8 @@ def _safe_rewrite(path, roots, transform, check_tmp=None):
     """
     st = _lstat(path)
     if (st is None or not stat.S_ISREG(st.st_mode) or st.st_uid != roots.uid
-            or st.st_nlink != 1 or st.st_size > 256 * 1024):
+            or st.st_nlink != 1 or st.st_size > 256 * 1024
+            or not _parent_real(path, roots)):
         return "refused", 0, None
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -455,11 +483,15 @@ def _c_pyc(roots):
         for name in sorted(os.listdir(d)):
             if not name.endswith(".pyc"):
                 continue
+            if d == os.path.join(roots.legacy, "__pycache__") and (
+                    fnmatch.fnmatch(name, "__init__*.pyc")
+                    or fnmatch.fnmatch(name, "__main__*.pyc")):
+                continue
             path = os.path.join(d, name)
             if not _own_regular(path, roots):
                 continue
             module = name[:-4].split(".")[0]
-            src = os.path.join(d, module + ".py")
+            src = os.path.join(os.path.dirname(d), module + ".py")
             if os.path.isfile(src) and not os.path.islink(src):
                 continue
             rel = os.path.relpath(path, roots.repo)
@@ -512,7 +544,7 @@ def _c_old_index(roots):
 
 
 def _foreign_plist(label, path):
-    cmd = "launchctl bootout gui/$(id -u)/%s; rm '%s'" % (label, path)
+    cmd = "launchctl bootout gui/$(id -u)/%s; rm %s" % (label, shlex.quote(path))
     return _item("foreign-legacy-plist:" + label, "user",
                  "LaunchAgent %s belongs to another checkout" % label,
                  path, required=True, command=cmd,
@@ -647,7 +679,7 @@ def _c_old_bundle(roots):
     if not os.path.exists(os.path.join(dist, "bob.py")):
         return [_item("old-bundle:dist/tracker.py", "user",
                       "old standalone bundle has no Bob counterpart", path,
-                      command="rm '%s'" % path,
+                      command="rm %s" % shlex.quote(path),
                       reason="build the Bob bundle or remove the old one")]
     return [_item("old-bundle:dist/tracker.py", "auto", "old standalone bundle",
                   path, sig=_sig(path), reason="Bob bundle exists; old header matches")]
@@ -708,7 +740,14 @@ def _c_wrapper_keycmd(roots):
         if line is None:
             continue
         try:
-            models._check_created_bin(path, rec if isinstance(rec, dict) else {})
+            if not _own_regular(path, roots):
+                raise OSError("not a regular file of ours")
+            data = _read(path, _budget(roots), 256 * 1024)
+            if data is None:
+                raise OSError("unreadable")
+            if isinstance(rec, dict) and rec.get("sha256"):
+                if rec["sha256"] != hashlib.sha256(data).hexdigest():
+                    raise ValueError("edited")
         except Exception:
             out.append(_item("wrapper-edited:" + path, "user",
                              "wrapper needs a manual re-bake", path, required=True,
@@ -799,11 +838,14 @@ def _c_kept_state(roots):
         return []
     out = []
     for name in _state_files(roots):
+        if name.endswith(".lock"):
+            continue                      # stale lock files are not state
         old = os.path.join(roots.legacy, name)
         new = os.path.join(roots.pkg, name)
         if not (os.path.lexists(old) and os.path.lexists(new)):
             continue
-        cmd = "diff '%s' '%s'; rm '%s'" % (old, new, old)
+        cmd = "diff %s %s; rm %s" % (shlex.quote(old), shlex.quote(new),
+                                    shlex.quote(old))
         out.append(_item("kept-state:" + name, "user",
                          "old state copy kept beside the new one: " + name,
                          old, required=True, command=cmd,
@@ -821,10 +863,11 @@ def _skill_link_command(roots, old, new, new_link):
     new_dir = os.path.join(roots.repo, ".claude", "skills", new)
     old_path = os.path.join(roots.home, ".claude", "skills", old)
     if os.path.lexists(new_link):
-        return "rm '%s'" % old_path
+        return "rm %s" % shlex.quote(old_path)
     if _skill_target_ok(roots, new) or _local_skill_pending(roots, new):
-        return "rm '%s' && ln -s '%s' '%s'" % (old_path, new_dir, new_link)
-    return "rm '%s'" % old_path
+        return "rm %s && ln -s %s %s" % (
+            shlex.quote(old_path), shlex.quote(new_dir), shlex.quote(new_link))
+    return "rm %s" % shlex.quote(old_path)
 
 
 def _local_skill_pending(roots, new):
@@ -879,9 +922,9 @@ def _c_local_skill_dir(roots):
             continue
         new_dir = os.path.join(base, new)
         if os.path.isdir(new_dir):
-            cmd = "rm -rf '%s'" % path
+            cmd = "rm -rf %s" % shlex.quote(path)
         else:
-            cmd = "mv '%s' '%s'" % (path, new_dir)
+            cmd = "mv %s %s" % (shlex.quote(path), shlex.quote(new_dir))
         editable = not os.path.lexists(new_dir) and _own_dir(path, roots)
         out.append(_item("local-skill-dir:" + old,
                          "edit" if editable else "user",
@@ -894,9 +937,14 @@ def _c_local_skill_dir(roots):
 _CLAUDE_MD_RE = re.compile(r"(?<![\w-])tracker-(?:gap|push|add-contributor)(?![\w-])")
 
 
+def _edited_paths(roots):
+    edited = getattr(roots, "_edited", None)
+    return edited if isinstance(edited, dict) else {}
+
+
 def _claude_md_command(path):
     return ("perl -pi.bob-bak -e 's/(?<![\\w-])tracker-(gap|push|add-contributor)"
-            "(?![\\w-])/bob-$1/g' '%s'" % path)
+            "(?![\\w-])/bob-$1/g' %s" % shlex.quote(path))
 
 
 @_classifier("claude-md")
@@ -910,6 +958,7 @@ def _c_claude_md(roots):
     for name in names[:_RULES_MAX]:
         paths.append(os.path.join(rules, name))
     out = []
+    edited = _edited_paths(roots)
     for path in paths:
         text = _read_text(path, _budget(roots), follow=True)
         if text is None:
@@ -918,13 +967,18 @@ def _c_claude_md(roots):
                  if _CLAUDE_MD_RE.search(line)]
         if not lines:
             continue
-        editable = _safe_target(path, roots)
-        cmd = (_claude_md_command(path) if editable else
-               "grep -nE 'tracker-(gap|push|add-contributor)' '%s'" % path)
+        safe = _safe_target(path, roots)
+        was_edited = path in edited
+        editable = safe and not was_edited
+        cmd = (_claude_md_command(path) if safe else
+               "grep -nE 'tracker-(gap|push|add-contributor)' %s"
+               % shlex.quote(path))
+        reason = ("you reverted this; run the command if you want it"
+                  if was_edited else "replace with the bob-* names")
         out.append(_item("claude-md:" + path, "edit" if editable else "user",
                          "old skill names in " + os.path.basename(path), path,
                          command=cmd, lines=lines, sig=_sig(path) if editable else None,
-                         reason="replace with the bob-* names"))
+                         reason=reason))
     return out
 
 
@@ -935,8 +989,8 @@ _CMD_RE = re.compile(r"(?:^|[\s;&|])ai-tracker(?=\s|$)")
 
 
 def _profile_command(path, names):
-    return ("perl -pi.bob-bak -e 's/^([ \\t]*export )TRACKER_(%s)="/
-            "$1BOB_$2=/g' '%s'" % ("|".join(sorted(names)), path))
+    return ("perl -pi.bob-bak -e 's/^([ \t]*export )TRACKER_(%s)="
+            "$1BOB_$2=/g' %s" % ("|".join(sorted(names)), shlex.quote(path)))
 
 
 def _profile_report_command(path, names, module_hit, cmd_hit):
@@ -948,20 +1002,37 @@ def _profile_report_command(path, names, module_hit, cmd_hit):
     if cmd_hit:
         parts.append(r"s/(^|[\s;&|])ai-tracker(?=\s|$)/$1bob/g")
     if not parts:
-        return "grep -nE 'TRACKER_|aitracker' '%s'" % path
-    return "perl -pi.bob-bak -e '%s' '%s'" % ("; ".join(parts), path)
+        return "grep -nE 'TRACKER_|aitracker' %s" % shlex.quote(path)
+    return "perl -pi.bob-bak -e '%s' %s" % ("; ".join(parts), shlex.quote(path))
 
 
 @_classifier("shell-profile")
 def _c_shell_profile(roots):
-    out = []
+    texts = {}
     for rel in _PROFILE_FILES:
         path = os.path.join(roots.home, rel)
         text = _read_text(path, _budget(roots), follow=True)
-        if text is None:
-            continue
+        if text is not None:
+            texts[rel] = (path, text)
+    # Pass 1: a name used outside its export line in ANY profile must not be
+    # renamed in one profile while another still expands the old name.
+    used = set()
+    for rel, (path, text) in texts.items():
         shell = _PROFILE_SHELLS.get(os.path.basename(rel))
-        editable_file = shell is not None and _safe_target(path, roots)
+        for line in text.splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            if shell is not None and _EXPORT_RE.match(line):
+                continue
+            for em in _ENV_USE_RE.finditer(line):
+                used.add(em.group(1))
+    edited = _edited_paths(roots)
+    out = []
+    for rel, (path, text) in texts.items():
+        shell = _PROFILE_SHELLS.get(os.path.basename(rel))
+        was_edited = path in edited
+        editable_file = (shell is not None and not was_edited
+                         and _safe_target(path, roots))
         assigned_bob = set(_BOB_ASSIGN_RE.findall(text))
         export_names = set()
         export_lines = []
@@ -977,18 +1048,24 @@ def _c_shell_profile(roots):
             if m:
                 name = m.group(2)
                 if name not in KNOWN_ENV:
-                    # An export of a name Bob does not read: report only.
-                    other_names.add(name)
+                    # An export of a name Bob does not read: report the line,
+                    # never the name in a rename command.
                     other_lines.append(n)
                 elif name in assigned_bob:
                     skipped.setdefault(name, []).append(n)
+                elif name in used:
+                    # A non-export use survives in some profile: leave the
+                    # export alone and report it.
+                    other_names.add(name)
+                    other_lines.append(n)
                 else:
                     export_names.add(name)
                     export_lines.append(n)
                 continue
             hit = False
             for em in _ENV_USE_RE.finditer(line):
-                other_names.add(em.group(1))
+                if em.group(1) in KNOWN_ENV:
+                    other_names.add(em.group(1))
                 hit = True
             if _MODULE_RE.search(line):
                 module_hit = True
@@ -998,6 +1075,8 @@ def _c_shell_profile(roots):
                 hit = True
             if hit:
                 other_lines.append(n)
+        reason = ("you reverted this; run the command if you want it"
+                  if was_edited else None)
         if export_names and editable_file:
             out.append(_item(
                 "shell-profile:" + path, "edit",
@@ -1015,8 +1094,8 @@ def _c_shell_profile(roots):
                     names=sorted(other_names), lines=other_lines,
                     reason="non-export uses are report-only"))
         else:
-            # Fish, a symlinked/hard-linked profile, or nothing editable: the
-            # base report-only item with every non-comment hit.
+            # Fish, a symlinked/hard-linked profile, a reverted edit, or
+            # nothing editable: the base report-only item.
             names = set(export_names) | set(skipped) | other_names
             lines = sorted(export_lines + other_lines
                            + [n for ns in skipped.values() for n in ns])
@@ -1027,12 +1106,12 @@ def _c_shell_profile(roots):
                 "old names in " + os.path.basename(path), path,
                 command=_profile_report_command(path, names, module_hit, cmd_hit),
                 names=sorted(names), lines=lines,
-                reason="rename exported names/commands to Bob"))
+                reason=reason or "rename exported names/commands to Bob"))
         for name, ns in sorted(skipped.items()):
             out.append(_item(
                 "shell-profile-skip:%s:%s" % (path, name), "user",
                 "BOB_%s is already assigned in %s" % (name, os.path.basename(path)),
-                path, command="grep -n 'TRACKER_%s' '%s'" % (name, path),
+                path, command="grep -n 'TRACKER_%s' %s" % (name, shlex.quote(path)),
                 names=[name], lines=ns,
                 reason="skipped so the file does not export it twice"))
     return out
@@ -1114,14 +1193,21 @@ def _c_git_remote(roots):
         url = _strip_userinfo(m.group(1))
         if not re.search(r"(?:^|[/:])ai-tracker(?:\.git)?/*$", url):
             continue
+        if "advisor360/" in url:
+            continue                      # archived remote keeps its name
         new = re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bob", url)
-        cmd = "git -C '%s' remote set-url %s %s" % (roots.repo, remote, new)
-        editable = remote == "personal" and _safe_target(cfg, roots)
+        cmd = "git -C %s remote set-url %s %s" % (
+            shlex.quote(roots.repo), shlex.quote(remote), shlex.quote(new))
+        was_edited = cfg in _edited_paths(roots)
+        editable = (remote == "personal" and not was_edited
+                    and _safe_target(cfg, roots))
         out.append(_item("git-remote:" + remote,
                          "edit" if editable else "user",
                          "git remote %s uses the old repository name" % remote,
                          cfg, command=cmd, sig=_sig(cfg) if editable else None,
-                         reason="rename the repository, then update the remote"))
+                         reason=("you reverted this; run the command if you want it"
+                                 if was_edited else
+                                 "rename the repository, then update the remote")))
     return out
 
 
@@ -1133,7 +1219,7 @@ def _c_launch_json(roots):
     text = _read_text(path, _budget(roots), follow=True)
     if text is None or not re.search(r"\baitracker\b", text):
         return []
-    cmd = "perl -pi.bob-bak -e 's/\baitracker\b/bob/g' '%s'" % path
+    cmd = "perl -pi.bob-bak -e 's/\baitracker\b/bob/g' %s" % shlex.quote(path)
     return [_item("launch-json:.claude/launch.json", "user",
                   "launch.json imports the old module", path, command=cmd,
                   reason="point it at bob.server")]
@@ -1146,7 +1232,7 @@ def _c_uv_tool(roots):
     receipt = os.path.join(roots.uv_tools, "ai-tracker", "uv-receipt.toml")
     if not os.path.exists(receipt):
         return []
-    cmd = "uv tool uninstall ai-tracker && uv tool install '%s'" % roots.repo
+    cmd = "uv tool uninstall ai-tracker && uv tool install %s" % shlex.quote(roots.repo)
     return [_item("uv-tool:ai-tracker", "user", "uv tool ai-tracker is installed",
                   receipt, command=cmd, reason="reinstall it as bob")]
 
@@ -1168,7 +1254,8 @@ def _c_projects_slug(roots):
     new_base = os.path.join(base, new_slug)
     if not os.path.isdir(old_mem) or os.path.exists(os.path.join(new_base, "memory")):
         return []
-    cmd = "mkdir -p '%s' && cp -R '%s' '%s/'" % (new_base, old_mem, new_base)
+    cmd = "mkdir -p %s && cp -R %s %s/" % (
+        shlex.quote(new_base), shlex.quote(old_mem), shlex.quote(new_base))
     return [_item("projects-slug:" + old_slug, "user",
                   "Claude project memory is under the old checkout slug", old_mem,
                   command=cmd, reason="copy it to the renamed checkout's slug")]
@@ -1258,16 +1345,17 @@ def check(roots):
         return {"v": SWEEP_VERSION, "at": time.time(), "items": [],
                 "counts": {c: 0 for c in CLASSES}, "required": 0}
     roots._read_budget = [_READ_BUDGET]
+    try:
+        swept = _load_swept(roots)
+    except Exception:
+        swept = {}
+    roots._edited = swept.get("edited") if isinstance(swept.get("edited"), dict) else {}
     items = []
     for fn in _CLASSIFIERS:
         items.extend(fn(roots))
     counts = {c: 0 for c in CLASSES}
     for it in items:
         counts[it["cls"]] = counts.get(it["cls"], 0) + 1
-    try:
-        swept = _load_swept(roots)
-    except Exception:
-        swept = {}
     failed = swept.get("failed") if isinstance(swept.get("failed"), dict) else {}
     merged = []
     seen = set()
@@ -1276,10 +1364,18 @@ def check(roots):
             it = _fallback_item(it)
         merged.append(it)
         seen.add(it.get("id"))
+    current = {it.get("id") for it in items}
     for extra in swept.get("user_extra") or []:
-        if isinstance(extra, dict) and extra.get("id") and extra["id"] not in seen:
-            merged.append(extra)
-            seen.add(extra["id"])
+        if not isinstance(extra, dict) or not extra.get("id"):
+            continue
+        if extra["id"] in seen:
+            continue
+        eid = extra["id"]
+        base = eid[:-len(":manual")] if eid.endswith(":manual") else eid
+        if base not in current:
+            continue                      # the condition that made it is gone
+        merged.append(extra)
+        seen.add(eid)
     items = merged
     counts = {c: 0 for c in CLASSES}
     for it in items:
@@ -1314,8 +1410,7 @@ def _a_husk(roots, item, ctx):
 def _a_old_index(roots, item, ctx):
     if _legacy_pending(roots) or not os.path.exists(os.path.join(roots.pkg, "index.db")):
         return "kept (changed)", 0, 0
-    if (_port_file_live(os.path.join(roots.legacy, "port"))
-            or _port_file_live(os.path.join(roots.pkg, "port"))):
+    if _port_file_live(os.path.join(roots.legacy, "port")):
         return "kept (live)", 0, 0
     os.unlink(item["path"])
     return "removed", 1, 0
@@ -1554,7 +1649,13 @@ def _a_local_skill_dir(roots, item, ctx):
         return "kept (exists)", 0, 0
     tmp = dst + ".bob-tmp"
     if os.path.lexists(tmp):
-        return "refused", 0, 0
+        st_tmp = _lstat(tmp)
+        if (st_tmp is not None and stat.S_ISDIR(st_tmp.st_mode)
+                and not os.path.islink(tmp) and st_tmp.st_uid == roots.uid
+                and time.time() - st_tmp.st_mtime > 3600):
+            shutil.rmtree(tmp, ignore_errors=True)
+        if os.path.lexists(tmp):
+            return "refused", 0, 0
     try:
         shutil.copytree(src, tmp, symlinks=True)
     except Exception:
@@ -1635,16 +1736,27 @@ def _a_shell_profile(roots, item, ctx):
     return status, 0, 0
 
 
-def _git_env():
+def _git_env(roots=None):
     from . import update
-    return update._git_env({"GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})
+    ssh = "ssh -o BatchMode=yes"
+    if roots is not None:
+        try:
+            rc, out, _err = update._run(
+                ["git", "-C", roots.repo, "config", "--get", "core.sshCommand"],
+                10, env=update._git_env())
+            existing = out.decode("utf-8", "replace").strip() if rc == 0 else ""
+            if existing:
+                ssh = existing + " -o BatchMode=yes"
+        except Exception:
+            pass
+    return update._git_env({"GIT_SSH_COMMAND": ssh})
 
 
 def _ls_remote_main(roots, url):
     from . import update
     argv = ["git", "-c", "credential.interactive=never", "-C", roots.repo,
             "ls-remote", "--heads", url, "refs/heads/main"]
-    rc, out, _err = update._run(argv, 20, env=_git_env())
+    rc, out, _err = update._run(argv, 20, env=_git_env(roots))
     if rc != 0:
         return None
     for line in out.decode("utf-8", "replace").splitlines():
@@ -1673,7 +1785,7 @@ def _a_git_remote(roots, item, ctx):
     if time.time() - _num(swept.get("remote_check_at")) < 86400:
         return "skipped (checked recently)", 0, 0
     ctx["remote_check_at"] = time.time()
-    old_sha = _ls_remote_main(roots, url)
+    old_sha = _ls_remote_main(roots, "personal")
     new_sha = _ls_remote_main(roots, new)
     if old_sha is None or new_sha is None or old_sha != new_sha:
         return "refused", 0, 0
@@ -1682,7 +1794,7 @@ def _a_git_remote(roots, item, ctx):
         return "refused", 0, 0
     from . import update
     argv = ["git", "-C", roots.repo, "remote", "set-url", "personal", new]
-    rc, _out, _err = update._run(argv, 20, env=_git_env())
+    rc, _out, _err = update._run(argv, 20, env=_git_env(roots))
     if rc != 0:
         return "failed", 0, 0
     try:
@@ -1719,15 +1831,15 @@ def _fallback_item(item):
     cat = item["id"].split(":", 1)[0]
     path = item["path"]
     if cat == "husk":
-        cmd = "rmdir '%s'" % path
+        cmd = "rmdir %s" % shlex.quote(path)
     elif cat == "old-tmp" and (item.get("fix") or {}).get("dir"):
-        cmd = "rm -rf '%s'" % path
+        cmd = "rm -rf %s" % shlex.quote(path)
     elif cat == "legacy-pending":
-        cmd = "launchctl bootout gui/$(id -u)/com.aitracker.pending; rm '%s'" % path
+        cmd = "launchctl bootout gui/$(id -u)/com.aitracker.pending; rm %s" % shlex.quote(path)
     elif cat == "legacy-server-dup":
-        cmd = "launchctl bootout gui/$(id -u)/com.aitracker.server; rm '%s'" % path
+        cmd = "launchctl bootout gui/$(id -u)/com.aitracker.server; rm %s" % shlex.quote(path)
     else:
-        cmd = "rm '%s'" % path
+        cmd = "rm %s" % shlex.quote(path)
     return _item(item["id"], "user",
                  "automatic cleanup keeps failing: " + item["title"], path,
                  required=True, command=cmd,
@@ -1818,6 +1930,9 @@ def _run_item(roots, item, ctx):
                                         if e.get("id") != manual]
         edit_note = ctx.pop("edit_note", None)
         edit_path = ctx.pop("edit_path", None)
+        if item.get("cls") == "edit" and action == "edited":
+            edited_path = edit_path or path
+            ctx.setdefault("edited", {})[edited_path] = _sig(edited_path)
         if item.get("cls") == "edit" and action == "edited" and edit_note:
             _log("bob: rename-sweep edit %s %s" % (edit_path or path, edit_note))
         else:
@@ -1848,8 +1963,10 @@ def sweep(roots, report):
                "path": r.get("path") or ""}
               for r in (prev.get("recent") or []) if isinstance(r, dict)]
     extras = [e for e in (prev.get("user_extra") or []) if isinstance(e, dict)]
+    edited = prev.get("edited") if isinstance(prev.get("edited"), dict) else {}
     ctx = {"failed": dict(failed), "recent": recent[-50:],
-           "user_extra": extras, "wrapper_done": False, "notes": {}}
+           "user_extra": extras, "edited": dict(edited),
+           "wrapper_done": False, "notes": {}}
     prev_failed = dict(ctx["failed"])
     removed = 0
     rewritten = 0
@@ -1878,6 +1995,7 @@ def sweep(roots, report):
             "failed": ctx["failed"],
             "recent": ctx["recent"][-50:],
             "user_extra": ctx["user_extra"],
+            "edited": ctx.get("edited", {}),
             "remote_check_at": ctx.get("remote_check_at",
                                         prev.get("remote_check_at")),
         }
@@ -1944,12 +2062,20 @@ def summary():
     swept = _load_swept(roots) if roots is not None else {}
     extras = [e for e in (swept.get("user_extra") or []) if isinstance(e, dict)]
     by_id = {}
+    current = set()
     for it in report.get("items") or []:
-        if isinstance(it, dict) and it.get("cls") == "user":
-            by_id[it["id"]] = it
+        if isinstance(it, dict) and it.get("id"):
+            current.add(it["id"])
+            if it.get("cls") == "user":
+                by_id[it["id"]] = it
     for it in extras:
-        if it.get("id"):
-            by_id[it["id"]] = it
+        eid = it.get("id")
+        if not eid:
+            continue
+        base = eid[:-len(":manual")] if eid.endswith(":manual") else eid
+        if base not in current:
+            continue                      # the condition that made it is gone
+        by_id[eid] = it
     action = list(by_id.values())
     cleaned = _num(swept.get("removed")) + _num(swept.get("rewritten"))
     return {"at": report.get("at"), "counts": report.get("counts"),
@@ -2001,6 +2127,26 @@ def _wake_tindex():
             pass
 
 
+def _sweep_refused(roots):
+    """True where a dev server must not sweep user files.
+
+    A linked worktree (a `.git` file), a checkout under `.claude/worktrees/`,
+    and a temp root: the read-only check and Setup row still run.
+    """
+    repo = os.path.realpath(roots.repo)
+    if os.path.isfile(os.path.join(roots.repo, ".git")):
+        return True
+    if os.sep + ".claude" + os.sep + "worktrees" + os.sep in repo + os.sep:
+        return True
+    try:
+        from . import schedule
+        if schedule._is_temp(repo):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def run_at_start(reregistered=False, migration="none", autoinstall=None,
                  migration_moved_index=False):
     """Server thread entry: check, then (gated) sweep. Never raises."""
@@ -2019,6 +2165,8 @@ def run_at_start(reregistered=False, migration="none", autoinstall=None,
                 pass
         rep = check(roots)
         _cache(rep, roots)
+        if _sweep_refused(roots):
+            return
         if migration_moved_index:
             _wake_tindex()
             woke = True
@@ -2068,6 +2216,9 @@ def run_cli(roots=None, check_only=False):
                 line += " | " + it["command"]
             print(line, flush=True)
         return rep["items"]
+    if _sweep_refused(roots):
+        print("bob: rename sweep skipped (linked worktree)", flush=True)
+        return []
     if config.legacy_state_pending() or config.env("RENAME_SWEEP") == "0":
         print("bob: rename sweep skipped", flush=True)
         return []

@@ -601,17 +601,22 @@ def _watch_state():
         data = {}
     repairs = data.get("repairs")
     crash = data.get("crash")
+    seen = data.get("seen")
     return {"v": 1,
             "repairs": repairs if isinstance(repairs, dict) else {},
-            "crash": crash if isinstance(crash, dict) else {}}
+            "crash": crash if isinstance(crash, dict) else {},
+            "seen": seen if isinstance(seen, dict) else {}}
 
 
 def _watch_update(mutate):
-    """Read-modify-write service_watch.json (0600) under store's lock. Never raises."""
+    """Read-modify-write service_watch.json (0600) under store's lock.
+
+    Returns True only when the record was written. Never raises.
+    """
     try:
         store = _watch_store()
         if store is None:
-            return
+            return False
 
         def change(data):
             if not isinstance(data, dict):
@@ -621,6 +626,8 @@ def _watch_update(mutate):
                 data["repairs"] = {}
             if not isinstance(data.get("crash"), dict):
                 data["crash"] = {}
+            if not isinstance(data.get("seen"), dict):
+                data["seen"] = {}
             return mutate(data)
 
         store._update_json(_watch_state_path(), change)
@@ -628,8 +635,9 @@ def _watch_update(mutate):
             os.chmod(_watch_state_path(), 0o600)
         except OSError:
             pass
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _watch_log(label, action):
@@ -665,6 +673,7 @@ def _watch_repair_gate(label, now):
 
 
 def _watch_record_repair(label, now):
+    """Record a repair; False means the rate-limit record could not be written."""
     def change(data):
         values = data["repairs"].get(label)
         values = [t for t in values
@@ -672,7 +681,7 @@ def _watch_record_repair(label, now):
                   and now - t < _WATCH_WINDOW] if isinstance(values, list) else []
         values.append(now)
         data["repairs"][label] = values
-    _watch_update(change)
+    return _watch_update(change)
 
 
 def _watch_crash_count(label):
@@ -680,6 +689,49 @@ def _watch_crash_count(label):
         return int(_watch_state()["crash"].get(label) or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _watch_seen(label):
+    """The last runs/exit pair observed for label (the crash-loop baseline)."""
+    value = _watch_state()["seen"].get(label)
+    return value if isinstance(value, dict) else {}
+
+
+def _watch_set_seen(label, runs, exit_code):
+    def change(data):
+        data["seen"][label] = {"runs": runs, "exit": exit_code}
+    _watch_update(change)
+
+
+def _watch_wd(plist):
+    wd = plist.get("WorkingDirectory") if isinstance(plist, dict) else None
+    return wd if isinstance(wd, str) and wd else None
+
+
+def _watch_other_root(plist):
+    """The plist's WorkingDirectory when it is an existing dir of another install."""
+    wd = _watch_wd(plist)
+    if wd is None or not os.path.isdir(wd):
+        return None
+    try:
+        if os.path.realpath(wd) == os.path.realpath(_root()):
+            return None
+    except OSError:
+        return None
+    return wd
+
+
+def _watch_argv0(plist):
+    args = plist.get("ProgramArguments") if isinstance(plist, dict) else None
+    if isinstance(args, (list, tuple)) and args and isinstance(args[0], str) and args[0]:
+        return args[0]
+    return None
+
+
+def _watch_interpreter_gone(plist):
+    """True when the plist's interpreter is missing or not executable."""
+    exe = _watch_argv0(plist)
+    return exe is None or not (os.path.exists(exe) and os.access(exe, os.X_OK))
 
 
 def _watch_set_crash(label, count):
@@ -726,24 +778,44 @@ def _read_plist_bounded(path, limit=_WATCH_LOG_LIMIT):
 
 
 def _watch_pending(run, now):
-    """Check com.bob.pending; repair through sched_install only. Never raises."""
+    """Check com.bob.pending; repair through sched_install only. Never raises.
+
+    A plist owned by another existing checkout is report-only. An interpreter
+    mismatch is repairable only when that interpreter is gone; otherwise the
+    job is left alone and reported.
+    """
     if os.path.exists(_optout_path()) or os.path.exists(_legacy_optout_path()):
         return _watch_row(True, "opted out", "scheduled scan is opted out")
-    drift = False
     plist = _read_plist_bounded(plist_path())
+    other = _watch_other_root(plist)
+    if other:
+        return _watch_row(False, "other install",
+                          "scheduled scan is installed for %s" % other)
+    drift = False
+    report_only = False
     if plist is None:
         drift = True
     else:
         if plist.get("ProgramArguments") != _argv():
-            drift = True
-        if plist.get("WorkingDirectory") != _root():
+            if _watch_interpreter_gone(plist):
+                drift = True
+            else:
+                report_only = True
+        wd = _watch_wd(plist)
+        if wd is None or os.path.realpath(wd) != os.path.realpath(_root()):
             drift = True
         if (plist.get("StandardOutPath") != sched_log_path()
                 or plist.get("StandardErrorPath") != sched_log_path()):
             drift = True
     printed = _sched_run(run, ["launchctl", "print", _target()])
-    if printed is None or printed.returncode != 0:
+    loaded = printed is not None and printed.returncode == 0
+    if not loaded:
         drift = True
+    if report_only:
+        _watch_log(LABEL, "drift")
+        return _watch_row(False, "drift",
+                          "scheduled scan runs %s; run make pending-install to take it over"
+                          % (_watch_argv0(plist) or "another interpreter"))
     if not drift:
         _watch_reset(LABEL)
         return _watch_row(True, "ok", "scheduled scan is installed and loaded")
@@ -751,7 +823,10 @@ def _watch_pending(run, now):
     if paused:
         _watch_log(LABEL, "repair paused")
         return _watch_row(False, "repair paused", detail)
-    _watch_record_repair(LABEL, now)
+    if not _watch_record_repair(LABEL, now):
+        _watch_log(LABEL, "repair paused")
+        return _watch_row(False, "repair paused",
+                          "cannot record the repair; run make pending-install")
     try:
         rc = sched_install(run)
     except BaseException:
@@ -770,7 +845,10 @@ def _watch_server_install(now, port, host):
     if paused:
         _watch_log(SVC_LABEL, "repair paused")
         return _watch_row(False, "repair paused", detail)
-    _watch_record_repair(SVC_LABEL, now)
+    if not _watch_record_repair(SVC_LABEL, now):
+        _watch_log(SVC_LABEL, "repair paused")
+        return _watch_row(False, "repair paused",
+                          "cannot record the repair; run make service-reinstall")
     try:
         rc = svc_install(port, host)
     except BaseException:
@@ -787,7 +865,13 @@ def _watch_server_install(now, port, host):
 
 
 def _watch_server(run, now):
-    """Check com.bob.server; never install a service that was never installed."""
+    """Check com.bob.server; never install a service that was never installed.
+
+    A plist owned by another existing checkout is report-only. A non-service
+    process never boots out a loaded job: it repairs only an unloaded job whose
+    plist belongs to this checkout (or whose WorkingDirectory is gone). An
+    interpreter mismatch is repairable only when that interpreter is gone.
+    """
     if not os.path.lexists(svc_plist_path()):
         _watch_reset(SVC_LABEL)
         return _watch_row(True, "not installed", "background service is not installed")
@@ -795,38 +879,66 @@ def _watch_server(run, now):
     printed = _sched_run(run, ["launchctl", "print", _svc_target()])
     loaded = printed is not None and printed.returncode == 0
     out = (printed.stdout if printed is not None else "") or ""
-    has_state = re.search(r"^\s*state = (.+?)\s*$", out, re.M) is not None
+    other = _watch_other_root(plist)
+    if other:
+        return _watch_row(False, "other install",
+                          "background service is installed for %s" % other)
+    state_match = re.search(r"^\s*state = (.+?)\s*$", out, re.M)
+    state = state_match.group(1).strip() if state_match else None
+    runs_match = re.search(r"^\s*runs = (\d+)\s*$", out, re.M)
+    runs = int(runs_match.group(1)) if runs_match else None
+    exit_match = re.search(r"last exit code = (-?\d+)", out)
+    last_exit = int(exit_match.group(1)) if exit_match else None
+    seen = _watch_seen(SVC_LABEL)
+    prev_runs = seen.get("runs") if isinstance(seen.get("runs"), int) else None
+    crashed = False
+    if state == "running" and runs is not None and prev_runs == runs:
+        # Same instance as the last check: a non-zero last exit code is stale.
+        _watch_set_crash(SVC_LABEL, 0)
+    elif last_exit not in (None, 0) and (
+            (state is not None and state != "running")
+            or (runs is not None and prev_runs is not None and runs > prev_runs)):
+        count = _watch_crash_count(SVC_LABEL) + 1
+        _watch_set_crash(SVC_LABEL, count)
+        crashed = True
+        if count >= 2:
+            _watch_set_seen(SVC_LABEL, runs, last_exit)
+            _watch_log(SVC_LABEL, "crash-loop")
+            return _watch_row(False, "crash-loop",
+                              "background service exited %s on two checks" % last_exit)
+    elif last_exit == 0:
+        _watch_set_crash(SVC_LABEL, 0)
+    _watch_set_seen(SVC_LABEL, runs, last_exit)
     drift = plist is None
+    report_only = False
     if plist is not None:
         if plist.get("ProgramArguments") != [sys.executable, "-m", "bob", "--service"]:
-            drift = True
-        if plist.get("WorkingDirectory") != _root():
+            if _watch_interpreter_gone(plist):
+                drift = True
+            else:
+                report_only = True
+        wd = _watch_wd(plist)
+        if wd is None or os.path.realpath(wd) != os.path.realpath(_root()):
             drift = True
         if (plist.get("StandardOutPath") != svc_log_path()
                 or plist.get("StandardErrorPath") != svc_log_path()):
             drift = True
         if plist.get("Label") != SVC_LABEL:
             drift = True
-    if not loaded or not has_state:
+    if not loaded:
         drift = True
-    exit_match = re.search(r"last exit code = (-?\d+)", out)
-    last_exit = int(exit_match.group(1)) if exit_match else None
-    if loaded and last_exit not in (None, 0):
-        count = _watch_crash_count(SVC_LABEL) + 1
-        _watch_set_crash(SVC_LABEL, count)
-        if count >= 2:
-            _watch_log(SVC_LABEL, "crash-loop")
-            return _watch_row(False, "crash-loop",
-                              "background service exited %s on two checks" % last_exit)
-    elif last_exit == 0:
-        _watch_set_crash(SVC_LABEL, 0)
+    if report_only:
+        _watch_log(SVC_LABEL, "drift")
+        return _watch_row(False, "drift",
+                          "background service runs %s; run make service-reinstall to take it over"
+                          % (_watch_argv0(plist) or "another interpreter"))
     if not drift:
-        if last_exit in (None, 0):
+        if not crashed:
             _watch_reset(SVC_LABEL)
-            return _watch_row(True, "ok", "background service is installed and loaded")
         return _watch_row(True, "ok", "background service is installed and loaded")
     baked = svc_baked()
-    if config.SERVICE and os.environ.get("XPC_SERVICE_NAME") == "com.bob.server":
+    in_service = config.SERVICE and os.environ.get("XPC_SERVICE_NAME") == "com.bob.server"
+    if in_service:
         # This process IS the service: rewrite the plist only; the running job is never
         # booted out from under itself, and the caller must not spawn the deferred helper.
         if not baked:
@@ -834,7 +946,12 @@ def _watch_server(run, now):
             return _watch_row(False, "repair failed",
                               "background service reinstall failed; run make service-reinstall")
         return _watch_server_install(now, baked[0], baked[1])
-    if not loaded and baked:
+    if loaded:
+        # A foreground process must never boot out a loaded job it does not own.
+        _watch_log(SVC_LABEL, "drift")
+        return _watch_row(False, "drift",
+                          "background service needs repair; run make service-reinstall")
+    if baked:
         port, host = baked
         try:
             with socket.create_connection(("127.0.0.1", int(port)), 1):
@@ -846,11 +963,9 @@ def _watch_server(run, now):
             return _watch_row(True, "port busy",
                               "another server is answering on the service port")
         return _watch_server_install(now, port, host)
-    if not baked:
-        _watch_log(SVC_LABEL, "repair failed")
-        return _watch_row(False, "repair failed",
-                          "background service reinstall failed; run make service-reinstall")
-    return _watch_server_install(now, baked[0], baked[1])
+    _watch_log(SVC_LABEL, "repair failed")
+    return _watch_row(False, "repair failed",
+                      "background service reinstall failed; run make service-reinstall")
 
 
 def _watch_report(status):

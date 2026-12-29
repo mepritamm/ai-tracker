@@ -338,3 +338,61 @@ with the value never logged, duplicate `BOB_` skip, non-export report-only, fail
 `zsh -n` leaves bytes and a manual item; `bash -n` path; git-remote mismatched shas -> no
 `set-url`, matching -> once, advisor360 untouched, 24 h rate limit. No tests, selfcheck,
 server or gate were run (explicit instruction); changed Python was `ast.parse`-checked only.
+
+## Sweep review fixes (2026-12-29, reconcile items 1-11)
+
+Applied `reports/bob-sweep-reconcile.md` in order, using the A/B findings' Fix direction,
+Way and Test. `bob/update.py` is untouched (`git diff 14041ec..HEAD -- bob/update.py` is
+empty); the Preserved list was not changed. No tests, selfcheck, gate or server were run;
+changed Python was `ast.parse`-checked and imported only.
+
+1. **Watch ownership/repair (A-H1 + B-H1)** — `bob/schedule.py:711` (`_watch_other_root`),
+   `:731` (`_watch_interpreter_gone`), `:780` (`_watch_pending`), `:867` (`_watch_server`),
+   `:675`/`:845` (fail-closed repair record), `:700` (`runs`/`exit` baseline). Another existing
+   checkout's plist is an `other install` row; an existing different interpreter is report-only
+   `drift`; a non-service process never boots out a loaded server job; an unwritable repair
+   record pauses the repair. Tests: `tests/test_service_watch.py:256`, `:274`, `:286`, `:302`.
+2. **B-H2 `_c_pyc`** — `bob/rename_sweep.py:475`: source is looked up beside `__pycache__`,
+   and the top cache's `__init__*`/`__main__*` bytecode is skipped. Selfcheck assertion:
+   `tests/test_selfcheck.py:1940`.
+3. **A-M2 no sweep in a dev checkout** — `bob/rename_sweep.py:2130` (`_sweep_refused`),
+   `:2155` (`run_at_start`), `:2206` (`run_cli`): a `.git` file, a `.claude/worktrees/` root or
+   a temp root returns after the read-only check/cache. Test:
+   `tests/test_rename_sweep.py:1196`.
+4. **A-M1 own-port probe dropped** — `bob/rename_sweep.py:1410`: only the legacy package's
+   `port` is probed. Test: `tests/test_rename_sweep.py:1179`.
+5. **A-M3 cross-profile uses** — `bob/rename_sweep.py:1010`: pass 1 collects non-export
+   `TRACKER_*` uses across every profile; a used name is not renamed (unknown names stay out of
+   `names`/`command`, A-L2). Tests: `tests/test_rename_sweep_edit.py:476`, `:489`, and the
+   corrected fixture at `:424`.
+6. **A-M4 reverted edits** — `bob/rename_sweep.py:1882` (`_run_item` records `edited`),
+   `:1342` (`check` loads it), `:940` (`_edited_paths` demotes claude-md/shell-profile/git-remote
+   to `user`), `:292` (`_backup_bytes` reuses one `.bob-bak-*`, mode `original & 0600`, A-L1).
+   Tests: `tests/test_rename_sweep_edit.py:587`, `:599`.
+7. **A-M5 stale manual extras** — `bob/rename_sweep.py:1342` (`check`) and `:2052`
+   (`summary`) keep an extra only when its base id is in the current items. Test:
+   `tests/test_rename_sweep_edit.py:619`.
+8. **B-M1 healthy watch row** — `bob/health.py:228`: `optional=False`, so a healthy row adds
+   no banner item; a failing row stays required. Test: `tests/test_health.py:100`.
+9. **B-M2 crash loop from `runs` growth** — `bob/schedule.py:867` (state/`runs` baseline,
+   stale `last exit code` ignored, `has_state` no longer drift). Tests:
+   `tests/test_service_watch.py:231`, `:243`, and the updated `:214`.
+10. **B-M3 stale locks** — `bob/config.py:1212` (`legacy_state_pending`), `:1302`
+    (`migrate_state` unlinks a zero-byte lock whose destination exists; `kept` excludes
+    locks/`index.db*`), `bob/rename_sweep.py:836` (`_c_kept_state`) and `:190`
+    (`_legacy_pending`). Tests: `tests/test_bob_update_bridge.py:259`, `:294`.
+11. **Lows** — A-L1 `bob/rename_sweep.py:292` (`mode & 0600`); A-L2 `:1010` (unknown names
+    out of `names`/`command`); A-L3 `.claude/rules/conventions.md` (CLAUDE.md token-only text,
+    `rename_sweep.json` contents, bounded wrapper sha at `bob/rename_sweep.py:721`); A-L5
+    `:1739`/`:1755`/`:1770` (`personal` for the old ls-remote, append to `core.sshCommand`);
+    A-L6 `:263`/`:274`/`:338` (parent-symlink refusal); A-L7 `shlex.quote` in the command
+    builders (`bob/rename_sweep.py:542`, `:836`, `:861`, `:920`, `:936`, `:987`, `:1169`,
+    `:1217`, `:1230`, `:1252`, `:1830`); A-L8 `:1638` (stale `.bob-tmp` cleanup) +
+    `.gitignore`; HOME patching `tests/test_rename_sweep.py:130`; B-L1
+    `bob/config.py:1252` (`_legacy_has_extra`) with test `tests/test_bob_update_bridge.py:285`;
+    B-L2 `bob/rename_sweep.py:1169` (advisor360 remote skipped); B-L3 `bob/server.py:387`,
+    `:401` (watch on its own thread, immediate `off`/`not supported` row) with test
+    `tests/test_health.py:120`; B-L4 `tests/__init__.py:29` (auth env popped); B-L5
+    `bob/health.py:256` (rename block guarded) with test `tests/test_health.py:141`; B-L6
+    `bob/config.py:1302` (`index.db*`/locks out of the merge-by-hand line) with test
+    `tests/test_bob_update_bridge.py:294`.

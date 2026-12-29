@@ -53,6 +53,7 @@ aitracker/*
 .claude/launch.json
 .claude/skills/bob-push/
 .claude/skills/bob-add-contributor/
+.claude/skills/*.bob-tmp/
 # Pre-rename local skill dirs (untracked installs; kept ignored after the rename)
 .claude/skills/tracker-push/
 .claude/skills/tracker-add-contributor/

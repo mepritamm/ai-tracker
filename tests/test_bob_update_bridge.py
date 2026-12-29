@@ -256,6 +256,52 @@ class MigrateFixture(unittest.TestCase):
         self.assertTrue(os.path.islink(os.path.join(other, "__pycache__")))
         self.assertTrue(os.path.isfile(os.path.join(real_cache, "server.cpython-311.pyc")))
 
+    def test_stale_zero_byte_lock_is_not_state_and_is_removed(self):
+        self._write_old("flags.json.lock", "", 0o600)
+        _write(os.path.join(self.new, "flags.json.lock"), "", 0o600)
+        self.assertFalse(config.legacy_state_pending())
+        rows = dict(config.migrate_state())
+        self.assertEqual(rows["flags.json.lock"], "removed (stale lock)")
+        self.assertFalse(os.path.exists(os.path.join(self.old, "flags.json.lock")))
+        from bob import rename_sweep
+        home = os.path.join(self.tmp.name, "home")
+        agents = os.path.join(home, "Library", "LaunchAgents")
+        logs = os.path.join(home, "Library", "Logs")
+        tdir = os.path.join(self.tmp.name, "t")
+        for d in (home, agents, logs, tdir):
+            os.makedirs(d, exist_ok=True)
+        roots = rename_sweep.Roots(
+            os.path.dirname(config._HERE), config._HERE, self.old,
+            home, agents, logs, tdir, os.getuid(),
+            tmp_root=os.path.join(self.tmp.name, "tmproot"),
+            uv_tools=os.path.join(self.tmp.name, "uv"),
+            localappdata=os.path.join(self.tmp.name, "local"),
+            report_file=os.path.join(self.new, "rename_sweep.json"))
+        with mock.patch("bob.models._cached", lambda: []):
+            report = rename_sweep.check(roots)
+        self.assertFalse([i for i in report["items"]
+                          if i["id"].startswith("kept-state:")])
+
+    def test_link_repaired_for_non_pristine_old_dir_without_marker(self):
+        self._write_old("extra.txt", "x")
+        _write(os.path.join(self.new, "gateway-settings", "claude-mix-abc.json"), "{}")
+        rows = dict(config.migrate_state())
+        self.assertEqual(rows["gateway-settings"], "old path symlinked")
+        self.assertTrue(os.path.islink(os.path.join(self.old, "gateway-settings")))
+        self.assertEqual(os.path.realpath(os.path.join(self.old, "gateway-settings")),
+                         os.path.realpath(os.path.join(self.new, "gateway-settings")))
+
+    def test_merge_by_hand_line_omits_index_and_locks(self):
+        self._write_old("index.db", "old")
+        _write(os.path.join(self.new, "index.db"), "new")
+        self._write_old("flags.json.lock", "nonempty", 0o600)
+        _write(os.path.join(self.new, "flags.json.lock"), "new", 0o600)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            config.migrate_state(include_index=True)
+        out = err.getvalue()
+        self.assertNotIn("index.db", out)
+        self.assertNotIn("flags.json.lock", out)
+
     def test_half_migrated_completes_and_repairs_the_link(self):
         self._write_old(".bob-migrated", "")
         self._write_old("flags.json", "{}")

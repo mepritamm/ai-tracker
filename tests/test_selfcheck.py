@@ -1955,9 +1955,11 @@ class RenameSweepSelfCheck(unittest.TestCase):
             with open(os.path.join(legacy, "__init__.py"), "w"):
                 pass
             os.makedirs(os.path.join(legacy, "__pycache__"))
-            with open(os.path.join(legacy, "__pycache__",
-                                   "server.cpython-311.pyc"), "w"):
-                pass
+            for name in ("__init__.cpython-311.pyc",
+                         "__main__.cpython-311.pyc",
+                         "server.cpython-311.pyc"):
+                with open(os.path.join(legacy, "__pycache__", name), "w"):
+                    pass
             roots = rename_sweep.Roots(
                 repo, pkg, legacy, home, agents, logs, tdir, os.getuid(),
                 tmp_root=os.path.join(tmp, "tmproot"),

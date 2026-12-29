@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -95,6 +96,75 @@ class HealthChecks(unittest.TestCase):
             self.assertIsNone(rows['index']['fix'])
             self.assertIn('Not checked yet.', rows['index']['detail'])
             self.assertIn('direct scan', rows['index']['detail'])
+
+    def test_healthy_service_watch_row_has_no_banner_item(self):
+        from bob import schedule
+        health.note_service_watch({
+            schedule.LABEL: {'ok': True, 'state': 'ok'},
+            schedule.SVC_LABEL: {'ok': True, 'state': 'ok'}})
+        with mock.patch.object(health, '_hook', return_value=False), \
+             mock.patch.object(health.gateway, 'claude_auth_cached',
+                               return_value={'logged_in': True}), \
+             mock.patch.object(health.accounts, 'openrouter_peek',
+                               return_value={'key_set': False}), \
+             mock.patch.object(health.tindex, 'status',
+                               return_value={'state': 'unavailable'}):
+            rows = {x['id']: x for x in health.checks(100)}
+        row = rows['service-watch']
+        self.assertTrue(row['ok'])
+        self.assertFalse(row['optional'])
+        banner = [r['id'] for r in rows.values()
+                  if r['ok'] is False or r['ok'] is None or r['optional']]
+        self.assertNotIn('service-watch', banner)
+
+    def test_service_watch_off_row_is_ok_and_not_optional(self):
+        from bob import schedule
+        with mock.patch.dict(os.environ, {'BOB_SERVICE_WATCH': '0'}), \
+             mock.patch.object(schedule, 'watch_once') as watch, \
+             mock.patch.object(server.time, 'sleep') as sleep:
+            server._service_watch_thread()
+        watch.assert_not_called()
+        sleep.assert_not_called()
+        with mock.patch.object(health, '_hook', return_value=False), \
+             mock.patch.object(health.gateway, 'claude_auth_cached',
+                               return_value={'logged_in': True}), \
+             mock.patch.object(health.accounts, 'openrouter_peek',
+                               return_value={'key_set': False}), \
+             mock.patch.object(health.tindex, 'status',
+                               return_value={'state': 'unavailable'}):
+            rows = {x['id']: x for x in health.checks(100)}
+        row = rows['service-watch']
+        self.assertTrue(row['ok'])
+        self.assertFalse(row['optional'])
+        self.assertIn('off', row['detail'])
+
+    def test_malformed_rename_report_does_not_break_health(self):
+        from bob import rename_sweep
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = rename_sweep.Roots(
+                tmp, os.path.join(tmp, 'bob'), os.path.join(tmp, 'aitracker'),
+                os.path.join(tmp, 'home'), os.path.join(tmp, 'agents'),
+                os.path.join(tmp, 'logs'), os.path.join(tmp, 'tmp'), os.getuid(),
+                report_file=os.path.join(tmp, 'rename_sweep.json'))
+            with open(roots.report_file, 'w') as fh:
+                json.dump({'swept': {'user_extra': [
+                    {'id': 'x', 'fix': []}]}}, fh)
+            old = dict(rename_sweep._LAST)
+            try:
+                rename_sweep._cache({'at': time.time(), 'items': [],
+                                     'counts': {}, 'required': 0}, roots)
+                with mock.patch.object(health, '_hook', return_value=False), \
+                     mock.patch.object(health.gateway, 'claude_auth_cached',
+                                       return_value={'logged_in': True}), \
+                     mock.patch.object(health.accounts, 'openrouter_peek',
+                                       return_value={'key_set': False}), \
+                     mock.patch.object(health.tindex, 'status',
+                                       return_value={'state': 'unavailable'}):
+                    rows = health.checks(100)
+            finally:
+                rename_sweep._LAST.clear()
+                rename_sweep._LAST.update(old)
+        self.assertTrue(any(r['id'] == 'service' for r in rows))
 
     def test_optional_key_and_wrapper_are_neutral(self):
         model = types.SimpleNamespace(_SCAN={'at': 1}, _cached=lambda: [])
