@@ -259,7 +259,7 @@ class WorkerWiringTests(unittest.TestCase):
                 mock.patch.object(tindex, "_SWEEP_LOG", util.SweepLog("index")), \
                 mock.patch.object(tindex, "sweep"), \
                 mock.patch.object(tindex, "status", return_value=status), \
-                mock.patch.object(tindex.time, "sleep", side_effect=_Stop):
+                mock.patch.object(tindex._WAKE, "wait", side_effect=_Stop):
             target = self._capture_target(tindex, tindex._real_start)
             with contextlib.redirect_stderr(err), self.assertRaises(_Stop):
                 target()
