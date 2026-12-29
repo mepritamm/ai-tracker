@@ -1766,31 +1766,74 @@ def _on_sigterm(signum, frame):
     raise SystemExit(0)
 
 
+MIGRATE_LOCK_WAIT = 150   # s to wait for a pre-rename pending scan (its own bound is 120 s + slack)
+
+
+def _run_state_migration():
+    """config.migrate_state(include_index=True) under the app-owned bob/migrate.lock, so two
+    Bobs starting together don't interleave moves. Returns the rows, or None when another
+    process holds the lock (skip this start). Platforms without fcntl (Windows) run unlocked:
+    the migration is idempotent and the old image's own pending lock is the cross-process
+    guard there."""
+    try:
+        import fcntl
+    except ImportError:
+        return config.migrate_state(include_index=True)
+    try:
+        fd = os.open(os.path.join(config._HERE, "migrate.lock"),
+                     os.O_WRONLY | os.O_CREAT, 0o600)
+        fh = os.fdopen(fd, "w")
+    except OSError:
+        return config.migrate_state(include_index=True)
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return None
+        try:
+            return config.migrate_state(include_index=True)
+        finally:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+
 def _auto_migrate_state():
     """First start after the rename: move <repo>/aitracker/ state into bob/ before config.json
-    is applied or anything binds. Never raises, never blocks startup; a refusal (a live old
-    port, a pre-rename pending scan still running) is logged and retried at the next start."""
+    is applied or anything binds. Never raises; a refusal (a live old port, a pre-rename pending
+    scan still running after MIGRATE_LOCK_WAIT) is logged and retried at the next start."""
     try:
-        from . import schedule
-        if schedule._under_test() or not config.legacy_state_pending():
+        if not config.legacy_state_pending():
+            return
+        schedule = sys.modules.get("bob.schedule")     # bundler-safe lookup, same style as bob.models
+        if schedule is None or schedule._under_test():
             return
         lock = os.path.join(os.path.expanduser("~"), ".ai-tracker-pending.lock")
         if os.path.exists(lock):
             # An old-code pending run still in memory holds this flock; its state files are
-            # mid-read. Opened read-only and never created. Any other error: proceed.
+            # mid-read. Opened read-only and never created. Poll for the old scan's own bound
+            # before deferring; any other error: proceed.
             try:
                 import fcntl
                 with open(lock) as fh:
-                    try:
-                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except OSError:
-                        print("bob: state migration deferred: a pre-rename pending scan is running",
-                              file=sys.stderr, flush=True)
-                        return
+                    deadline = time.monotonic() + MIGRATE_LOCK_WAIT
+                    while True:
+                        try:
+                            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except OSError:
+                            if time.monotonic() >= deadline:
+                                print("bob: state migration deferred: a pre-rename pending scan "
+                                      "is still running", file=sys.stderr, flush=True)
+                                return
+                            time.sleep(1)
                     fcntl.flock(fh, fcntl.LOCK_UN)
-            except OSError:
+            except (OSError, ImportError):
                 pass
-        rows = config.migrate_state(include_index=True)
+        rows = _run_state_migration()
+        if rows is None:
+            return                      # another Bob is migrating; skip this start
         for name, action in rows:
             print("bob: state %-24s %s" % (name, action), file=sys.stderr, flush=True)
         if any(name in ("config.json", "mix.json") and action == "moved"
@@ -1812,7 +1855,9 @@ def _auto_reregister_service(port, host):
     onto com.bob.server. Never raises; a refusal leaves the legacy job running through the
     aitracker alias and is retried at the next start."""
     try:
-        from . import schedule
+        schedule = sys.modules.get("bob.schedule")     # bundler-safe lookup, same style as bob.models
+        if schedule is None:
+            return {"action": "skipped", "reason": "no schedule module"}
         result = schedule.reregister_legacy_service(port, host)
         action = result.get("action")
         if action == "reregistered":
@@ -1821,7 +1866,11 @@ def _auto_reregister_service(port, host):
             print("bob: service re-registration failed: %s" % result.get("reason"),
                   file=sys.stderr, flush=True)
         else:
-            print("bob: service re-registration skipped: %s" % result.get("reason"), flush=True)
+            # Silence on a normal start (nothing to re-register). Only a real refusal —
+            # a legacy plist exists but this checkout may not install — is worth a line.
+            reason = result.get("reason") or ""
+            if reason and reason == schedule._svc_refusal(host):
+                print("bob: service re-registration skipped: %s" % reason, flush=True)
     except Exception as e:
         print("bob: service re-registration failed: %s: %s" % (type(e).__name__, e),
               file=sys.stderr, flush=True)

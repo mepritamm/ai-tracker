@@ -88,3 +88,40 @@ helper argv, skip cases, restore helper with a stub `launchctl` that refuses the
 
 - No test, gate, selfcheck, server, launchctl, bundle, or rehearsal run (explicit instruction).
   The scripted old-version rehearsal in plan §4 was not executed. No commit was pushed.
+## Fix round 1 (review reconciliation, 2026-12-29)
+
+Applied the binding `## Reconciliation` from `reports/bob-update-bridge-review.md`. No tests,
+gates, selfcheck, server or launchctl were run; only `ast.parse` syntax checks.
+
+- **H1** — `bob/server.py:1807-1810` (`_auto_migrate_state`: `legacy_state_pending()` first, then
+  `sys.modules.get("bob.schedule")`, return on None/`_under_test()`) and `bob/server.py:1858-1860`
+  (`_auto_reregister_service`: same bundler-safe lookup, `skipped` when absent). No `from .`
+  import is left in the bundle.
+- **H2** — `tests/test_bob_update_bridge.py:155-160` (`MigrateFixture` patches `config.MIX_FILE`),
+  `:363-378` (`test_startup_log_never_contains_the_key` mocks `bob.models._upgrade_created`,
+  writes a temp `mix.json` with a `created` record, asserts the real `bob/mix.json` mtime is
+  unchanged), `tests/__init__.py:73-78` (hermetic `MIX_FILE`).
+- **M1** — `bob/server.py:1832` (`except (OSError, ImportError)` around the legacy-lock probe).
+- **M2** — `bob/server.py:1820-1830` (poll the legacy lock every 1 s up to `MIGRATE_LOCK_WAIT`
+  = 150 s before deferring) and `bob/config.py:1345-1350` (one loud stderr line naming files left
+  in `aitracker/` because `bob/` already has them; the `.bob-fresh` reconcile was rejected).
+- **M3** — `bob/schedule.py:35-62` (`_remove_legacy_jobs` returns False when a backup rename
+  fails), `:369-383` (`svc_install` deletes `.failed` and aborts before writing the Bob plist
+  when the `.bob-bak` rename failed), `:442-447` (helper renames the Bob plist to `.failed`
+  before restoring the legacy one), `:485-495` (`legacy_service_pending` honours `.failed`),
+  `:518-527` (`reregister_legacy_service` returns `failed` when the legacy plist is still there).
+- **L1** — `bob/config.py:1206-1220` (`index.db` is no longer a `legacy_state_pending` trigger).
+- **L2** — `bob/server.py:1772-1799` (`_run_state_migration` under the app-owned
+  `bob/migrate.lock`, skip when busy; runs unlocked where `fcntl` is unavailable).
+- **L3** — `bob/server.py:1869-1873` (no "skipped" line on a normal service start; only a real
+  `_svc_refusal` reason prints).
+- **L4** — `.claude/rules/conventions.md:16-17` (LaunchAgents and state-migration exception texts
+  reworded for `.failed`, the `.bob-bak` abort, `migrate.lock`, the 150 s poll, the loud
+  left-behind line and the index-cache trigger).
+- **T** — `tests/test_bob_update_bridge.py`: real old config + old env in the pre-flight
+  (`:84-99`), M1 no-fcntl case (`:294`), M2 poll/defer/loud-line cases (`:270`, `:310`), L1
+  cache-only case (`:340`), L2 migrate-lock case (`:346`), H2 real-`mix.json`-untouched case
+  (`:363`), RunOrder service=True (`:418`), M3 `.failed`/abort cases (`:542-586`), L3
+  no-legacy-prints-nothing (`:589`), H1 bundle cases (`BundleBridgeTests`, `:596`), and the
+  end-to-end `7ba524e` rehearsal (`OldVersionRehearsalTests`, `:657`, `:728`) which skips when
+  the commit is absent and stubs every `launchctl` call through a PATH stub.

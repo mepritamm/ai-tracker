@@ -70,3 +70,9 @@ _usage_acc.start = lambda: False
 # Tests never read the REAL bob/config.json (a saved OpenRouter key there changes behaviour).
 _config.CONFIG_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-config-"), "config.json")
 _atexit.register(_shutil.rmtree, _os.path.dirname(_config.CONFIG_FILE), True)
+# Same for bob/mix.json: a migration test that moves a config.json triggers
+# models._upgrade_created(), which re-bakes every wrapper in mix.json's `created` records.
+# Left on the real path it rewrites the developer's wrappers with a @KEYCMD@ naming a temp
+# config that is deleted at teardown. models reads config.MIX_FILE at call time.
+_config.MIX_FILE = _os.path.join(_tempfile.mkdtemp(prefix="ait-mix-"), "mix.json")
+_atexit.register(_shutil.rmtree, _os.path.dirname(_config.MIX_FILE), True)

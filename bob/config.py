@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 
 
 PROJECTS = os.path.expanduser("~/.claude/projects")
@@ -1204,16 +1205,18 @@ def _real_legacy_dir():
 
 def legacy_state_pending():
     """True only when a package checkout's pre-rename dir still holds app-owned state to move:
-    an app-owned state file, index.db, or a real (non-symlink) gateway-settings/ directory.
-    Pure lstats — no socket, no side effect. False for the bundle, a missing/symlinked old dir,
-    and for the tracked alias files + .bob-migrated marker + gateway-settings symlink that a
-    finished migration leaves behind."""
+    an app-owned state file or a real (non-symlink) gateway-settings/ directory. The
+    rebuildable index.db* cache is deliberately not a trigger: a kept cache is terminal (it
+    moves only as a passenger of a run that real state triggered). Pure lstats — no socket,
+    no side effect. False for the bundle, a missing/symlinked old dir, and for the tracked
+    alias files + .bob-migrated marker + gateway-settings symlink that a finished migration
+    leaves behind."""
     if not os.path.isfile(os.path.join(_HERE, "__init__.py")):
         return False                       # the standalone bundle: no package state to migrate
     old = _real_legacy_dir()
     if old is None:
         return False
-    for name in _STATE_FILES + ("index.db",):
+    for name in _STATE_FILES:
         if os.path.lexists(os.path.join(old, name)):
             return True
     gs = os.path.join(old, "gateway-settings")
@@ -1290,8 +1293,10 @@ def migrate_state(include_index=False):
     repaired only while the marker exists. include_index=True (the startup run) also moves the
     rebuildable index.db* cache as one unit, and only with an empty WAL and absent
     destinations. Refuses, moving nothing, while either package dir's port file names a live
-    listener. Returns a list of (name, action) rows; an absent old dir, or a non-package
-    (bundle) layout, is a no-op.
+    listener. A file whose destination already exists is left in place, and one stderr line
+    names every such file (never its contents) and points at this CLI for the manual merge.
+    Returns a list of (name, action) rows; an absent old dir, or a non-package (bundle)
+    layout, is a no-op.
     """
     old = legacy_package_dir()
     rows = []
@@ -1337,4 +1342,11 @@ def migrate_state(include_index=False):
         # tracked aitracker/ alias must not grow one just because bob/gateway-settings exists.
         os.symlink(rel, src)
         rows.append(("gateway-settings", "old path symlinked"))
+    kept = [name for name, action in rows if action == "kept (destination exists)"]
+    if kept:
+        # Never overwrite a user-authored file, but never let the split be silent either:
+        # one line names the files (never their contents) and the manual merge path.
+        print("bob: state left in %s because %s already has: %s — merge by hand with "
+              "`python3 -m bob --migrate-state`" % (old, _HERE, ", ".join(kept)),
+              file=sys.stderr, flush=True)
     return rows

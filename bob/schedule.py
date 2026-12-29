@@ -41,9 +41,12 @@ def _remove_legacy_jobs(run=subprocess.run, labels=(LEGACY_LABEL, LEGACY_SVC_LAB
     that is the deferred path, where this process IS the old service and an inline bootout
     would kill us before the new plist is bootstrapped. backup=True renames the plist to
     `<path>.bob-bak` instead of deleting it, so a failed re-registration can restore it.
+    Returns False when a backup rename failed: the caller must not install over the legacy
+    plist it could not move aside.
     """
     if sys.platform != "darwin":
-        return
+        return True
+    ok = True
     for label, path in _legacy_plists():
         if label not in labels or not os.path.lexists(path):
             continue
@@ -55,7 +58,8 @@ def _remove_legacy_jobs(run=subprocess.run, labels=(LEGACY_LABEL, LEGACY_SVC_LAB
             else:
                 os.remove(path)
         except OSError:
-            pass
+            ok = False
+    return ok
 
 
 def _root():
@@ -362,10 +366,22 @@ def svc_install(port, host, run=subprocess.run, legacy_backup=False):
     if why:
         print("bob: " + why)
         return 2
+    # An explicit install (Config's Install/Reinstall) is the user's retry after a failed
+    # automatic re-registration: clear the `.failed` marker that stopped the retry loop.
+    try:
+        os.remove(svc_plist_path() + ".failed")
+    except OSError:
+        pass
     # in-service (config.SERVICE) this process may BE the legacy job: remove its plist now,
     # but boot it out only from the detached helper, after the reply.
-    _remove_legacy_jobs(run, labels=(LEGACY_SVC_LABEL,), bootout=not config.SERVICE,
-                       backup=legacy_backup)
+    moved_aside = _remove_legacy_jobs(run, labels=(LEGACY_SVC_LABEL,), bootout=not config.SERVICE,
+                                      backup=legacy_backup)
+    if legacy_backup and not moved_aside:
+        # The legacy plist is still on disk; writing com.bob.server.plist now would leave
+        # launchd two server jobs at the next login. Abort before writing anything.
+        print("bob: the legacy com.aitracker.server plist could not be renamed aside; "
+              "leaving the service unchanged")
+        return 1
     path = svc_plist_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     os.makedirs(os.path.dirname(svc_log_path()), exist_ok=True)
@@ -414,15 +430,21 @@ def svc_spawn_deferred(reinstall, popen=subprocess.Popen, restore=""):
 
     The helper boots out the legacy com.aitracker.server target first: when this process is the
     old service, that bootout has to happen here, after the reply, not inline. With restore (a
-    `.bob-bak` path from the automatic re-registration) it also guards the new job: the legacy
-    plist is restored and bootstrapped if com.bob.server will not bootstrap, so the service is
-    never left with no job at all. Without restore the helper is exactly the historical one.
+    `.bob-bak` path from the automatic re-registration) it also guards the new job: if
+    com.bob.server will not bootstrap, the Bob plist is renamed to `.failed` (a name launchd
+    ignores) and the legacy plist is restored and bootstrapped, so the service is never left
+    with no job at all and the next login never loads two. Without restore the helper is
+    exactly the historical one.
     """
     if restore:
+        # Failure: move the unbootstrapped com.bob.server.plist to a name launchd ignores
+        # (so the next login loads exactly one server job), then restore and bootstrap the
+        # legacy plist. The `.failed` suffix is the retry guard legacy_service_pending reads.
         script = ('sleep 1; launchctl bootout "$1"; launchctl bootout "$2"; '
                   'if launchctl bootstrap "$3" "$4" || { sleep 2; launchctl bootstrap "$3" "$4"; }; then '
                   'rm -f "$5"; '
-                  'else mv -f "$5" "${5%.bob-bak}" && launchctl bootstrap "$3" "${5%.bob-bak}"; fi')
+                  'else mv -f "$4" "$4.failed"; '
+                  'mv -f "$5" "${5%.bob-bak}" && launchctl bootstrap "$3" "${5%.bob-bak}"; fi')
     else:
         script = ('sleep 1; launchctl bootout "$1"; launchctl bootout "$2"; '
                   '[ -z "$4" ] || launchctl bootstrap "$3" "$4" '
@@ -469,6 +491,10 @@ def legacy_service_pending():
     legacy = dict(_legacy_plists())[LEGACY_SVC_LABEL]
     if not os.path.isfile(legacy) or os.path.lexists(svc_plist_path()):
         return False
+    if os.path.lexists(svc_plist_path() + ".failed"):
+        # A failed automatic re-registration left the Bob plist under a name launchd ignores
+        # and restored the legacy job. Don't retry on every start; Config's Install clears it.
+        return False
     try:
         with open(legacy, "rb") as f:
             wd = plistlib.load(f).get("WorkingDirectory")
@@ -491,12 +517,17 @@ def reregister_legacy_service(port, host, run=subprocess.run, popen=subprocess.P
             return {"action": "skipped", "reason": "no legacy com.aitracker.server for this checkout"}
         legacy = dict(_legacy_plists())[LEGACY_SVC_LABEL]
         rc = svc_install(port, host, run, legacy_backup=True)
-        if rc == 3:
-            svc_spawn_deferred(True, popen, restore=legacy + ".bob-bak")
-            return {"action": "reregistered", "reason": "com.bob.server installed"}
         if rc == 2:
             return {"action": "skipped",
                     "reason": _svc_refusal(host) or "the service install was refused"}
+        if os.path.lexists(legacy):
+            # The `.bob-bak` rename failed, so svc_install aborted before writing the Bob
+            # plist. The legacy job is untouched and still the only server job.
+            return {"action": "failed",
+                    "reason": "the legacy com.aitracker.server plist could not be renamed aside"}
+        if rc == 3:
+            svc_spawn_deferred(True, popen, restore=legacy + ".bob-bak")
+            return {"action": "reregistered", "reason": "com.bob.server installed"}
         return {"action": "failed", "reason": "svc_install returned %s" % rc}
     except Exception as e:
         return {"action": "failed", "reason": "%s: %s" % (type(e).__name__, e)}
