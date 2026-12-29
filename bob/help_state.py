@@ -175,7 +175,7 @@ def _step_state(guide, step, cfg, local, health_rows, overrides):
 
 
 def config_local_hint():
-    return "Only from the machine running the tracker"
+    return "Only from the machine running Bob"
 
 
 def _guide_counts(steps):

@@ -390,7 +390,7 @@ class TestHelpActionBlocks(unittest.TestCase):
     def test_non_local_viewer_gets_no_block_and_the_note(self):
         for block, info in self.out["nonLocal"].items():
             self.assertEqual(info["blocks"], 0, block + " mounted for a non-local viewer")
-            self.assertIn("Only from the machine running the tracker", info["note"])
+            self.assertIn("Only from the machine running Bob", info["note"])
 
     def test_wrapper_snippet_is_a_collapsed_labelled_disclosure(self):
         block = self.out["bgBlock"]

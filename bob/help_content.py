@@ -356,7 +356,7 @@ PROVIDER_NOTES = [
             "ids": [
                 "augment-vscode"
             ],
-            "degraded": "Chat transcript lives in a per-workspace LevelDB the tracker cannot decode — narration degrades honestly; todos and files still read in full."
+            "degraded": "Chat transcript lives in a per-workspace LevelDB Bob cannot decode — narration degrades honestly; todos and files still read in full."
         },
         {
             "name": "Augment (Cursor)",
@@ -525,7 +525,7 @@ LEGEND_ROWS = [
     ]
 TOPICS = [
     {"id": "start", "group": "Start", "title": "Getting started",
-     "summary": "What the tracker reads, what it never does, and the shortest path to a working setup.",
+     "summary": "What Bob reads, what it never does, and the shortest path to a working setup.",
      "body": "Bob reads the session logs Claude Code, Auggie and the Augment extensions "
              "already write on this Mac. It never writes into a session, and nothing leaves this "
              "machine except the optional usage and model-list reads described in the README.\n\n"
@@ -572,7 +572,7 @@ TOPICS = [
     {"id": "view:insights", "group": "Views", "title": "Insights",
      "summary": "Cost, tokens and tool use across sessions, from the local index.",
      "body": "Insights rolls up the local usage cache. It is a read of the same logs the rest "
-             "of the tracker uses; the cache can be rebuilt at any time.",
+             "of Bob uses; the cache can be rebuilt at any time.",
      "caps": [], "keys": ["?", "r"], "settings": []},
     {"id": "view:plans", "group": "Views", "title": "Plans",
      "summary": "Every plan a Claude session wrote, and every artifact it published.",
@@ -611,26 +611,26 @@ TOPICS = [
      "see": ["view:board"]},
     {"id": "config:terminal", "group": "Config", "title": "Config — Terminal",
      "summary": "Terminal on/off, renderer, colours, gateway and launch permissions.",
-     "body": "Terminal settings apply to the tracker's own terminals. Terminal enabled takes "
+     "body": "Terminal settings apply to Bob's own terminals. Terminal enabled takes "
              "effect on restart; the bypass-permissions choice is read on every launch.",
      "settings": ["TERMINAL", "TERM_RENDERER", "TERM_THEME", "MAX_TERMS", "TERM_IDLE_TTL_MIN",
                  "TERM_APP", "TERM_ALLOW", "GATEWAY", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL"],
      "see": ["concept:terminal", "concept:wrappers"]},
     {"id": "config:agents", "group": "Config", "title": "Config — Agents",
      "summary": "Claude and Auggie CLI versions, doctor and upgrade.",
-     "body": "The Agents section checks the CLIs the tracker launches. Version checks run in "
+     "body": "The Agents section checks the CLIs Bob launches. Version checks run in "
              "the background; doctor and upgrade run only when you press their buttons.",
      "settings": [], "see": ["guide:stay-current", "guide:launch"]},
     {"id": "config:usage", "group": "Config", "title": "Config — Usage",
      "summary": "Claude plan usage and the OpenRouter key's usage.",
      "body": "Usage reads are on demand and local. They use the CLIs' own credentials; the "
-             "tracker sends nothing else.",
+             "Bob sends nothing else.",
      "settings": [], "see": ["concept:wrappers"]},
     {"id": "config:models", "group": "Config", "title": "Config — Models",
      "summary": "The OpenRouter catalog, wrappers, aliases and the default wrapper.",
      "body": "Models lists the models your OpenRouter key can use, the scanned LiteLLM "
-             "wrappers, and the aliases the tracker may add inside a wrapper's fenced block. "
-             "A wrapper the tracker did not create has a collapsed \"Make <name> work in the "
+             "wrappers, and the aliases Bob may add inside a wrapper's fenced block. "
+             "A wrapper Bob did not create has a collapsed \"Make <name> work in the "
              "background\" block with the lines to add for a hand-typed launch.",
      "settings": ["OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "MIX_WRAPPER", "MIX_MODELS",
                  "MIX_ROLES"],
@@ -659,8 +659,8 @@ TOPICS = [
      "settings": ["PENDING_INTERVAL", "PENDING_CLEAN"], "see": ["guide:housekeeping"]},
 
     {"id": "concept:terminal", "group": "Concepts", "title": "Terminals",
-     "summary": "Browser terminals, external terminals, and what the tracker may launch.",
-     "body": "A tracker terminal is a real shell on the machine running the tracker. The "
+     "summary": "Browser terminals, external terminals, and what Bob may launch.",
+     "body": "A Bob terminal is a real shell on the machine running Bob. The "
              "terminal is not confined by an allowlist; the command runner in a session is. "
              "Treat a public tunnel with a terminal the way you would treat a root password.",
      "caps": [15, 16, 55, 56, 57], "keys": ["?", "Esc"],
@@ -668,7 +668,7 @@ TOPICS = [
      "see": ["config:terminal", "ref:terminal"]},
     {"id": "concept:notes-queue", "group": "Concepts", "title": "Queued notes",
      "summary": "Notes typed into a session when it next goes idle.",
-     "body": "A queued note is delivered by the tracker only when the session's own input box "
+     "body": "A queued note is delivered by Bob only when the session's own input box "
              "is idle and empty. It is typed, never injected into the transcript.",
      "caps": [8, 47], "keys": [], "settings": [], "see": ["view:detail"]},
     {"id": "concept:flags", "group": "Concepts", "title": "Flags",
@@ -687,9 +687,9 @@ TOPICS = [
      "caps": [], "keys": [], "settings": [], "see": ["view:detail", "config:data-files"]},
     {"id": "concept:wrappers", "group": "Concepts", "title": "Wrappers and gateways",
      "summary": "Plain Claude, the OpenRouter launcher, and LiteLLM mix wrappers.",
-     "body": "A wrapper is the executable the tracker launches. The model picker can create "
+     "body": "A wrapper is the executable Bob launches. The model picker can create "
              "and upgrade LiteLLM wrappers; resuming always keeps the wrapper a session was "
-             "launched with. A wrapper the tracker did not create has a collapsed \"Make <name> "
+             "launched with. A wrapper Bob did not create has a collapsed \"Make <name> "
              "work in the background\" block with the lines to add for a hand-typed launch.",
      "caps": [55, 57], "keys": [], "settings": ["GATEWAY", "OPENROUTER_LAUNCHER", "MIX_WRAPPER",
                                                    "MIX_MODELS", "MIX_ROLES"],
@@ -709,7 +709,7 @@ TOPICS = [
 
     {"id": "ref:coverage", "group": "Reference", "title": "Capability coverage",
      "summary": "The capability map, provider by provider.",
-     "body": "Every capability the tracker ships, and where it appears.",
+     "body": "Every capability Bob ships, and where it appears.",
      "render": "capabilities", "settings": []},
     {"id": "ref:states", "group": "Reference", "title": "Session states",
      "summary": "The six words the board uses, and when each one applies.",
@@ -733,11 +733,11 @@ GUIDES = [
     {"id": "first-run", "rank": 10, "title": "See your sessions",
      "summary": "Find the logs, then read the board.",
      "steps": [
-         {"id": "running", "title": "The tracker is running", "check": ("always",),
-          "body": "This page is served by the tracker, so this step is already true."},
+         {"id": "running", "title": "Bob is running", "check": ("always",),
+          "body": "This page is served by Bob, so this step is already true."},
          {"id": "logs", "title": "A tool's logs were found", "check": ("providers_any",),
           "agent": "logs",
-          "body": "The tracker looks in ~/.claude/projects and ~/.augment/sessions. If nothing "
+          "body": "Bob looks in ~/.claude/projects and ~/.augment/sessions. If nothing "
                   "is found, the guide on the right can ask Claude to look."},
          {"id": "board", "title": "Read the board", "check": None, "topic": "view:board",
           "body": "Open the board and find a session you recognise."},
@@ -755,13 +755,13 @@ GUIDES = [
           "body": "The terminal is off by default. Turning it on takes a restart."},
          {"id": "cli", "title": "Claude Code CLI is installed", "check": ("health", "claude-version"),
           "agent": "cli", "goto": ["Agents", "blk:agent-claude"],
-          "body": "The tracker launches the CLI it finds on its own PATH."},
+          "body": "Bob launches the CLI it finds on its own PATH."},
          {"id": "login", "title": "Claude is logged in", "check": ("health", "claude-login"),
           "needs": ["launch.terminal", "launch.cli"], "action": "block:claude-login",
           "body": "Login runs the CLI's own auth flow in a dedicated terminal."},
          {"id": "bypass", "title": "Offer bypass permissions", "check": ("cfg_any", "BYPASS_PERMISSIONS"),
           "action": "cfg:BYPASS_PERMISSIONS=on", "optional": True,
-          "body": "On by default: sessions the tracker opens include the bypass flag. Turn it "
+          "body": "On by default: sessions Bob opens include the bypass flag. Turn it "
                   "off if you want the normal permission prompts."},
          {"id": "hook", "title": "Queued-note hook is wired", "check": ("health", "hook"),
           "agent": "hook", "optional": True,
@@ -772,7 +772,7 @@ GUIDES = [
      "steps": [
          {"id": "service", "title": "The background service is installed",
           "check": ("health", "service"), "action": "block:service",
-          "body": "The service keeps the tracker on its port across logins."},
+          "body": "The service keeps Bob on its port across logins."},
          {"id": "watch", "title": "Background jobs stay installed",
           "check": ("health", "service-watch"), "optional": True,
           "body": "Bob checks that its scheduled scan and background service are installed and loaded, and repairs them if they drift."},
@@ -822,7 +822,7 @@ GUIDES = [
           "body": "The install runs in the background and is confirmed first."},
          {"id": "wrapper", "title": "A mix wrapper exists", "check": ("health", "wrappers"),
           "action": "block:wrappers", "needs": ["openrouter.key", "mix-models.litellm"],
-          "body": "Create or recreate a tracker-managed claude-* wrapper."},
+          "body": "Create or recreate a Bob-managed claude-* wrapper."},
          {"id": "mix-wrapper", "title": "A default wrapper is chosen", "check": ("cfg_set", "MIX_WRAPPER"),
           "action": "cfg:MIX_WRAPPER", "needs": ["openrouter.key"], "optional": True,
           "body": "The default wrapper for new sessions."},
@@ -855,7 +855,7 @@ GUIDES = [
           "body": "Claude Code's cleanupPeriodDays decides how long transcripts stay."},
          {"id": "interval", "title": "The pending-work scan is scheduled",
           "check": ("cfg_set", "PENDING_INTERVAL"), "action": "cfg:PENDING_INTERVAL", "optional": True,
-          "body": "How often the tracker looks for merged worktrees and scratch directories."},
+          "body": "How often Bob looks for merged worktrees and scratch directories."},
          {"id": "clean", "title": "Safe cleanup is chosen", "check": ("cfg_eq", "PENDING_CLEAN", "safe"),
           "action": "cfg:PENDING_CLEAN=safe", "optional": True,
           "body": "Safe mode deletes merged worktrees and scratch dirs, never with force."},
@@ -865,16 +865,16 @@ GUIDES = [
           "optional": True, "body": "The usage cache is a cache; it can be rebuilt."},
      ]},
     {"id": "stay-current", "rank": 80, "title": "Stay current",
-     "summary": "Update the tracker and the agent CLIs.",
+     "summary": "Update Bob and the agent CLIs.",
      "steps": [
-         {"id": "update", "title": "The tracker is up to date", "check": ("update_ok",),
+         {"id": "update", "title": "Bob is up to date", "check": ("update_ok",),
           "action": "block:update",
           "body": "Check for updates fetches this checkout's own upstream only when you ask. "
-                  "Update and restart installs it in place; on an install still on the old "
-                  "ai-tracker name, the first start moves your saved state (the OpenRouter "
+                  "Update and restart installs it in place; on an install from before the "
+                  "rename, the first start moves your saved settings and data (the OpenRouter "
                   "key, kept private, flags, titles, notes, wrappers and the search index) "
-                  "from aitracker/ into bob/, then re-registers the background service "
-                  "under the new name."},
+                  "from the previous version's folder into Bob's own folder, then "
+                  "re-registers the background service under its new name."},
          {"id": "rename", "title": "Old-name leftovers are cleaned up", "check": ("health", "rename"),
           "optional": True,
           "body": "After the rename, Bob removes its own old files and lists the ones only you can change, with the command to run."},
@@ -890,7 +890,7 @@ GUIDES = [
 ACTIONS = {
     "cfg:TERMINAL=on": {"kind": "cfg", "key": "TERMINAL", "value": True, "risk": "restart",
                           "confirm": "Turn on terminals?",
-                          "consequence": "Takes effect after the tracker restarts. Until then, "
+                          "consequence": "Takes effect after Bob restarts. Until then, "
                                          "New session and Resume stay unavailable."},
     "cfg:LIVE_WINDOW": {"kind": "cfg", "key": "LIVE_WINDOW", "input": "int", "risk": "reversible"},
     "cfg:NOTIFY_CMD": {"kind": "cfg", "key": "NOTIFY_CMD", "input": "argv", "risk": "policy"},

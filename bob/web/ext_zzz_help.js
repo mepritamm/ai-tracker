@@ -887,10 +887,10 @@
     HELP.effectText = function (action) {
       if (action && action.consequence) return action.consequence;
       if (action && action.risk === 'restart') {
-        return 'Takes effect after the tracker restarts.';
+        return 'Takes effect after Bob restarts.';
       }
       if (action && action.risk === 'policy') {
-        return 'This changes what the tracker does on this machine.';
+        return 'This changes what Bob does on this machine.';
       }
       return 'Reversible.';
     };
@@ -1024,8 +1024,8 @@
       } else {
         kids.push(HELP.h('p', { class: 'cr-help-muted cr-help-viewonly' }, [
           v && v.readonly
-            ? 'View-only: open this on the machine running the tracker.'
-            : 'Only from the machine running the tracker.'
+            ? 'View-only: open this on the machine running Bob.'
+            : 'Only from the machine running Bob.'
         ]));
       }
       var conflict = HELP.conflicts[step.action];
@@ -1141,10 +1141,10 @@
         kids.push(HELP.h('p', { class: 'cr-help-muted cr-help-viewonly' }, [
           can ? 'This control is unavailable in this build.'
             : v.readonly
-              ? 'View-only: open this on the machine running the tracker.'
+              ? 'View-only: open this on the machine running Bob.'
               : action.needs_terminal && !v.terminal
-                ? 'Needs browser terminals on the machine running the tracker.'
-                : 'Only from the machine running the tracker.'
+                ? 'Needs browser terminals on the machine running Bob.'
+                : 'Only from the machine running Bob.'
         ]));
         var section = {
           service: 'Server', update: 'Server', tunnel: 'Tunnel',
@@ -1234,7 +1234,7 @@
       if (!action || action.kind !== 'cfg') return Promise.resolve(false);
       if (HELP.pendingApply[actionId]) return Promise.resolve(false);
       if (!HELP.canWriteKey(action.key)) {
-        HELP.actionErrors[actionId] = 'Only from the machine running the tracker.';
+        HELP.actionErrors[actionId] = 'Only from the machine running Bob.';
         if (HELP.slot) HELP.route();
         return Promise.resolve(false);
       }
@@ -1428,7 +1428,7 @@
         ? HELP.manifest.agents[agentId] : null;
       if (!agent || !agent.prompt) return Promise.resolve(false);
       var text = 'Ask Claude to set this up?\n\n' +
-        'Opens a new Claude session in a tracker terminal, in your home folder (~).\n' +
+        'Opens a new Claude session in a Bob terminal, in your home folder (~).\n' +
         'Claude asks before every edit and command — normal permissions, never bypass at start.\n\n' +
         'Prompt:\n' + agent.prompt;
       var ok = false;

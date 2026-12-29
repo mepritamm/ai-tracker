@@ -875,7 +875,7 @@ class TestHelpDoItHereAndAskClaude(unittest.TestCase):
     def test_restart_action_confirms_first(self):
         self.assertEqual(self.out["restartCancelledPosts"], 0)
         self.assertIn("Turn on terminals?", self.out["restartConfirmText"])
-        self.assertIn("Takes effect after the tracker restarts", self.out["restartConfirmText"])
+        self.assertIn("Takes effect after Bob restarts", self.out["restartConfirmText"])
         self.assertEqual(self.out["restartPost"], {
             "key": "TERMINAL", "value": True, "expect": False
         })
