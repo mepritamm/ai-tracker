@@ -274,9 +274,8 @@ package-only and `sys.modules.get("bob.schedule")` is None in the bundle).
 
 ### Deviations from the plan
 
-- A3 (user-file `edit` class, `_safe_rewrite`, skill re-link/copy, CLAUDE.md/rules/shell
-  profile/git-remote rewrites) is **not implemented** for the reason above; those items
-  remain report-only. A3's `tindex.wake()` (A1) and log format (A2) are implemented.
+- A3's user-file `edit` class is implemented in the follow-up below (it was report-only in
+  the first A1/A2/A4 landing).
 - `run_at_start` waits on a `threading.Event` set after `autoinstall_once()` rather than
   joining the (now long-lived) sched-autoinstall thread.
 - `rename_sweep` uses roots-based port probes instead of
@@ -285,3 +284,57 @@ package-only and `sys.modules.get("bob.schedule")` is None in the bundle).
   sweep removes directories emptied by the pyc action.
 - The `rename` Setup row is absent until the first check (rather than an `ok: None`
   placeholder), so the existing "healthy setup" health test stays green.
+
+## A3 user-file edits (Amendment 1, 2026-12-29)
+
+User-approved: "link and rename to the new name as well", using the safer forms the main
+thread adopted. `CLASSES` is now `("auto", "update", "edit", "user", "keep")`; `check()`
+classifies the user-owned items as `edit`, and `sweep()` runs them after the base
+categories in the order local-skill copy -> skill link -> CLAUDE.md/rules -> shell profile ->
+git remote (network last). A rail that refuses falls back to the report-only `user` item with
+its exact command, so the base plan's fallback is unchanged.
+
+- **Shared rails** (`rename_sweep._safe_rewrite`): lstat regular file owned by this user,
+  `st_nlink == 1`, never a symlink; bounded 256 KiB read; `transform()` with a count and a
+  no-op when bytes are unchanged; `<file>.bob-bak-<timestamp>` created `O_EXCL|O_NOFOLLOW`
+  with the original mode and fsynced before the edit; same-directory `.<name>.bob-tmp-<pid>`
+  with `fchmod` to the original mode; re-lstat dev/ino/size/mtime before `os.replace`; the
+  shell-profile `-n` syntax check runs on the temp before the replace. A failed syntax check
+  deletes the temp and the backup and leaves the original bytes in place. One log line per
+  edit names path, replacement count and backup, never text.
+- **Skills**: `local-skill-dir` copies `tracker-push`/`tracker-add-contributor` into a temp
+  dir, replaces only the three `tracker-*` tokens in the copy's `SKILL.md`, reverts the
+  `advisor360/bob` repo slug to `advisor360/ai-tracker`, then renames the temp dir; the
+  source is never modified. `skill-link` creates a missing `bob-*` symlink only when its
+  target has `SKILL.md`, verifies it resolves, and only then removes the old `tracker-*`
+  symlink (which must resolve into this checkout). Existing `bob-*` entries and real
+  `tracker-*` directories are never replaced/removed.
+- **CLAUDE.md / rules**: only the exact `tracker-gap`/`tracker-push`/`tracker-add-contributor`
+  tokens (boundary regex, so `stack-gap` and `tracker-gapless` are untouched); symlinked or
+  hard-linked files stay report-only.
+- **Shell profiles**: only whole lines matching `^\s*export TRACKER_[A-Z0-9_]+=` for the
+  closed set of names `config.env()` reads (`KNOWN_ENV`) are renamed, skipping a name whose
+  `BOB_` form is already assigned; unknown names and non-export uses (including
+  `echo $TRACKER_...`) are report-only. `zsh -n` for zsh files and `bash -n` for bash/sh
+  files runs on the temp before the replace; a failure leaves the original and surfaces the
+  manual command. Fish stays report-only.
+- **`personal` git remote**: `edit` only for the remote named `personal`; `git ls-remote
+  --heads` on the old and new URLs must both succeed and return the same
+  `refs/heads/main` sha, at most once per 24 h (`remote_check_at` in
+  `bob/rename_sweep.json`, `GIT_TERMINAL_PROMPT=0`, ssh BatchMode, no credential prompt,
+  20 s). Only then `git remote set-url personal <new>`; the config is backed up first and
+  its mode restored. Any mismatch/failure keeps the report-only item. The advisor360 remote
+  and every other remote are never touched.
+- **Setup**: edits count toward `swept.rewritten`, so the health row's "Cleaned N" includes
+  them; refused/failed edits are added to `user_extra` (id `<item>:manual`) and appear in
+  Setup status with their command. The memory-folder move stays report-only.
+
+Tests added to `tests/test_rename_sweep_edit.py` (fake `HOME`/`USERPROFILE`, fake
+`zsh`/`bash`/`git` on `PATH`, hermetic wrappers): link create-then-remove, existing `bob-*`
+kept, real `tracker-*` dir kept; copy tokens + `advisor360/bob` revert + source
+byte-identical; exact tokens, symlinked rule untouched, 0600/0644 backups, second sweep no
+new backup, hard-linked file refused, concurrent-change skip; export-only profile rewrite
+with the value never logged, duplicate `BOB_` skip, non-export report-only, failing
+`zsh -n` leaves bytes and a manual item; `bash -n` path; git-remote mismatched shas -> no
+`set-url`, matching -> once, advisor360 untouched, 24 h rate limit. No tests, selfcheck,
+server or gate were run (explicit instruction); changed Python was `ast.parse`-checked only.

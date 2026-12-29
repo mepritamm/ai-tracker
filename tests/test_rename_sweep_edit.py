@@ -5,9 +5,11 @@ wrappers below fail the test on any path outside it, so a regression can never
 reach the real ~/.claude, ~/Library, shell profiles or config.json.
 """
 import contextlib
+import glob
 import io
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,33 @@ from unittest import mock
 from bob import config, models, rename_sweep
 
 
+def _find(report, iid):
+    for item in report.get("items", []):
+        if item.get("id") == iid:
+            return item
+    raise AssertionError("missing %r in %r" % (iid, [i.get("id") for i in report.get("items", [])]))
+
+
+def _write(path, text="", mode=None):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if isinstance(text, bytes):
+        with open(path, "wb") as fh:
+            fh.write(text)
+    else:
+        with open(path, "w") as fh:
+            fh.write(text)
+    if mode is not None:
+        os.chmod(path, mode)
+    return path
+
+
+def _read(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
 class HermeticSweepTests(unittest.TestCase):
     def setUp(self):
         self._tmp_obj = tempfile.TemporaryDirectory()
@@ -28,6 +57,14 @@ class HermeticSweepTests(unittest.TestCase):
         self.tmp = os.path.realpath(self._tmp_obj.name)
         self.calls = []
         self._patch_hermetic()
+        # A fake HOME: no A3 test may reach the real ~/.claude, profiles or
+        # git config, even through expanduser().
+        self.fake_home = os.path.join(self.tmp, "home")
+        os.makedirs(self.fake_home, exist_ok=True)
+        p = mock.patch.dict(os.environ, {"HOME": self.fake_home,
+                                         "USERPROFILE": self.fake_home})
+        p.start()
+        self.addCleanup(p.stop)
         p = mock.patch.object(models, "_cached", return_value=[])
         p.start()
         self.addCleanup(p.stop)
@@ -230,6 +267,304 @@ class HermeticSweepTests(unittest.TestCase):
             rename_sweep.run_at_start(reregistered=True, autoinstall=autoinstall)
         autoinstall.join.assert_called_once_with(60)
         sweep.assert_not_called()
+
+    # -- A3: user-file edits ----------------------------------------------
+    def _skill_dir(self, roots, name, text="x"):
+        path = os.path.join(roots.repo, ".claude", "skills", name)
+        os.makedirs(path, exist_ok=True)
+        _write(os.path.join(path, "SKILL.md"), text)
+        return path
+
+    def _skill_link(self, roots, name, target):
+        base = os.path.join(roots.home, ".claude", "skills")
+        os.makedirs(base, exist_ok=True)
+        link = os.path.join(base, name)
+        os.symlink(target, link)
+        return link
+
+    def _fake_shell(self, name, rc):
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        log = os.path.join(self.tmp, name + ".log")
+        path = os.path.join(bindir, name)
+        _write(path, "#!/bin/sh\necho \"$@\" >> '%s'\nexit %d\n" % (log, rc))
+        os.chmod(path, 0o755)
+        return bindir, log
+
+    def test_skill_link_created_then_old_removed(self):
+        roots = self._roots()
+        old_dir = self._skill_dir(roots, "tracker-gap", "old")
+        new_dir = self._skill_dir(roots, "bob-gap", "new")
+        old_link = self._skill_link(roots, "tracker-gap", old_dir)
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "skill-link:tracker-gap")["cls"], "edit")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rename_sweep.sweep(roots, report)
+        new_link = os.path.join(roots.home, ".claude", "skills", "bob-gap")
+        self.assertTrue(os.path.islink(new_link))
+        self.assertEqual(os.path.realpath(new_link), os.path.realpath(new_dir))
+        self.assertFalse(os.path.lexists(old_link))
+        self.assertIn("bob: rename-sweep edit", buf.getvalue())
+
+    def test_existing_bob_entry_is_never_replaced(self):
+        roots = self._roots()
+        old_dir = self._skill_dir(roots, "tracker-gap", "old")
+        self._skill_dir(roots, "bob-gap", "new")
+        base = os.path.join(roots.home, ".claude", "skills")
+        os.makedirs(os.path.join(base, "bob-gap"), exist_ok=True)
+        old_link = self._skill_link(roots, "tracker-gap", old_dir)
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "skill-link:tracker-gap")["cls"], "user")
+        rename_sweep.sweep(roots, report)
+        self.assertTrue(os.path.isdir(os.path.join(base, "bob-gap")))
+        self.assertTrue(os.path.islink(old_link))
+
+    def test_real_tracker_skill_dir_is_never_removed(self):
+        roots = self._roots()
+        base = os.path.join(roots.home, ".claude", "skills")
+        real = os.path.join(base, "tracker-gap")
+        _write(os.path.join(real, "SKILL.md"), "old")
+        report = rename_sweep.check(roots)
+        self.assertNotIn("skill-link:tracker-gap",
+                         [i["id"] for i in report["items"]])
+        rename_sweep.sweep(roots, report)
+        self.assertTrue(os.path.isdir(real))
+
+    def test_local_skill_copy_replaces_tokens_and_restores_advisor_slug(self):
+        roots = self._roots()
+        src = os.path.join(roots.repo, ".claude", "skills", "tracker-push")
+        payload = ("tracker-push tracker-gap tracker-add-contributor\n"
+                   "advisor360/bob\nadvisor360/bob-extra\nadvisor360/bob.git\n")
+        _write(os.path.join(src, "SKILL.md"), payload)
+        _write(os.path.join(src, "SKILL.md.bak"), "tracker-push\n")
+        before = _read(os.path.join(src, "SKILL.md"))
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "local-skill-dir:tracker-push")["cls"], "edit")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rename_sweep.sweep(roots, report)
+        dst = os.path.join(roots.repo, ".claude", "skills", "bob-push")
+        text = _read(os.path.join(dst, "SKILL.md")).decode()
+        self.assertIn("bob-push bob-gap bob-add-contributor", text)
+        self.assertIn("advisor360/ai-tracker\n", text)
+        self.assertIn("advisor360/bob-extra", text)
+        self.assertIn("advisor360/bob.git", text)
+        self.assertEqual(_read(os.path.join(dst, "SKILL.md.bak")),
+                         b"tracker-push\n")
+        self.assertEqual(_read(os.path.join(src, "SKILL.md")), before)
+        self.assertNotIn("tracker-push tracker-gap", buf.getvalue())
+
+    def test_claude_md_tokens_and_symlinked_rule(self):
+        roots = self._roots()
+        cmd = os.path.join(roots.home, ".claude", "CLAUDE.md")
+        original = ("tracker-gap tracker-gapless stack-gap tracker-push "
+                    "tracker-add-contributor\n")
+        _write(cmd, original, 0o600)
+        rules = os.path.join(roots.home, ".claude", "rules")
+        a = os.path.join(rules, "a.md")
+        _write(a, "use tracker-gap\n", 0o644)
+        target = os.path.join(self.tmp, "repo-rule.md")
+        _write(target, "tracker-push\n")
+        b = os.path.join(rules, "b.md")
+        os.symlink(target, b)
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "claude-md:" + cmd)["cls"], "edit")
+        self.assertEqual(_find(report, "claude-md:" + a)["cls"], "edit")
+        self.assertEqual(_find(report, "claude-md:" + b)["cls"], "user")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rename_sweep.sweep(roots, report)
+        self.assertEqual(
+            _read(cmd).decode(),
+            "bob-gap tracker-gapless stack-gap bob-push bob-add-contributor\n")
+        self.assertEqual(_read(a).decode(), "use bob-gap\n")
+        self.assertEqual(_read(target), b"tracker-push\n")
+        backups = glob.glob(cmd + ".bob-bak-*")
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
+        self.assertEqual(_read(backups[0]).decode(), original)
+        backups_a = glob.glob(a + ".bob-bak-*")
+        self.assertEqual(len(backups_a), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(backups_a[0]).st_mode), 0o644)
+        self.assertEqual(_read(backups_a[0]).decode(), "use tracker-gap\n")
+        self.assertNotIn("tracker-gap tracker-gapless", buf.getvalue())
+        # A second sweep writes nothing and makes no second backup.
+        report2 = rename_sweep.check(roots)
+        rename_sweep.sweep(roots, report2)
+        self.assertEqual(glob.glob(cmd + ".bob-bak-*"), backups)
+        self.assertEqual(glob.glob(a + ".bob-bak-*"), backups_a)
+        # A hard-linked file is refused and stays report-only.
+        hard = os.path.join(roots.home, ".claude", "hard.md")
+        hard2 = os.path.join(roots.home, ".claude", "hard2.md")
+        _write(hard, "tracker-gap\n")
+        os.link(hard, hard2)
+        report3 = rename_sweep.check(roots)
+        self.assertEqual(_find(report3, "claude-md:" + hard)["cls"], "user")
+        rename_sweep.sweep(roots, report3)
+        self.assertEqual(_read(hard), b"tracker-gap\n")
+
+    def test_safe_rewrite_skips_a_concurrent_change(self):
+        roots = self._roots()
+        path = os.path.join(roots.home, ".claude", "CLAUDE.md")
+        _write(path, "tracker-gap\n")
+
+        def transform(text):
+            with open(path, "a") as fh:
+                fh.write("intruder\n")
+            return text.replace("tracker-gap", "bob-gap"), 1
+
+        status, _count, _backup = rename_sweep._safe_rewrite(path, roots, transform)
+        self.assertEqual(status, "changed")
+        self.assertIn("intruder", _read(path).decode())
+        leftovers = glob.glob(os.path.join(os.path.dirname(path),
+                                           ".CLAUDE.md.bob-tmp-*"))
+        self.assertEqual(leftovers, [])
+
+    def test_shell_profile_exports_only_and_syntax_failure(self):
+        roots = self._roots()
+        path = os.path.join(roots.home, ".zshrc")
+        original = ("# export TRACKER_AUTH=s3cret-XYZ\n"
+                    "export TRACKER_AUTH=s3cret-XYZ\n"
+                    "export TRACKER_TERM_APP=iTerm\n"
+                    "export BOB_TERM_APP=iTerm\n"
+                    "export TRACKER_CUSTOM=foo\n"
+                    "echo $TRACKER_AUTH\n")
+        _write(path, original, 0o600)
+        bindir, _log = self._fake_shell("zsh", 0)
+        report = rename_sweep.check(roots)
+        item = _find(report, "shell-profile:" + path)
+        self.assertEqual(item["cls"], "edit")
+        self.assertEqual(item["names"], ["AUTH"])
+        self.assertEqual(item["lines"], [2])
+        self.assertEqual(_find(report, "shell-profile-skip:%s:TERM_APP" % path)["cls"],
+                         "user")
+        # The unknown TRACKER_CUSTOM export and the non-export use are
+        # report-only; only the known export line is rewritten.
+        self.assertEqual(_find(report, "shell-profile-other:" + path)["lines"], [5, 6])
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {
+                "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
+            with contextlib.redirect_stderr(buf):
+                rename_sweep.sweep(roots, report)
+        text = _read(path).decode()
+        self.assertIn("export BOB_AUTH=s3cret-XYZ", text)
+        self.assertIn("export TRACKER_CUSTOM=foo", text)
+        self.assertIn("export TRACKER_TERM_APP=iTerm", text)
+        self.assertIn("echo $TRACKER_AUTH", text)
+        self.assertNotIn("s3cret-XYZ", buf.getvalue())
+        self.assertNotIn("s3cret-XYZ", __import__("json").dumps(report))
+        backups = glob.glob(path + ".bob-bak-*")
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(_read(backups[0]).decode(), original)
+        self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
+        # Idempotent: a second check/sweep makes no second backup.
+        with mock.patch.dict(os.environ, {
+                "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
+            rename_sweep.sweep(roots, rename_sweep.check(roots))
+        self.assertEqual(glob.glob(path + ".bob-bak-*"), backups)
+
+        # A failing `zsh -n` leaves the original in place and surfaces the
+        # exact command as a user item.
+        roots2 = self._roots()
+        path2 = os.path.join(roots2.home, ".zshrc")
+        _write(path2, "export TRACKER_AUTH=value\n", 0o644)
+        badbin, _log = self._fake_shell("zsh", 1)
+        report2 = rename_sweep.check(roots2)
+        with mock.patch.dict(os.environ, {
+                "PATH": badbin + os.pathsep + os.environ.get("PATH", "")}):
+            rename_sweep.sweep(roots2, report2)
+        self.assertEqual(_read(path2), b"export TRACKER_AUTH=value\n")
+        self.assertEqual(glob.glob(path2 + ".bob-bak-*"), [])
+        extras = rename_sweep._load_swept(roots2).get("user_extra") or []
+        self.assertIn("shell-profile:%s:manual" % path2,
+                      [e.get("id") for e in extras])
+
+    def test_bash_profile_uses_bash_n(self):
+        roots = self._roots()
+        path = os.path.join(roots.home, ".bashrc")
+        _write(path, "export TRACKER_AUTH=value\n")
+        bindir, log = self._fake_shell("bash", 0)
+        report = rename_sweep.check(roots)
+        with mock.patch.dict(os.environ, {
+                "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}):
+            rename_sweep.sweep(roots, report)
+        self.assertEqual(_read(path), b"export BOB_AUTH=value\n")
+        with open(log) as fh:
+            self.assertIn("-n", fh.read())
+
+    def _fake_git(self):
+        bindir = os.path.join(self.tmp, "gitbin")
+        os.makedirs(bindir, exist_ok=True)
+        log = os.path.join(self.tmp, "git.log")
+        script = os.path.join(bindir, "git")
+        _write(script, "#!%s\n"
+               "import os, sys\n"
+               "with open(os.environ['FAKE_GIT_LOG'], 'a') as fh:\n"
+               "    fh.write(repr(sys.argv[1:]) + '\\n')\n"
+               "args = sys.argv[1:]\n"
+               "if 'ls-remote' in args:\n"
+               "    url = args[-2]\n"
+               "    sha = (os.environ.get('FAKE_OLD_SHA', '') if 'ai-tracker' in url\n"
+               "           else os.environ.get('FAKE_NEW_SHA', ''))\n"
+               "    if sha:\n"
+               "        sys.stdout.write(sha + '\\trefs/heads/main\\n')\n"
+               "        sys.exit(0)\n"
+               "    sys.exit(2)\n"
+               "sys.exit(0)\n" % sys.executable)
+        os.chmod(script, 0o755)
+        return bindir, log
+
+    def test_git_remote_same_sha_and_rate_limit(self):
+        roots = self._roots()
+        cfg = os.path.join(roots.repo, ".git", "config")
+        original = ('[remote "personal"]\n'
+                    '\turl = https://example.com/acme/ai-tracker.git\n'
+                    '[remote "advisor360"]\n'
+                    '\turl = https://example.com/advisor360/ai-tracker.git\n')
+        _write(cfg, original, 0o600)
+        bindir, log = self._fake_git()
+        env = {"PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
+               "FAKE_GIT_LOG": log,
+               "FAKE_OLD_SHA": "a" * 40,
+               "FAKE_NEW_SHA": "b" * 40}
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "git-remote:personal")["cls"], "edit")
+        self.assertEqual(_find(report, "git-remote:advisor360")["cls"], "user")
+        with mock.patch.dict(os.environ, env):
+            rename_sweep.sweep(roots, report)
+        with open(log) as fh:
+            calls = fh.read()
+        self.assertEqual(calls.count("ls-remote"), 2)
+        self.assertNotIn("set-url", calls)
+        extras = rename_sweep._load_swept(roots).get("user_extra") or []
+        self.assertIn("git-remote:personal:manual",
+                      [e.get("id") for e in extras])
+        # Within 24 h the second sweep makes no network call.
+        with mock.patch.dict(os.environ, env):
+            rename_sweep.sweep(roots, report)
+        with open(log) as fh:
+            self.assertEqual(fh.read().count("ls-remote"), 2)
+        # Past the stamp, matching shas set the URL once; advisor360 is untouched.
+        data = __import__("json").loads(_read(roots.report_file))
+        data["swept"]["remote_check_at"] = 0
+        _write(roots.report_file, __import__("json").dumps(data))
+        env["FAKE_NEW_SHA"] = "a" * 40
+        with mock.patch.dict(os.environ, env):
+            rename_sweep.sweep(roots, rename_sweep.check(roots))
+        with open(log) as fh:
+            calls = fh.read()
+        self.assertEqual(calls.count("ls-remote"), 4)
+        self.assertEqual(calls.count("set-url"), 1)
+        self.assertIn("'personal'", calls)
+        self.assertIn("https://example.com/acme/bob.git", calls)
+        for line in calls.splitlines():
+            if "set-url" in line:
+                self.assertNotIn("advisor360", line)
+        backups = glob.glob(cfg + ".bob-bak-*")
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(_read(backups[0]).decode(), original)
+        self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
 
 
 if __name__ == "__main__":

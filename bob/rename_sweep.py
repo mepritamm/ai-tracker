@@ -2,11 +2,13 @@
 
 The CHECK half walks a fixed inventory of exact paths (never a substring of a
 path) and classifies each finding as auto (app-owned, removable), update
-(app-owned state pointers), user (report-only, with the exact command) or keep
-(compatibility items that must stay). It uses lstat/listdir/readlink and bounded
+(app-owned state pointers), edit (user-owned files renamed in place under the
+A3 rails), user (report-only, with the exact command) or keep (compatibility
+items that must stay). It uses lstat/listdir/readlink and bounded
 reads only: no subprocess, no socket, no writes. The SWEEP half acts only on
-the auto/update items a check returned, re-lstats each one first, and reuses the
-existing migration/scheduler/model guards rather than growing a second set.
+the auto/update/edit items a check returned, re-lstats each one first, and
+reuses the existing migration/scheduler/model guards rather than growing a
+second set.
 
 Every path this module may touch is built by default_roots() into Roots; the
 classifiers and actions only ever see roots.*. No file text, env value or URL
@@ -28,15 +30,30 @@ from functools import wraps
 from . import config, store
 
 SWEEP_VERSION = 1
-CLASSES = ("auto", "update", "user", "keep")
+CLASSES = ("auto", "update", "edit", "user", "keep")
 CHECK_TTL = 300
 FAIL_LIMIT = 3
 
+# Amendment 1 / A3: user-owned files the sweep may rename in place. `edit` sits
+# between the app-owned `update` items and the report-only `user` items; a rail
+# that refuses an edit falls back to the user item with its exact command.
+_EDIT_ORDER = {"local-skill-dir": 0, "skill-link": 1, "claude-md": 2,
+               "shell-profile": 3, "git-remote": 4}
+_TOKEN_RE = re.compile(r"(?<![\w-])tracker-(gap|push|add-contributor)(?![\w-])")
+_ADVISOR_RE = re.compile(r"advisor360/bob(?![\w.-])")
+_EXPORT_RE = re.compile(r"^([ \t]*export )TRACKER_([A-Z0-9_]+)(=)")
+_BOB_ASSIGN_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?BOB_([A-Z0-9_]+)=", re.M)
+_PROFILE_SHELLS = {".zshrc": "zsh", ".zprofile": "zsh", ".zshenv": "zsh",
+                   ".bashrc": "bash", ".bash_profile": "bash", ".profile": "bash"}
+
 _OLD_HEADER = b'"""AI Session Tracker \xe2\x80\x94 standalone single-file build'
-_KNOWN_ENV = frozenset("""AUTH PROFILE_PASS TERM_TAB_HOSTS TERMINAL TERM_RENDERER
-MAX_TERMS PENDING_INTERVAL PENDING_CLEAN TERM_IDLE_TTL_MIN SNAPSHOT_TTL_MIN TUNNEL_READONLY
-TERM_APP TERM_ALLOW SERVICE_PID NO_BROWSER SCHEDULER_AUTOINSTALL RENAME_SWEEP NO_AUTOINSTALL
-LOG_STAMP""".split())
+_KNOWN_ENV = frozenset("""AUTH CURSOR_WS_ROOT FOLD FOLD_VERIFY LOG_STAMP MAX_TERMS
+MIX_AUTO_SYNC NO_AGENT_CACHE NO_AUTOINSTALL NO_BROWSER NO_PASS_CACHE PENDING_CLEAN
+PENDING_INTERVAL PROFILE_PASS RENAME_SWEEP SCHEDULER_AUTOINSTALL SEARCH_LINE_READS
+SERVICE_PID SERVICE_WATCH SNAPSHOT_TTL_MIN TERM_ALLOW TERM_APP TERM_IDLE_TTL_MIN
+TERM_RENDERER TERM_TAB_HOSTS TERMINAL TUNNEL_READONLY VSCODE_WS_ROOT""".split())
+# Public alias: the amendment names this closed set for the shell-profile rail.
+KNOWN_ENV = _KNOWN_ENV
 _SKILLS = (("tracker-gap", "bob-gap"),
            ("tracker-push", "bob-push"),
            ("tracker-add-contributor", "bob-add-contributor"))
@@ -237,6 +254,156 @@ def _read_text(path, budget, limit=256 * 1024, follow=False):
     if data is None:
         return None
     return data.decode("utf-8", "replace")
+
+
+def _safe_target(path, roots):
+    """A user file the edit rails may write: regular, owned, one link, no symlink."""
+    st = _lstat(path)
+    return bool(st is not None and stat.S_ISREG(st.st_mode)
+                and st.st_uid == roots.uid and st.st_nlink == 1)
+
+
+def _syntax_ok(path, shell):
+    """zsh -n / bash -n on a temp profile; no shell, stdin closed, 10 s."""
+    try:
+        from . import update
+    except Exception:
+        return False
+    rc, _out, _err = update._run([shell, "-n", path], 10)
+    return rc == 0
+
+
+def _backup_bytes(path, roots, data, mode):
+    """Write `<file>.bob-bak-<timestamp>` O_EXCL|O_NOFOLLOW with the original mode.
+
+    Returns the backup basename, or None when it cannot be created.
+    """
+    backup = path + ".bob-bak-" + time.strftime("%Y%m%dT%H%M%S")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(backup, flags, mode)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        return None
+    return os.path.basename(backup)
+
+
+def _backup_file(path, roots):
+    """Back up a regular file's current bytes; used before a git config edit."""
+    st = _lstat(path)
+    if st is None or not stat.S_ISREG(st.st_mode) or st.st_uid != roots.uid:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    return _backup_bytes(path, roots, data, stat.S_IMODE(st.st_mode))
+
+
+def _safe_rewrite(path, roots, transform, check_tmp=None):
+    """The shared A3 rail for a user-file edit.
+
+    Returns (status, count, backup_basename). Status is rewritten / unchanged /
+    refused / changed / failed. The original is replaced only after a same-dir
+    temp write with the original mode, a re-lstat that proves it did not change,
+    and (when given) check_tmp(temp) succeeding. A refused/failed edit leaves the
+    original bytes in place and no temp file.
+    """
+    st = _lstat(path)
+    if (st is None or not stat.S_ISREG(st.st_mode) or st.st_uid != roots.uid
+            or st.st_nlink != 1 or st.st_size > 256 * 1024):
+        return "refused", 0, None
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(256 * 1024 + 1)
+    except OSError:
+        return "refused", 0, None
+    if len(data) > 256 * 1024:
+        return "refused", 0, None
+    text = data.decode("utf-8", "surrogateescape")
+    try:
+        new_text, count = transform(text)
+    except Exception:
+        return "failed", 0, None
+    if not count or new_text == text:
+        return "unchanged", 0, None
+    new_data = new_text.encode("utf-8", "surrogateescape")
+    if new_data == data:
+        return "unchanged", 0, None
+    mode = stat.S_IMODE(st.st_mode)
+    backup = _backup_bytes(path, roots, data, mode)
+    if backup is None:
+        return "refused", 0, None
+    tmp = os.path.join(os.path.dirname(path),
+                       "." + os.path.basename(path) + ".bob-tmp-%d" % os.getpid())
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(tmp, flags, mode)
+    except FileExistsError:
+        tst = _lstat(tmp)
+        if not (tst is not None and stat.S_ISREG(tst.st_mode)
+                and tst.st_uid == roots.uid and tst.st_nlink == 1):
+            return "refused", 0, None
+        try:
+            os.unlink(tmp)
+            fd = os.open(tmp, flags, mode)
+        except OSError:
+            return "refused", 0, None
+    except OSError:
+        return "refused", 0, None
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(new_data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed", 0, None
+    if check_tmp is not None:
+        try:
+            ok = check_tmp(tmp)
+        except Exception:
+            ok = False
+        if not ok:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            try:
+                os.unlink(os.path.join(os.path.dirname(path), backup))
+            except OSError:
+                pass
+            return "refused", 0, None
+    now = _lstat(path)
+    if now is None or (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != \
+            (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns):
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return "changed", 0, backup
+    try:
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed", 0, backup
+    return "rewritten", count, backup
 
 
 def _plist(path, roots):
@@ -644,6 +811,34 @@ def _c_kept_state(roots):
     return out
 
 
+def _skill_target_ok(roots, new):
+    target = os.path.join(roots.repo, ".claude", "skills", new)
+    return (os.path.isdir(target)
+            and os.path.isfile(os.path.join(target, "SKILL.md")))
+
+
+def _skill_link_command(roots, old, new, new_link):
+    new_dir = os.path.join(roots.repo, ".claude", "skills", new)
+    old_path = os.path.join(roots.home, ".claude", "skills", old)
+    if os.path.lexists(new_link):
+        return "rm '%s'" % old_path
+    if _skill_target_ok(roots, new) or _local_skill_pending(roots, new):
+        return "rm '%s' && ln -s '%s' '%s'" % (old_path, new_dir, new_link)
+    return "rm '%s'" % old_path
+
+
+def _local_skill_pending(roots, new):
+    """True when a local tracker-* dir will be copied to this bob-* name."""
+    for old, new_name in _LOCAL_SKILLS:
+        if new_name != new:
+            continue
+        src = os.path.join(roots.repo, ".claude", "skills", old)
+        dst = os.path.join(roots.repo, ".claude", "skills", new)
+        return (_own_dir(src, roots) and not os.path.islink(src)
+                and not os.path.lexists(dst))
+    return False
+
+
 @_classifier("skill-link")
 def _c_skill_link(roots):
     out = []
@@ -657,14 +852,18 @@ def _c_skill_link(roots):
             continue
         new_dir = os.path.join(roots.repo, ".claude", "skills", new)
         new_link = os.path.join(base, new)
-        if os.path.isdir(new_dir):
-            cmd = "rm '%s' && ln -s '%s' '%s'" % (path, new_dir, new_link)
-        else:
-            cmd = "rm '%s'" % path
-        out.append(_item("skill-link:" + old, "user",
-                         "old skill link " + old, path,
-                         required=not os.path.exists(path), command=cmd,
-                         reason="skill was renamed to " + new))
+        cmd = _skill_link_command(roots, old, new, new_link)
+        new_resolves = (os.path.islink(new_link)
+                        and os.path.realpath(new_link) == os.path.realpath(new_dir)
+                        and os.path.isfile(os.path.join(new_link, "SKILL.md")))
+        editable = (not os.path.lexists(new_link) or new_resolves) and \
+                   (_skill_target_ok(roots, new) or _local_skill_pending(roots, new))
+        item = _item("skill-link:" + old, "edit" if editable else "user",
+                     "old skill link " + old, path,
+                     required=not os.path.exists(path), command=cmd,
+                     fix={"old": old, "new": new}, sig=_sig(path),
+                     reason="skill was renamed to " + new)
+        out.append(item)
     return out
 
 
@@ -683,13 +882,21 @@ def _c_local_skill_dir(roots):
             cmd = "rm -rf '%s'" % path
         else:
             cmd = "mv '%s' '%s'" % (path, new_dir)
-        out.append(_item("local-skill-dir:" + old, "user",
+        editable = not os.path.lexists(new_dir) and _own_dir(path, roots)
+        out.append(_item("local-skill-dir:" + old,
+                         "edit" if editable else "user",
                          "old local skill directory " + old, path, command=cmd,
+                         fix={"dst": new_dir}, sig=_sig(path),
                          reason="skill was renamed to " + new))
     return out
 
 
-_CLAUDE_MD_RE = re.compile(r"\btracker-(?:gap|push|add-contributor)\b")
+_CLAUDE_MD_RE = re.compile(r"(?<![\w-])tracker-(?:gap|push|add-contributor)(?![\w-])")
+
+
+def _claude_md_command(path):
+    return ("perl -pi.bob-bak -e 's/(?<![\\w-])tracker-(gap|push|add-contributor)"
+            "(?![\\w-])/bob-$1/g' '%s'" % path)
 
 
 @_classifier("claude-md")
@@ -711,17 +918,38 @@ def _c_claude_md(roots):
                  if _CLAUDE_MD_RE.search(line)]
         if not lines:
             continue
-        cmd = "grep -nE 'tracker-(gap|push|add-contributor)' '%s'" % path
-        out.append(_item("claude-md:" + path, "user",
+        editable = _safe_target(path, roots)
+        cmd = (_claude_md_command(path) if editable else
+               "grep -nE 'tracker-(gap|push|add-contributor)' '%s'" % path)
+        out.append(_item("claude-md:" + path, "edit" if editable else "user",
                          "old skill names in " + os.path.basename(path), path,
-                         command=cmd, lines=lines,
+                         command=cmd, lines=lines, sig=_sig(path) if editable else None,
                          reason="replace with the bob-* names"))
     return out
 
 
 _ENV_RE = re.compile(r"\bTRACKER_([A-Z0-9_]+)\s*=")
+_ENV_USE_RE = re.compile(r"\bTRACKER_([A-Z0-9_]+)\b")
 _MODULE_RE = re.compile(r"python[0-9.]*\s+-m\s+aitracker\b")
 _CMD_RE = re.compile(r"(?:^|[\s;&|])ai-tracker(?=\s|$)")
+
+
+def _profile_command(path, names):
+    return ("perl -pi.bob-bak -e 's/^([ \\t]*export )TRACKER_(%s)="/
+            "$1BOB_$2=/g' '%s'" % ("|".join(sorted(names)), path))
+
+
+def _profile_report_command(path, names, module_hit, cmd_hit):
+    parts = []
+    if names:
+        parts.append(r"s/\bTRACKER_(%s)\b/BOB_$1/g" % "|".join(sorted(names)))
+    if module_hit:
+        parts.append(r"s/\bpython[0-9.]*\s+-m\s+aitracker\b/python3 -m bob/g")
+    if cmd_hit:
+        parts.append(r"s/(^|[\s;&|])ai-tracker(?=\s|$)/$1bob/g")
+    if not parts:
+        return "grep -nE 'TRACKER_|aitracker' '%s'" % path
+    return "perl -pi.bob-bak -e '%s' '%s'" % ("; ".join(parts), path)
 
 
 @_classifier("shell-profile")
@@ -732,18 +960,36 @@ def _c_shell_profile(roots):
         text = _read_text(path, _budget(roots), follow=True)
         if text is None:
             continue
-        names = set()
-        lines = []
+        shell = _PROFILE_SHELLS.get(os.path.basename(rel))
+        editable_file = shell is not None and _safe_target(path, roots)
+        assigned_bob = set(_BOB_ASSIGN_RE.findall(text))
+        export_names = set()
+        export_lines = []
+        skipped = {}
+        other_names = set()
+        other_lines = []
         module_hit = False
         cmd_hit = False
         for n, line in enumerate(text.splitlines(), 1):
             if line.lstrip().startswith("#"):
                 continue
+            m = _EXPORT_RE.match(line) if shell is not None else None
+            if m:
+                name = m.group(2)
+                if name not in KNOWN_ENV:
+                    # An export of a name Bob does not read: report only.
+                    other_names.add(name)
+                    other_lines.append(n)
+                elif name in assigned_bob:
+                    skipped.setdefault(name, []).append(n)
+                else:
+                    export_names.add(name)
+                    export_lines.append(n)
+                continue
             hit = False
-            for m in _ENV_RE.finditer(line):
-                if m.group(1) in _KNOWN_ENV:
-                    names.add(m.group(1))
-                    hit = True
+            for em in _ENV_USE_RE.finditer(line):
+                other_names.add(em.group(1))
+                hit = True
             if _MODULE_RE.search(line):
                 module_hit = True
                 hit = True
@@ -751,21 +997,44 @@ def _c_shell_profile(roots):
                 cmd_hit = True
                 hit = True
             if hit:
-                lines.append(n)
-        if not lines:
-            continue
-        parts = []
-        if names:
-            parts.append(r"s/\bTRACKER_(%s)\b/BOB_$1/g" % "|".join(sorted(names)))
-        if module_hit:
-            parts.append(r"s/\bpython[0-9.]*\s+-m\s+aitracker\b/python3 -m bob/g")
-        if cmd_hit:
-            parts.append(r"s/(^|[\s;&|])ai-tracker(?=\s|$)/$1bob/g")
-        cmd = "perl -pi.bob-bak -e '%s' '%s'" % ("; ".join(parts), path)
-        out.append(_item("shell-profile:" + path, "user",
-                         "old names in " + os.path.basename(path), path,
-                         command=cmd, names=sorted(names), lines=lines,
-                         reason="rename exported names/commands to Bob"))
+                other_lines.append(n)
+        if export_names and editable_file:
+            out.append(_item(
+                "shell-profile:" + path, "edit",
+                "old names in " + os.path.basename(path), path,
+                command=_profile_command(path, export_names),
+                names=sorted(export_names), lines=export_lines,
+                skipped=sorted(skipped), fix={"names": sorted(export_names)},
+                sig=_sig(path), reason="rename exported names to Bob"))
+            if other_lines:
+                out.append(_item(
+                    "shell-profile-other:" + path, "user",
+                    "other old-name uses in " + os.path.basename(path), path,
+                    command=_profile_report_command(path, other_names,
+                                                    module_hit, cmd_hit),
+                    names=sorted(other_names), lines=other_lines,
+                    reason="non-export uses are report-only"))
+        else:
+            # Fish, a symlinked/hard-linked profile, or nothing editable: the
+            # base report-only item with every non-comment hit.
+            names = set(export_names) | set(skipped) | other_names
+            lines = sorted(export_lines + other_lines
+                           + [n for ns in skipped.values() for n in ns])
+            if not lines:
+                continue
+            out.append(_item(
+                "shell-profile:" + path, "user",
+                "old names in " + os.path.basename(path), path,
+                command=_profile_report_command(path, names, module_hit, cmd_hit),
+                names=sorted(names), lines=lines,
+                reason="rename exported names/commands to Bob"))
+        for name, ns in sorted(skipped.items()):
+            out.append(_item(
+                "shell-profile-skip:%s:%s" % (path, name), "user",
+                "BOB_%s is already assigned in %s" % (name, os.path.basename(path)),
+                path, command="grep -n 'TRACKER_%s' '%s'" % (name, path),
+                names=[name], lines=ns,
+                reason="skipped so the file does not export it twice"))
     return out
 
 
@@ -773,13 +1042,14 @@ def _strip_userinfo(url):
     return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]*@", r"\1", url)
 
 
-def _git_config_path(roots):
+def _git_config_path(roots, budget=None):
+    budget = _budget(roots) if budget is None else budget
     dot = os.path.join(roots.repo, ".git")
     if os.path.isdir(dot):
         return os.path.join(dot, "config")
     if not os.path.isfile(dot):
         return None
-    text = _read_text(dot, _budget(roots), 4096, follow=True)
+    text = _read_text(dot, budget, 4096, follow=True)
     if text is None:
         return None
     m = re.search(r"^gitdir:\s*(.+?)\s*$", text, re.M)
@@ -790,11 +1060,30 @@ def _git_config_path(roots):
         gitdir = os.path.join(roots.repo, gitdir)
     common = os.path.join(gitdir, "commondir")
     if os.path.isfile(common):
-        rel = _read_text(common, _budget(roots), 4096, follow=True)
+        rel = _read_text(common, budget, 4096, follow=True)
         if rel is None:
             return None
         return os.path.join(os.path.realpath(os.path.join(gitdir, rel.strip())), "config")
     return os.path.join(gitdir, "config")
+
+
+def _git_remote_url(text, wanted):
+    """The first url of `wanted` in a git config, or None."""
+    remote = None
+    for line in text.splitlines():
+        m = re.match(r"^\s*\[remote\s+\"([^\"]+)\"\]\s*$", line)
+        if m:
+            remote = m.group(1)
+            continue
+        if re.match(r"^\s*\[", line):
+            remote = None
+            continue
+        if remote != wanted:
+            continue
+        m = re.match(r"^\s*url\s*=\s*(\S+)\s*$", line)
+        if m:
+            return m.group(1)
+    return None
 
 
 @_classifier("git-remote")
@@ -827,9 +1116,11 @@ def _c_git_remote(roots):
             continue
         new = re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bob", url)
         cmd = "git -C '%s' remote set-url %s %s" % (roots.repo, remote, new)
-        out.append(_item("git-remote:" + remote, "user",
+        editable = remote == "personal" and _safe_target(cfg, roots)
+        out.append(_item("git-remote:" + remote,
+                         "edit" if editable else "user",
                          "git remote %s uses the old repository name" % remote,
-                         cfg, command=cmd,
+                         cfg, command=cmd, sig=_sig(cfg) if editable else None,
                          reason="rename the repository, then update the remote"))
     return out
 
@@ -1199,6 +1490,210 @@ def _a_moved_root(roots, item, ctx):
     return "kept (unchanged)", 0, 0
 
 
+def _user_fallback(item, reason):
+    return _item(item["id"] + ":manual", "user", item["title"], item["path"],
+                 required=bool(item.get("required")), command=item.get("command"),
+                 reason=reason)
+
+
+def _a_skill_link(roots, item, ctx):
+    fix = item.get("fix") or {}
+    old, new = fix.get("old"), fix.get("new")
+    if not old or not new:
+        return "skipped (no action)", 0, 0
+    base = os.path.join(roots.home, ".claude", "skills")
+    old_path = os.path.join(base, old)
+    new_link = os.path.join(base, new)
+    new_dir = os.path.join(roots.repo, ".claude", "skills", new)
+    old_dir = os.path.join(roots.repo, ".claude", "skills", old)
+    if not os.path.islink(old_path):
+        return "kept (changed)", 0, 0
+    if os.path.realpath(old_path) != os.path.realpath(old_dir):
+        return "kept (changed)", 0, 0
+
+    def resolves():
+        return (os.path.islink(new_link)
+                and os.path.realpath(new_link) == os.path.realpath(new_dir)
+                and os.path.isfile(os.path.join(new_link, "SKILL.md")))
+
+    if not resolves():
+        if os.path.lexists(new_link):
+            return "kept (new entry exists)", 0, 0
+        if not _skill_target_ok(roots, new):
+            return "kept (no target)", 0, 0
+        try:
+            os.symlink(new_dir, new_link)
+        except OSError:
+            return "failed", 0, 0
+        if not resolves():
+            try:
+                os.unlink(new_link)
+            except OSError:
+                pass
+            return "failed", 0, 0
+    try:
+        os.unlink(old_path)
+    except OSError:
+        return "failed", 0, 0
+    ctx["edit_note"] = "linked %s, removed %s" % (new, old)
+    ctx["edit_path"] = new_link
+    return "edited", 0, 1
+
+
+def _a_local_skill_dir(roots, item, ctx):
+    fix = item.get("fix") or {}
+    src = item.get("path")
+    dst = fix.get("dst")
+    if not src or not dst:
+        return "skipped (no action)", 0, 0
+    st = _lstat(src)
+    if (st is None or not stat.S_ISDIR(st.st_mode) or os.path.islink(src)
+            or st.st_uid != roots.uid):
+        return "refused", 0, 0
+    if os.path.lexists(dst):
+        return "kept (exists)", 0, 0
+    tmp = dst + ".bob-tmp"
+    if os.path.lexists(tmp):
+        return "refused", 0, 0
+    try:
+        shutil.copytree(src, tmp, symlinks=True)
+    except Exception:
+        return "failed", 0, 0
+    count = 0
+    skill = os.path.join(tmp, "SKILL.md")
+    if os.path.isfile(skill) and not os.path.islink(skill):
+        try:
+            with open(skill, "rb") as fh:
+                data = fh.read(256 * 1024 + 1)
+            if len(data) > 256 * 1024:
+                raise OSError("too big")
+            text = data.decode("utf-8", "surrogateescape")
+            new, n1 = _TOKEN_RE.subn(lambda m: "bob-" + m.group(1), text)
+            new, n2 = _ADVISOR_RE.subn("advisor360/ai-tracker", new)
+            count = n1 + n2
+            if new != text:
+                with open(skill, "wb") as fh:
+                    fh.write(new.encode("utf-8", "surrogateescape"))
+        except OSError:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return "failed", 0, 0
+    if os.path.lexists(dst):
+        shutil.rmtree(tmp, ignore_errors=True)
+        return "kept (exists)", 0, 0
+    try:
+        os.rename(tmp, dst)
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return "failed", 0, 0
+    ctx["edit_note"] = "copied %d replacements" % count
+    ctx["edit_path"] = os.path.join(dst, "SKILL.md")
+    return "edited", 0, 1
+
+
+def _a_claude_md(roots, item, ctx):
+    def transform(text):
+        return _TOKEN_RE.subn(lambda m: "bob-" + m.group(1), text)
+
+    status, count, backup = _safe_rewrite(item["path"], roots, transform)
+    if status == "rewritten":
+        ctx["edit_note"] = "%d replacements (backup %s)" % (count, backup)
+        return "edited", 0, 1
+    if status == "unchanged":
+        return "unchanged", 0, 0
+    if status == "changed":
+        return "skipped (changed since check)", 0, 0
+    return status, 0, 0
+
+
+def _a_shell_profile(roots, item, ctx):
+    names = set((item.get("fix") or {}).get("names") or ())
+    shell = _PROFILE_SHELLS.get(os.path.basename(item["path"]))
+
+    def transform(text):
+        assigned = set(_BOB_ASSIGN_RE.findall(text))
+        out = []
+        count = 0
+        for line in text.splitlines(True):
+            m = _EXPORT_RE.match(line)
+            if m and m.group(2) in names and m.group(2) not in assigned:
+                out.append(line.replace("TRACKER_" + m.group(2),
+                                        "BOB_" + m.group(2), 1))
+                count += 1
+            else:
+                out.append(line)
+        return "".join(out), count
+
+    check_tmp = (lambda tmp: _syntax_ok(tmp, shell)) if shell else None
+    status, count, backup = _safe_rewrite(item["path"], roots, transform, check_tmp)
+    if status == "rewritten":
+        ctx["edit_note"] = "%d replacements (backup %s)" % (count, backup)
+        return "edited", 0, 1
+    if status == "unchanged":
+        return "unchanged", 0, 0
+    if status == "changed":
+        return "skipped (changed since check)", 0, 0
+    return status, 0, 0
+
+
+def _git_env():
+    from . import update
+    return update._git_env({"GIT_SSH_COMMAND": "ssh -o BatchMode=yes"})
+
+
+def _ls_remote_main(roots, url):
+    from . import update
+    argv = ["git", "-c", "credential.interactive=never", "-C", roots.repo,
+            "ls-remote", "--heads", url, "refs/heads/main"]
+    rc, out, _err = update._run(argv, 20, env=_git_env())
+    if rc != 0:
+        return None
+    for line in out.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if (len(parts) == 2 and parts[1] == "refs/heads/main"
+                and re.fullmatch(r"[0-9a-fA-F]{40,64}", parts[0])):
+            return parts[0].lower()
+    return None
+
+
+def _a_git_remote(roots, item, ctx):
+    cfg = _git_config_path(roots, [256 * 1024])
+    if not cfg or not _safe_target(cfg, roots):
+        return "refused", 0, 0
+    cfg_mode = stat.S_IMODE(os.lstat(cfg).st_mode)
+    text = _read_text(cfg, [256 * 1024])
+    if text is None:
+        return "refused", 0, 0
+    url = _git_remote_url(text, "personal")
+    if not url or not re.search(r"(?:^|[/:])ai-tracker(?:\.git)?/*$", url):
+        return "kept (changed)", 0, 0
+    new = re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bob", url)
+    if new == url:
+        return "unchanged", 0, 0
+    swept = _load_swept(roots)
+    if time.time() - _num(swept.get("remote_check_at")) < 86400:
+        return "skipped (checked recently)", 0, 0
+    ctx["remote_check_at"] = time.time()
+    old_sha = _ls_remote_main(roots, url)
+    new_sha = _ls_remote_main(roots, new)
+    if old_sha is None or new_sha is None or old_sha != new_sha:
+        return "refused", 0, 0
+    backup = _backup_file(cfg, roots)
+    if backup is None:
+        return "refused", 0, 0
+    from . import update
+    argv = ["git", "-C", roots.repo, "remote", "set-url", "personal", new]
+    rc, _out, _err = update._run(argv, 20, env=_git_env())
+    if rc != 0:
+        return "failed", 0, 0
+    try:
+        os.chmod(cfg, cfg_mode)
+    except OSError:
+        pass
+    ctx["edit_note"] = "set-url personal (backup %s)" % backup
+    ctx["edit_path"] = cfg
+    return "edited", 0, 1
+
+
 _ACTIONS = {
     "pyc": _a_unlink,
     "husk": _a_husk,
@@ -1212,6 +1707,11 @@ _ACTIONS = {
     "legacy-server-bak": _a_legacy_server_bak,
     "wrapper-keycmd": _a_wrapper_keycmd,
     "moved-root": _a_moved_root,
+    "local-skill-dir": _a_local_skill_dir,
+    "skill-link": _a_skill_link,
+    "claude-md": _a_claude_md,
+    "shell-profile": _a_shell_profile,
+    "git-remote": _a_git_remote,
 }
 
 
@@ -1295,6 +1795,9 @@ def _run_item(roots, item, ctx):
         ctx["failed"][iid] = _num(ctx["failed"].get(iid)) + 1
         if item.get("cls") == "auto" and ctx["failed"][iid] >= FAIL_LIMIT:
             _upsert_extra(ctx["user_extra"], _fallback_item(item))
+        if item.get("cls") == "edit":
+            _upsert_extra(ctx["user_extra"],
+                          _user_fallback(item, "automatic edit failed"))
         action, removed, rewritten = "failed", 0, 0
     else:
         if action == "failed":
@@ -1305,17 +1808,40 @@ def _run_item(roots, item, ctx):
             ctx["failed"].pop(iid, None)
             ctx["user_extra"][:] = [e for e in ctx["user_extra"]
                                     if e.get("id") != iid]
-        note = (ctx.get("notes") or {}).get(iid)
-        _log("bob: rename-sweep %s %s %s" % (iid, action, note or path))
+        if item.get("cls") == "edit":
+            if action in ("refused", "failed"):
+                _upsert_extra(ctx["user_extra"],
+                              _user_fallback(item, "automatic edit was refused"))
+            elif action == "edited":
+                manual = iid + ":manual"
+                ctx["user_extra"][:] = [e for e in ctx["user_extra"]
+                                        if e.get("id") != manual]
+        edit_note = ctx.pop("edit_note", None)
+        edit_path = ctx.pop("edit_path", None)
+        if item.get("cls") == "edit" and action == "edited" and edit_note:
+            _log("bob: rename-sweep edit %s %s" % (edit_path or path, edit_note))
+        else:
+            note = (ctx.get("notes") or {}).get(iid)
+            _log("bob: rename-sweep %s %s %s" % (iid, action, note or path))
     ctx["recent"].append({"id": iid, "action": action, "at": time.time(),
                           "path": path})
     return iid, action, removed, rewritten
 
 
 def sweep(roots, report):
-    """Act on the report's auto/update items; returns [(item_id, action), ...]."""
-    items = [it for it in (report.get("items") or [])
-             if isinstance(it, dict) and it.get("cls") in ("auto", "update")]
+    """Act on the report's auto/update/edit items; returns [(item_id, action), ...].
+
+    Base categories first, then the user-file edits in A3 order: local skill
+    copies, skill links, CLAUDE.md/rules, shell profiles, and the network-bound
+    git-remote check last.
+    """
+    found = [it for it in (report.get("items") or [])
+             if isinstance(it, dict) and it.get("cls") in ("auto", "update", "edit")]
+    items = [it for it in found if it.get("cls") in ("auto", "update")]
+    edits = [it for it in found if it.get("cls") == "edit"]
+    edits.sort(key=lambda it: _EDIT_ORDER.get(
+        str(it.get("id", "")).split(":", 1)[0], 99))
+    items.extend(edits)
     prev = _load_swept(roots)
     failed = prev.get("failed") if isinstance(prev.get("failed"), dict) else {}
     recent = [{"id": r.get("id"), "action": r.get("action"), "at": r.get("at"),
@@ -1352,6 +1878,8 @@ def sweep(roots, report):
             "failed": ctx["failed"],
             "recent": ctx["recent"][-50:],
             "user_extra": ctx["user_extra"],
+            "remote_check_at": ctx.get("remote_check_at",
+                                        prev.get("remote_check_at")),
         }
         _write_swept(roots, swept)
     return rows
@@ -1500,7 +2028,8 @@ def run_at_start(reregistered=False, migration="none", autoinstall=None,
             return
         if config.env("RENAME_SWEEP") == "0":
             return
-        if not any(it.get("cls") in ("auto", "update") for it in rep["items"]):
+        if not any(it.get("cls") in ("auto", "update", "edit")
+                   for it in rep["items"]):
             return
         fh = _take_lock(roots, False)
         if fh is None:
