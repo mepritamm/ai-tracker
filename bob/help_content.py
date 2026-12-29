@@ -869,7 +869,12 @@ GUIDES = [
      "steps": [
          {"id": "update", "title": "The tracker is up to date", "check": ("update_ok",),
           "action": "block:update",
-          "body": "Check for updates fetches this checkout's own upstream only when you ask."},
+          "body": "Check for updates fetches this checkout's own upstream only when you ask. "
+                  "Update and restart installs it in place; on an install still on the old "
+                  "ai-tracker name, the first start moves your saved state (the OpenRouter "
+                  "key, kept private, flags, titles, notes, wrappers and the search index) "
+                  "from aitracker/ into bob/, then re-registers the background service "
+                  "under the new name."},
          {"id": "rename", "title": "Old-name leftovers are cleaned up", "check": ("health", "rename"),
           "optional": True,
           "body": "After the rename, Bob removes its own old files and lists the ones only you can change, with the command to run."},
