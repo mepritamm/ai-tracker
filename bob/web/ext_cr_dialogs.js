@@ -2441,6 +2441,9 @@
         if (sub) body.appendChild(h('p', { class: 'cr-help-note', text: sub }));
       }
       var repaint = function () { mdlData = null; if (active === 'Models') renderSection(); };
+      // a models push (alias sync, a listing change, an auto-applied role, a revert) re-renders the section, so the
+      // banner and the role defaults stay current without a client poll.
+      EM.onModelsMount(chrome.panel, function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } });
       sec('Wrappers', 'Launchers the scan found. Sync models publishes the catalog into a wrapper’s alias block.');
       var wrapEl = EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); });
       if (wrapEl && wrapEl.setAttribute) {
@@ -2488,6 +2491,11 @@
           });
           return wrap;
         }));
+      var ups = EM.upgradesBanner(d, function () { repaint(); });
+      if (ups && ups.firstChild) body.appendChild(ups);
+      body.appendChild(serverRow('Auto-apply model upgrades', 'MODEL_AUTO_APPLY',
+        'ON: within each role\u2019s own source Bob heals a wrong-tier or unroutable pick and upgrades a saved pick to a strictly newer same-family model, shows each change here with Revert, and reverts it automatically on the first error the new model returns. OFF: Bob only offers \u2014 it applies nothing.',
+        function (value, onCommit) { return toggleCtl(value !== false, onCommit); }));
       sec('Models');
       body.appendChild(serverRow('Extra model ids', 'MIX_MODELS',
         'One id per line, added to the catalog. Adding an id never edits a wrapper: use Sync models above to publish it.',

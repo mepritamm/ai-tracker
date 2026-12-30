@@ -1326,6 +1326,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "the model picker is not part of this build"}, 404)
             code, out = models.api_wrapper_action(body)
             return self._json(out, code)
+        if p.path == "/api/models/upgrades":
+            # Config -> Models' auto-apply banner: revert one applied heal/upgrade or dismiss the banner.
+            # This machine only, never a poll/page load; the body names only an action and an upgrade id.
+            ok, err = _local_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
+            models = sys.modules.get("bob.models")        # absent from the bundle, like GET /api/models
+            if models is None:
+                return self._json({"error": "the model picker is not part of this build"}, 404)
+            code, out = models.api_upgrade_action(body)
+            return self._json(out, code)
         if p.path == "/api/session/models":
             # Resume dialog's Models section: save role picks onto the session's record, then the ordinary resume
             # path re-applies them. Same gate as /api/term/pty (resume works from a phone/tablet over the tunnel

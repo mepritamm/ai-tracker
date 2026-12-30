@@ -449,13 +449,12 @@ resp.models[0].id = "x/unserved";
   var w = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
   for (var i = 0; i < 40; i++) { await flush(); runTimers(); }
   await flush();
-  var rb = btn(w, "Sync models")[0], st = all(w, function (n) { return n.className === "mixnote" && n.textContent.indexOf("press Sync models") >= 0; });
-  console.log(JSON.stringify({fetches: fetches.length, disabled: rb.disabled, still: st.length}));
+  var still = all(w, function (n) { return n.className === "mixnote" && n.textContent.indexOf("press Sync models") >= 0; });
+  console.log(JSON.stringify({fetches: fetches.length, still: still.length}));
 })();
 """)
-        self.assertEqual(out["fetches"], 31)
-        self.assertFalse(out["disabled"])
-        self.assertGreaterEqual(out["still"], 1)
+        self.assertEqual(out["fetches"], 31)      # 1 first read + 30 capped retries (closed stream)
+        self.assertGreaterEqual(out["still"], 1)  # the stale "press Sync models" note still shows
 
 
 _WH = r"""

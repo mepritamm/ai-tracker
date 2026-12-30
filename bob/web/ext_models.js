@@ -518,9 +518,9 @@
   var orBusy = false, orTimer = null;     // one save in flight (F2); one poll timer across repaints (F6)
   function orListing(d, ctx) {
     var wrap = el("div", "mixactions mixorlist"), top = el("div", "mixrow"), status = el("span", "mixnote");
-    var rb = el("button", "mini", "Sync models"), filt = el("input"), listBox = el("div", "mixorgroups");
+    var filt = el("input"), listBox = el("div", "mixorgroups");
     filt.placeholder = "filter by id or name"; filt.autocomplete = "off";
-    top.appendChild(rb); top.appendChild(filt); top.appendChild(status);
+    top.appendChild(filt); top.appendChild(status);
     wrap.appendChild(top); wrap.appendChild(listBox);
     var data = null, tries = 0, gaveUp = false;
     clearTimeout(orTimer);
@@ -600,8 +600,7 @@
     function paint() {
       listBox.textContent = "";
       var j = data || {};
-      rb.disabled = !!j.refreshing && !gaveUp;
-      status.textContent = gaveUp ? "still loading — press Sync models" : j.refreshing ? "loading…" : "";
+      status.textContent = gaveUp ? "still loading — press Sync models to retry" : j.refreshing ? "loading…" : "";
       if (!data || j.state === "loading") { note("loading…"); return; }
       if (j.state === "not_set") { note("Save an OpenRouter key in Config → Server first"); return; }
       if (j.state === "rejected" || j.state === "error") {
@@ -627,7 +626,6 @@
       if (!any) note(q ? "No model matches the filter." : "No models.");
     }
     filt.addEventListener("input", paint);
-    rb.addEventListener("click", function () { tries = 0; fetchIt(true); });
     paint();
     fetchIt(false);
     onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchIt(false); });
@@ -671,15 +669,68 @@
       // The OpenRouter group is the full panel (tiers, warm-up, Add to catalog, Set role), appended last.
       listBox.appendChild(orListing(d, ctx));
     }
-    function fetchSources(fresh) {
-      rb.disabled = true; status.textContent = "syncing\u2026";
+    function fetchData(fresh) {                // read-only refresh of every source (never syncs aliases)
       fetch("/api/models/sources" + (fresh ? "?fresh=1" : "")).then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
+        .catch(function () { return { error: "couldn't reach the server" }; })
+        .then(function (j) { data = j; paint(); });
+    }
+    function syncAll() {
+      rb.disabled = true; status.textContent = "syncing\u2026";
+      fetch("/api/models/wrapper", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_all" }) })
+        .then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: (j && j.error) || "unavailable" }; }); })
         .catch(function () { return { error: "couldn't reach the server" }; })
         .then(function (j) { data = j; status.textContent = ""; rb.disabled = false; paint(); });
     }
-    rb.addEventListener("click", function () { fetchSources(true); });
-    onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchSources(false); });
-    fetchSources(false);
+    rb.addEventListener("click", syncAll);
+    onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchData(false); });
+    fetchData(false);
+    return wrap;
+  }
+
+  // ---- auto-apply banner (P3): while upgrades.seq > upgrades.seen, list every applied heal/upgrade with its Revert.
+  // Rendering reads d.upgrades (the server's mix.json state) and d.model_auto_apply (the server's switch); the
+  // revert/dismiss posts go to POST /api/models/upgrades (this machine, local), never /api/config. A models push
+  // repaints the section through onChanged, so the banner refetches with the rest of the Models section.
+  function postUpgrade(body, cb) {
+    fetch("/api/models/upgrades", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { cb(r.ok, j); }); })
+      .catch(function () { cb(false, { error: "couldn't reach the server" }); });
+  }
+  function upgradesBanner(d, onChanged) {
+    var wrap = el("div", "mixactions mixupgrades");
+    var up = d.upgrades || {};
+    var seen = typeof up.seen === "number" ? up.seen : 0;
+    var seq = typeof up.seq === "number" ? up.seq : 0;
+    if (!d.model_auto_apply) { wrap.appendChild(el("div", "mixnote", "Auto-apply is off: Bob only offers.")); return wrap; }
+    if (seq <= seen) return wrap;
+    var items = (up.items || []).filter(function (i) { return i.state === "applied"; });
+    if (!items.length) return wrap;
+    wrap.appendChild(el("div", "mixnote", "Bob applied these model changes within each role's own source:"));
+    items.forEach(function (i) {
+      var row = el("div", "mixrow");
+      var verb = i.kind === "heal" ? "replaced" : "upgraded";
+      var when = i.at ? " on " + new Date(i.at * 1000).toLocaleDateString() : "";
+      row.appendChild(el("span", "mixrole", (i.role || "") + " \u00b7 " + (i.source || "")));
+      row.appendChild(el("span", "mixnote", verb + " from " + i.from + " to " + i.to + when));
+      var rev = el("button", "mini", "Revert"), st = el("span", "mixnote");
+      rev.addEventListener("click", function () {
+        rev.disabled = true; st.textContent = "reverting\u2026";
+        postUpgrade({ action: "revert", id: i.id }, function (ok, j) {
+          if (ok) { if (onChanged) onChanged(); }
+          else { rev.disabled = false; st.textContent = (j && j.error) || "failed"; }
+        });
+      });
+      row.appendChild(rev); row.appendChild(st);
+      wrap.appendChild(row);
+    });
+    var dis = el("button", "mini", "Dismiss");
+    dis.addEventListener("click", function () {
+      dis.disabled = true;
+      postUpgrade({ action: "dismiss" }, function (ok) { if (ok && onChanged) onChanged(); });
+    });
+    wrap.appendChild(dis);
     return wrap;
   }
 
@@ -914,5 +965,5 @@
     });
   }
 
-  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, modelsChanged: modelsChanged, setStream: setStream, streamOpen: streamOpen };
+  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, modelsChanged: modelsChanged, setStream: setStream, streamOpen: streamOpen, upgradesBanner: upgradesBanner };
 })();

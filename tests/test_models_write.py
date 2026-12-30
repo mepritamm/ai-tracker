@@ -4,9 +4,9 @@ fake wrappers, a fake `uv` and a fake `litellm`; the real ~/.local/bin, ~/.confi
 import http.client, json, os, shutil, stat, subprocess, sys, tempfile, textwrap, threading, time, unittest
 from unittest import mock
 
-from bob import config, models
+from bob import config, models, store
 from bob import gateway
-from tests.test_models import MIX_TEXT, YAML_TEXT, OR_TEXT, _Wrappers
+from tests.test_models import MIX_TEXT, YAML_TEXT, OR_TEXT, _Wrappers, _Base
 
 
 def _body(path):
@@ -651,6 +651,191 @@ class TestTemplateRuntime(_Create):
                         "a launcher did not reach claude")
         self.assertEqual(_body(os.path.join(self.tmp, "started")).count("started"), 1)
         self.assertFalse(os.path.exists(os.path.join(self.d, "start.lock")))   # released before exec
+
+
+# ---- P3: auto-apply (newest_for / heal / apply / revert-on-failure / one-Sync E4) -------------------------------
+class TestNewestFor(_Base):
+    def test_newest_for_or_alias_target_never_the_tilde_id(self):
+        rows = [{"id": "~anthropic/claude-opus-latest", "alias_of": "anthropic/claude-opus-5.6"},
+                {"id": "anthropic/claude-opus-5.6"}]
+        with mock.patch.object(models.accounts, "openrouter_models", return_value={"models": rows}):
+            self.assertEqual(models.newest_for({"kind": "or-lib"}, "opus", "anthropic/claude-opus-5.5"),
+                             "anthropic/claude-opus-5.6")
+        # alias_of still at the current version -> no upgrade
+        rows2 = [{"id": "~anthropic/claude-opus-latest", "alias_of": "anthropic/claude-opus-5.5"},
+                 {"id": "anthropic/claude-opus-5.5"}]
+        with mock.patch.object(models.accounts, "openrouter_models", return_value={"models": rows2}):
+            self.assertIsNone(models.newest_for({"kind": "or-lib"}, "opus", "anthropic/claude-opus-5.5"))
+        # the alias names a target the key does not list -> no upgrade
+        rows3 = [{"id": "~anthropic/claude-opus-latest", "alias_of": "anthropic/claude-opus-5.6"}]
+        with mock.patch.object(models.accounts, "openrouter_models", return_value={"models": rows3}):
+            self.assertIsNone(models.newest_for({"kind": "or-lib"}, "opus", "anthropic/claude-opus-5.5"))
+
+    def test_newest_for_claude_strictly_newer_same_family_only(self):
+        with mock.patch.object(models, "cli_catalog", return_value={"latest": {"opus": "claude-opus-5-6"}}):
+            self.assertEqual(models.newest_for({"kind": "plain"}, "main", "claude-opus-5-5"), "claude-opus-5-6")
+            self.assertIsNone(models.newest_for({"kind": "plain"}, "main", "claude-opus-5-6"))    # not strictly newer
+        # same tier key, different family (one that sorts above "opus", so "v > cur" alone would be true): never cross-family
+        with mock.patch.object(models, "cli_catalog", return_value={"latest": {"opus": "claude-sonnet-5-6"}}):
+            self.assertIsNone(models.newest_for({"kind": "plain"}, "main", "claude-opus-5-5"))
+        # a non-Anthropic vendor id is never version-upgraded, whatever the source
+        with mock.patch.object(models, "cli_catalog", return_value={"latest": {"sonnet": "claude-sonnet-5-6"}}):
+            self.assertIsNone(models.newest_for({"kind": "plain"}, "implementer", "amazon/ergo-1.0"))
+
+
+class TestAutoApply(_Base):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: setattr(config, "MODEL_AUTO_APPLY", True))
+        config.MODEL_AUTO_APPLY = True
+        self.addCleanup(lambda: setattr(models, "_CATALOG_MEMO", [None, None]))
+        models._CATALOG_MEMO = [None, None]
+        self.cfgfile = os.path.join(self.tmp, "config.json")
+        with open(self.cfgfile, "w") as f:
+            json.dump({}, f)
+        p = mock.patch.object(config, "CONFIG_FILE", self.cfgfile)
+        p.start(); self.addCleanup(p.stop)
+
+    def _mix_entry(self):
+        return {"path": "/x/claude-mix", "name": "claude-mix", "kind": "mix", "pickable": ["implementer"],
+                "role_defaults": {}, "aliases": [], "catch_all": {"route": "openrouter"},
+                "config_dir": "/x/cfg", "port": 4010}
+
+    def test_apply_upgrades_heals_a_wrong_tier_pick_records_and_bumps_once(self):
+        # a session record must survive untouched (E1: never changes a session record)
+        def seed(d):
+            d["sessions"] = {"s1": {"wrapper": "/x/claude-mix", "roles": {"implementer": "or-high"}}}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        entry = self._mix_entry()
+        bumps = []
+        pats = (mock.patch.object(models, "_cached", return_value=[entry]),
+                mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "plain_entry", return_value={"path": models.PLAIN, "kind": "plain",
+                                                                       "pickable": [], "role_defaults": {},
+                                                                       "aliases": [], "catch_all": None, "config_dir": None}),
+                mock.patch.object(models, "model_health", return_value={}),
+                mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
+                mock.patch.object(models, "fallback_for", return_value="vendor/sonnet-model"),
+                mock.patch.object(models, "tier_of",
+                                  side_effect=lambda mid, or_tiers=None: {"amazon/ergo-1.0": "haiku",
+                                                                          "vendor/sonnet-model": "sonnet"}.get(mid)),
+                mock.patch.object(models, "_explicit_name", return_value=True),
+                mock.patch.object(models, "proxy_status", return_value={"running": True, "aliases_pending": False}),
+                mock.patch.object(models, "_models_bump", side_effect=lambda r: bumps.append(r)))
+        for pt in pats:
+            pt.start(); self.addCleanup(pt.stop)
+        models.apply_upgrades()
+        self.assertEqual(bumps, ["apply"])
+        self.assertEqual(config.MIX_ROLES, "implementer=vendor/sonnet-model\n")
+        st = models.upgrade_state()
+        self.assertEqual(st["seq"], 1)
+        self.assertEqual([(i["kind"], i["role"], i["from"], i["to"], i["state"]) for i in st["items"]],
+                         [("heal", "implementer", "amazon/ergo-1.0", "vendor/sonnet-model", "applied")])
+        self.assertEqual(models._auto_roles()[entry["path"]]["implementer"], "vendor/sonnet-model")
+        d = store._load_json(config.MIX_FILE, {})
+        self.assertEqual(d["sessions"]["s1"]["roles"], {"implementer": "or-high"})      # the pin is untouched
+
+    def test_apply_upgrades_skips_a_pinned_pair(self):
+        def seed(d):
+            d["upgrades"] = {"seq": 1, "seen": 0, "items": [{"id": "1-0", "kind": "heal", "scope": "/x/claude-mix",
+                "role": "implementer", "source": "openrouter", "from": "amazon/ergo-1.0", "to": "vendor/sonnet-model",
+                "reason": "", "at": 1, "state": "reverted"}]}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        entry = self._mix_entry()
+        bump = mock.patch.object(models, "_models_bump")
+        bump_mock = bump.start(); self.addCleanup(bump.stop)
+        for pt in (mock.patch.object(models, "_cached", return_value=[entry]),
+                   mock.patch.object(models, "wrapper_entry", return_value=None),
+                   mock.patch.object(models, "plain_entry", return_value={"path": models.PLAIN, "kind": "plain",
+                                                                          "pickable": [], "role_defaults": {},
+                                                                          "aliases": [], "catch_all": None, "config_dir": None}),
+                   mock.patch.object(models, "model_health", return_value={}),
+                   mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
+                   mock.patch.object(models, "fallback_for", return_value="vendor/other"),
+                   mock.patch.object(models, "tier_of", return_value="haiku")):
+            pt.start(); self.addCleanup(pt.stop)
+            models.apply_upgrades()
+        bump_mock.assert_not_called()                                # a reverted pair is never re-applied
+        self.assertEqual(models.upgrade_state()["seq"], 1)           # and nothing new was recorded
+
+    def test_first_bad_error_reverts_marks_failed_and_pins(self):
+        def seed(d):
+            d["upgrades"] = {"seq": 1, "seen": 0, "items": [{"id": "1-0", "kind": "upgrade", "scope": "/x/claude-mix",
+                "role": "main", "source": "claude", "from": "claude-opus-5-5", "to": "claude-opus-5-6",
+                "reason": "newer", "at": 1, "state": "applied"}]}
+            d["auto_roles"] = {"/x/claude-mix": {"main": "claude-opus-5-6"}}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        rollup = ({"claude-opus-5-6": [{"model": "claude-opus-5-6", "cls": "not_found", "t": int(time.time())}]},
+                  time.time())
+        with mock.patch.object(models, "role_defaults", return_value={"main": "claude-opus-5-6"}), \
+             mock.patch.object(models, "_apierr_rollup", return_value=rollup):
+            models._revert_on_failure()
+        self.assertEqual(models.upgrade_state()["items"][0]["state"], "failed")
+        self.assertIn(("main", "claude-opus-5-5"), models._up_pinned_pairs())
+        self.assertEqual(config.MIX_ROLES, "main=claude-opus-5-5\n")    # restored to `from`
+        self.assertNotIn("main", models._auto_roles().get("/x/claude-mix", {}))
+
+    def test_upgrade_action_dismiss_sets_seen(self):
+        def seed(d):
+            d["upgrades"] = {"seq": 3, "seen": 1, "items": [{"id": "1-0", "kind": "upgrade", "scope": "/x",
+                "role": "main", "source": "claude", "from": "claude-opus-5-5", "to": "claude-opus-5-6",
+                "reason": "newer", "at": 1, "state": "applied"}]}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        code, body = models.api_upgrade_action({"action": "dismiss"})
+        self.assertEqual((code, body["ok"]), (200, True))
+        self.assertEqual(models.upgrade_state()["seen"], 3)
+        code, body = models.api_upgrade_action({"action": "nope"})
+        self.assertEqual(code, 400)
+
+
+class TestClaudeAliasSync(_Sync):
+    """P3 E4: the one Sync also writes the key-less Claude-subscription entries inside the same fence."""
+    def _catalog(self):
+        catdir = os.path.join(self.tmp, "catdir"); os.makedirs(catdir)
+        ccat = {"version": 1, "fetchedAt": 1798628204110, "staleAt": 1798631804110,
+                "catalog": {"config": {"id": "cat",
+                                       "models": [{"id": "claude-opus-5-6", "section": "main"},
+                                                  {"id": "claude-opus-5-5", "section": "overflow"}],
+                                       "provider_alias_targets": {"opus": {"default": "claude-opus-5-6",
+                                                                           "per_provider": {"gateway": "claude-opus-5-5"}}},
+                                       "model_successors": {}}}}
+        with open(os.path.join(catdir, "aa-bb-cc.json"), "w") as f:
+            json.dump(ccat, f)
+        return catdir
+
+    def _hooks(self):
+        hp = os.path.join(self.cfg, "claude-mix", "hooks.py")
+        with open(hp, "w") as f:
+            f.write("def _is_or_base(api_base):\n    return True\n")
+        return hp
+
+    def test_sync_writes_claude_entries_keyless_and_skips_without_hooks(self):
+        with mock.patch.object(config, "MODEL_CATALOG_DIR", self._catalog()):
+            models._CATALOG_MEMO[:] = [None, None]
+            self._hooks()
+            r = models.sync_aliases(self.mix)
+        self.assertTrue(r["written"])
+        self.assertIn("claude-opus-5-6", r["aliases"])
+        block = _body(self.ypath).split(models.FENCE_BEGIN)[1].split(models.FENCE_END)[0]
+        self.assertIn('model_name: "claude-opus-5-6"', block)
+        self.assertIn('model: "anthropic/claude-opus-5-6"', block)
+        # no key / api_base on the Claude entries (E4: they forward Claude Code's OAuth token)
+        for line in block.splitlines():
+            if "claude-opus-5-6" in line or "anthropic/claude-opus-5-6" in line:
+                self.assertNotIn("api_key", line)
+                self.assertNotIn("api_base", line)
+        self.assertNotIn("claude-opus-5-5", r["aliases"])              # already a model_name outside the fence
+
+    def test_sync_skips_claude_entries_without_a_keyless_claude_route(self):
+        # no hooks.py -> hooks_or_only is False, so no Claude entries are added (the canonical sync shape)
+        with mock.patch.object(config, "MODEL_CATALOG_DIR", self._catalog()):
+            models._CATALOG_MEMO[:] = [None, None]
+            r = models.sync_aliases(self.mix)
+        self.assertNotIn("claude-opus-5-6", r["aliases"])
 
 
 if __name__ == "__main__":

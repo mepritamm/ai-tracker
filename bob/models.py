@@ -514,6 +514,10 @@ def resolve_roles(entry, roles, *, saved=False, cmap=None, live=None):
         picked = (roles or {}).get(role)
         picked = picked if isinstance(picked, str) else ""
         own = (entry.get("role_defaults") or {}).get(role)
+        if not picked:                                          # blank role: the auto-applied id is the new default
+            auto = _auto_roles().get(entry.get("path") or "", {}).get(role)
+            if auto and ID_RE.match(auto):
+                own = auto
         target = picked or own or ""
         if not target:
             rows.append({"picked": "", "effective": "", "source": route_source(entry, ""), "tier": None,
@@ -2673,15 +2677,17 @@ def _fence_split(lines):
     return lines[:b[0]], lines[e[0] + 1:]
 
 
-def _alias_block(ids, ind="  "):
-    """The fenced yaml lines for `ids` (OpenRouter ids), [] when there are none. Each routes to the OpenRouter US
-    endpoint with the proxy's own OPENROUTER_API_KEY env."""
-    if not ids:
+def _alias_block(ids, ind="  ", claude_ids=()):
+    """The fenced yaml lines for `ids` (OpenRouter ids) followed by `claude_ids` (Claude-subscription ids written
+    key-less: no api_base, no api_key, so Claude Code's OAuth token is forwarded). [] when both are empty."""
+    if not ids and not claude_ids:
         return []
     out = [ind + FENCE_BEGIN + "\n"]
     for mid in ids:
         out.append('%s- model_name: "%s"\n%s  litellm_params: { model: "anthropic/%s", api_base: "%s", '
                    'api_key: "os.environ/OPENROUTER_API_KEY" }\n' % (ind, mid, ind, mid, OR_API_BASE))
+    for mid in claude_ids:
+        out.append('%s- model_name: "%s"\n%s  litellm_params: { model: "anthropic/%s" }\n' % (ind, mid, ind, mid))
     return out + [ind + FENCE_END + "\n"]
 
 
@@ -2725,12 +2731,14 @@ def sync_aliases(path):
                 raise ModelError("the OpenRouter model listing is still loading; retry in a few seconds")
             raise ModelError("the OpenRouter model listing failed: %s; fix it in Config -> Server, then retry" % (err or st))
         want = _or_alias_ids(wr, names)
+        claude_ids = (_claude_alias_ids(entry, names)
+                      if (_keyless_claude_route(entry) and hooks_or_only(entry["config_dir"])) else [])
         item = next((l for l in rest[top[0] + 1:] if l.lstrip().startswith("- ")), "  - ")
         ind = item[:len(item) - len(item.lstrip())]
-        block = _alias_block(want, ind)
+        block = _alias_block(want, ind, claude_ids)
         head = rest[:top[0] + 1]
         new = "".join(head) + "".join(block) + "".join(rest[top[0] + 1:])
-        res["aliases"] = want
+        res["aliases"] = list(want) + list(claude_ids)
         if new != text:
             bak = yp + ".ai-tracker.bak"
             if not entry["created"] and not os.path.lexists(bak):
@@ -3404,6 +3412,8 @@ def api_wrapper_action(body):
     try:
         if act == "sync":
             return 200, dict(sync_aliases(body.get("path")), ok=True)
+        if act == "sync_all":
+            return 200, sync_all_sources()
         if act == "create":
             return 200, create_wrapper(body.get("name"), body.get("confirm_litellm") is True)
         if act == "test":
@@ -3648,7 +3658,390 @@ def api_models(refresh=False):
             "wrappers": allw + (_missing_wrappers([w["path"] for w in ws]) if en else []),
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
             "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key()),
-            "key_set": bool(gateway._saved_or_key()), "listing_known": _listing()[1]}
+            "key_set": bool(gateway._saved_or_key()), "listing_known": _listing()[1],
+            "model_auto_apply": config.model_auto_apply(), "upgrades": upgrade_state()}
+
+
+# --------------------------------------------------------------------------------- auto-apply (P3): heal, then
+# upgrade, within each role's own source, on the model-sources thread. Never a request handler, never a test run,
+# never while MODEL_AUTO_APPLY is off; the only writes are MIX_ROLES (config.json, validated) and mix.json
+# auto_roles + upgrades. A reverted or failed (role, from) pair is never re-applied.
+_UP_CAP = 50
+_CC_CAT_IDS_RE = re.compile(r'^claude-[a-z]+-[0-9][0-9a-z-]*$')
+
+
+def upgrade_state():
+    """mix.json `upgrades` -> {seq, seen, items}; defaults when absent. Never writes, never a secret."""
+    d = (store._load_json(config.MIX_FILE, {}) or {})
+    up = d.get("upgrades") if isinstance(d, dict) else None
+    if not isinstance(up, dict):
+        return {"seq": 0, "seen": 0, "items": []}
+    items = up.get("items") if isinstance(up.get("items"), list) else []
+    return {"seq": int(up.get("seq") or 0), "seen": int(up.get("seen") or 0),
+            "items": [i for i in items if isinstance(i, dict)]}
+
+
+def _auto_roles():
+    d = store._load_json(config.MIX_FILE, {}) or {}
+    ar = d.get("auto_roles")
+    return ar if isinstance(ar, dict) else {}
+
+
+def _up_pinned_pairs():
+    """{(role, from_id)} pairs a revert or a failure already pinned -- never auto-re-applied."""
+    return {(i.get("role"), i.get("from")) for i in upgrade_state()["items"]
+            if i.get("state") in ("reverted", "failed")}
+
+
+def hooks_or_only(config_dir):
+    """True when <config_dir>/hooks.py strips client credentials ONLY for OpenRouter deployments -- the literal
+    `_is_or_base(` guards the strip (E0). A regular non-symlink file ≤ 64 KiB, stat first; a miss or unreadable
+    file is False. Never reads a key, header or URL."""
+    if not isinstance(config_dir, str) or not config_dir:
+        return False
+    path = os.path.join(config_dir, "hooks.py")
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            return False
+        with open(path, "rb") as f:
+            raw = f.read(65536 + 1)
+    except OSError:
+        return False
+    if len(raw) > 65536:
+        return False
+    return "_is_or_base(" in raw.decode("utf-8", "replace")
+
+
+def _keyless_claude_route(entry):
+    """True when the wrapper's yaml already routes a `claude-*` id outside the fence key-less: exactly
+    `{ model: anthropic/<id> }` (no api_key, no api_base -- the route `_parse_aliases` recorded)."""
+    return any((a.get("route") == "claude" and _CC_CAT_IDS_RE.match(a.get("name") or ""))
+               for a in (entry or {}).get("aliases") or ())
+
+
+def _claude_alias_ids(entry, names_outside):
+    """The Claude-subscription ids the E4 sync adds inside the fence: cli_catalog()'s latest (main) ids and its
+    catalog rows (overflow), each matching the concrete `claude-<fam>-<n>` grammar, not api_retired and not an
+    existing model_name outside the fence. Deduped, order-stable."""
+    cat = cli_catalog() or {}
+    succ = cat.get("successors") or {}
+    ids, seen = [], set()
+
+    def add(mid):
+        if (isinstance(mid, str) and _CC_CAT_IDS_RE.match(mid)
+                and not bool((succ.get(mid) or {}).get("api_retired"))
+                and mid not in names_outside and mid not in seen):
+            seen.add(mid)
+            ids.append(mid)
+    for tier in TIERS:
+        add((cat.get("latest") or {}).get(tier))
+    for r in cat.get("rows") or ():
+        if isinstance(r, dict):
+            add(r.get("id"))
+    return ids
+
+
+def _or_latest_target(fam):
+    """The concrete id the key listing's `~anthropic/<fam>-latest` alias points at, only when that target is itself
+    in the key's list. The `~` id is never returned. None when the alias is absent, unlisted or unknown."""
+    alias = "~anthropic/claude-%s-latest" % fam
+    try:
+        body = accounts.openrouter_models() or {}
+        listed, target = set(), None
+        for m in body.get("models") or ():
+            if not isinstance(m, dict):
+                continue
+            i = m.get("id")
+            if isinstance(i, str) and ID_RE.match(i):
+                listed.add(i)
+            if i == alias:
+                t = m.get("alias_of")
+                if isinstance(t, str) and ID_RE.match(t):
+                    target = t
+        return target if (target and target in listed) else None
+    except Exception:
+        return None
+
+
+def newest_for(entry, role, current):
+    """The strictly-newer, same-family id for `current` within its own source, or None. Claude -> the catalog's
+    `latest[tier]`; OpenRouter -> the target of the family's `~anthropic/claude-<fam>-latest` alias (never the `~`
+    id itself). A non-Anthropic vendor id, an unversioned id and a new family are never offered as an upgrade."""
+    src = route_source(entry, current)
+    if not src or not isinstance(current, str) or not ID_RE.match(current):
+        return None
+    cur = util.claude_version(current)
+    if cur is None:
+        return None
+    fam = cur[0]
+    if src == "claude":
+        want_tier = ROLE_TIER.get(role) if ROLE_TIER.get(role) is not None else tier_of(current)
+        cand = (cli_catalog() or {}).get("latest", {}).get(want_tier) if want_tier else None
+        v = util.claude_version(cand) if isinstance(cand, str) else None
+        return cand if (v and v[0] == fam and v > cur) else None
+    if src != "openrouter":
+        return None
+    target = _or_latest_target(fam)
+    v = util.claude_version(target) if target else None
+    return target if (v and v[0] == fam and v > cur) else None
+
+
+def heal_for(entry, role, current):
+    """A saved id that is unroutable or sits in another tier than its role gets `fallback_for` (same role tier, same
+    source). e.g. `amazon/ergo-*` under `implementer` -> the cheapest healthy sonnet-tier OpenRouter id. One-shot in
+    the sense that a revert pins the user's id (recorded by `apply_upgrades`)."""
+    cmap = {c["id"]: c for c in catalog(_cached())}
+    return fallback_for(entry, role, current, cmap)
+
+
+def _applyable(entry, role, cur, mid, cmap, health):
+    """The new id is within the role's own source and tier, servable and healthy, and (for a mix wrapper) an explicit
+    model_name while the proxy isn't mid re-alias."""
+    if not mid or not ID_RE.match(mid) or mid == cur:
+        return False
+    if route_source(entry, mid) != route_source(entry, cur):
+        return False
+    want_tier = ROLE_TIER.get(role) if ROLE_TIER.get(role) is not None else tier_of(cur)
+    got_tier = tier_of(mid)
+    if want_tier and got_tier is not None and got_tier != want_tier:
+        return False
+    if not _is_healthy(health.get((entry["path"], mid))):
+        return False
+    if entry.get("kind") == "mix":
+        if not _explicit_name(entry, mid):
+            return False
+        ps = proxy_status(entry) or {}
+        if ps.get("aliases_pending"):
+            return False
+    return True
+
+
+def _rewrite_mix_roles(text):
+    """Rewrite MIX_ROLES in config.json (validated) and keep the in-process attr the callers read consistent."""
+    ok, clean = config._v_mix_roles(text)
+    if not ok:
+        return False
+    config.MIX_ROLES = clean
+    def mut(d):
+        if d.get("MIX_ROLES") == clean:
+            return False
+        d["MIX_ROLES"] = clean
+        return True
+    try:
+        store._update_json(config.CONFIG_FILE, mut)
+    except Exception:
+        pass
+    return True
+
+
+def _up_record(entry, kind, role, src, cur, target, reason):
+    """Append one applied item (cap 50), bump seq, and set auto_roles[path][role]. Returns True when seq moved."""
+    path = entry["path"]
+    now = int(time.time())
+    changed = [False]
+
+    def mut(d):
+        up = d.setdefault("upgrades", {})
+        if not isinstance(up, dict):
+            up = d["upgrades"] = {}
+        items = [i for i in up.get("items", []) if isinstance(i, dict)]
+        items.append({"id": "%d-%d" % (now, len(items)), "kind": kind, "scope": path, "role": role,
+                      "source": src, "from": cur, "to": target, "reason": reason, "at": now, "state": "applied"})
+        up["items"] = items[-_UP_CAP:]
+        up["seq"] = int(up.get("seq") or 0) + 1
+        ar = d.setdefault("auto_roles", {})
+        if not isinstance(ar, dict):
+            ar = d["auto_roles"] = {}
+        ar.setdefault(path, {})[role] = target
+        changed[0] = True
+        return True
+    store._update_json(config.MIX_FILE, mut)
+    return changed[0]
+
+
+def apply_upgrades():
+    """One auto-apply pass, on the model-sources thread: heal then upgrade each saved MIX_ROLES role and each blank
+    role whose wrapper default is a versioned id, within the role's own source, only to an id the seam judges
+    servable + healthy (and, for a mix wrapper, present in its yaml while the proxy isn't re-aliasing). Heals first,
+    then upgrades; a reverted or failed pair is never re-applied. Writes MIX_ROLES + mix.json auto_roles/upgrades
+    and bumps `models` once when anything actually applied. Never a request handler or a test run."""
+    if not config.model_auto_apply():
+        return
+    try:
+        wrappers = _cached()
+        cmap = {c["id"]: c for c in catalog(wrappers)}
+        health = model_health(cmap)
+        saved = role_defaults()
+        pinned = _up_pinned_pairs()
+        entries = [plain_entry()] + wrappers
+        changed = False
+        out_roles = dict(saved)
+        for w in entries:
+            entry = wrapper_entry(w["path"]) or w if w["path"] != PLAIN else w
+            if entry.get("kind") not in ("mix", "or-lib", "plain"):
+                continue
+            own = entry.get("role_defaults") or {}
+            for role in entry.get("pickable", ()):
+                cur = saved.get(role) or own.get(role) or ""
+                if not cur or (role, cur) in pinned:
+                    continue
+                src = route_source(entry, cur)
+                if not src:
+                    continue
+                h = health.get((entry["path"], cur)) or {"state": "ok", "cls": None, "bad": 0}
+                tier = tier_of(cur)
+                tier_bad = tier is not None and ROLE_TIER.get(role) not in (None, tier)
+                kind, target, reason = None, None, ""
+                if h.get("state") in ("unroutable", "removed", "suspect", "proxy_stale") or tier_bad:
+                    kind, target, reason = "heal", fallback_for(entry, role, cur, cmap, health), (
+                        "healed: %s (was %s)" % (h.get("state") if not tier_bad else "a " + tier + "-tier model", cur))
+                else:
+                    up = newest_for(entry, role, cur)
+                    if up:
+                        kind, target, reason = "upgrade", up, "newer %s model in your subscription" % src
+                if not kind or not target:
+                    continue
+                if not _applyable(entry, role, cur, target, cmap, health):
+                    continue
+                if _up_record(entry, kind, role, src, cur, target, reason):
+                    changed = True
+                if role in saved:
+                    out_roles[role] = target
+        if out_roles != saved:
+            _rewrite_mix_roles("".join("%s=%s\n" % (r, m) for r, m in out_roles.items()))
+        if changed:
+            _models_bump("apply")
+    except Exception:
+        pass
+
+
+def _first_bad(mid):
+    """The FIRST not_found/guardrail/permission signal for `mid` (from the 24 h api-error rollup or a wrapper-Test
+    probe), or None. One bad signal is enough: a revert fires on the first such error, not the unroutable threshold."""
+    rollup, _ = _apierr_rollup()
+    for r in rollup.get(mid) or ():
+        if isinstance(r, dict) and r.get("cls") in _HR_BAD:
+            return r.get("cls")
+    d = (store._load_json(config.MIX_FILE, {}) or {})
+    probes = d.get("probes") if isinstance(d.get("probes"), dict) else {}
+    for wp in probes.values():
+        if isinstance(wp, dict) and isinstance(wp.get(mid), dict) and wp[mid].get("cls") in _HR_BAD:
+            return wp[mid].get("cls")
+    return None
+
+
+def _revert_on_failure():
+    """Runs after `apply_upgrades` on the same apierr/probe wake: the first bad error recorded for an auto-applied id
+    restores its `from` (or the next fallback for a heal), marks the item failed, and the pair is pinned."""
+    if not config.model_auto_apply():
+        return
+    try:
+        st = upgrade_state()
+        for item in st["items"]:
+            if item.get("state") != "applied":
+                continue
+            to = item.get("to")
+            if not to or not _first_bad(to):
+                continue
+            restore = item.get("from")
+            if item.get("kind") == "heal":
+                entry = wrapper_entry(item.get("scope")) if isinstance(item.get("scope"), str) else None
+                if entry is not None:
+                    nxt = fallback_for(entry, item.get("role"), item.get("from"),
+                                       {c["id"]: c for c in catalog(_cached())})
+                    if nxt and nxt != to:
+                        restore = nxt
+            saved = role_defaults()
+            if item.get("role") in saved and saved[item.get("role")] == to and restore:
+                _rewrite_mix_roles("".join("%s=%s\n" % (r, m if m != to else restore) for r, m in saved.items()))
+            rid = item.get("id")
+
+            def mut(d):
+                up = d.setdefault("upgrades", {})
+                if not isinstance(up, dict):
+                    return False
+                hit = False
+                for i in up.get("items", []):
+                    if isinstance(i, dict) and i.get("id") == rid and i.get("state") == "applied":
+                        i["state"] = "failed"
+                        hit = True
+                if not hit:
+                    return False
+                ar = d.get("auto_roles")
+                if isinstance(ar, dict) and isinstance(ar.get(item.get("scope")), dict):
+                    ar[item["scope"]].pop(item.get("role"), None)
+                return True
+            store._update_json(config.MIX_FILE, mut)
+    except Exception:
+        pass
+
+
+def api_upgrade_action(body):
+    """POST /api/models/upgrades -> (status, body): revert one applied item (restore its `from` for that role and pin
+    the pair) or dismiss (seen = seq). Local, writable, same-site caller already enforced. Never a secret."""
+    if not isinstance(body, dict):
+        return 400, {"error": "bad body: expected a JSON object"}
+    act = body.get("action")
+    st = upgrade_state()
+    if act == "dismiss":
+        def seen_mut(d):
+            up = d.setdefault("upgrades", {})
+            if not isinstance(up, dict):
+                up = d["upgrades"] = {}
+            if up.get("seen") == st["seq"]:
+                return False
+            up["seen"] = st["seq"]
+            return True
+        store._update_json(config.MIX_FILE, seen_mut)
+        _models_bump("dismiss")
+        return 200, {"ok": True, "seen": st["seq"]}
+    if act == "revert":
+        rid = body.get("id")
+        item = next((i for i in st["items"] if i.get("id") == rid), None)
+        if item is None:
+            return 400, {"error": "unknown upgrade id"}
+        if item.get("state") != "applied":
+            return 400, {"error": "that change is not applied"}
+        role, frm = item.get("role"), item.get("from")
+        saved = role_defaults()
+        if role in saved and saved[role] == item.get("to"):
+            _rewrite_mix_roles("".join("%s=%s\n" % (r, m if m != item.get("to") else frm)
+                                       for r, m in saved.items()))
+        def revert_mut(d):
+            up = d.setdefault("upgrades", {})
+            items = [i for i in up.get("items", []) if isinstance(i, dict)]
+            hit = False
+            for i in items:
+                if i.get("id") == rid and i.get("state") == "applied":
+                    i["state"] = "reverted"
+                    hit = True
+            if not hit:
+                return False
+            ar = d.get("auto_roles")
+            if isinstance(ar, dict) and isinstance(ar.get(item.get("scope")), dict):
+                ar[item["scope"]].pop(role, None)
+            return True
+        if store._update_json(config.MIX_FILE, revert_mut):
+            _models_bump("revert")
+            return 200, {"ok": True, "reverted": rid}
+    return 400, {"error": "unknown action"}
+
+
+def sync_all_sources():
+    """The one Config -> Models Sync: refresh every source, then publish the aliases (OpenRouter + Claude, E4) into
+    every scanned mix wrapper. Returns the model_sources body plus a per-wrapper result; a wrapper's refusal is
+    reported per-wrapper, never fatal. The proxy restart stays on the wrapper's next launch (no cycle here)."""
+    sources = model_sources(True)
+    per = {}
+    for w in _cached():
+        if w.get("kind") == "mix" and w.get("config_dir"):
+            try:
+                per[w["path"]] = sync_aliases(w["path"])
+            except ModelError as err:
+                per[w["path"]] = {"error": str(err)}
+    _models_bump("sync")
+    return {"ok": True, "sources": sources["sources"], "wrappers": per}
 
 
 # --------------------------------------------------------------------------------- per-subscription catalog (P0)
@@ -3825,10 +4218,19 @@ def sources_wake(reason):
         pass
 
 
+def _under_test():
+    """The model-sources thread must not auto-apply during a test run (E1: "never a test run"); the functions
+    themselves stay directly callable so the P3 tests exercise them without the background thread racing them."""
+    return "unittest" in sys.modules
+
+
 def _sources_pass():
-    """One model-sources pass. P0 has nothing to compute; later phases (auto-apply, error rollups, proxy auto-cycle)
-    do their work here, driven purely by wakes -- never a timer."""
-    pass
+    """One model-sources pass: P3's auto-apply (heal/upgrade, then revert-on-first-failure). P4's proxy auto-cycle
+    lands here too. Driven purely by wakes, never a timer. The thread skips its pass under a test run."""
+    if _under_test():
+        return
+    apply_upgrades()
+    _revert_on_failure()
 
 
 def _sources_loop():

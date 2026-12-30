@@ -636,12 +636,16 @@ TOPICS = [
              "records what a wrapper Test returned, and uses it to flag unroutable models; "
              "BOB_MODEL_HEALTH=0 switches that off. A broken role takes a same-tier, same-source "
              "fallback at launch and resume (a live check of a mix wrapper's proxy confirms the models "
-             "it actually serves), and an unroutable saved pick is refused with the fallback named. Sync models refreshes "
-             "all sources, and any change is pushed to the page. A wrapper Bob did not create "
+             "it actually serves), and an unroutable saved pick is refused with the fallback named. "
+             "Auto-apply is on by default (BOB_MODEL_AUTO_APPLY=0 turns it off): within each role's own "
+             "source, Bob heals a wrong-tier or unroutable pick and upgrades a saved pick to a strictly "
+             "newer same-family model, shows each change in a banner with Revert, and reverts it "
+             "automatically on the first error the new model returns. Sync models refreshes "
+             "all sources and publishes them into every wrapper's alias block, and any change is pushed to the page. A wrapper Bob did not create "
              "has a collapsed \"Make <name> work in the background\" block with the lines to "
              "add for a hand-typed launch.",
      "settings": ["OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "MIX_WRAPPER", "MIX_MODELS",
-                 "MIX_ROLES"],
+                 "MIX_ROLES", "MODEL_AUTO_APPLY"],
      "see": ["guide:openrouter", "guide:mix-models"]},
     {"id": "config:notifications", "group": "Config", "title": "Config — Notifications",
      "summary": "A local command to run when a long turn finishes.",

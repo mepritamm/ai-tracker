@@ -111,6 +111,14 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("proxy", body)
         self.assertIn("unroutable", body)
 
+    def test_models_topic_mentions_auto_apply_and_revert(self):
+        """P3: the Models topic names the auto-apply switch, the Revert and the one-Sync publish."""
+        topic = next(t for t in help_content.TOPICS if t["id"] == "config:models")
+        body = (topic.get("summary") or "") + " " + (topic.get("body") or "")
+        self.assertIn("BOB_MODEL_AUTO_APPLY", body)
+        self.assertIn("Revert", body)
+        self.assertIn("publishes them into every wrapper", body)
+
     def test_every_editable_key_is_documented(self):
         """Every writable key is named by a topic's settings (or explicitly exempt)."""
         documented = set()
