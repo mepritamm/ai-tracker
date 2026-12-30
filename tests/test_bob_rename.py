@@ -1,14 +1,22 @@
 """The ai-tracker -> bob rename: env fallback, the state migration, and the CLI re-bake."""
+import ast
 import glob
 import hashlib
+import io
 import json
 import os
 import re
 import socket
 import stat
+import sys
 import tempfile
+import tokenize
 import unittest
 from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:                       # direct `python3 tests/test_bob_rename.py`
+    sys.path.insert(0, ROOT)                   # must test this checkout, not an installed bob
 
 from bob import config, gateway, models
 
@@ -199,68 +207,217 @@ class UpgradeCreatedTests(unittest.TestCase):
         self.assertEqual(int(os.stat(self.path).st_mtime), 1000)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class VisibleNameGuardTests(unittest.TestCase):
-    """User-visible text says Bob: no bare old name (whole word, any case)."""
+    """User-visible text says Bob: no bare old name (whole word, any case).
+
+    The whole text of bob/web/** is scanned (comments included — they ship in the
+    served page), plus the server-built pages, Python string literals (docstrings
+    excluded), help_content.py, README outside its Upgrading section, and the
+    tracked skills. Kept forms are exact literals in ALLOW, each with a reason.
+    """
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     BARE = re.compile(r"(?<![\w-])tracker(?![\w-])", re.I)
-    # Kept on purpose (reports/bob-visible-name-sweep.md "Kept"): stored
-    # localStorage keys, the quoted palette id `tracker`, a DOM event name. Hyphen- or
-    # underscore-joined names (ai-tracker, tracker-next, TRACKER_*,
-    # .ai-tracker.bak) never match BARE.
-    KEPT = re.compile(
-        r"(?<![\w-])tracker(?:\.(?:uiState|theme|palette|ui|rail|next)\b"
-        r"|/classic\b|:session-error\b)|(?<=['\"`])tracker(?=['\"`])", re.I)
-    STR = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`')
+    SKILLS = ("bob-gap", "bob-push", "bob-add-contributor", "fix-flags")
+    ALLOW = [
+        # Stored browser keys / DOM contracts — renaming loses user state.
+        ("tracker.uiState", "localStorage key: the whole UI state"),
+        ("tracker.theme", "localStorage key read by the pre-paint head script"),
+        ("tracker.palette", "localStorage key: the palette id"),
+        ("tracker.ui", "legacy localStorage key, read once for migration"),
+        ("tracker.rail.mode", "localStorage key: the session rail mode"),
+        ("tracker.rail", "legacy rail key read for migration"),
+        ("tracker.next.seen", "localStorage first-run flag"),
+        ("tracker:session-error", "DOM CustomEvent name (internal contract)"),
+        # The palette id `tracker` (display name Bob) — exact contexts only.
+        ('id = "tracker"', "palette id default (ui.js)"),
+        ('id === "tracker"', "palette id comparison (ui.js)"),
+        ('return id || "tracker"', "palette id fallback (ui.js)"),
+        ('{ id: "tracker", name: "Bob"', "palette id/name pair (ui.js)"),
+        ("paletteApi.current() : 'tracker'", "palette id fallback (ext_cr_dialogs.js)"),
+        ("p!=='tracker'", "pre-paint palette id comparison (index.html)"),
+        ("`tracker` is the default", "palette id comment (ext_cr_dialogs.js)"),
+        ('bg_parity === "tracker"', "server enum value, never shown (ext_models.js)"),
+        # Terminal sequence tracker — a different meaning, not the app.
+        ("seq tracker", "terminal sequence tracker, not the app"),
+        ("stops the tracker from suppressing", "seq-tracker comment (ext_vt.js)"),
+        ("tracker alone", "seq-tracker comment (ext_vt.js)"),
+        # Python internals and on-disk contracts.
+        ('else "tracker") if kind == "mix"', "bg_parity enum (models.py)"),
+        ('bg_parity") == "tracker"', "bg_parity enum comparison (models.py)"),
+        ("edit in the tracker", "FENCE_BEGIN on-disk contract (models.py)"),
+        ("AI Session Tracker", "old standalone bundle header detection (rename_sweep.py)"),
+        ("tracker.py", "pre-rename standalone filename / item id (rename_sweep.py)"),
+        (r"(?<![\w-])tracker", "rename_sweep.py bare-name regex literal"),
+        ("tracker(?=['\"`])", "rename_sweep.py quoted-id regex literal"),
+        # README / skills: stored palette id and the name-check wording.
+        ("`tracker` | `classic`", "README palette id"),
+        ("`tracker` (shown as", "README: palette id shown as Bob"),
+        ("tracker/classic", "README layout: palette id path"),
+        ("`tracker` and `classic`", "bob-gap palette ids"),
+        ("bare 'tracker' included", "bob-gap name-check wording"),
+        ("grep -niwE 'tracker|aitracker'", "bob-gap name-check command"),
+        ("`tracker` palette key", "bob-gap compatibility literal"),
+        # Generic English, not the product name.
+        ("issue tracker", "generic noun, not the app"),
+    ]
+    def _allowed_spans(self, text):
+        spans = []
+        for literal, _why in self.ALLOW:
+            start = 0
+            while True:
+                i = text.find(literal, start)
+                if i < 0:
+                    break
+                spans.append((i, i + len(literal)))
+                start = i + 1
+        return spans
+
+    @staticmethod
+    def _covered(start, end, spans):
+        return any(a <= start and end <= b for a, b in spans)
 
     def _bad(self, text):
-        return bool(self.BARE.search(self.KEPT.sub("", text)))
+        spans = self._allowed_spans(text)
+        return any(not self._covered(m.start(), m.end(), spans)
+                   for m in self.BARE.finditer(text))
 
-    def _js_hits(self, path):
+    def _hits_text(self, text, label, skip_lines=()):
+        spans = self._allowed_spans(text)
+        lines = text.split("\n")
+        out = []
+        for m in self.BARE.finditer(text):
+            if self._covered(m.start(), m.end(), spans):
+                continue
+            line = text.count("\n", 0, m.start()) + 1
+            if line in skip_lines:
+                continue
+            out.append("%s:%d %s" % (label, line, lines[line - 1].strip()[:100]))
+        return out
+
+    def _file_hits(self, path, label=None):
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-        text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"),
-                      text, flags=re.S)
-        for n, line in enumerate(text.split("\n"), 1):
-            if line.lstrip().startswith("//"):
-                continue
-            for m in self.STR.finditer(line):
-                if self._bad(m.group(0)):
-                    yield "%s:%d %s" % (os.path.relpath(path, self.ROOT), n,
-                                        m.group(0)[:80])
+        return self._hits_text(text, label or os.path.relpath(path, self.ROOT))
 
-    def _line_hits(self, path, skip_section=None):
+    def _web_hits(self):
+        out = []
+        web = os.path.join(self.ROOT, "bob", "web")
+        for dirpath, _dirs, names in os.walk(web):
+            for name in sorted(names):
+                if name.endswith((".js", ".css", ".html")):
+                    out.extend(self._file_hits(os.path.join(dirpath, name)))
+        return out
+
+    def _served_hits(self):
+        from bob import deeplink, page
+        from bob.server import login_page
+        out = []
+        for label, text in (("page.build_page()", page.build_page()),
+                            ("server.login_page()", login_page()),
+                            ("deeplink.error_page()", deeplink.error_page("DL-ROUTE"))):
+            out.extend(self._hits_text(text, label))
+        return out
+
+    def _py_file_hits(self, path):
         with open(path, encoding="utf-8") as fh:
-            lines = fh.read().split("\n")
-        inside = False
-        for n, line in enumerate(lines, 1):
-            if skip_section and line.startswith("#"):
-                inside = line.strip() == skip_section
-            if inside:
+            src = fh.read()
+        rel = os.path.relpath(path, self.ROOT)
+        try:
+            tree = ast.parse(src)
+            tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
+        except (SyntaxError, tokenize.TokenError):
+            return []
+        doc_lines = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                body = getattr(node, "body", None)
+                if (body and isinstance(body[0], ast.Expr)
+                        and isinstance(getattr(body[0], "value", None), ast.Constant)
+                        and isinstance(body[0].value.value, str)):
+                    doc = body[0].value
+                    doc_lines.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
+        offsets, pos = [], 0
+        for line in src.splitlines(keepends=True):
+            offsets.append(pos)
+            pos += len(line)
+        spans = self._allowed_spans(src)
+        out = []
+        for tok in tokens:
+            if tok.type != tokenize.STRING or tok.start[0] in doc_lines:
                 continue
-            if self._bad(line):
-                yield "%s:%d %s" % (os.path.relpath(path, self.ROOT), n,
-                                    line.strip()[:80])
+            base = offsets[tok.start[0] - 1] + tok.start[1]
+            for m in self.BARE.finditer(tok.string):
+                if self._covered(base + m.start(), base + m.end(), spans):
+                    continue
+                out.append("%s:%d %s" % (rel, tok.start[0], tok.string[:100]))
+        return out
+
+    def _doc_hits(self):
+        out = [self._file_hits(os.path.join(self.ROOT, "bob", "help_content.py"))]
+        readme = os.path.join(self.ROOT, "README.md")
+        with open(readme, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+        skip, inside = set(), False
+        for n, line in enumerate(lines, 1):
+            if line.startswith("#"):
+                inside = line.strip() == "### Upgrading from ai-tracker"
+            if inside:
+                skip.add(n)
+        out.append(self._hits_text("\n".join(lines), "README.md", skip))
+        for skill in self.SKILLS:
+            path = os.path.join(self.ROOT, ".claude", "skills", skill, "SKILL.md")
+            if os.path.isfile(path):
+                out.append(self._file_hits(path))
+        return [hit for group in out for hit in group]
 
     def hits(self):
-        out = []
-        for path in sorted(glob.glob(os.path.join(self.ROOT, "bob", "web", "*.js"))):
-            out.extend(self._js_hits(path))
-        for rel in ("bob/web/index.html", "bob/help_content.py"):
-            out.extend(self._line_hits(os.path.join(self.ROOT, rel)))
-        out.extend(self._line_hits(os.path.join(self.ROOT, "README.md"),
-                                   skip_section="### Upgrading from ai-tracker"))
+        out = self._web_hits()
+        out.extend(self._served_hits())
+        for path in sorted(glob.glob(os.path.join(self.ROOT, "bob", "**", "*.py"),
+                                     recursive=True)):
+            out.extend(self._py_file_hits(path))
+        out.extend(self._doc_hits())
         return out
 
     def test_no_bare_old_name_in_user_visible_text(self):
         self.assertEqual(self.hits(), [])
 
+    def test_app_js_sets_the_bob_tab_title(self):
+        path = os.path.join(self.ROOT, "bob", "web", "app.js")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('document.title=title+" · Bob"', text)
+        self.assertIn('document.title="Bob - The Builder"', text)
+        self.assertNotIn("· tracker", text)
+
     def test_guard_catches_a_bare_mention(self):
         self.assertTrue(self._bad('" · tracker"'))
         self.assertTrue(self._bad("open the Tracker"))
-        for kept in ("'tracker'", "tracker.theme", "ai-tracker", "TRACKER_AUTH",
-                     "tracker-next", ".ai-tracker.bak", "tracker/classic"):
+        self.assertTrue(self._bad('document.title = "Tracker"'))
+        self.assertTrue(self._bad("x = `<h2>Tracker settings</h2>`;"))
+        for kept in ("'tracker.theme'", "tracker.uiState", "ai-tracker", "TRACKER_AUTH",
+                     "tracker-next", ".ai-tracker.bak", "tracker/classic",
+                     "tracker:session-error", 'bg_parity === "tracker"',
+                     'id = "tracker"', "issue tracker", "seq tracker"):
             self.assertFalse(self._bad(kept), kept)
+
+    def test_guard_catches_a_planted_mention_deep_in_a_js_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "deep.js")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("// see web/*.js — a // comment must not open a block comment\n")
+                fh.write("var kept = 'tracker.theme';\n")
+                fh.write("var generic = 'issue tracker';\n")
+                fh.write("/* ordinary comment */\n")
+                for _ in range(750):
+                    fh.write("// padding\n")
+                fh.write('el.title = "Open in the tracker";\n')
+            with open(path, encoding="utf-8") as fh:
+                hits = self._hits_text(fh.read(), "deep.js")
+        self.assertEqual(len(hits), 1, hits)
+        self.assertIn("Open in the tracker", hits[0])
+        self.assertGreater(int(hits[0].split(":")[1].split()[0]), 700)
+
+
+if __name__ == "__main__":
+    unittest.main()

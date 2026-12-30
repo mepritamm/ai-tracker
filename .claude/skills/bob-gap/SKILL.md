@@ -248,10 +248,10 @@ latest `personal/main` (rebase a solo branch, merge a shared one), re-run `make 
   `help_content.py`, the `help_state.py` checks when setup state changes, and the help drift tests in the
   same change. Help text is built-in only: never editable in the app, with no override file or route.
 - **User-facing text uses the current name — Bob.** Anything a gap adds that a person reads (UI strings,
-  Help/Setup text, README, log messages) says "Bob", never the old name or the word "tracker". Check with
-  `grep -niE 'tracker|aitracker'` over the changed files; only code identifiers and the compatibility literals
-  (`TRACKER_*` env fallback, `# >>> ai-tracker aliases` fence, `.ai-tracker.bak`, `TRACKER_LINE_PREFIX`, the
-  `ai-tracker` command alias, the `tracker` palette key) may remain.
+  Help/Setup text, README, log messages) says "Bob", never the old name. The check is whole-word, any case,
+  bare 'tracker' included: `grep -niwE 'tracker|aitracker'` over the changed files; only code identifiers and
+  the compatibility literals (`TRACKER_*` env fallback, `# >>> ai-tracker aliases` fence, `.ai-tracker.bak`,
+  `TRACKER_LINE_PREFIX`, the `ai-tracker` command alias, the `tracker` palette key) may remain.
 - **No host gating for recorded user-data.** Flags/rename/pin/notes (anything landing in the app's JSON)
   must work from a remote host on every viewport — never gate a control by `location.hostname`.
 - **Restart to see UI/parse changes.** Only the JSON data files (`flags.json`/`titles.json`/`pins.json`/

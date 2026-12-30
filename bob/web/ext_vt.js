@@ -4362,7 +4362,7 @@
   // document.body) — see buildOverlay(mount) above. =====
   // The standalone tab's own document.title, set once by bootStandalone() below and RE-ASSERTED
   // from render() on every poll. app.js's own render() unconditionally does
-  // `document.title = title + " · tracker"` from the polled session (app.js ~1098), and it keeps
+  // `document.title = title + " · Bob"` from the polled session (app.js ~1597), and it keeps
   // polling in this tab too -- so a title written only at boot is clobbered ~2s later and every
   // ⤢-opened tab ends up wearing the sidebar session's name instead of its own. EXT hooks run at
   // the very END of that same render (app.js ~1330), so this re-assert is the last write of each

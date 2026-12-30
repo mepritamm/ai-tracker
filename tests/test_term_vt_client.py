@@ -1964,7 +1964,7 @@ class TestTerminalModalTitleIsUppercase(unittest.TestCase):
         self.assertIn("t && String(t.tty)", final)
 
     def test_standalone_title_survives_app_js_own_two_second_retitle(self):
-        # app.js's render() does `document.title = title + " · tracker"` on EVERY poll, and it
+        # app.js's render() does `document.title = title + " · Bob"` on EVERY poll, and it
         # keeps polling in the standalone tab -- so a title written only at boot is clobbered
         # seconds later (observed live before this assertion existed). ext_vt.js's own render
         # hook, which app.js calls at the END of that same render, must re-assert it.

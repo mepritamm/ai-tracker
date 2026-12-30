@@ -1,9 +1,9 @@
 ---
 name: fix-flags
-description: Debug and fix issues the user raised live via the 🚩 Flag button in the Claude Code session tracker app (bob.py). Use when the user says "fix the flags", "resolve the open flags", "debug my flags", or after they flag an issue/gap in the tracker UI.
+description: Debug and fix issues the user raised live via the 🚩 Flag button in Bob, the Claude Code session dashboard (the `bob/` package). Use when the user says "fix the flags", "resolve the open flags", "debug my flags", or after they flag an issue/gap in the Bob UI.
 ---
 
-# Fix tracker flags
+# Fix Bob flags
 
 Resolve the open issues the user raised with the 🚩 Flag button in Bob. Flags live in `bob/flags.json`; each is `{id, session, project, note, context, ts, resolved}`. The fix is almost always in the `bob/` package or in how it parses `~/.claude/projects/*/*.jsonl`.
 

@@ -9,7 +9,7 @@ Usage:
   resolve.py selfcheck         # self-test
 
 Locates flags.json from $FLAGS_FILE, then ./flags.json, then the
-claude-tracker project root relative to this script. Link errors live in
+bob project root relative to this script. Link errors live in
 bob/deeplink_errors.json, falling back to the pre-rename aitracker/ path
 ($DEEPLINK_ERRORS_FILE overrides).
 """

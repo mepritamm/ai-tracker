@@ -116,13 +116,13 @@ try:
 except Exception as e:
     code = getattr(e, "code", None)
     if code == 401:
-        _note("%s: 401 from %s — the tracker wants a login and this hook has no usable "
-              "credential. Restart the tracker so it republishes bob/token, or set "
+        _note("%s: 401 from %s — Bob wants a login and this hook has no usable "
+              "credential. Restart Bob so it republishes bob/token, or set "
               "BOB_AUTH for the hook." % (event, url))
     elif code:
         _note("%s: HTTP %s from %s" % (event, code, url))
     else:
-        _note("%s: cannot reach %s (%s) — is the tracker running, and is bob/port "
+        _note("%s: cannot reach %s (%s) — is Bob running, and is bob/port "
               "current?" % (event, url, e))
     sys.exit(0)
 

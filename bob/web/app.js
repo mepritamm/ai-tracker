@@ -1332,7 +1332,7 @@ function renderForkLinks(d){
 
 // title-local-only nudge (model-update-nudge sibling gap-close): server owns the
 // policy (meta.title_local_only/meta.title_claude) -- this only renders it. A
-// rename made in the tracker while no Claude CLI was attached (or on a tool with
+// rename made in Bob while no Claude CLI was attached (or on a tool with
 // no rename channel at all, e.g. Auggie) never reaches the tool's own session
 // name; this says so and how to fix it. Same localStorage key prefix as Control
 // Room's ext_cr_detail.js paintTitleNote(), so dismissing in one view dismisses

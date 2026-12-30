@@ -1998,7 +1998,7 @@
         });
       })(true);
     }
-    // Saving a key reboots every running wrapper proxy (they hold the old one): name each, with its port and live tracker
+    // Saving a key reboots every running wrapper proxy (they hold the old one): name each, with its port and live Bob
     // panes, from GET /api/models; OK sends restart_proxies, Cancel saves nothing. No running proxy = no popup.
     function restartPopup(models) {
       var ws = (models && models.wrappers) || [], names = [], orLive = 0;
@@ -2158,7 +2158,7 @@
     // Header subtitle: 5c gives Config the real server address (its mock shows
     // "localhost:8790") — not "bob". The honest source for that on THIS page
     // is the page's own location, not a guessed/invented config field or a request:
-    // this dialog is always served BY the tracker it's showing settings for, so
+    // this dialog is always served BY Bob, the app it's showing settings for, so
     // location.host already IS that address.
     var subtitle = (window.location && window.location.host) || '';
     var chrome = buildChrome('config', 'Config', 'gear', subtitle, true);

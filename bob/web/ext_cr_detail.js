@@ -1385,7 +1385,7 @@
   }
 
   // title-local-only nudge: server owns the policy (meta.title_local_only /
-  // meta.title_claude) — this only renders it. A rename made in the tracker while
+  // meta.title_claude) — this only renders it. A rename made in Bob while
   // no Claude CLI was attached (or on a tool with no rename channel at all, e.g.
   // Auggie) never reaches the tool's own session name; this tells the user so and
   // how to fix it. Dismissal is keyed by session id + current title in

@@ -988,19 +988,70 @@ class RenameSweepTests(unittest.TestCase):
         write(md, "ok\nrestart the Tracker after edits\nsee bob-gap\n"
                   "keep TRACKER_AUTH, tracker.theme and .ai-tracker.bak\n")
         prof = os.path.join(r.home, ".zshrc")
-        write(prof, "export GH_TOKEN=ghp_abcdef1234567890ABCDEFxyz # tracker\n")
+        write(prof, "export GH_TOKEN=ghp_abcdef1234567890ABCDEFxyz # tracker\n"
+                    "alias db='mysql -u tracker -pS3cretPw1'\n")
         before = (_snapshot_path(md), _snapshot_path(prof))
         report = self.check(r)
         bare = [i for i in report["items"] if i["id"].startswith("bare-name:")]
         self.assertEqual(sorted(i["id"] for i in bare),
-                         sorted(["bare-name:%s:2" % md, "bare-name:%s:1" % prof]))
+                         sorted(["bare-name:%s:2" % md,
+                                 "bare-name:%s:1" % prof,
+                                 "bare-name:%s:2" % prof]))
         it = _item(report, "bare-name:%s:2" % md, "user")
         self.assertEqual(it["lines"], [2])
-        self.assertIn("CLAUDE.md:2", it["title"])
-        self.assertIn("restart the Tracker after edits", it["title"])
+        self.assertEqual(it["title"], "CLAUDE.md:2 mentions the old name")
+        self.assertNotIn("restart the", json.dumps(report))
         self.assertNotIn("ghp_abcdef1234567890ABCDEFxyz", json.dumps(report))
+        self.assertNotIn("S3cretPw1", json.dumps(report))
         self.sweep(r, report)
         self.assertEqual((_snapshot_path(md), _snapshot_path(prof)), before)
+
+    def test_bare_name_does_not_starve_launch_json(self):
+        r = self.roots("user-bare-budget")
+        rules = os.path.join(r.home, ".claude", "rules")
+        os.makedirs(rules, exist_ok=True)
+        blob = "x" * (200 * 1024)
+        for n in range(6):
+            write(os.path.join(rules, "r%d.md" % n), blob)
+        path = os.path.join(r.repo, ".claude", "launch.json")
+        write(path, '{"module": "aitracker.server"}')
+        item = _item(self.check(r), "launch-json:.claude/launch.json", "user")
+        self.assertIn("aitracker", item["command"])
+
+    def test_bare_old_name_in_repo_launch_json_is_reported_not_edited(self):
+        r = self.roots("user-bare-launch")
+        path = os.path.join(r.repo, ".claude", "launch.json")
+        write(path, '{"name": "tracker", "module": "bob.server"}')
+        before = _snapshot_path(path)
+        report = self.check(r)
+        item = _item(report, "bare-name:%s:1" % path, "user")
+        self.assertEqual(item["title"],
+                         ".claude/launch.json:1 mentions the old name")
+        self.sweep(r, report)
+        self.assertEqual(_snapshot_path(path), before)
+
+    def test_bare_old_name_in_rules_file_is_reported(self):
+        r = self.roots("user-bare-rules")
+        rules = os.path.join(r.home, ".claude", "rules")
+        os.makedirs(rules, exist_ok=True)
+        path = os.path.join(rules, "x.md")
+        write(path, "the tracker\n")
+        item = _item(self.check(r), "bare-name:%s:1" % path, "user")
+        self.assertEqual(item["title"], "x.md:1 mentions the old name")
+
+    def test_bare_old_name_in_git_config_is_reported(self):
+        r = self.roots("user-bare-git")
+        cfg = os.path.join(r.repo, ".git", "config")
+        write(cfg, '[remote "tracker"]\n')
+        item = _item(self.check(r), "bare-name:%s:1" % cfg, "user")
+        self.assertEqual(item["title"], ".git/config:1 mentions the old name")
+
+    def test_bare_old_name_skill_dir_is_reported(self):
+        r = self.roots("user-bare-skill")
+        path = os.path.join(r.home, ".claude", "skills", "tracker")
+        os.makedirs(path)
+        item = _item(self.check(r), "bare-name:" + path, "user")
+        self.assertEqual(item["title"], "skill folder tracker uses the old name")
 
     def test_user_git_remote_and_linked_worktree(self):
         r = self.roots("user-git")
@@ -1040,6 +1091,8 @@ class RenameSweepTests(unittest.TestCase):
         item = _item(self.check(r), "launch-json:.claude/launch.json", "user")
         self.assertIn("aitracker", item["command"])
         self.assertIn("bob", item["command"])
+        self.assertIn(r"s/\baitracker\b/bob/g", item["command"])
+        self.assertNotIn("\x08", item["command"])
         self.assertEqual(_snapshot_path(path), before)
 
     def test_user_uv_tool_uses_temp_root(self):

@@ -259,6 +259,16 @@ def _read_text(path, budget, limit=256 * 1024, follow=False):
     return data.decode("utf-8", "replace")
 
 
+def _read_text_once(path, roots):
+    """Per-check text memo: a file read once is not charged to the run budget twice."""
+    texts = getattr(roots, "_texts", None)
+    if texts is None:
+        texts = roots._texts = {}
+    if path not in texts:
+        texts[path] = _read_text(path, _budget(roots), follow=True)
+    return texts[path]
+
+
 def _parent_real(path, roots):
     """True when the file's directory is not reached through a symlinked parent."""
     parent = os.path.dirname(path)
@@ -773,7 +783,7 @@ def _c_wrapper_keycmd(roots):
         out.append(_item("wrapper-edited:" + path, "user",
                          "wrapper names the old config path", path, required=True,
                          fix={"dialog": "Models"}, lines=[line],
-                         reason="not a tracker-managed wrapper"))
+                         reason="not a Bob-managed wrapper"))
     return out
 
 
@@ -962,7 +972,7 @@ def _c_claude_md(roots):
     out = []
     edited = _edited_paths(roots)
     for path in paths:
-        text = _read_text(path, _budget(roots), follow=True)
+        text = _read_text_once(path, roots)
         if text is None:
             continue
         lines = [n for n, line in enumerate(text.splitlines(), 1)
@@ -1013,7 +1023,7 @@ def _c_shell_profile(roots):
     texts = {}
     for rel in _PROFILE_FILES:
         path = os.path.join(roots.home, rel)
-        text = _read_text(path, _budget(roots), follow=True)
+        text = _read_text_once(path, roots)
         if text is not None:
             texts[rel] = (path, text)
     # Pass 1: a name used outside its export line in ANY profile must not be
@@ -1174,7 +1184,7 @@ def _c_git_remote(roots):
     cfg = _git_config_path(roots)
     if not cfg:
         return []
-    text = _read_text(cfg, _budget(roots), follow=True)
+    text = _read_text_once(cfg, roots)
     if text is None:
         return []
     out = []
@@ -1226,26 +1236,11 @@ _BARE_RE = re.compile(r"(?<![\w-])tracker(?![\w-])", re.I)
 _BARE_KEPT_RE = re.compile(
     r"(?<![\w-])tracker(?:\.(?:uiState|theme|palette|ui|rail|next)\b|/classic\b"
     r"|:session-error\b)", re.I)
-_SECRET_KV_RE = re.compile(
-    r"(?i)\b(\w*(?:token|secret|passw(?:or)?d|api_?key|auth|key))(\s*[=:]\s*)(\S+)")
-_SECRET_LONG_RE = re.compile(
-    r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{24,}(?![\w-])")
 _BARE_MAX = 50
-_SNIPPET = 80
 
 
 def _bare_hit(line):
     return bool(_BARE_RE.search(_BARE_KEPT_RE.sub("", line)))
-
-
-def _snippet(line):
-    """The line's first ~80 chars with anything secret-shaped removed."""
-    s = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]*@", r"\1", line)
-    s = _SECRET_KV_RE.sub(lambda m: m.group(1) + m.group(2) + "…", s)
-    s = _SECRET_LONG_RE.sub("…", s)
-    s = "".join(c if c.isprintable() else " " for c in s)
-    s = " ".join(s.split())
-    return s if len(s) <= _SNIPPET else s[:_SNIPPET - 1] + "…"
 
 
 def _bare_paths(roots):
@@ -1261,6 +1256,7 @@ def _bare_paths(roots):
         cfg = _git_config_path(roots)
         if cfg:
             paths.append(cfg)
+        paths.append(os.path.join(roots.repo, ".claude", "launch.json"))
     return paths
 
 
@@ -1269,7 +1265,9 @@ def _c_bare_name(roots):
     """Report-only: lines in the user's own files that still say the old name."""
     out = []
     repo = os.path.realpath(roots.repo)
-    cfg = _git_config_path(roots) if _repo_item_ok(roots) else None
+    repo_ok = _repo_item_ok(roots)
+    cfg = _git_config_path(roots) if repo_ok else None
+    launch = os.path.join(roots.repo, ".claude", "launch.json") if repo_ok else None
     base = os.path.join(roots.home, ".claude", "skills")
     try:
         skill_names = sorted(os.listdir(base))
@@ -1279,25 +1277,31 @@ def _c_bare_name(roots):
         if _bare_hit(name) and len(out) < _BARE_MAX:
             path = os.path.join(base, name)
             out.append(_item("bare-name:" + path, "user",
-                             "skill folder %s uses the old name" % _snippet(name),
+                             "skill folder %s uses the old name" % name,
                              path, command="ls -la %s" % shlex.quote(path),
                              reason="rename it by hand if it means Bob"))
     for path in _bare_paths(roots):
         if len(out) >= _BARE_MAX:
             break
         real = os.path.realpath(path)
-        if path != cfg and (real == repo or real.startswith(repo + os.sep)):
+        if path not in (cfg, launch) and (real == repo
+                                          or real.startswith(repo + os.sep)):
             continue                      # never Bob's own source tree
-        text = _read_text(path, _budget(roots), follow=True)
+        text = _read_text_once(path, roots)
         if text is None:
             continue
-        short = os.path.basename(path) if path != cfg else ".git/config"
+        if path == cfg:
+            short = ".git/config"
+        elif path == launch:
+            short = ".claude/launch.json"
+        else:
+            short = os.path.basename(path)
         for n, line in enumerate(text.splitlines(), 1):
             if not _bare_hit(line):
                 continue
             out.append(_item(
                 "bare-name:%s:%d" % (path, n), "user",
-                "%s:%d mentions the old name: %s" % (short, n, _snippet(line)),
+                "%s:%d mentions the old name" % (short, n),
                 path, command="sed -n '%dp' %s" % (n, shlex.quote(path)),
                 lines=[n], reason="edit it by hand if it means Bob"))
             if len(out) >= _BARE_MAX:
@@ -1310,10 +1314,10 @@ def _c_launch_json(roots):
     if not _repo_item_ok(roots):
         return []
     path = os.path.join(roots.repo, ".claude", "launch.json")
-    text = _read_text(path, _budget(roots), follow=True)
+    text = _read_text_once(path, roots)
     if text is None or not re.search(r"\baitracker\b", text):
         return []
-    cmd = "perl -pi.bob-bak -e 's/\baitracker\b/bob/g' %s" % shlex.quote(path)
+    cmd = r"perl -pi.bob-bak -e 's/\baitracker\b/bob/g' " + shlex.quote(path)
     return [_item("launch-json:.claude/launch.json", "user",
                   "launch.json imports the old module", path, command=cmd,
                   reason="point it at bob.server")]
@@ -1442,6 +1446,7 @@ def check(roots):
         return {"v": SWEEP_VERSION, "at": time.time(), "items": [],
                 "counts": {c: 0 for c in CLASSES}, "required": 0}
     roots._read_budget = [_READ_BUDGET]
+    roots._texts = {}
     try:
         swept = _load_swept(roots)
     except Exception:

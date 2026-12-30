@@ -107,8 +107,9 @@ class TestAliases(_Sync):
                     models.sync_aliases(p)
         orp = self.wrapper("claude-or", OR_TEXT)
         models.discover(refresh=True, wait=True)
-        with self.assertRaises(models.ModelError):
+        with self.assertRaises(models.ModelError) as cm:
             models.sync_aliases(orp)
+        self.assertIn("Bob can sync", str(cm.exception))
         real = os.path.join(self.tmp, "real.yaml")
         shutil.move(self.ypath, real)
         os.symlink(real, self.ypath)

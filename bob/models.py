@@ -2112,7 +2112,7 @@ def sync_aliases(path):
         raise ModelError("unknown wrapper (not found by the scan; Refresh in Config → Models)")
     entry = wrapper_entry(path)
     if entry is None or entry["kind"] != "mix" or not entry["config_dir"]:
-        raise ModelError("%s has no LiteLLM config the tracker can sync" % os.path.basename(path))
+        raise ModelError("%s has no LiteLLM config Bob can sync" % os.path.basename(path))
     if KEY_LISTING_REQUIRED and not _listing()[1]:     # never shrink the fence to the unknown-listing catalog
         raise ModelError("Your OpenRouter key's model list isn't loaded yet — the alias block is left as it is")
     yp = os.path.join(entry["config_dir"], "litellm.yaml")
