@@ -24,6 +24,28 @@ DEFAULT_LIST_LIMIT = 200
 _LAST_FS_COUNT = 0
 
 
+def _project_files(pattern="*.jsonl"):
+    """Every transcript path, one per real file.
+
+    After the checkout-folder rename ``~/.claude/projects`` holds the real slug
+    directory under its new name and the old name as a symlink to it. A plain glob
+    would list every session twice; dedupe by realpath so the real directory wins
+    (the first spelling glob returns) and a session is never shown twice.
+    """
+    seen = set()
+    out = []
+    for path in glob.glob(os.path.join(config.PROJECTS, "*", pattern)):
+        try:
+            key = os.path.realpath(path)
+        except OSError:
+            key = path
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(path)
+    return out
+
+
 _MCP_TYPES = ("stdio", "http", "sse", "ws", "sse-ide", "ws-ide")
 _MCP_AUTH_STUBS = ("authenticate", "complete_authentication")
 _MCP_CFG_MAX = 8 << 20
@@ -286,7 +308,7 @@ def find_session(sid):
     sid = safe_path_component(sid)
     if sid is None:
         return None
-    hits = glob.glob(os.path.join(config.PROJECTS, "*", sid + ".jsonl"))
+    hits = _project_files(sid + ".jsonl")
     return hits[0] if hits else None
 
 
@@ -980,7 +1002,7 @@ def newest_session_in_cwd(cwd, after_ts, exclude=()):
     exception."""
     try:
         best_id, best_first = "", -1.0
-        for f in glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl")):
+        for f in _project_files():
             try:
                 mt = os.path.getmtime(f)
             except OSError:
@@ -1821,7 +1843,7 @@ def _session_files():
     the wrapper-label cache's cwds scan so they can never disagree about which
     files exist or in what order.
     """
-    fs = glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))
+    fs = _project_files()
     fs.sort(key=_mtime0, reverse=True)
     return fs
 
@@ -2166,7 +2188,7 @@ def search_sessions(q, limit=500):
         return []
     terms = ql.split()                       # keyword search: every word must be present
     titles = load_titles()
-    fs = glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))
+    fs = _project_files()
     fs.sort(key=_mtime0, reverse=True)
     counts = Counter(os.path.basename(f) for f in fs)
     def with_duplicates(paths, cap):
@@ -4173,7 +4195,7 @@ class ClaudeProvider(Provider):
 
     def cwds(self):
         # first cwd of EVERY transcript (no 200-row limit); _session_meta is mtime-cached
-        fs = glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))
+        fs = _project_files()
         return {_session_meta(f).get("cwd") or "" for f in fs} - {""}
 
     def parse(self, sid):
@@ -4206,7 +4228,7 @@ class ClaudeProvider(Provider):
 
     def index_docs(self):
         return [(os.path.basename(path)[:-6], path)
-                for path in glob.glob(os.path.join(config.PROJECTS, "*", "*.jsonl"))]
+                for path in _project_files()]
 
     def index_text(self, path, offset, ino, max_bytes, deadline):
         with open(path, "rb") as fh:

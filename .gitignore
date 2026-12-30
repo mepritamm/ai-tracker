@@ -23,6 +23,7 @@ bob/last_terms.json
 bob/last_terms.json.lock
 bob/last_login.json
 bob/rename_sweep.json
+bob/folder_rename.json
 bob/service_watch.json
 bob/last_login.json.lock
 bob/mix.json

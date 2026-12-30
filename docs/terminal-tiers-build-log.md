@@ -196,7 +196,7 @@ reviewer would have been disproportionate here.
 
 ## PR mechanics decided
 
-Remotes confirmed: `personal` (git@github-personal:mepritamm/bob.git) and the former work-org remote
+Remotes confirmed: `personal` (git@github-personal:mepritamm/bobthebuilder.git) and the former work-org remote
 (archived — **skipping**, per the standing note).
 
 Branches are auto-named `worktree-agent-<id>`, which is unreadable in a PR list. Rather than
@@ -256,7 +256,7 @@ with that password can `cat ~/.ssh/id_rsa`. Neither tier is wrong on its own; th
 **Branches are pushed. PRs are not created, and I cannot create them.**
 
 Both credentials available to this session resolve to `pmondal_work`, an **Enterprise Managed
-User**, which GitHub refuses to let open a PR on the personal `mepritamm/bob`:
+User**, which GitHub refuses to let open a PR on the personal `mepritamm/bobthebuilder`:
 
     GraphQL: Unauthorized: As an Enterprise Managed User, you cannot access this content
     (createPullRequest)
@@ -507,7 +507,7 @@ The suites were not wrong; they tested what was written. The adversarial passes 
 
 1. **PR creation.** Both available credentials (`gh` keyring and another local tool's `.env`) resolve to
    `pmondal_work`, an Enterprise Managed User GitHub forbids from opening PRs on
-   `mepritamm/bob`. Authorize a `mepritamm` token and this finishes in one step.
+   `mepritamm/bobthebuilder`. Authorize a `mepritamm` token and this finishes in one step.
 2. **Overrule candidates:** assumptions 6, 7, 8 above.
 3. **Tier 3.** Held. Do not build against §5 rule 4 — see the ERRATA in `terminal-tiers-plan.md`.
 4. **Recon A's liveness gap** — `/api/list` ships no server clock, so sidebar and detail disagree

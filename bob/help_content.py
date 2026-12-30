@@ -877,10 +877,17 @@ GUIDES = [
                   "re-registers the background service under its new name. After each "
                   "update the check also lists, in Setup status, any line in your own files "
                   "(CLAUDE.md, rules, shell profiles, git config) that still uses the old "
-                  "name, with its file and line; those lines are never edited for you."},
+                  "name, with its file and line; those lines are never edited for you. "
+                  "The first start also moves the checkout folder to bobthebuilder and "
+                  "leaves a link at the old path."},
          {"id": "rename", "title": "Old-name leftovers are cleaned up", "check": ("health", "rename"),
           "optional": True,
           "body": "After the rename, Bob removes its own old files and lists the ones only you can change, with the command to run."},
+         {"id": "folder-rename", "title": "The checkout folder is bobthebuilder",
+          "check": ("health", "folder-rename"), "optional": True,
+          "body": "On the first start after this update, Bob moves the checkout folder to "
+                  "bobthebuilder and leaves the old path as a link. If the row shows a "
+                  "command, run it to finish the move by hand."},
          {"id": "claude", "title": "Claude Code is current", "check": ("health", "claude-version"),
           "goto": ["Agents", "blk:agent-claude"], "optional": True,
           "body": "Doctor and upgrade are in Config → Agents."},

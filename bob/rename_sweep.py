@@ -17,6 +17,7 @@ numbers, key names and counts only.
 """
 import fnmatch
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -463,9 +464,32 @@ def _first_line(text, needles):
     return None
 
 
+def _folder_roots(roots):
+    """Old checkout paths from the folder-rename ledger + historical names."""
+    try:
+        from .folder_rename import _old_roots
+    except Exception:
+        return []
+    return _old_roots(roots)
+
+
+def _map_old_path(value, old_roots, new):
+    for old in old_roots:
+        if value == old:
+            return new
+        if value.startswith(old + os.sep):
+            return new + value[len(old):]
+    return value
+
+
 def _old_config_paths(roots):
-    return (os.path.join(roots.legacy, "config.json"),
-            os.path.join(os.path.dirname(roots.repo), "ai-tracker", "aitracker", "config.json"))
+    paths = [os.path.join(roots.legacy, "config.json"),
+             os.path.join(os.path.dirname(roots.repo), "ai-tracker",
+                          "aitracker", "config.json")]
+    for old in _folder_roots(roots):
+        paths.append(os.path.join(old, "bob", "config.json"))
+        paths.append(os.path.join(old, "aitracker", "config.json"))
+    return tuple(dict.fromkeys(paths))
 
 
 def _item(iid, cls, title, path, required=False, command=None, fix=None,
@@ -797,17 +821,16 @@ def _c_moved_root(roots):
     # would rewrite a symlinked temp/checkout root (macOS /var -> /private/var) and
     # miss the old prefix the state actually records.
     repo = os.path.abspath(roots.repo)
-    if os.path.basename(repo) == "ai-tracker":
+    old_roots = _folder_roots(roots)
+    if not old_roots:
         return []
-    old_root = os.path.join(os.path.dirname(repo), "ai-tracker")
-    if os.path.exists(old_root):
-        return []
-    prefix = old_root + os.sep
 
     def moved(value):
-        if not isinstance(value, str) or not value.startswith(prefix):
+        if not isinstance(value, str):
             return None
-        new = repo + value[len(old_root):]
+        new = _map_old_path(value, old_roots, repo)
+        if new == value:
+            return None
         return new if os.path.isdir(new) else None
 
     out = []
@@ -921,6 +944,44 @@ def _c_skill_link(roots):
                      fix={"old": old, "new": new}, sig=_sig(path),
                      reason="skill was renamed to " + new)
         out.append(item)
+    return out
+
+
+@_classifier("skill-relink")
+def _c_skill_relink(roots):
+    """A ~/.claude/skills link into the old checkout → point it at the new one."""
+    old_roots = _folder_roots(roots)
+    if not old_roots:
+        return []
+    base = os.path.join(roots.home, ".claude", "skills")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        path = os.path.join(base, name)
+        st = _lstat(path)
+        if st is None or not stat.S_ISLNK(st.st_mode) or st.st_uid != roots.uid:
+            continue
+        try:
+            target = os.readlink(path)
+        except OSError:
+            continue
+        if not any(target.startswith(old + os.sep + ".claude" + os.sep + "skills" + os.sep)
+                   for old in old_roots):
+            continue
+        new_target = _map_old_path(target, old_roots, roots.repo)
+        if new_target == target:
+            continue
+        if not (os.path.isdir(new_target)
+                and os.path.isfile(os.path.join(new_target, "SKILL.md"))):
+            continue
+        out.append(_item(
+            "skill-relink:" + name, "edit",
+            "skill link %s points into the old checkout" % name, path,
+            fix={"target": new_target},
+            reason="the checkout folder was renamed"))
     return out
 
 
@@ -1185,6 +1246,71 @@ def _git_remote_url(text, wanted):
     return None
 
 
+def _new_remote_url(url):
+    """The post-rename URL for a remote, or None when it is already current.
+
+    ``ai-tracker`` as the final segment is replaced for any owner. The personal
+    ``mepritamm/bob`` is replaced too; another owner's ``bob`` is not our repo.
+    """
+    url = _strip_userinfo(url)
+    if re.search(r"(?:^|[/:])ai-tracker(?:\.git)?/*$", url):
+        return re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bobthebuilder", url)
+    if re.search(r"(?:^|[/:])mepritamm/bob(?:\.git)?/*$", url):
+        return re.sub(r"(?<=mepritamm/)bob(?=(?:\.git)?/*$)", "bobthebuilder", url)
+    return None
+
+
+def _git_head_branch(roots):
+    """Current branch name from .git/HEAD (or a linked worktree's gitdir)."""
+    dot = os.path.join(roots.repo, ".git")
+    head = None
+    if os.path.isdir(dot):
+        head = os.path.join(dot, "HEAD")
+    elif os.path.isfile(dot):
+        text = _read_text(dot, [4096], 4096, follow=True) or ""
+        m = re.search(r"^gitdir:\s*(.+?)\s*$", text, re.M)
+        if m:
+            gitdir = m.group(1)
+            if not os.path.isabs(gitdir):
+                gitdir = os.path.join(roots.repo, gitdir)
+            head = os.path.join(gitdir, "HEAD")
+    if not head:
+        return None
+    text = _read_text(head, [4096], 4096, follow=True)
+    if not text:
+        return None
+    m = re.match(r"ref:\s*refs/heads/(.+?)\s*$", text.strip())
+    return m.group(1) if m else None
+
+
+def _tracked_remote(text, branch):
+    if not branch:
+        return None
+    current = None
+    for line in text.splitlines():
+        m = re.match(r"^\s*\[branch\s+\"([^\"]+)\"\]\s*$", line)
+        if m:
+            current = m.group(1)
+            continue
+        if re.match(r"^\s*\[", line):
+            current = None
+            continue
+        if current != branch:
+            continue
+        m = re.match(r"^\s*remote\s*=\s*(\S+)\s*$", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _editable_remotes(roots, text):
+    names = {"personal"}
+    tracked = _tracked_remote(text, _git_head_branch(roots))
+    if tracked and tracked != ".":
+        names.add(tracked)
+    return names
+
+
 @_classifier("git-remote")
 def _c_git_remote(roots):
     if not _repo_item_ok(roots):
@@ -1195,6 +1321,7 @@ def _c_git_remote(roots):
     text = _read_text_once(cfg, roots)
     if text is None:
         return []
+    editable_remotes = _editable_remotes(roots, text)
     out = []
     remote = None
     for line in text.splitlines():
@@ -1211,16 +1338,17 @@ def _c_git_remote(roots):
         if not m:
             continue
         url = _strip_userinfo(m.group(1))
-        if not re.search(r"(?:^|[/:])ai-tracker(?:\.git)?/*$", url):
+        new = _new_remote_url(url)
+        if new is None:
             continue
-        if remote != "personal":
+        old_name = "ai-tracker" if "ai-tracker" in url else "bob"
+        if remote not in editable_remotes:
             # Any other remote (an archived fork, a mirror) is left untouched:
             # report it by name only, never by its URL host or owner.
             out.append(_item("git-remote:" + remote, "user",
-                             "remote %s still points at ai-tracker; left alone"
-                             % remote, cfg))
+                             "remote %s still points at %s; left alone"
+                             % (remote, old_name), cfg))
             continue
-        new = re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bob", url)
         cmd = "git -C %s remote set-url %s %s" % (
             shlex.quote(roots.repo), shlex.quote(remote), shlex.quote(new))
         was_edited = cfg in _edited_paths(roots)
@@ -1524,38 +1652,343 @@ def _c_launch_json(roots):
 def _c_uv_tool(roots):
     if not roots.uv_tools:
         return []
-    receipt = os.path.join(roots.uv_tools, "ai-tracker", "uv-receipt.toml")
-    if not os.path.exists(receipt):
-        return []
-    cmd = "uv tool uninstall ai-tracker && uv tool install %s" % shlex.quote(roots.repo)
-    return [_item("uv-tool:ai-tracker", "user", "uv tool ai-tracker is installed",
-                  receipt, command=cmd, reason="reinstall it as bob")]
+    out = []
+    for name in ("ai-tracker", "bob"):
+        receipt = os.path.join(roots.uv_tools, name, "uv-receipt.toml")
+        if not os.path.exists(receipt):
+            continue
+        editable = False
+        text = _read_text(receipt, _budget(roots), 64 * 1024, follow=True)
+        if text and re.search(r"\beditable\b", text):
+            editable = True
+        cmd = "uv tool install --force %s%s" % (
+            "--editable " if editable else "", shlex.quote(roots.repo))
+        out.append(_item(
+            "uv-tool:" + name, "user",
+            "uv tool %s is installed" % name, receipt, command=cmd,
+            reason="reinstall it from the renamed checkout"))
+    return out
 
 
 def _slug(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-@_classifier("projects-slug")
-def _c_projects_slug(roots):
-    # Same logical-path basis as _c_moved_root: the slug comes from the checkout
-    # path the user (and Claude's project dir) actually used, not its realpath.
-    repo = os.path.abspath(roots.repo)
-    if os.path.basename(repo) == "ai-tracker":
-        return []
-    old_root = os.path.join(os.path.dirname(repo), "ai-tracker")
-    old_slug = _slug(old_root)
+def _project_slug_moves(roots):
+    """[(old_dir, new_dir)] for the old checkout's Claude project slug dirs.
+
+    The real directory must carry the new name; the old name is left as a
+    symlink. A new name that already exists is reported, never merged or
+    overwritten (duplicate session ids break ``--resume``).
+    """
+    repo = os.path.realpath(roots.repo)
     new_slug = _slug(repo)
     base = os.path.join(roots.home, ".claude", "projects")
-    old_mem = os.path.join(base, old_slug, "memory")
-    new_base = os.path.join(base, new_slug)
-    if not os.path.isdir(old_mem) or os.path.exists(os.path.join(new_base, "memory")):
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
         return []
-    cmd = "mkdir -p %s && cp -R %s %s/" % (
-        shlex.quote(new_base), shlex.quote(old_mem), shlex.quote(new_base))
-    return [_item("projects-slug:" + old_slug, "user",
-                  "Claude project memory is under the old checkout slug", old_mem,
-                  command=cmd, reason="copy it to the renamed checkout's slug")]
+    moves = []
+    seen = set()
+    claimed = set()
+    for old_root in _folder_roots(roots):
+        old_slug = _slug(old_root)
+        for name in names:
+            if name in seen:
+                continue
+            if name != old_slug and not name.startswith(old_slug + "--claude-worktrees-"):
+                continue
+            old_dir = os.path.join(base, name)
+            st = _lstat(old_dir)
+            if st is None or not stat.S_ISDIR(st.st_mode) or os.path.islink(old_dir):
+                continue                      # already a link, or not a directory
+            suffix = name[len(old_slug):]
+            new_name = new_slug + suffix
+            new_dir = os.path.join(base, new_name)
+            if os.path.lexists(new_dir) or new_dir in claimed:
+                moves.append((old_dir, new_dir, "exists"))
+            else:
+                moves.append((old_dir, new_dir, "move"))
+                claimed.add(new_dir)
+            seen.add(name)
+    return moves
+
+
+@_classifier("projects-slug")
+def _c_projects_slug(roots):
+    out = []
+    for old_dir, new_dir, action in _project_slug_moves(roots):
+        name = os.path.basename(old_dir)
+        if action == "exists":
+            out.append(_item(
+                "projects-slug:" + name, "user",
+                "Claude project folder %s already exists; the old slug was left alone"
+                % os.path.basename(new_dir), old_dir,
+                command="ls -ld %s %s" % (shlex.quote(old_dir),
+                                          shlex.quote(new_dir)),
+                reason="both slugs exist; merge by hand only if they hold the same sessions"))
+            continue
+        out.append(_item(
+            "projects-slug:" + name, "auto",
+            "move Claude project folder %s to the new checkout slug" % name,
+            old_dir, fix={"old": old_dir, "new": new_dir},
+            reason="the checkout folder was renamed"))
+    return out
+
+
+def _a_projects_slug(roots, item, ctx):
+    fix = item.get("fix") or {}
+    old_dir, new_dir = fix.get("old"), fix.get("new")
+    if not old_dir or not new_dir:
+        return "skipped (no action)", 0, 0
+    st = _lstat(old_dir)
+    if (st is None or not stat.S_ISDIR(st.st_mode) or os.path.islink(old_dir)
+            or st.st_uid != roots.uid):
+        return "refused", 0, 0
+    if os.path.lexists(new_dir):
+        return "kept (exists)", 0, 0
+    parent = os.path.dirname(old_dir)
+    tmp = os.path.join(parent, ".%s.bob-slug-%d" % (
+        os.path.basename(new_dir), os.getpid()))
+    try:
+        if os.path.lexists(tmp):
+            return "refused", 0, 0
+        os.symlink(os.path.basename(new_dir), tmp)   # relative, within projects/
+        os.rename(old_dir, new_dir)
+    except OSError:
+        try:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed", 0, 0
+    try:
+        os.rename(tmp, old_dir)
+    except OSError:
+        try:
+            os.rename(new_dir, old_dir)             # roll back the move
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed", 0, 0
+    return "edited", 0, 1
+
+
+def _old_git_path(text, old_roots):
+    """True when a gitdir/.git file's target starts with an old checkout path."""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    value = (text or "").strip()
+    if value.startswith("gitdir:"):
+        value = value[len("gitdir:"):].strip()
+    return any(value == old or value.startswith(old + os.sep) for old in old_roots)
+
+
+@_classifier("worktree-repair")
+def _c_worktree_repair(roots):
+    if not _repo_item_ok(roots):
+        return []
+    git = os.path.join(roots.repo, ".git")
+    if not os.path.isdir(git) or os.path.islink(git):
+        return []
+    old_roots = _folder_roots(roots)
+    if not old_roots:
+        return []
+    wtroot = os.path.join(git, "worktrees")
+    try:
+        names = sorted(os.listdir(wtroot))[:200]
+    except OSError:
+        return []
+    budget = _budget(roots)
+    hit = False
+    for name in names:
+        gitdir_file = os.path.join(wtroot, name, "gitdir")
+        text = _read(gitdir_file, budget, 4096)
+        if text is None:
+            continue
+        if _old_git_path(text, old_roots):
+            hit = True
+            break
+    if not hit:
+        return []
+    return [_item("worktree-repair", "auto",
+                  "git worktree links still name the old checkout", git,
+                  fix={"old": old_roots},
+                  reason="the checkout folder was renamed")]
+
+
+def _a_worktree_repair(roots, item, ctx):
+    from . import update
+    try:
+        lock = update._pending_lock()
+    except Exception:
+        return "skipped (pending lock)", 0, 0
+    with lock as got:
+        if not got:
+            return "skipped (pending busy)", 0, 0
+        rc, out, _err = update._run(
+            ["git", "-C", roots.repo, "worktree", "list", "--porcelain"],
+            30, env=update._git_env())
+        if rc != 0:
+            return "failed", 0, 0
+        old_roots = (item.get("fix") or {}).get("old") or _folder_roots(roots)
+        paths = []
+        for line in out.decode("utf-8", "replace").splitlines():
+            if not line.startswith("worktree "):
+                continue
+            path = line[len("worktree "):].strip()
+            if not path:
+                continue
+            mapped = _map_old_path(path, old_roots, roots.repo)
+            if os.path.isdir(mapped) and mapped not in paths:
+                paths.append(mapped)
+        if not paths:
+            return "unchanged", 0, 0
+        for start in range(0, len(paths), 100):
+            chunk = paths[start:start + 100]
+            rc, _out, _err = update._run(
+                ["git", "-C", roots.repo, "worktree", "repair"] + chunk,
+                60, env=update._git_env())
+            if rc != 0:
+                return "failed", 0, 0
+        return "edited", 0, 1
+
+
+def _settings_hook_paths(roots):
+    return [os.path.join(roots.home, ".claude", "settings.json")]
+
+
+@_classifier("settings-hook")
+def _c_settings_hook(roots):
+    old_roots = _folder_roots(roots)
+    if not old_roots:
+        return []
+    out = []
+    for path in _settings_hook_paths(roots):
+        text = _read_text_once(path, roots)
+        if text is None:
+            continue
+        needles = [old + "/hooks/drain-notes.py" for old in old_roots]
+        if not any(n in text for n in needles):
+            continue
+        try:
+            json.loads(text)
+        except ValueError:
+            continue                      # never touch a file that is not JSON
+        cmd = "sed -i '' %s %s" % (
+            " ".join("-e 's#%s#%s/hooks/drain-notes.py#g'" % (n, roots.repo)
+                     for n in needles), shlex.quote(path))
+        out.append(_item(
+            "settings-hook:" + path, "edit",
+            "the drain-notes hook names the old checkout", path,
+            command=cmd, fix={"old": old_roots, "new": roots.repo},
+            sig=_sig(path), reason="the checkout folder was renamed"))
+    return out
+
+
+def _a_settings_hook(roots, item, ctx):
+    fix = item.get("fix") or {}
+    old_roots = fix.get("old") or []
+    new_root = fix.get("new") or roots.repo
+
+    def transform(text):
+        try:
+            json.loads(text)
+        except ValueError:
+            return text, 0
+        count = 0
+        for old in old_roots:
+            needle = old + "/hooks/drain-notes.py"
+            count += text.count(needle)
+            text = text.replace(needle, new_root + "/hooks/drain-notes.py")
+        if not count:
+            return text, 0
+        try:
+            json.loads(text)
+        except ValueError:
+            return text, 0
+        return text, count
+
+    status, count, backup = _safe_rewrite(item["path"], roots, transform)
+    if status == "rewritten":
+        ctx["edit_note"] = "%d replacements (backup %s)" % (count, backup)
+        return "edited", 0, 1
+    if status == "unchanged":
+        return "unchanged", 0, 0
+    if status == "changed":
+        return "skipped (changed since check)", 0, 0
+    return status, 0, 0
+
+
+@_classifier("old-root")
+def _c_old_root(roots):
+    """Report-only: lines in the user's own files naming the old checkout path."""
+    old_roots = _folder_roots(roots)
+    if not old_roots:
+        return []
+    out = []
+    for path in _bare_paths(roots):
+        text = _read_text_once(path, roots)
+        if text is None:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            for old in old_roots:
+                if old + "/" not in line and old not in line:
+                    continue
+                cmd = "perl -pi.bob-bak -e 's#%s/#%s/#g' %s" % (
+                    old, roots.repo, shlex.quote(path))
+                out.append(_item(
+                    "old-root:%s:%d" % (path, n), "user",
+                    "%s:%d names the old checkout folder" % (
+                        os.path.basename(path), n), path,
+                    command=cmd, lines=[n],
+                    reason="repoint it at the renamed checkout"))
+                break
+    return out
+
+
+@_classifier("claude-json-projects")
+def _c_claude_json_projects(roots):
+    """Report-only: ~/.claude.json project keys under the old checkout path."""
+    old_roots = _folder_roots(roots)
+    if not old_roots:
+        return []
+    path = os.path.join(roots.home, ".claude.json")
+    text = _read_text(path, _budget(roots), 8 * 1024 * 1024, follow=True)
+    if text is None:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    projects = data.get("projects") if isinstance(data, dict) else None
+    if not isinstance(projects, dict):
+        return []
+    pairs = [(old, roots.repo) for old in old_roots
+             if any(k == old or k.startswith(old + "/") for k in projects)]
+    if not pairs:
+        return []
+    snippet = (
+        "cp -p ~/.claude.json ~/.claude.json.bob-bak && python3 - <<'PY'\n"
+        "import json, os\n"
+        "p = os.path.expanduser(\"~/.claude.json\")\n"
+        "t = open(p).read()\n"
+        "for o, n in %r:\n"
+        "    t = t.replace(json.dumps(o), json.dumps(n))\n"
+        "json.loads(t)\n"
+        "tmp = p + \".bobtmp\"\n"
+        "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n"
+        "with os.fdopen(fd, \"w\") as f:\n"
+        "    f.write(t)\n"
+        "os.replace(tmp, p)\n"
+        "PY" % (pairs,))
+    return [_item("claude-json-projects", "user",
+                  "~/.claude.json has project keys under the old checkout",
+                  path, command=snippet,
+                  reason="quit Claude first; copy the keys to the new path")]
 
 
 @_classifier("reregister-failed")
@@ -1624,6 +2057,7 @@ _CLASSIFIERS = (
     _c_moved_root,
     _c_kept_state,
     _c_skill_link,
+    _c_skill_relink,
     _c_local_skill_dir,
     _c_claude_md,
     _c_shell_profile,
@@ -1632,6 +2066,10 @@ _CLASSIFIERS = (
     _c_launch_json,
     _c_uv_tool,
     _c_projects_slug,
+    _c_worktree_repair,
+    _c_settings_hook,
+    _c_old_root,
+    _c_claude_json_projects,
     _c_reregister_failed,
     _c_keep,
 )
@@ -1934,6 +2372,35 @@ def _a_skill_link(roots, item, ctx):
     return "edited", 0, 1
 
 
+def _a_skill_relink(roots, item, ctx):
+    fix = item.get("fix") or {}
+    new_target = fix.get("target")
+    path = item.get("path")
+    if not new_target or not path:
+        return "skipped (no action)", 0, 0
+    st = _lstat(path)
+    if st is None or not stat.S_ISLNK(st.st_mode) or st.st_uid != roots.uid:
+        return "refused", 0, 0
+    if not (os.path.isdir(new_target)
+            and os.path.isfile(os.path.join(new_target, "SKILL.md"))):
+        return "kept (no target)", 0, 0
+    tmp = os.path.join(os.path.dirname(path),
+                       ".%s.bob-link-%d" % (os.path.basename(path), os.getpid()))
+    try:
+        if os.path.lexists(tmp):
+            return "refused", 0, 0
+        os.symlink(new_target, tmp)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed", 0, 0
+    return "edited", 0, 1
+
+
 def _a_local_skill_dir(roots, item, ctx):
     fix = item.get("fix") or {}
     src = item.get("path")
@@ -2091,17 +2558,21 @@ def _a_git_remote(roots, item, ctx):
     text = _read_text(cfg, [256 * 1024])
     if text is None:
         return "refused", 0, 0
-    url = _git_remote_url(text, "personal")
-    if not url or not re.search(r"(?:^|[/:])ai-tracker(?:\.git)?/*$", url):
+    remote = item["id"].split(":", 1)[1] if ":" in item["id"] else "personal"
+    raw = _git_remote_url(text, remote)
+    if not raw:
         return "kept (changed)", 0, 0
-    new = re.sub(r"ai-tracker(?=(?:\.git)?/*$)", "bob", url)
+    url = _strip_userinfo(raw)
+    new = _new_remote_url(url)
+    if new is None:
+        return "kept (changed)", 0, 0
     if new == url:
         return "unchanged", 0, 0
     swept = _load_swept(roots)
     if time.time() - _num(swept.get("remote_check_at")) < 86400:
         return "skipped (checked recently)", 0, 0
     ctx["remote_check_at"] = time.time()
-    old_sha = _ls_remote_main(roots, "personal")
+    old_sha = _ls_remote_main(roots, remote)
     new_sha = _ls_remote_main(roots, new)
     if old_sha is None or new_sha is None or old_sha != new_sha:
         return "refused", 0, 0
@@ -2109,7 +2580,7 @@ def _a_git_remote(roots, item, ctx):
     if backup is None:
         return "refused", 0, 0
     from . import update
-    argv = ["git", "-C", roots.repo, "remote", "set-url", "personal", new]
+    argv = ["git", "-C", roots.repo, "remote", "set-url", remote, new]
     rc, _out, _err = update._run(argv, 20, env=_git_env(roots))
     if rc != 0:
         return "failed", 0, 0
@@ -2117,7 +2588,7 @@ def _a_git_remote(roots, item, ctx):
         os.chmod(cfg, cfg_mode)
     except OSError:
         pass
-    ctx["edit_note"] = "set-url personal (backup %s)" % backup
+    ctx["edit_note"] = "set-url %s (backup %s)" % (remote, backup)
     ctx["edit_path"] = cfg
     return "edited", 0, 1
 
@@ -2137,10 +2608,14 @@ _ACTIONS = {
     "moved-root": _a_moved_root,
     "local-skill-dir": _a_local_skill_dir,
     "skill-link": _a_skill_link,
+    "skill-relink": _a_skill_relink,
     "claude-md": _a_claude_md,
     "bare-edit": _a_bare_edit,
     "shell-profile": _a_shell_profile,
     "git-remote": _a_git_remote,
+    "projects-slug": _a_projects_slug,
+    "worktree-repair": _a_worktree_repair,
+    "settings-hook": _a_settings_hook,
 }
 
 

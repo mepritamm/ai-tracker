@@ -123,6 +123,31 @@ class WatchTest(WatchBase):
                          "plist refreshed; takes effect at next restart")
         self.assertFalse(any("bootout" in call for call in run.calls))
 
+    def test_symlinked_working_directory_is_drift_for_server(self):
+        old = os.path.join(self.home.name, "old-checkout")
+        os.symlink(self.root.name, old)
+        self.write_pending()
+        self.write_server(lambda d: d.update(WorkingDirectory=old))
+        with mock.patch.object(config, "SERVICE", True), \
+             mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": "com.bob.server"}), \
+             mock.patch.object(schedule, "sched_install", return_value=0), \
+             mock.patch.object(schedule, "svc_install", return_value=3) as vi, \
+             mock.patch.object(schedule, "svc_spawn_deferred"):
+            st = schedule.watch_once(run=self.healthy_run(), now=1000)
+        vi.assert_called_once_with(8790, "127.0.0.1")
+        self.assertIn("plist refreshed", st[schedule.SVC_LABEL]["state"])
+
+    def test_symlinked_working_directory_is_drift_for_pending(self):
+        old = os.path.join(self.home.name, "old-checkout")
+        os.symlink(self.root.name, old)
+        self.write_pending(lambda d: d.update(WorkingDirectory=old))
+        self.write_server()
+        with mock.patch.object(schedule, "sched_install", return_value=0) as si, \
+             mock.patch.object(schedule, "svc_install"):
+            st = schedule.watch_once(run=self.healthy_run(), now=1000)
+        si.assert_called_once()
+        self.assertEqual(st[schedule.LABEL]["state"], "repaired")
+
     def test_server_not_loaded_port_free_installs(self):
         self.write_pending()
         self.write_server()

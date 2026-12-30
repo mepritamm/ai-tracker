@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import tokenize
@@ -435,6 +436,40 @@ class VisibleNameGuardTests(unittest.TestCase):
         self.assertEqual(len(hits), 1, hits)
         self.assertIn("Open in the tracker", hits[0])
         self.assertGreater(int(hits[0].split(":")[1].split()[0]), 700)
+
+
+class RepoLinkTests(unittest.TestCase):
+    """README/docs/pyproject point at the renamed GitHub repository."""
+
+    def test_readme_clone_url(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("git clone https://github.com/mepritamm/bobthebuilder.git",
+                      text)
+        self.assertIn("cd bobthebuilder", text)
+
+    def test_pyproject_repository_url(self):
+        with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('Repository = "https://github.com/mepritamm/bobthebuilder"',
+                      text)
+
+    def test_no_old_repo_link_outside_reports(self):
+        out = subprocess.run(["git", "-C", ROOT, "ls-files"],
+                             stdout=subprocess.PIPE, check=True).stdout
+        hits = []
+        for rel in out.decode("utf-8", "replace").splitlines():
+            if rel.startswith("reports/"):
+                continue
+            path = os.path.join(ROOT, rel)
+            try:
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    text = fh.read()
+            except (OSError, IsADirectoryError):
+                continue
+            if re.search(r"github\.com[/:]mepritamm/bob(?!thebuilder)\b", text):
+                hits.append(rel)
+        self.assertEqual(hits, [])
 
 
 if __name__ == "__main__":

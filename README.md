@@ -21,8 +21,8 @@ Bob reads local logs and serves a local page. Optional features can make network
 **Get the code:**
 
 ```bash
-git clone https://github.com/mepritamm/bob.git
-cd bob
+git clone https://github.com/mepritamm/bobthebuilder.git
+cd bobthebuilder
 ```
 
 (or just grab the standalone `dist/bob.py` from a `make bundle` — one file, no install; it ships

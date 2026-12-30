@@ -4,6 +4,7 @@ import os
 import sys
 
 from . import __version__, config
+from . import folder_rename
 from . import rename_sweep
 from .server import run, _port_busy
 from .pending import cli_main
@@ -22,6 +23,9 @@ Usage: bob [--serve | --selfcheck | --version | --help]
                              then re-bake every Bob-created wrapper's key command and sweep
                              old-name leftovers
        bob --rename-check    read-only report of old-name leftovers; changes nothing
+       bob --rename-folder [--check]
+                             move this checkout to ../bobthebuilder and leave the old path
+                             as a symlink; --check only prints the plan
 Env:   PORT          (default 8790)
        HOST          bind address (default 127.0.0.1; use 0.0.0.0 for LAN/Tailscale access)
        BOB_AUTH  "user:pass" to require HTTP Basic Auth on every route (default off)
@@ -265,6 +269,13 @@ def main():
             print("bob: rename check unavailable in this build")
         else:
             rs.run_cli(check_only=True)
+        return
+    if "--rename-folder" in sys.argv:
+        fr = sys.modules.get("bob.folder_rename")
+        if fr is None:
+            print("bob: folder rename unavailable in this build")
+            sys.exit(1)
+        sys.exit(fr.run_cli(check_only="--check" in sys.argv))
         return
     if "--pending" in sys.argv:
         sys.exit(cli_main(sys.argv[1:]))

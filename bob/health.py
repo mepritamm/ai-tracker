@@ -255,5 +255,24 @@ def checks(now=None):
                         rows.append(row)
         except Exception:
             pass                          # a malformed sweep report must not 500 /api/health
+        try:
+            fr = sys.modules.get("bob.folder_rename")
+            if fr is not None:
+                st = fr.status()
+                if st is not None:
+                    state = st.get('state')
+                    if state in ('done', 'skip', 'skipped'):
+                        rows.append(_item('folder-rename', True, 'Checkout folder',
+                                          'The checkout folder is bobthebuilder.', None))
+                    else:
+                        row = _item('folder-rename', False, 'Checkout folder',
+                                    'The checkout folder could not be renamed: %s.'
+                                    % (st.get('reason') or state), None, optional=False)
+                        if st.get('command'):
+                            row['fix'] = {'kind': 'commands', 'items': [
+                                {'title': 'Rename the checkout folder', 'command': st['command']}]}
+                        rows.append(row)
+        except Exception:
+            pass                          # a folder-rename status must not 500 /api/health
         _CACHE = {'at': now, 'value': rows}
         return [dict(x, fix=dict(x['fix']) if x['fix'] else None) for x in rows]

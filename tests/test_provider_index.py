@@ -41,6 +41,23 @@ class ProviderIndexTests(unittest.TestCase):
             self.assertEqual([('answered lemur', len(first), len(second) + 1)], texts)
             self.assertFalse(restart)
 
+    def test_claude_listing_dedupes_symlinked_project_dirs(self):
+        real = os.path.join(self.root, '-Users-x-ai-tracker')
+        os.makedirs(real)
+        path = os.path.join(real, 'session.jsonl')
+        with open(path, 'w') as fh:
+            fh.write(json.dumps({'type': 'user', 'cwd': '/x/proj',
+                                 'message': {'role': 'user', 'content': 'hi'}}) + '\n')
+        # The old slug is a symlink to the real new-name directory, as the
+        # checkout-folder rename leaves it. A plain glob would list it twice.
+        os.symlink(os.path.basename(real),
+                   os.path.join(self.root, '-Users-x-bobthebuilder'))
+        p = ClaudeProvider()
+        with mock.patch.object(config, 'PROJECTS', self.root):
+            self.assertEqual(len(p.index_docs()), 1)
+            self.assertEqual([r['id'] for r in p.list(limit=10)], ['session'])
+            self.assertEqual(len(p.list(limit=10)), 1)
+
     def test_claude_changed_inode_or_truncated_file_restarts(self):
         path = os.path.join(self.root, 'session.jsonl')
         with open(path, 'wb') as f:

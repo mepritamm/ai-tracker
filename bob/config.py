@@ -119,6 +119,11 @@ LAST_LOGIN_FILE = os.path.join(_HERE, "last_login.json")
 # _STATE_FILES (a fresh install must not migrate or carry it).
 RENAME_SWEEP_FILE = os.path.join(_HERE, "rename_sweep.json")
 
+# {"v", "state", "from", "to", ...} -- the checkout folder rename ledger. Written only by
+# folder_rename through store._update_json; app-owned, gitignored, deliberately NOT in
+# _STATE_FILES (a fresh install must not migrate or carry it).
+FOLDER_RENAME_FILE = os.path.join(_HERE, "folder_rename.json")
+
 # Model picker (models.py). MIX_FILE = {"sessions": {sid: {wrapper, roles, ...}}, "created": {...}}: the launch
 # record that keeps a session's wrapper + role models across resume; written only by models.py through
 # store._update_json, read live. WRAPPER_BIN_DIR / WRAPPER_CONFIG_ROOT are where a tracker-created wrapper and its

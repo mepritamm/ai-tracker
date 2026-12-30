@@ -804,6 +804,10 @@ def _watch_pending(run, now):
         wd = _watch_wd(plist)
         if wd is None or os.path.realpath(wd) != os.path.realpath(_root()):
             drift = True
+        elif wd != _root():
+            # A WorkingDirectory that is a symlink resolving to this checkout is
+            # the pre-rename path: repoint it at the real directory.
+            drift = True
         if (plist.get("StandardOutPath") != sched_log_path()
                 or plist.get("StandardErrorPath") != sched_log_path()):
             drift = True
@@ -919,6 +923,10 @@ def _watch_server(run, now):
                 report_only = True
         wd = _watch_wd(plist)
         if wd is None or os.path.realpath(wd) != os.path.realpath(_root()):
+            drift = True
+        elif wd != _root():
+            # A WorkingDirectory that is a symlink resolving to this checkout is
+            # the pre-rename path: repoint it at the real directory.
             drift = True
         if (plist.get("StandardOutPath") != svc_log_path()
                 or plist.get("StandardErrorPath") != svc_log_path()):

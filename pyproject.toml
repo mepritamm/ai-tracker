@@ -10,6 +10,9 @@ requires-python = ">=3.8"
 dependencies = []
 dynamic = ["version"]
 
+[project.urls]
+Repository = "https://github.com/mepritamm/bobthebuilder"
+
 [project.scripts]
 bob = "bob.cli:main"
 # Deprecated alias kept for one release so pre-rename command lines keep working.

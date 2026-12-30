@@ -725,7 +725,7 @@ class HermeticSweepTests(unittest.TestCase):
         self.assertEqual(calls.count("ls-remote"), 4)
         self.assertEqual(calls.count("set-url"), 1)
         self.assertIn("'personal'", calls)
-        self.assertIn("https://example.com/acme/bob.git", calls)
+        self.assertIn("https://example.com/acme/bobthebuilder.git", calls)
         for line in calls.splitlines():
             if "set-url" in line:
                 self.assertNotIn("example-org", line)

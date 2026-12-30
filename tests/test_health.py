@@ -82,6 +82,36 @@ class HealthChecks(unittest.TestCase):
             with mock.patch.object(health, '_hook', side_effect=AssertionError('cache missed')):
                 self.assertEqual(health.checks(101)[0]['ok'], False)
 
+    def test_folder_rename_row_states(self):
+        fake = types.SimpleNamespace(status=lambda: {
+            'state': 'refused', 'reason': 'target exists',
+            'command': 'mv old new'})
+        with mock.patch.dict('sys.modules', {'bob.folder_rename': fake,
+                                             'bob.agent_cli': None,
+                                             'bob.models': None,
+                                             'bob.usage_acc': None}), \
+             mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.gateway, 'claude_auth_cached', return_value=None), \
+             mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'idle'}):
+            rows = {x['id']: x for x in health.checks(100)}
+            row = rows['folder-rename']
+            self.assertFalse(row['ok'])
+            self.assertIn('target exists', row['detail'])
+            self.assertEqual(row['fix']['items'][0]['command'], 'mv old new')
+        health._CACHE = {'at': 0, 'value': None}
+        fake = types.SimpleNamespace(status=lambda: {'state': 'done'})
+        with mock.patch.dict('sys.modules', {'bob.folder_rename': fake,
+                                             'bob.agent_cli': None,
+                                             'bob.models': None,
+                                             'bob.usage_acc': None}), \
+             mock.patch.object(health, '_hook', return_value=True), \
+             mock.patch.object(health.gateway, 'claude_auth_cached', return_value=None), \
+             mock.patch.object(health.accounts, 'openrouter_peek', return_value={'key_set': True}), \
+             mock.patch.object(health.tindex, 'status', return_value={'state': 'idle'}):
+            rows = {x['id']: x for x in health.checks(100)}
+            self.assertTrue(rows['folder-rename']['ok'])
+
     def test_empty_caches_are_not_checked(self):
         with mock.patch.dict('sys.modules', {'bob.agent_cli': None, 'bob.models': None}), \
              mock.patch.object(health, '_hook', return_value=True), \

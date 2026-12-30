@@ -7,6 +7,7 @@ LaunchAgents, logs, shell profiles or wrappers.
 """
 import ast
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -489,7 +490,7 @@ class RenameSweepTests(unittest.TestCase):
         old_root = os.path.join(os.path.dirname(r.repo), "ai-tracker")
         old_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", old_root)
         os.makedirs(os.path.join(r.home, ".claude", "projects", old_slug, "memory"))
-        _item(self.check(r), "projects-slug:" + old_slug, "user")
+        _item(self.check(r), "projects-slug:" + old_slug, "auto")
 
         r = self.roots("cls-reregister")
         write(os.path.join(r.agents, "com.bob.server.plist.failed"), "failed")
@@ -1125,7 +1126,7 @@ class RenameSweepTests(unittest.TestCase):
         before_cfg = _snapshot_path(cfg)
         before_dot = _snapshot_path(dotgit)
         item = _item(self.check(r), "git-remote:personal", ("user", "edit"))
-        self.assertIn("https://example.com/acme/bob.git", item["command"])
+        self.assertIn("https://example.com/acme/bobthebuilder.git", item["command"])
         self.assertNotIn("user:pw", item["command"])
         self.assertEqual(_snapshot_path(cfg), before_cfg)
         self.assertEqual(_snapshot_path(dotgit), before_dot)
@@ -1148,7 +1149,7 @@ class RenameSweepTests(unittest.TestCase):
         write(receipt, "")
         before = _snapshot_path(receipt)
         item = _item(self.check(r), "uv-tool:ai-tracker", "user")
-        self.assertIn("uv tool uninstall ai-tracker", item["command"])
+        self.assertIn("uv tool install --force", item["command"])
         self.assertIn(r.repo, item["command"])
         self.assertEqual(_snapshot_path(receipt), before)
 
@@ -1156,12 +1157,15 @@ class RenameSweepTests(unittest.TestCase):
         r = self.roots("user-slug", "bob")
         old_root = os.path.join(os.path.dirname(r.repo), "ai-tracker")
         old_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", old_root)
+        new_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", os.path.realpath(r.repo))
         memory = os.path.join(r.home, ".claude", "projects", old_slug, "memory")
         os.makedirs(memory)
         before = _snapshot_path(memory)
-        item = _item(self.check(r), "projects-slug:" + old_slug, "user")
-        self.assertIn("cp -R", item["command"])
-        self.assertIn(old_slug, item["command"])
+        item = _item(self.check(r), "projects-slug:" + old_slug, "auto")
+        self.assertEqual(item["fix"]["old"], os.path.join(
+            r.home, ".claude", "projects", old_slug))
+        self.assertEqual(item["fix"]["new"], os.path.join(
+            r.home, ".claude", "projects", new_slug))
         self.assertEqual(_snapshot_path(memory), before)
 
     def test_user_reregister_failed_has_server_dialog(self):
@@ -1344,6 +1348,182 @@ class RenameSweepTests(unittest.TestCase):
              mock.patch.object(rename_sweep, "sweep") as sweep:
             rename_sweep.run_at_start()
         sweep.assert_not_called()
+
+    # -- checkout folder rename (Phase 2) --------------------------------
+    def _renamed(self, name, repo_name="bobthebuilder"):
+        r = self.roots(name, repo_name)
+        old = os.path.join(os.path.dirname(r.repo), "ai-tracker")
+        os.symlink(os.path.basename(r.repo), old)
+        write(os.path.join(r.pkg, "folder_rename.json"), json.dumps({
+            "v": 1, "state": "done", "from": old, "to": r.repo,
+            "logical_from": old, "at": 1, "failures": 0, "reason": ""}))
+        return r, old
+
+    def test_moved_root_with_ledger_and_symlink_rewrites(self):
+        r, old = self._renamed("moved-ledger")
+        os.makedirs(os.path.join(r.repo, "proj"))
+        old_proj = os.path.join(old, "proj")
+        write(os.path.join(r.pkg, "last_terms.json"), json.dumps({
+            "s1": {"cwd": old_proj}}))
+        report = self.check(r)
+        _item(report, "moved-root:last_terms.json", "update")
+        self.sweep(r, report)
+        with open(os.path.join(r.pkg, "last_terms.json")) as fh:
+            self.assertEqual(json.load(fh)["s1"]["cwd"],
+                             os.path.join(r.repo, "proj"))
+
+    def test_projects_slug_moves_real_dirs_and_leaves_symlinks(self):
+        r, old = self._renamed("slug-move")
+        base = os.path.join(r.home, ".claude", "projects")
+        old_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", old)
+        new_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", os.path.realpath(r.repo))
+        main = os.path.join(base, old_slug)
+        wt = os.path.join(base, old_slug + "--claude-worktrees-wt")
+        os.makedirs(os.path.join(main, "memory"))
+        write(os.path.join(main, "s1.jsonl"), "session\n")
+        os.makedirs(wt)
+        write(os.path.join(wt, "s2.jsonl"), "worktree\n")
+        report = self.check(r)
+        _item(report, "projects-slug:" + old_slug, "auto")
+        _item(report, "projects-slug:" + old_slug + "--claude-worktrees-wt", "auto")
+        self.sweep(r, report)
+        new_main = os.path.join(base, new_slug)
+        new_wt = os.path.join(base, new_slug + "--claude-worktrees-wt")
+        self.assertTrue(os.path.isdir(new_main))
+        self.assertFalse(os.path.islink(new_main))
+        with open(os.path.join(new_main, "s1.jsonl")) as fh:
+            self.assertEqual(fh.read(), "session\n")
+        self.assertTrue(os.path.isdir(new_wt))
+        self.assertTrue(os.path.islink(main))
+        self.assertEqual(os.readlink(main), new_slug)
+        self.assertTrue(os.path.islink(wt))
+        self.assertEqual(os.readlink(wt), new_slug + "--claude-worktrees-wt")
+
+    def test_projects_slug_existing_target_is_skipped_and_reported(self):
+        r, old = self._renamed("slug-exists")
+        base = os.path.join(r.home, ".claude", "projects")
+        old_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", old)
+        new_slug = __import__("re").sub(r"[^A-Za-z0-9]", "-", os.path.realpath(r.repo))
+        main = os.path.join(base, old_slug)
+        new_main = os.path.join(base, new_slug)
+        os.makedirs(main)
+        write(os.path.join(main, "s1.jsonl"), "old\n")
+        os.makedirs(new_main)
+        write(os.path.join(new_main, "s1.jsonl"), "new\n")
+        report = self.check(r)
+        item = _item(report, "projects-slug:" + old_slug, "user")
+        self.assertIn("already exists", item["title"])
+        self.sweep(r, report)
+        self.assertTrue(os.path.isdir(main))
+        self.assertFalse(os.path.islink(main))
+        with open(os.path.join(new_main, "s1.jsonl")) as fh:
+            self.assertEqual(fh.read(), "new\n")
+
+    def test_worktree_repair_argv_uses_mapped_paths_without_relative(self):
+        r, old = self._renamed("wt-repair")
+        gitdir = os.path.join(r.repo, ".git", "worktrees", "wt")
+        os.makedirs(gitdir)
+        write(os.path.join(gitdir, "gitdir"),
+              old + "/.claude/worktrees/wt/.git\n")
+        mapped = os.path.join(r.repo, ".claude", "worktrees", "wt")
+        os.makedirs(mapped)
+        report = self.check(r)
+        _item(report, "worktree-repair", "auto")
+        calls = []
+
+        def fake_run(argv, timeout, env=None):
+            calls.append(argv)
+            if "list" in argv:
+                out = "worktree %s\nworktree %s\n" % (
+                    old, old + "/.claude/worktrees/wt")
+                return 0, out.encode(), b""
+            return 0, b"", b""
+
+        class Lock(object):
+            def __enter__(self):
+                return True
+
+            def __exit__(self, *a):
+                return False
+
+        with mock.patch("bob.update._pending_lock", lambda: Lock()), \
+             mock.patch("bob.update._run", side_effect=fake_run):
+            rename_sweep.sweep(r, report)
+        repairs = [c for c in calls if "repair" in c]
+        self.assertEqual(len(repairs), 1)
+        argv = repairs[0]
+        self.assertEqual(argv[:5], ["git", "-C", r.repo, "worktree", "repair"])
+        self.assertNotIn("--relative-paths", argv)
+        self.assertIn(r.repo, argv)
+        self.assertIn(mapped, argv)
+        self.assertNotIn(old, argv)
+
+    def test_skill_link_into_old_checkout_is_relinked(self):
+        r, old = self._renamed("skill-relink")
+        target = os.path.join(r.repo, ".claude", "skills", "bob-gap")
+        os.makedirs(target)
+        write(os.path.join(target, "SKILL.md"), "bob-gap\n")
+        link = os.path.join(r.home, ".claude", "skills", "bob-gap")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(os.path.join(old, ".claude", "skills", "bob-gap"), link)
+        report = self.check(r)
+        _item(report, "skill-relink:bob-gap", "edit")
+        self.sweep(r, report)
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(os.readlink(link), target)
+
+    def test_settings_hook_repoints_only_the_exact_command(self):
+        r, old = self._renamed("settings-hook")
+        path = os.path.join(r.home, ".claude", "settings.json")
+        write(path, json.dumps({"hooks": {"Stop": [{"hooks": [{
+            "command": old + "/hooks/drain-notes.py"}]}]},
+            "other": old + "/keep-me.txt"}))
+        report = self.check(r)
+        _item(report, "settings-hook:" + path, "edit")
+        self.sweep(r, report)
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual(
+            data["hooks"]["Stop"][0]["hooks"][0]["command"],
+            os.path.join(r.repo, "hooks", "drain-notes.py"))
+        self.assertEqual(data["other"], old + "/keep-me.txt")
+        self.assertTrue(glob.glob(path + ".bob-bak-*"))
+
+    def test_settings_hook_refuses_non_json(self):
+        r, old = self._renamed("settings-bad")
+        path = os.path.join(r.home, ".claude", "settings.json")
+        write(path, "{not json " + old + "/hooks/drain-notes.py")
+        report = self.check(r)
+        self.assertFalse([i for i in report["items"]
+                          if i["id"] == "settings-hook:" + path])
+        self.sweep(r, report)
+        with open(path) as fh:
+            self.assertIn("{not json", fh.read())
+
+    def test_remote_target_and_tracked_remote(self):
+        r, old = self._renamed("remote")
+        cfg = os.path.join(r.repo, ".git", "config")
+        write(cfg, '[remote "personal"]\n'
+                   '\turl = git@github-personal:mepritamm/bob.git\n'
+                   '[remote "origin"]\n'
+                   '\turl = https://github.com/acme/ai-tracker.git\n'
+                   '[remote "mirror"]\n'
+                   '\turl = https://github.com/acme/ai-tracker.git\n'
+                   '[remote "upstream"]\n'
+                   '\turl = https://github.com/acme/bob.git\n'
+                   '[branch "main"]\n'
+                   '\tremote = origin\n')
+        write(os.path.join(r.repo, ".git", "HEAD"),
+              "ref: refs/heads/main\n")
+        report = self.check(r)
+        personal = _item(report, "git-remote:personal", "edit")
+        self.assertIn("mepritamm/bobthebuilder.git", personal["command"])
+        origin = _item(report, "git-remote:origin", "edit")
+        self.assertIn("acme/bobthebuilder.git", origin["command"])
+        mirror = _item(report, "git-remote:mirror", "user")
+        self.assertIn("ai-tracker", mirror["title"])
+        self.assertFalse([i for i in report["items"]
+                          if i["id"] == "git-remote:upstream"])
 
 
 if __name__ == "__main__":

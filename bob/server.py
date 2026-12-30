@@ -1949,6 +1949,12 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     config.BIND_PORT = port
     if service:     # dashboard terminals inherit this, so a CLI install run inside one knows it must defer
         os.environ["BOB_SERVICE_PID"] = str(os.getpid())
+    # The checkout folder rename runs before migration and the bind: this image may be
+    # the first start of the new code, and the old image cannot know the new path. It
+    # re-execs from the new path; the second image re-runs this hook as a no-op.
+    fr = sys.modules.get("bob.folder_rename")     # bundler-safe lookup; the bundle has none
+    if fr is not None:
+        fr.run_at_start(service)
     # Both bridges run before config.json is applied and before the bind. The old image's
     # listening socket died at exec, so the port guard sees a genuinely free port.
     migrate_status = _auto_migrate_state()
