@@ -321,6 +321,22 @@ var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = tru
         self.assertEqual(out["labels"], ["wrapper default", "d/pro — MAPPED-BY-SERVER", "claude-fable-5-2"])
         self.assertEqual(out["defaults"], [["d/pro", "d/pro — MAPPED-BY-SERVER"], ["claude-fable-5-2", "claude-fable-5-2"]])
 
+    def test_picker_renders_the_server_display_label(self):
+        out = self.run_js(r"""
+resp = {key_set: false, labels: {mapped: 'MAPPED-BY-SERVER'}, tier_labels: {haiku: 'H', unclassified: 'U'},
+ roles: [{id: 'reviewer', label: 'F', tier: 'fable', hint: 'h'}], defaults: {wrapper: '/b/w', picker_wrapper: '/b/w', roles: {}},
+ catalog: [{id: 'd/pro', label: 'd/pro - openrouter'}, {id: 'claude-fable-5-2', label: 'claude fable 5.2 - claude subscription'}],
+ wrappers: [{path: '/b/w', name: 'w', pickable: ['reviewer'], servable_by_role: {reviewer: ['d/pro', 'claude-fable-5-2']},
+             pinned: {reviewer: ['d/pro']}, servable_tier: {'d/pro': 'haiku'}, blocked: []}]};
+var host = mk('div'); EM.mount(host); var det = host.children[0]; det.open = true; det.fire('toggle');
+(async function () { await flush(); await flush();
+ var rows = all(host, function (n) { return n.className === 'mixroles'; })[0];
+ var opts = all(rows, function (n) { return n.tag === 'option'; });
+ console.log(JSON.stringify({labels: opts.map(function (n) { return n.textContent; })})); })();
+""")
+        self.assertEqual(out["labels"], ["wrapper default", "d/pro - openrouter — MAPPED-BY-SERVER",
+                                         "claude fable 5.2 - claude subscription"])
+
     def test_unscored_listing_rows_render_in_the_server_group(self):
         out = self.run_js(r"""
 resp = {state: "ok", host: "h", total: 1, tiers: [{id: "haiku", label: "Haiku-tier", rule: "r", role: "cheap"},

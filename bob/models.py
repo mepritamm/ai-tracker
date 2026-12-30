@@ -75,6 +75,26 @@ def tier_of(mid, or_tiers=None):
     return or_tiers.get(mid)
 
 
+def friendly_name(mid):
+    """'claude opus 5.6' for a Claude id of any spelling (claude-opus-5-6, anthropic/claude-opus-5.6), else the id
+    unchanged. The user-facing name, never a value: ids stay as values everywhere."""
+    v = util.claude_version(mid)
+    if v:
+        family, nums = v
+        return "claude %s %s" % (family, ".".join(str(n) for n in nums))
+    return mid
+
+
+def display_label(mid, source):
+    """'<friendly name> - <subscription>' for a model the user reads: a Claude id becomes 'claude opus 5.6' on the
+    Claude and Auggie subscriptions, while an OpenRouter id keeps its id (e.g. 'anthropic/claude-opus-5-6 -
+    openrouter'). The subscription label is 'claude subscription', 'openrouter', or 'augment subscription'."""
+    label = {"claude": "claude subscription", "openrouter": "openrouter",
+             "auggie": "augment subscription"}.get(source, source or "")
+    name = mid if source == "openrouter" else friendly_name(mid)
+    return "%s - %s" % (name, label)
+
+
 def role_hint(role, anchors=None, enabled=True):
     plain = ", ".join(CLAUDE_ENV[role])
     tier = ROLE_TIER[role]
@@ -3548,10 +3568,13 @@ def _role_conflicts(wrappers, cmap):
                 reason = "not a %s model (it is %s)" % (TIER_LABEL[ROLE_TIER[role]], TIER_LABEL[tier])
             else:
                 reason = "not healthy on %s" % w.get("name", "")
-            choices = (w.get("servable_by_role") or {}).get(role, [])
-            rows.append({"role": role, "label": role_label(role), "id": mid, "reason": reason, "tier": tier,
-                         "tier_ok": tier_ok, "state": state, "fallback": fallback_for(w, role, mid, cmap, health),
-                         "choices": [i for i in choices if not (cmap.get(i) or {}).get("blocked")]})
+            choices = [i for i in (w.get("servable_by_role") or {}).get(role, []) if not (cmap.get(i) or {}).get("blocked")]
+            rows.append({"role": role, "label": role_label(role), "id": mid,
+                         "id_label": display_label(mid, route_source(w, mid)),
+                         "reason": reason, "tier": tier, "tier_ok": tier_ok, "state": state,
+                         "fallback": fallback_for(w, role, mid, cmap, health),
+                         "choices": choices,
+                         "choices_labels": [display_label(i, route_source(w, i)) for i in choices]})
         if rows:
             out[w["path"]] = rows
     return out
@@ -3580,6 +3603,8 @@ def api_models(refresh=False):
     if not en:                                       # no OpenRouter key: plain claude and Anthropic ids only
         wr, cat = [], [c for c in cat if c["provider"] == gateway.ANTHROPIC]
     cmap = {c["id"]: c for c in cat}
+    for c in cat:
+        c["label"] = display_label(c["id"], "claude" if c["provider"] == gateway.ANTHROPIC else "openrouter")
     ws, created = [], _created()
     auto = store._load_json(config.MIX_FILE, {}).get("auto_sync")
     auto = auto if isinstance(auto, dict) else {}
@@ -3632,7 +3657,8 @@ def api_models(refresh=False):
             if mid:
                 t = tier_of(mid, or_tiers)
                 h = health.get((w["path"], mid)) or {}
-                w["role_health"][role] = {"picked": mid, "state": h.get("state") or "ok", "via": h.get("via"),
+                w["role_health"][role] = {"picked": mid, "label": display_label(mid, w["role_sources"][role]),
+                                          "state": h.get("state") or "ok", "via": h.get("via"),
                                           "cls": h.get("cls"), "tier": t,
                                           "tier_ok": t is None or ROLE_TIER.get(role) in (None, t)}
         if w.get("bg_parity") == "tracker" and not w.get("created"):
@@ -3685,8 +3711,14 @@ def upgrade_state():
     if not isinstance(up, dict):
         return {"seq": 0, "seen": 0, "items": []}
     items = up.get("items") if isinstance(up.get("items"), list) else []
-    return {"seq": int(up.get("seq") or 0), "seen": int(up.get("seen") or 0),
-            "items": [i for i in items if isinstance(i, dict)]}
+    out = []
+    for i in items:
+        if isinstance(i, dict):
+            i = dict(i)
+            i["from_label"] = display_label(i.get("from", ""), i.get("source"))
+            i["to_label"] = display_label(i.get("to", ""), i.get("source"))
+            out.append(i)
+    return {"seq": int(up.get("seq") or 0), "seen": int(up.get("seen") or 0), "items": out}
 
 
 def _auto_roles():
@@ -3896,7 +3928,7 @@ def apply_upgrades():
                 cur = (saved.get(role) if configured else "") or own.get(role) or ""
                 if not cur or (role, cur) in pinned:
                     continue
-                if entry.get("kind") == "plain" and not cur.startswith("claude-"):
+                if entry.get("kind") == "plain" and util.claude_version(cur) is None:
                     continue
                 src = route_source(entry, cur)
                 if not src:
@@ -4387,8 +4419,11 @@ def model_sources(fresh=False):
     """GET /api/models/sources body: one listing per subscription, every row tagged `source`. Never a secret."""
     out = []
     for src in SOURCES:
+        listing = src.listing(bool(fresh))
+        for row in listing.get("rows") or ():
+            row["label"] = display_label(row.get("id", ""), row.get("source"))
         out.append({"name": src.name, "label": src.label, "available": bool(src.available()),
-                    "listing": src.listing(bool(fresh))})
+                    "listing": listing})
     return {"sources": out}
 
 

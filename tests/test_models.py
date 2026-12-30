@@ -1056,6 +1056,15 @@ litellm_settings:
         self.assertIsNone(u.claude_version("~anthropic/claude-opus-latest"))
         self.assertIsNone(u.claude_version("amazon/ergo-1.0"))
 
+    def test_display_label_salts_each_subscription(self):
+        self.assertEqual(models.display_label("claude-opus-5-6", "claude"), "claude opus 5.6 - claude subscription")
+        self.assertEqual(models.display_label("anthropic/claude-opus-5-6", "openrouter"),
+                         "anthropic/claude-opus-5-6 - openrouter")
+        self.assertEqual(models.display_label("claude-opus-5-6", "auggie"), "claude opus 5.6 - augment subscription")
+        self.assertEqual(models.display_label("amazon/ergo-1.0", "openrouter"), "amazon/ergo-1.0 - openrouter")
+        self.assertEqual(models.friendly_name("claude-sonnet-5-6"), "claude sonnet 5.6")
+        self.assertEqual(models.friendly_name("amazon/ergo-1.0"), "amazon/ergo-1.0")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -815,6 +815,27 @@ class TestAutoApply(_Base):
         self.assertEqual(bumps, ["apply"])
         self.assertEqual(config.MIX_ROLES, "main=claude-opus-5-6\n")
 
+    def test_apply_upgrades_plain_upgrades_anthropic_spelling(self):
+        # plain claude must recognise the OpenRouter `anthropic/claude-*` spelling as a Claude id and upgrade it
+        # within its own source (the plain guard used to match only the `claude-*` spelling).
+        def seed(d):
+            d["upgrades"] = {"seq": 0, "seen": 0, "items": []}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        bumps = []
+        pats = (mock.patch.object(models, "_cached", return_value=[]),
+                mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "default_wrapper", return_value=models.PLAIN),
+                mock.patch.object(models, "model_health", return_value={}),
+                mock.patch.object(models, "role_defaults", return_value={"main": "anthropic/claude-opus-5.5"}),
+                mock.patch.object(models, "newest_for", return_value="anthropic/claude-opus-5.6"),
+                mock.patch.object(models, "_models_bump", side_effect=lambda r: bumps.append(r)))
+        for pt in pats:
+            pt.start(); self.addCleanup(pt.stop)
+        models.apply_upgrades()
+        self.assertEqual(bumps, ["apply"])
+        self.assertEqual(config.MIX_ROLES, "main=anthropic/claude-opus-5.6\n")
+
     def test_apply_upgrades_plain_never_rewrites_non_claude_id(self):
         # plain claude must never touch a non-claude id: an OpenRouter id is healed on its own wrapper, never
         # substituted for a Claude id through the plain pseudo-wrapper (the C-MED cross-source heal).

@@ -167,7 +167,9 @@
       var can = !!w && (w.pickable || []).indexOf(r.id) >= 0;
       var ids = can ? (w.servable_by_role || {})[r.id] || [] : [];
       var mapped = ((w && w.pinned) || {})[r.id] || [], mark = (data.labels || {}).mapped;   // the user's existing mapping (server-owned)
-      var mopt = function (m) { return opt(m, mapped.indexOf(m) >= 0 && mark ? m + " \u2014 " + mark : m); };
+      var labelOf = {};
+      (data.catalog || []).forEach(function (c) { labelOf[c.id] = c.label || c.id; });       // server-owned display label
+      var mopt = function (m) { var t = labelOf[m] || m; return opt(m, mapped.indexOf(m) >= 0 && mark ? t + " \u2014 " + mark : t); };
       if (r.tier == null) {
         Object.keys(data.tier_labels || {}).forEach(function (tier) {
           var group = el("optgroup"), matching = ids.filter(function (m) { return ((w.servable_tier || {})[m] || "unclassified") === tier; });
@@ -507,7 +509,7 @@
           var verb = i.kind === "heal" ? "replaced" : "upgraded";
           var when = i.at ? " on " + new Date(i.at * 1000).toLocaleDateString() : "";
           row.appendChild(el("span", "mixrole", (i.role || "") + " \u00b7 " + (i.source || "")));
-          row.appendChild(el("span", "mixnote", verb + " from " + i.from + " to " + i.to + when));
+          row.appendChild(el("span", "mixnote", verb + " from " + (i.from_label || i.from) + " to " + (i.to_label || i.to) + when));
           var rev = el("button", "mini", "Revert"), st = el("span", "mixnote");
           rev.addEventListener("click", function () {
             rev.disabled = true; st.textContent = "reverting\u2026";
@@ -748,9 +750,9 @@
     box.appendChild(el("div", "mixnote", wname + " can't run these defaults. Pick a replacement for each:"));
     conf.forEach(function (c) {
       var row = el("label", "mixrow"), sl = el("select");
-      row.appendChild(el("span", "mixrole", (c.label || c.role) + " = " + c.id + " \u2014 " + c.reason));
+      row.appendChild(el("span", "mixrole", (c.label || c.role) + " = " + (c.id_label || c.id) + " \u2014 " + c.reason));
       sl.appendChild(opt("", "leave on the wrapper's own default"));
-      (c.choices || []).forEach(function (m) { sl.appendChild(opt(m, m)); });
+      (c.choices || []).forEach(function (m, idx) { sl.appendChild(opt(m, (c.choices_labels || [])[idx] || m)); });
       sels[c.role] = sl; row.appendChild(sl); box.appendChild(row);
     });
     var sv = el("button", "mini", "Save"), cn = el("button", "mini", "Cancel");
@@ -778,7 +780,7 @@
     var cur = d.defaults && d.defaults.wrapper, conf = cur && d.role_conflicts && d.role_conflicts[cur];
     if (!conf || !conf.length) return null;
     var row = el("div", "mixrow"), b = el("button", "mini", "Fix");
-    row.appendChild(el("span", "mixnote", "The default wrapper can't run: " + conf.map(function (c) { return (c.label || c.role) + " = " + c.id + " (" + c.reason + ")"; }).join("; ")));
+    row.appendChild(el("span", "mixnote", "The default wrapper can't run: " + conf.map(function (c) { return (c.label || c.role) + " = " + (c.id_label || c.id) + " (" + c.reason + ")"; }).join("; ")));
     row.appendChild(b);
     b.addEventListener("click", function () {
       askReplacements(conf, byPath(d, cur) ? byPath(d, cur).name : "the default wrapper", function (picks) {
