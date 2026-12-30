@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest import mock
 
-from bob import config, registry, tindex, usage_acc, util
+from bob import config, models, registry, store, tindex, usage_acc, util
 from bob.providers.claude import ClaudeProvider
 from bob.providers.auggie import AuggieProvider
 from tests.test_agent_cache import _asst, _tu, _res
@@ -1158,6 +1158,102 @@ class ApiErrorRollupTests(unittest.TestCase):
             self.assertEqual('ready', self._run(projects, rows)['state'])
             self.assertEqual([], usage_acc.api_errors(0)[0])
             wake.assert_not_called()
+
+
+@unittest.skipUnless(usage_acc.sqlite3 is not None, 'SQLite unavailable')
+class ProxyAutocycleTests(unittest.TestCase):
+    """P4: the automatic proxy restart — ≥2 no_healthy in 10 min for an explicit model_name while the
+    proxy is stale or down asks for a cycle; a current proxy is never restarted; 1/600 s and 3/24 h
+    per wrapper in mix.json `cycles`; BOB_PROXY_AUTOCYCLE=0 switches it off. Pure stubs, no real proxy."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.mix = os.path.join(self.tmp.name, 'mix.json')
+        p = mock.patch.object(config, 'MIX_FILE', self.mix)
+        p.start()
+        self.addCleanup(p.stop)
+        self.entry = {"path": "/b/claude-mix", "kind": "mix",
+                      "config_dir": os.path.join(self.tmp.name, "claude-mix"),
+                      "port": 4010, "aliases": [{"name": "amazon/ergo-1.0"}]}
+        self.now = time.time()
+        self.rollup = {"amazon/ergo-1.0": [
+            {"cls": "no_healthy", "t": self.now - 60},
+            {"cls": "no_healthy", "t": self.now - 30},
+        ]}
+
+    def _pass(self, running, aliases_pending=False):
+        with mock.patch.object(models, "_apierr_rollup", lambda: (self.rollup, self.now)), \
+             mock.patch.object(models, "_cached", lambda: [self.entry]), \
+             mock.patch.object(models, "wrapper_entry", lambda p: self.entry), \
+             mock.patch.object(models, "proxy_status",
+                               lambda e: {"running": running, "aliases_pending": aliases_pending}), \
+             mock.patch.object(models, "request_proxy_cycle") as cycle:
+            models._autocycle_pass()
+            return cycle
+
+    def test_current_proxy_never_restarted_for_no_healthy(self):
+        cycle = self._pass(running=True)
+        cycle.assert_not_called()
+
+    def test_stale_proxy_requests_a_cycle(self):
+        cycle = self._pass(running=False)
+        cycle.assert_called_once_with("/b/claude-mix", "no_healthy")
+
+    def test_aliases_pending_proxy_requests_a_cycle(self):
+        cycle = self._pass(running=True, aliases_pending=True)
+        cycle.assert_called_once_with("/b/claude-mix", "no_healthy")
+
+    def test_one_no_healthy_does_not_cycle(self):
+        self.rollup = {"amazon/ergo-1.0": [{"cls": "no_healthy", "t": self.now - 60}]}
+        cycle = self._pass(running=False)
+        cycle.assert_not_called()
+
+    def test_two_no_healthy_older_than_10_min_do_not_cycle(self):
+        self.rollup = {"amazon/ergo-1.0": [
+            {"cls": "no_healthy", "t": self.now - 700},
+            {"cls": "no_healthy", "t": self.now - 800}]}
+        cycle = self._pass(running=False)
+        cycle.assert_not_called()
+
+    def test_non_explicit_model_name_does_not_cycle(self):
+        self.rollup = {"some/other-model": [
+            {"cls": "no_healthy", "t": self.now - 60},
+            {"cls": "no_healthy", "t": self.now - 30}]}
+        cycle = self._pass(running=False)
+        cycle.assert_not_called()
+
+    def test_autocycle_off_requests_nothing(self):
+        with mock.patch.object(config, "model_proxy_autocycle", lambda: False), \
+             mock.patch.object(models, "_apierr_rollup", lambda: (self.rollup, self.now)), \
+             mock.patch.object(models, "_cached", lambda: [self.entry]), \
+             mock.patch.object(models, "wrapper_entry", lambda p: self.entry), \
+             mock.patch.object(models, "proxy_status", lambda e: {"running": False, "aliases_pending": False}), \
+             mock.patch.object(models, "request_proxy_cycle") as cycle:
+            models._autocycle_pass()
+            cycle.assert_not_called()
+
+    def test_one_cycle_is_recorded(self):
+        cycle = self._pass(running=False)
+        cycle.assert_called_once()
+        self.assertEqual(len(models._cycles().get("/b/claude-mix", [])), 1)
+
+    def test_rate_limit_one_per_600s(self):
+        store._update_json(config.MIX_FILE, lambda d: d.update({"cycles": {"/b/claude-mix": [self.now - 100]}}))
+        cycle = self._pass(running=False)
+        cycle.assert_not_called()
+
+    def test_rate_limit_three_per_24h(self):
+        store._update_json(config.MIX_FILE, lambda d: d.update(
+            {"cycles": {"/b/claude-mix": [self.now - 3600, self.now - 1800, self.now - 700]}}))
+        cycle = self._pass(running=False)
+        cycle.assert_not_called()
+
+    def test_old_cycles_outside_24h_do_not_count(self):
+        store._update_json(config.MIX_FILE, lambda d: d.update(
+            {"cycles": {"/b/claude-mix": [self.now - 25 * 3600, self.now - 26 * 3600, self.now - 27 * 3600]}}))
+        cycle = self._pass(running=False)
+        cycle.assert_called_once_with("/b/claude-mix", "no_healthy")
 
 
 if __name__ == '__main__':

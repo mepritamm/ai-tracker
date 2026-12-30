@@ -119,6 +119,13 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("Revert", body)
         self.assertIn("publishes them into every wrapper", body)
 
+    def test_models_topic_mentions_the_auto_restart(self):
+        """P4: the Models topic documents the automatic proxy restart and its BOB_PROXY_AUTOCYCLE switch."""
+        topic = next(t for t in help_content.TOPICS if t["id"] == "config:models")
+        body = (topic.get("summary") or "") + " " + (topic.get("body") or "")
+        self.assertIn("BOB_PROXY_AUTOCYCLE", body)
+        self.assertIn("restarts a mix wrapper", body)
+
     def test_every_editable_key_is_documented(self):
         """Every writable key is named by a topic's settings (or explicitly exempt)."""
         documented = set()

@@ -640,7 +640,11 @@ TOPICS = [
              "Auto-apply is on by default (BOB_MODEL_AUTO_APPLY=0 turns it off): within each role's own "
              "source, Bob heals a wrong-tier or unroutable pick and upgrades a saved pick to a strictly "
              "newer same-family model, shows each change in a banner with Revert, and reverts it "
-             "automatically on the first error the new model returns. Sync models refreshes "
+             "automatically on the first error the new model returns. Bob also restarts a mix wrapper's "
+             "proxy automatically when the error rollup shows two no-healthy-deployment failures within "
+             "ten minutes for a model the wrapper names while its proxy is stale or down "
+             "(BOB_PROXY_AUTOCYCLE=0 turns that off); a running proxy is never restarted for that. "
+             "Sync models refreshes "
              "all sources and publishes them into every wrapper's alias block, and any change is pushed to the page. A wrapper Bob did not create "
              "has a collapsed \"Make <name> work in the background\" block with the lines to "
              "add for a hand-typed launch.",

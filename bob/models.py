@@ -4225,12 +4225,84 @@ def _under_test():
 
 
 def _sources_pass():
-    """One model-sources pass: P3's auto-apply (heal/upgrade, then revert-on-first-failure). P4's proxy auto-cycle
-    lands here too. Driven purely by wakes, never a timer. The thread skips its pass under a test run."""
+    """One model-sources pass: P3's auto-apply (heal/upgrade, then revert-on-first-failure) and P4's proxy
+    auto-cycle. Driven purely by wakes, never a timer. The thread skips its pass under a test run."""
     if _under_test():
         return
     apply_upgrades()
     _revert_on_failure()
+    _autocycle_pass()
+
+
+_AUTOCYCLE_MIN, _AUTOCYCLE_MAX, _AUTOCYCLE_WINDOW = 600, 3, 24 * 3600
+
+
+def _cycles():
+    """mix.json `cycles` -> {path: [ts, ...]}, the P4 auto-restart rate-limit ledger. Never writes, never a secret."""
+    d = store._load_json(config.MIX_FILE, {}) or {}
+    c = d.get("cycles")
+    return c if isinstance(c, dict) else {}
+
+
+def _autocycle_allowed(path):
+    """True when the auto-restart rate limit (1/600 s, 3/24 h per wrapper) still allows a cycle for `path`."""
+    ts = [t for t in (_cycles().get(path) or ()) if isinstance(t, (int, float)) and not isinstance(t, bool)]
+    now = time.time()
+    recent = [t for t in ts if now - t < _AUTOCYCLE_WINDOW]
+    if len(recent) >= _AUTOCYCLE_MAX:
+        return False
+    if recent and now - max(recent) < _AUTOCYCLE_MIN:
+        return False
+    return True
+
+
+def _autocycle_record(path):
+    """Append one auto-restart timestamp for `path` (pruned to the 24 h window). Never raises."""
+    def mut(d):
+        c = d.setdefault("cycles", {})
+        if not isinstance(c, dict):
+            c = d["cycles"] = {}
+        now = time.time()
+        ts = [t for t in (c.get(path) or ()) if isinstance(t, (int, float)) and not isinstance(t, bool)]
+        ts = [t for t in ts if now - t < _AUTOCYCLE_WINDOW]
+        ts.append(now)
+        c[path] = ts
+    store._update_json(config.MIX_FILE, mut)
+
+
+def _autocycle_pass():
+    """P4: on an apierr wake, ask for a proxy cycle when the rollup shows ≥2 no_healthy errors within 10 minutes
+    for an id that is an explicit `model_name` of a scanned mix wrapper whose proxy is stale or down (not running,
+    or re-aliasing). A current proxy is never restarted for no_healthy (that is the P1 suspect path). Rate-limited
+    to 1/600 s and 3/24 h per wrapper in mix.json `cycles`; BOB_PROXY_AUTOCYCLE=0 switches it off. Never a request
+    handler or a test run (the thread skips its pass under a test run; this function stays directly callable)."""
+    if not config.model_proxy_autocycle():
+        return
+    try:
+        rollup, _ = _apierr_rollup()
+        now = time.time()
+        for w in _cached():
+            if w.get("kind") != "mix":
+                continue
+            entry = wrapper_entry(w["path"]) or w
+            if entry.get("kind") != "mix" or not entry.get("config_dir") or not isinstance(entry.get("port"), int):
+                continue
+            names = {a["name"] for a in entry.get("aliases") or ()}
+            hit = any(
+                len([r for r in (rollup.get(mid) or ()) if isinstance(r, dict)
+                     and r.get("cls") == "no_healthy" and (now - (r.get("t") or 0)) < 600]) >= 2
+                for mid in names)
+            if not hit:
+                continue
+            ps = proxy_status(entry) or {}
+            if ps.get("running") and not ps.get("aliases_pending"):
+                continue                                   # a current proxy is never restarted for no_healthy
+            if not _autocycle_allowed(w["path"]):
+                continue
+            request_proxy_cycle(w["path"], "no_healthy")
+            _autocycle_record(w["path"])
+    except Exception:
+        pass
 
 
 def _sources_loop():

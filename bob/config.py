@@ -203,6 +203,15 @@ def model_auto_apply():
     return MODEL_AUTO_APPLY
 
 
+def model_proxy_autocycle():
+    """Automatic proxy restart (P4) is ON by default: when the api-error rollup shows ≥2 no_healthy
+    errors within 10 minutes for an explicit model_name while a mix wrapper's proxy is stale or down,
+    the model-sources thread asks for a proxy cycle. BOB_PROXY_AUTOCYCLE=0 turns it off — env-only,
+    read at call time, like MODEL_CATALOG_DIR/MODEL_HEALTH. A current (running, not re-aliasing)
+    proxy is never restarted for no_healthy."""
+    return env("PROXY_AUTOCYCLE", "") != "0"
+
+
 # Augment VSCode / Cursor extension state — one dir per workspace, containing
 # `Augment.vscode-augment/augment-user-assets/{task-storage,agent-edits}/…`.
 # macOS paths; overridable via env for tests / non-mac hosts. Empty = provider disabled.
