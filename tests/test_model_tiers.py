@@ -103,7 +103,7 @@ class TestModelTiers(_Tiers):
             self.assertEqual(models.validate(path, {"reviewer": PRO})[1], {"reviewer": PRO})
             self.assertEqual(models.validate(path, {"reviewer": "or-mid"})[1], {"reviewer": "or-mid"})
             self.assertFalse([r for r in data["role_conflicts"].get(path, []) if r["role"] == "reviewer"])
-            self.assertEqual(models._default_launch(), (path, {"reviewer": PRO}))
+            self.assertEqual(models._default_launch(), (path, {"reviewer": PRO}, []))
             self.assertEqual(models.blocked_new_roles("opus=" + PRO), [])                # a save is a mapping: not refused
             with self.assertRaisesRegex(models.ModelError, "is not an Opus-tier model"):  # mapped as Fable-tier, not Opus-tier
                 models.validate(path, {"opus": PRO})
@@ -341,7 +341,7 @@ class TestKeyOnlyCatalog(_KeyOnly):
         with self.assertRaisesRegex(models.ModelError, "isn't loaded yet"):
             models.validate(path, {"main": "x/other"})
         self.assertEqual(models.validate(path, {"implementer": TERRA})[1], {"implementer": TERRA})
-        self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}))
+        self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}, []))
 
     def test_first_failure_label_and_later_failure_keeps_last_good(self):
         path, entry = self.mix()
@@ -374,7 +374,7 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertFalse([r for r in data["roles"] if "OR_MODEL" in r["hint"] or "OpenRouter" in r["hint"]])
         with self.assertRaisesRegex(models.ModelError, "save your OpenRouter key"):
             models.validate(path, {})
-        self.assertEqual(models._default_launch(), (None, None))                   # never a mix wrapper ...
+        self.assertEqual(models._default_launch(), (None, None, []))                   # never a mix wrapper ...
         self.assertEqual(models.validate("claude", {"opus": "claude-opus-5-5"})[1], {"opus": "claude-opus-5-5"})  # plain works
 
     def test_no_key_resume_pick_of_scanned_mix_is_accepted(self):
@@ -407,9 +407,9 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertEqual(self.wr(data, "claude")["default_blocked"], {})
         self.assertEqual(data["defaults"]["picker_wrapper"], "claude")           # the picker starts on plain claude
         self.assertEqual(data["defaults"]["wrapper"], path)                      # the saved default is unchanged
-        self.assertEqual(models._default_launch(), (None, None))                 # unusable default: today's launcher
+        self.assertEqual(models._default_launch(), (None, None, []))                 # unusable default: today's launcher
         config.MIX_ROLES = "implementer=" + TERRA
-        self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}))
+        self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}, []))
         models.record_session("old", path, {}, "")
         with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"):
             models.resume_argv_for("old")                                      # the same blank role is now refused
