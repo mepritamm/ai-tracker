@@ -50,6 +50,14 @@ class TestDeliveredNoteLines(unittest.TestCase):
                 {'exchange': {'request_message': 'human task'}}]
         self.assertEqual(auggie._auggie_first_request(chat), 'human task')
 
+    def test_legacy_prefix_is_still_a_bob_line(self):
+        legacy = util.LEGACY_LINE_PREFIXES[0]
+        self.assertTrue(util.is_bob_line(legacy + 'x'))
+        self.assertTrue(util.is_bob_line(util.TRACKER_LINE_PREFIX + 'x'))
+        self.assertEqual(util.strip_line_prefix(legacy + 'x'), 'x')
+        self.assertEqual(util.strip_line_prefix(util.TRACKER_LINE_PREFIX + 'x'), 'x')
+        self.assertIsNone(util.strip_line_prefix('plain text'))
+
     def test_ledger_caps_and_retains_latest_500(self):
         for i in range(505): store.append_ledger({'sid':'s', 'id':str(i), 'sha':'x', 'head':'x', 'at':i, 'via':'term'})
         data = store._load_json(config.NOTE_QUEUE_FILE, {})
@@ -135,6 +143,13 @@ console.log('both request views label delivered notes');
         remaining = store.load_notes()['s']
         self.assertEqual((remaining[0]['id'], remaining[0]['text']), ('aaaaaaaaaaaa', 42))
         self.assertIsNone(store.claim_next_note('s', 'token', 2))
+    def test_legacy_prefix_note_keeps_ledger_provenance(self):
+        self.write_rows([util.LEGACY_LINE_PREFIXES[0] + 'queued task'])
+        store.append_ledger(store.ledger_row('sample', 'aaaaaaaaaaaa', 'queued task', 'term', 1))
+        parsed = claude.parse_session(self.path)
+        self.assertTrue(parsed['requests'][-1]['from_tracker'])
+        self.assertEqual(parsed['requests'][-1]['via'], 'term')
+
     def test_mismatched_ledger_head_does_not_claim_provenance(self):
         self.write_rows([util.TRACKER_LINE_PREFIX + 'queued task'])
         row = store.ledger_row('sample', 'aaaaaaaaaaaa', 'queued task', 'term', 1)

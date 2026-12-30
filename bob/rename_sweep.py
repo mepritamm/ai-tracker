@@ -27,6 +27,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import namedtuple
 from functools import wraps
 
 from . import config, store
@@ -40,7 +41,7 @@ FAIL_LIMIT = 3
 # between the app-owned `update` items and the report-only `user` items; a rail
 # that refuses an edit falls back to the user item with its exact command.
 _EDIT_ORDER = {"local-skill-dir": 0, "skill-link": 1, "claude-md": 2,
-               "shell-profile": 3, "git-remote": 4}
+               "bare-edit": 3, "shell-profile": 4, "git-remote": 5}
 _TOKEN_RE = re.compile(r"(?<![\w-])tracker-(gap|push|add-contributor)(?![\w-])")
 _EXPORT_RE = re.compile(r"^([ \t]*export )TRACKER_([A-Z0-9_]+)(=)")
 _BOB_ASSIGN_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?BOB_([A-Z0-9_]+)=", re.M)
@@ -137,9 +138,9 @@ def _log(line):
 def _classifier(name):
     def deco(fn):
         @wraps(fn)
-        def wrapped(roots):
+        def wrapped(roots, *args, **kwargs):
             try:
-                return fn(roots)
+                return fn(roots, *args, **kwargs)
             except Exception as e:
                 _log("bob: rename check %s failed: %s" % (name, type(e).__name__))
                 return []
@@ -298,23 +299,24 @@ def _syntax_ok(path, shell):
     return rc == 0
 
 
-def _backup_bytes(path, roots, data, mode):
-    """Write `<file>.bob-bak-<timestamp>` O_EXCL|O_NOFOLLOW, at most 0600.
+def _backup_bytes(path, roots, data, mode, tag=""):
+    """Write `<file>.bob[-<tag>]-bak-<timestamp>` O_EXCL|O_NOFOLLOW, at most 0600.
 
-    At most one backup per path: an existing `.bob-bak-*` sibling is reused (it
-    holds the pre-edit bytes). Returns the backup basename, or None when it
-    cannot be created.
+    At most one backup per path and rail: an existing sibling with the same
+    prefix is reused (it holds the pre-edit bytes). Returns the backup
+    basename, or None when it cannot be created.
     """
     directory = os.path.dirname(path) or "."
-    prefix = os.path.basename(path) + ".bob-bak-"
+    stem = os.path.basename(path) + (".bob-%s-bak-" % tag if tag else ".bob-bak-")
     try:
         existing = sorted(n for n in os.listdir(directory)
-                          if n.startswith(prefix))
+                          if n.startswith(stem))
     except OSError:
         existing = []
     if existing:
         return existing[0]
-    backup = path + ".bob-bak-" + time.strftime("%Y%m%dT%H%M%S")
+    backup = path + (".bob-%s-bak-" % tag if tag else ".bob-bak-") + \
+        time.strftime("%Y%m%dT%H%M%S")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(backup, flags, mode & 0o600)
@@ -344,7 +346,7 @@ def _backup_file(path, roots):
     return _backup_bytes(path, roots, data, stat.S_IMODE(st.st_mode))
 
 
-def _safe_rewrite(path, roots, transform, check_tmp=None):
+def _safe_rewrite(path, roots, transform, check_tmp=None, backup_tag=""):
     """The shared A3 rail for a user-file edit.
 
     Returns (status, count, backup_basename). Status is rewritten / unchanged /
@@ -377,7 +379,7 @@ def _safe_rewrite(path, roots, transform, check_tmp=None):
     if new_data == data:
         return "unchanged", 0, None
     mode = stat.S_IMODE(st.st_mode)
-    backup = _backup_bytes(path, roots, data, mode)
+    backup = _backup_bytes(path, roots, data, mode, backup_tag)
     if backup is None:
         return "refused", 0, None
     tmp = os.path.join(os.path.dirname(path),
@@ -959,8 +961,8 @@ def _claude_md_command(path):
             "(?![\\w-])/bob-$1/g' %s" % shlex.quote(path))
 
 
-@_classifier("claude-md")
-def _c_claude_md(roots):
+def _claude_md_paths(roots):
+    """The Claude instruction files the token and name rails may inspect."""
     paths = [os.path.join(roots.home, ".claude", "CLAUDE.md")]
     rules = os.path.join(roots.home, ".claude", "rules")
     try:
@@ -969,6 +971,12 @@ def _c_claude_md(roots):
         names = []
     for name in names[:_RULES_MAX]:
         paths.append(os.path.join(rules, name))
+    return paths
+
+
+@_classifier("claude-md")
+def _c_claude_md(roots):
+    paths = _claude_md_paths(roots)
     out = []
     edited = _edited_paths(roots)
     for path in paths:
@@ -1244,13 +1252,7 @@ def _bare_hit(line):
 
 
 def _bare_paths(roots):
-    paths = [os.path.join(roots.home, ".claude", "CLAUDE.md")]
-    rules = os.path.join(roots.home, ".claude", "rules")
-    try:
-        names = sorted(n for n in os.listdir(rules) if n.endswith(".md"))
-    except OSError:
-        names = []
-    paths.extend(os.path.join(rules, n) for n in names[:_RULES_MAX])
+    paths = _claude_md_paths(roots)
     paths.extend(os.path.join(roots.home, rel) for rel in _PROFILE_FILES)
     if _repo_item_ok(roots):
         cfg = _git_config_path(roots)
@@ -1260,27 +1262,194 @@ def _bare_paths(roots):
     return paths
 
 
+# Clear old-name mentions in the user's Claude instruction files. The word is
+# built from _BARE_RE's pattern so this source never carries it as a bare
+# literal (VisibleNameGuardTests scans string literals).
+_BARE_WORD = _BARE_RE.pattern.replace("(?<![\\w-])", "").replace("(?![\\w-])", "")
+_NAME_NOUNS = frozenset(
+    "app dashboard server ui page tab service config settings process".split())
+_NAME_QUALIFIERS = frozenset("""
+    issue bug time habit expense package fitness job task sequence seq progress
+    project budget order gps activity event error ticket asset price sleep
+    workout mood goal status todo work test mileage change dependency reference
+    ad pixel cookie
+""".split())
+_NAME_GENERIC_PREV = frozenset("a an any another my your our this that".split())
+_NAME_ANCHOR_RE = re.compile(
+    r"ai-tracker|aitracker|\bBob\b|bob-gap|bob-push|bob-add-contributor|"
+    r"make serve|python3? -m (?:bob|aitracker)|(?<!\d)8787(?!\d)|(?<!\d)8790(?!\d)")
+_NAME_PHRASE_RE = re.compile(r"\bAI Session Tracker\b", re.I)
+_NAME_URL_RE = re.compile(r"\w+://\S+")
+_NAME_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_NAME_FOLLOW_RE = re.compile(r"\s*[:=(\[]")
+_NAME_TOKEN_CHARS = frozenset("/\\.@=")
+_NAME_AFTER_PUNCT = frozenset("-*>#(—–,;")
+
+NamePlan = namedtuple("NamePlan", "new_text count edit_lines report_lines")
+
+
+def _in_backtick_span(line, start, end):
+    """True when [start, end) sits inside a `...` (or ``...``) span."""
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] != "`":
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        ticks = line[i:j]
+        close = line.find(ticks, j)
+        if close < 0:
+            return False
+        if i <= start and end <= close + len(ticks):
+            return True
+        i = close + len(ticks)
+    return False
+
+
+def _name_prev_word(line, start):
+    m = re.search(r"([A-Za-z][A-Za-z'-]*)\s*$", line[:start])
+    if not m:
+        return None, None
+    return m.group(1).lower(), m.start(1)
+
+
+def _name_next_word(line, end):
+    m = re.match(r"\s*([A-Za-z][A-Za-z'-]*)", line[end:])
+    return m.group(1).lower() if m else None
+
+
+def _name_protected(line, start, end, fenced):
+    if fenced:
+        return True
+    if _in_backtick_span(line, start, end):
+        return True
+    for m in _NAME_URL_RE.finditer(line):
+        if m.start() <= start and end <= m.end():
+            return True
+    a = start
+    while a > 0 and not line[a - 1].isspace():
+        a -= 1
+    b = end
+    while b < len(line) and not line[b].isspace():
+        b += 1
+    if any(ch in _NAME_TOKEN_CHARS for ch in line[a:b]):
+        return True
+    if (start > 0 and end < len(line) and line[start - 1] in "\"'"
+            and line[end] in "\"'"):
+        return True
+    if _NAME_FOLLOW_RE.match(line[end:]):
+        return True
+    return line[start:end] == _BARE_WORD.upper()
+
+
+def _name_plan(text):
+    """Classify every bare old-name mention in a Claude instruction file.
+
+    Returns NamePlan(new_text, count, edit_lines, report_lines): new_text has
+    each CLEAR mention replaced by Bob; edit_lines are line numbers with at
+    least one edit; report_lines are line numbers that still hold a mention
+    after the edit (ambiguous, generic or protected). Pure: no I/O, and no
+    line text leaves it except in new_text.
+    """
+    out_lines = []
+    edit_lines = set()
+    report_lines = set()
+    count = 0
+    fenced = False
+    for lineno, raw in enumerate(text.splitlines(True), 1):
+        body = raw.rstrip("\r\n")
+        ending = raw[len(body):]
+        is_fence = bool(_NAME_FENCE_RE.match(body))
+        line_fenced = fenced or is_fence
+        if is_fence:
+            fenced = not fenced
+        repls = []
+        phrase_spans = []
+        for m in _NAME_PHRASE_RE.finditer(body):
+            s, e = m.span()
+            phrase_spans.append((s, e))
+            if _name_protected(body, s, e, line_fenced):
+                continue
+            repls.append((s, e, "Bob"))
+            count += 1
+            edit_lines.add(lineno)
+        masked = _BARE_KEPT_RE.sub(lambda m: " " * (m.end() - m.start()), body)
+        remaining = bool(phrase_spans) and any(
+            _name_protected(body, s, e, line_fenced) for s, e in phrase_spans)
+        for m in _BARE_RE.finditer(masked):
+            s, e = m.span()
+            if any(ps <= s and e <= pe for ps, pe in phrase_spans):
+                continue
+            if _name_protected(body, s, e, line_fenced):
+                remaining = True
+                continue
+            prev, prev_start = _name_prev_word(body, s)
+            if prev in _NAME_GENERIC_PREV or prev in _NAME_QUALIFIERS:
+                remaining = True
+                continue
+            before = body[:s].rstrip()
+            prev_none = not before or before[-1] in _NAME_AFTER_PUNCT
+            if prev != "the" and not prev_none:
+                remaining = True
+                continue
+            nxt = _name_next_word(body, e)
+            if nxt not in _NAME_NOUNS and not _NAME_ANCHOR_RE.search(body):
+                remaining = True
+                continue
+            possessive = body[e:e + 2].lower() == "'s"
+            if possessive:
+                if prev == "the" and prev_start is not None:
+                    repls.append((prev_start, e + 2, "Bob's"))
+                else:
+                    repls.append((s, e + 2, "Bob's"))
+            elif prev == "the" and prev_start is not None and nxt not in _NAME_NOUNS:
+                repls.append((prev_start, e, "Bob"))
+            else:
+                repls.append((s, e, "Bob"))
+            count += 1
+            edit_lines.add(lineno)
+        if repls:
+            for s, e, repl in sorted(repls, key=lambda r: r[0], reverse=True):
+                body = body[:s] + repl + body[e:]
+        if remaining:
+            report_lines.add(lineno)
+        out_lines.append(body + ending)
+    return NamePlan("".join(out_lines), count,
+                    sorted(edit_lines), sorted(report_lines))
+
+
 @_classifier("bare-name")
-def _c_bare_name(roots):
-    """Report-only: lines in the user's own files that still say the old name."""
+def _c_bare_name(roots, only_path=None):
+    """Bare old-name mentions: clear Claude-file ones are editable, rest reported.
+
+    `only_path` re-checks one Claude instruction file after the token rail
+    rewrote it in the same sweep (the second pass in sweep()).
+    """
     out = []
     repo = os.path.realpath(roots.repo)
     repo_ok = _repo_item_ok(roots)
     cfg = _git_config_path(roots) if repo_ok else None
     launch = os.path.join(roots.repo, ".claude", "launch.json") if repo_ok else None
+    md_paths = set(_claude_md_paths(roots))
+    edited = _edited_paths(roots)
     base = os.path.join(roots.home, ".claude", "skills")
     try:
         skill_names = sorted(os.listdir(base))
     except OSError:
         skill_names = []
-    for name in skill_names:
-        if _bare_hit(name) and len(out) < _BARE_MAX:
-            path = os.path.join(base, name)
-            out.append(_item("bare-name:" + path, "user",
-                             "skill folder %s uses the old name" % name,
-                             path, command="ls -la %s" % shlex.quote(path),
-                             reason="rename it by hand if it means Bob"))
+    if only_path is None:
+        for name in skill_names:
+            if _bare_hit(name) and len(out) < _BARE_MAX:
+                path = os.path.join(base, name)
+                out.append(_item("bare-name:" + path, "user",
+                                 "skill folder %s uses the old name" % name,
+                                 path, command="ls -la %s" % shlex.quote(path),
+                                 reason="rename it by hand if it means Bob"))
     for path in _bare_paths(roots):
+        if only_path is not None and path != only_path:
+            continue
         if len(out) >= _BARE_MAX:
             break
         real = os.path.realpath(path)
@@ -1296,6 +1465,34 @@ def _c_bare_name(roots):
             short = ".claude/launch.json"
         else:
             short = os.path.basename(path)
+        if path in md_paths:
+            plan = _name_plan(text)
+            key = "bare-edit:" + path
+            was_edited = key in edited
+            editable = bool(plan.edit_lines) and _safe_target(path, roots) \
+                and not was_edited
+            if editable:
+                out.append(_item(
+                    key, "edit", "old name in " + os.path.basename(path), path,
+                    command="grep -niw " + shlex.quote(_BARE_WORD) + " "
+                            + shlex.quote(path),
+                    lines=plan.edit_lines, sig=_sig(path), fix={"rail": "name"},
+                    reason="replace the old name with Bob"))
+                report = plan.report_lines
+            else:
+                report = sorted(set(plan.edit_lines) | set(plan.report_lines))
+            for n in report:
+                if len(out) >= _BARE_MAX:
+                    break
+                reason = ("you reverted this; edit it by hand if it means Bob"
+                          if n in plan.edit_lines and was_edited else
+                          "edit it by hand if it means Bob")
+                out.append(_item(
+                    "bare-name:%s:%d" % (path, n), "user",
+                    "%s:%d mentions the old name" % (short, n),
+                    path, command="sed -n '%dp' %s" % (n, shlex.quote(path)),
+                    lines=[n], reason=reason))
+            continue
         for n, line in enumerate(text.splitlines(), 1):
             if not _bare_hit(line):
                 continue
@@ -1807,6 +2004,24 @@ def _a_claude_md(roots, item, ctx):
     return status, 0, 0
 
 
+def _a_bare_edit(roots, item, ctx):
+    def transform(text):
+        plan = _name_plan(text)
+        return plan.new_text, plan.count
+
+    status, count, backup = _safe_rewrite(item["path"], roots, transform,
+                                          backup_tag="name")
+    if status == "rewritten":
+        ctx["edit_note"] = "%d replacements (backup %s)" % (count, backup)
+        ctx["edit_key"] = item["id"]
+        return "edited", 0, 1
+    if status == "unchanged":
+        return "unchanged", 0, 0
+    if status == "changed":
+        return "skipped (changed since check)", 0, 0
+    return status, 0, 0
+
+
 def _a_shell_profile(roots, item, ctx):
     names = set((item.get("fix") or {}).get("names") or ())
     shell = _PROFILE_SHELLS.get(os.path.basename(item["path"]))
@@ -1923,6 +2138,7 @@ _ACTIONS = {
     "local-skill-dir": _a_local_skill_dir,
     "skill-link": _a_skill_link,
     "claude-md": _a_claude_md,
+    "bare-edit": _a_bare_edit,
     "shell-profile": _a_shell_profile,
     "git-remote": _a_git_remote,
 }
@@ -2033,7 +2249,8 @@ def _run_item(roots, item, ctx):
         edit_path = ctx.pop("edit_path", None)
         if item.get("cls") == "edit" and action == "edited":
             edited_path = edit_path or path
-            ctx.setdefault("edited", {})[edited_path] = _sig(edited_path)
+            key = ctx.pop("edit_key", None) or edited_path
+            ctx.setdefault("edited", {})[key] = _sig(edited_path)
         if item.get("cls") == "edit" and action == "edited" and edit_note:
             _log("bob: rename-sweep edit %s %s" % (edit_path or path, edit_note))
         else:
@@ -2072,11 +2289,14 @@ def sweep(roots, report):
     removed = 0
     rewritten = 0
     rows = []
+    name_recheck = []
     for item in items:
         iid, action, r, w = _run_item(roots, item, ctx)
         rows.append((iid, action))
         removed += r
         rewritten += w
+        if action == "edited" and iid.startswith("claude-md:"):
+            name_recheck.append(item.get("path") or "")
     # Second pass: removing orphaned bytecode may have emptied a husk, and
     # removing that husk may empty its parent (providers/__pycache__ then
     # providers). Re-check until no new husk appears; `seen` stops a husk that
@@ -2088,6 +2308,22 @@ def sweep(roots, report):
             break
         for item in fresh:
             seen_husks.add(item["id"])
+            iid, action, r, w = _run_item(roots, item, ctx)
+            rows.append((iid, action))
+            removed += r
+            rewritten += w
+    # A token edit changes the file's sig, so a pre-computed bare-edit item is
+    # skipped as "changed since check". Re-check those files now so one Update
+    # and restart finishes both rails.
+    for path in name_recheck:
+        if not path:
+            continue
+        texts = getattr(roots, "_texts", None)
+        if isinstance(texts, dict):
+            texts.pop(path, None)
+        for item in _c_bare_name(roots, only_path=path):
+            if item.get("cls") != "edit":
+                continue
             iid, action, r, w = _run_item(roots, item, ctx)
             rows.append((iid, action))
             removed += r

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from unittest import mock
 from urllib.parse import urlparse
 
-from bob import config, plans, registry, store
+from bob import config, plans, registry, store, util
 from bob.providers import claude as C
 
 SID = "11111111-2222-3333-4444-555555555555"
@@ -264,7 +264,7 @@ class TailScanTests(_Env):
                 tool_use("Write", {"file_path": p, "content": "# P\n"}, iso(base + 10)),
                 tool_use("Write", {"file_path": "/tmp/other.py", "content": "x"}, iso(base + 20)),
                 user("Caveat: not a prompt", iso(base + 25)),
-                user("[ai-tracker note] note", iso(base + 30)),
+                user(util.LEGACY_LINE_PREFIXES[0] + "note", iso(base + 30)),
                 user("Another Claude session sent a message: report", iso(base + 40))]
         ts = C._tail_scan(self.transcript(rows))
         self.assertEqual(ts["tail_first"], _ts_epoch(iso(base)))
@@ -310,10 +310,11 @@ class StatusTests(_Env):
     def test_only_typed_prompts_are_replies(self):
         self.assertTrue(plans.is_human_reply({"text": "please continue"}))
         self.assertFalse(plans.is_human_reply({"text": "Another Claude session sent a message: hi"}))
-        self.assertFalse(plans.is_human_reply({"text": "[ai-tracker note] hi"}))
-        self.assertFalse(plans.is_human_reply({"text": "[ai-tracker note] hi", "from_tracker": True}))
+        self.assertFalse(plans.is_human_reply({"text": util.LEGACY_LINE_PREFIXES[0] + "hi"}))
+        self.assertFalse(plans.is_human_reply({"text": util.LEGACY_LINE_PREFIXES[0] + "hi", "from_tracker": True}))
+        self.assertFalse(plans.is_human_reply({"text": util.TRACKER_LINE_PREFIX + "hi"}))
         self.assertFalse(plans.is_human_reply({"text": "<task-notification>x"}))
-        self.assertFalse(plans.is_human_reply("[ai-tracker note] hi"))
+        self.assertFalse(plans.is_human_reply(util.LEGACY_LINE_PREFIXES[0] + "hi"))
         self.assertFalse(plans.is_human_reply("Another Claude session sent a message: hi"))
         self.assertTrue(plans.is_human_reply("typed"))
 
@@ -368,7 +369,7 @@ class PlanBuildTests(_Env):
         p = self.write_plan(body, mtime=base + 10)
         rows = [user("plan it", iso(base)),
                 tool_use("Write", {"file_path": p, "content": body}, iso(base + 10)),
-                user("[ai-tracker note] queued note", iso(base + 20)),
+                user(util.LEGACY_LINE_PREFIXES[0] + "queued note", iso(base + 20)),
                 user("Another Claude session sent a message: report", iso(base + 30))]
         plan = self.parse(self.transcript(rows))["plan"]
         self.assertEqual(plan["status"], "awaiting")

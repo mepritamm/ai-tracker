@@ -727,11 +727,14 @@ def _run():
             assert load_prompts()[0]["body"] == "continue"
     finally:
         config.PROMPTS_FILE = _prompt_snap
-    from bob.util import TRACKER_LINE_PREFIX
+    from bob.util import TRACKER_LINE_PREFIX, LEGACY_LINE_PREFIXES
     from bob.providers.auggie import _auggie_first_request
     _note_path = _mklines("s_delivered_note", [{"type": "user", "message": {"role": "user", "content": TRACKER_LINE_PREFIX + "queued"}}])
     assert parse_session(_note_path)["requests"][-1].get("from_tracker") is True
     assert _auggie_first_request([{"exchange": {"request_message": TRACKER_LINE_PREFIX + "queued"}}]) == ""
+    _legacy_path = _mklines("s_legacy_note", [{"type": "user", "message": {"role": "user", "content": LEGACY_LINE_PREFIXES[0] + "queued"}}])
+    assert parse_session(_legacy_path)["requests"][-1].get("from_tracker") is True
+    assert _auggie_first_request([{"exchange": {"request_message": LEGACY_LINE_PREFIXES[0] + "queued"}}]) == ""
     os.unlink(config.PINS_FILE); os.unlink(config.NOTES_FILE); os.unlink(config.FLAGS_FILE)
     config.PINS_FILE, config.NOTES_FILE, config.FLAGS_FILE = _pins_snap, _notes_snap, _flags_snap2
     _AUGGIE_LIST_CACHE.clear()

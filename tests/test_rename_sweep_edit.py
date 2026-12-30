@@ -415,6 +415,142 @@ class HermeticSweepTests(unittest.TestCase):
         rename_sweep.sweep(roots, report3)
         self.assertEqual(_read(hard), b"tracker-gap\n")
 
+    # -- Q4: bare old-name rail -------------------------------------------
+    def _claude_md(self, roots, text, mode=0o600):
+        path = os.path.join(roots.home, ".claude", "CLAUDE.md")
+        _write(path, text, mode)
+        return path
+
+    def test_clear_old_name_is_edited_with_its_own_backup(self):
+        roots = self._roots()
+        original = ("restart the tracker after make serve\n"
+                    "restart the Tracker after edits\n"
+                    "file it in the issue tracker\n")
+        path = self._claude_md(roots, original)
+        report = rename_sweep.check(roots)
+        item = _find(report, "bare-edit:" + path)
+        self.assertEqual(item["cls"], "edit")
+        self.assertEqual(item["lines"], [1])
+        self.assertEqual(item["fix"], {"rail": "name"})
+        bare = [i for i in report["items"]
+                if i["id"].startswith("bare-name:%s:" % path)]
+        self.assertEqual(sorted(i["id"] for i in bare),
+                         sorted(["bare-name:%s:2" % path,
+                                 "bare-name:%s:3" % path]))
+        self.assertTrue(all(i["cls"] == "user" for i in bare))
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rename_sweep.sweep(roots, report)
+        self.assertEqual(
+            _read(path).decode(),
+            "restart Bob after make serve\n"
+            "restart the Tracker after edits\n"
+            "file it in the issue tracker\n")
+        backups = glob.glob(path + ".bob-name-bak-*")
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(backups[0]).st_mode), 0o600)
+        self.assertEqual(_read(backups[0]).decode(), original)
+        self.assertEqual(glob.glob(path + ".bob-bak-*"), [])
+        err = buf.getvalue()
+        self.assertIn(path, err)
+        self.assertIn("1 replacements", err)
+        self.assertIn(os.path.basename(backups[0]), err)
+        self.assertNotIn("restart the tracker", err)
+        again = rename_sweep.check(roots)
+        self.assertNotIn("bare-edit:" + path,
+                         [i["id"] for i in again["items"]])
+        self.assertEqual(
+            sorted(i["id"] for i in again["items"]
+                   if i["id"].startswith("bare-name:%s:" % path)),
+            sorted(["bare-name:%s:2" % path, "bare-name:%s:3" % path]))
+
+    def test_old_name_edit_second_sweep_is_a_noop(self):
+        roots = self._roots()
+        path = self._claude_md(roots, "open the tracker dashboard\n")
+        rename_sweep.sweep(roots, rename_sweep.check(roots))
+        first = _read(path)
+        backups = glob.glob(path + ".bob-name-bak-*")
+        swept = rename_sweep._load_swept(roots)
+        edited = dict(swept.get("edited") or {})
+        self.assertIn("bare-edit:" + path, edited)
+        rename_sweep.sweep(roots, rename_sweep.check(roots))
+        self.assertEqual(_read(path), first)
+        self.assertEqual(glob.glob(path + ".bob-name-bak-*"), backups)
+        self.assertEqual(rename_sweep._load_swept(roots).get("edited"), edited)
+
+    def test_restored_old_name_is_not_re_edited(self):
+        roots = self._roots()
+        original = "open the tracker dashboard\n"
+        path = self._claude_md(roots, original)
+        rename_sweep.sweep(roots, rename_sweep.check(roots))
+        self.assertIn("Bob", _read(path).decode())
+        _write(path, original, 0o600)
+        report = rename_sweep.check(roots)
+        self.assertNotIn("bare-edit:" + path,
+                         [i["id"] for i in report["items"]])
+        item = _find(report, "bare-name:%s:1" % path)
+        self.assertEqual(item["cls"], "user")
+        self.assertIn("reverted", item["reason"])
+        rename_sweep.sweep(roots, report)
+        self.assertEqual(_read(path).decode(), original)
+
+    def test_token_rail_edit_does_not_block_the_name_rail(self):
+        roots = self._roots()
+        path = self._claude_md(roots, "open the tracker dashboard\n")
+        _write(roots.report_file, json.dumps({"swept": {"edited": {
+            path: rename_sweep._sig(path)}}}))
+        report = rename_sweep.check(roots)
+        self.assertEqual(_find(report, "bare-edit:" + path)["cls"], "edit")
+        rename_sweep.sweep(roots, report)
+        self.assertEqual(_read(path).decode(), "open the Bob dashboard\n")
+
+    def test_tokens_and_old_name_in_one_file_finish_in_one_sweep(self):
+        roots = self._roots()
+        original = "tracker-gap\nopen the tracker dashboard\n"
+        path = self._claude_md(roots, original)
+        rename_sweep.sweep(roots, rename_sweep.check(roots))
+        self.assertEqual(_read(path).decode(), "bob-gap\nopen the Bob dashboard\n")
+        token_backups = glob.glob(path + ".bob-bak-*")
+        name_backups = glob.glob(path + ".bob-name-bak-*")
+        self.assertEqual(len(token_backups), 1)
+        self.assertEqual(len(name_backups), 1)
+        self.assertEqual(_read(token_backups[0]).decode(), original)
+        self.assertEqual(_read(name_backups[0]).decode(),
+                         "bob-gap\nopen the tracker dashboard\n")
+
+    def test_old_name_outside_claude_files_stays_report_only(self):
+        roots = self._roots()
+        line = "the tracker dashboard runs on 8790 with Bob\n"
+        profile = os.path.join(roots.home, ".zshrc")
+        _write(profile, line, 0o600)
+        cfg = os.path.join(roots.repo, ".git", "config")
+        _write(cfg, line)
+        launch = os.path.join(roots.repo, ".claude", "launch.json")
+        _write(launch, line)
+        rules = os.path.join(roots.home, ".claude", "rules")
+        os.makedirs(rules, exist_ok=True)
+        target = os.path.join(self.tmp, "linked-rule.md")
+        _write(target, line)
+        link = os.path.join(rules, "link.md")
+        os.symlink(target, link)
+        hard = os.path.join(rules, "hard.md")
+        hard2 = os.path.join(rules, "hard2.md")
+        _write(hard, line)
+        os.link(hard, hard2)
+        paths = (profile, cfg, launch, link, hard, hard2)
+        before = {p: _read(p) for p in paths}
+        report = rename_sweep.check(roots)
+        self.assertFalse([i for i in report["items"]
+                          if i["id"].startswith("bare-edit:")])
+        for p in paths:
+            items = [i for i in report["items"]
+                     if i["id"].startswith("bare-name:%s:" % p)]
+            self.assertTrue(items, p)
+            self.assertTrue(all(i["cls"] == "user" for i in items), p)
+        rename_sweep.sweep(roots, report)
+        for p in paths:
+            self.assertEqual(_read(p), before[p], p)
+
     def test_safe_rewrite_skips_a_concurrent_change(self):
         roots = self._roots()
         path = os.path.join(roots.home, ".claude", "CLAUDE.md")

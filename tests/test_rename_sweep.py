@@ -1006,6 +1006,53 @@ class RenameSweepTests(unittest.TestCase):
         self.sweep(r, report)
         self.assertEqual((_snapshot_path(md), _snapshot_path(prof)), before)
 
+    def test_name_plan_classifies_mentions(self):
+        plan = rename_sweep._name_plan
+        clear = {
+            "restart the tracker after make serve": "restart Bob after make serve",
+            "open the tracker dashboard": "open the Bob dashboard",
+            "The tracker's port is 8790": "Bob's port is 8790",
+            "AI Session Tracker notes": "Bob notes",
+            "- tracker app keeps state in bob/": "- Bob app keeps state in bob/",
+        }
+        for line, want in clear.items():
+            got = plan(line + "\n")
+            self.assertEqual(got.new_text, want + "\n", line)
+            self.assertEqual(got.edit_lines, [1], line)
+            self.assertEqual(got.report_lines, [], line)
+        reported = [
+            "restart the Tracker after edits",
+            "file it in the issue tracker (bob)",
+            "a tracker for Bob habits",
+            "`tracker` palette id with Bob ",
+            "see https://x.example/tracker bob",
+            "name: tracker bob",
+            '"tracker" in launch.json bob',
+        ]
+        for line in reported:
+            got = plan(line + "\n")
+            self.assertEqual(got.new_text, line + "\n", line)
+            self.assertEqual(got.edit_lines, [], line)
+            self.assertEqual(got.report_lines, [1], line)
+        for line in ("tracker.theme", "ai-tracker", "TRACKER_AUTH",
+                     "tracker-gap"):
+            got = plan(line + "\n")
+            self.assertEqual(got.new_text, line + "\n", line)
+            self.assertEqual(got.edit_lines, [], line)
+            self.assertEqual(got.report_lines, [], line)
+        fenced = plan("```\nthe tracker app\n```\n")
+        self.assertEqual(fenced.new_text, "```\nthe tracker app\n```\n")
+        self.assertEqual(fenced.edit_lines, [])
+        self.assertEqual(fenced.report_lines, [2])
+        mixed = plan("the tracker app\nrestart the Tracker after edits\n"
+                     "open the tracker dashboard\n")
+        self.assertEqual(mixed.new_text,
+                         "the Bob app\nrestart the Tracker after edits\n"
+                         "open the Bob dashboard\n")
+        self.assertEqual(mixed.edit_lines, [1, 3])
+        self.assertEqual(mixed.report_lines, [2])
+        self.assertEqual(mixed.count, 2)
+
     def test_bare_name_does_not_starve_launch_json(self):
         r = self.roots("user-bare-budget")
         rules = os.path.join(r.home, ".claude", "rules")

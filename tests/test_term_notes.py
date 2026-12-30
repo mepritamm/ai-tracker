@@ -276,11 +276,11 @@ class TestNoteWriter(unittest.TestCase):
 
     def run_note(self, sleep=None, gate=None):
         def default_sleep(delay):
-            self.frame('[ai-tracker note] hello' if delay == term_vt.INJECT_KEY_GAP else '')
+            self.frame('[bob note] hello' if delay == term_vt.INJECT_KEY_GAP else '')
         with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
              mock.patch.object(term_vt, '_note_target_ok', side_effect=gate or (lambda *a: True)), \
              mock.patch.object(term_vt.time, 'sleep', side_effect=sleep or default_sleep):
-            return term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+            return term_vt.type_note(self.pt, 's', '[bob note] hello', self.snap, self.mark, self.unmark)
 
     def test_refused_unsent_note_does_not_touch_pane(self):
         self.pt.last_active = 0
@@ -369,7 +369,7 @@ class TestNoteWriter(unittest.TestCase):
         result = self.run_note(sleep=lambda delay: frame('different'))
         self.assertTrue(result['sent'])
         self.assertFalse(result['submitted'])
-        self.assertEqual(self.received(), b'[ai-tracker note] hello')
+        self.assertEqual(self.received(), b'[bob note] hello')
 
     def test_unverifiable_line_never_typed(self):
         for line in ('note café', 'note 🚀', 'note\nsecond line', 'x' * 90):
@@ -448,7 +448,7 @@ class TestNoteWriter(unittest.TestCase):
             written.set()
         def sleep(delay):
             if delay == term_vt.INJECT_KEY_GAP:
-                self.frame('[ai-tracker note] hello')
+                self.frame('[bob note] hello')
                 t = threading.Thread(target=write_key)
                 worker.append(t); t.start()
                 self.assertTrue(started.wait(3))
@@ -459,13 +459,13 @@ class TestNoteWriter(unittest.TestCase):
         worker[0].join(3)
         self.assertFalse(worker[0].is_alive())
         self.assertTrue(r['submitted'])
-        self.assertEqual(self.received(), b'[ai-tracker note] hello\ry')
+        self.assertEqual(self.received(), b'[bob note] hello\ry')
         self.unmark.assert_not_called()
 
     def test_no_cr_when_box_gone_before_submit(self):  # 25
         r = self.run_note(sleep=lambda delay: self.frame(None))
         self.assertTrue(r['sent']); self.assertFalse(r['submitted'])
-        self.assertEqual(self.received(), b'[ai-tracker note] hello')
+        self.assertEqual(self.received(), b'[bob note] hello')
         self.unmark.assert_not_called()
 
     def test_type_note_swap_waits_for_input_lock(self):  # 46
@@ -483,7 +483,7 @@ class TestNoteWriter(unittest.TestCase):
             finished.set()
         def sleep(delay):
             if delay == term_vt.INJECT_KEY_GAP:
-                self.frame('[ai-tracker note] hello')
+                self.frame('[bob note] hello')
                 t = threading.Thread(target=swap)
                 threads.append(t); t.start()
                 self.assertTrue(entered.wait(3))
@@ -497,7 +497,7 @@ class TestNoteWriter(unittest.TestCase):
             threads[0].join(3)
             self.assertEqual(results, [True])
             self.assertTrue(r['submitted'])
-            self.assertEqual(writes, [(self.master, b'[ai-tracker note] hello'), (self.master, b'\r')])
+            self.assertEqual(writes, [(self.master, b'[bob note] hello'), (self.master, b'\r')])
             self.assertEqual(self.pt.fd, new)
             self.assertEqual(self.pt.write_gen, 1)
             self.assertFalse(select.select([peer], [], [], .02)[0])
@@ -512,7 +512,7 @@ class TestNoteWriter(unittest.TestCase):
             started.set(); self.pt.finish(); finished.set()
         def sleep(delay):
             if delay == term_vt.INJECT_KEY_GAP:
-                self.frame('[ai-tracker note] hello')
+                self.frame('[bob note] hello')
                 t = threading.Thread(target=finish); threads.append(t); t.start()
                 self.assertTrue(started.wait(3))
                 self.assertFalse(finished.wait(.05))
@@ -530,14 +530,14 @@ class TestNoteWriter(unittest.TestCase):
 
     def test_note_refuses_retarget_after_text(self):  # 47
         def sleep(delay):
-            self.frame('[ai-tracker note] hello')
+            self.frame('[bob note] hello')
             with term_vt._LOCK:
                 term_vt._retarget(self.pt)
         with mock.patch.object(term_vt, '_fg_claude_ident', return_value=(42, 42)), \
              mock.patch.object(term_vt, '_claude_alive_in', return_value=True), \
              mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
              mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
-            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+            r = term_vt.type_note(self.pt, 's', '[bob note] hello', self.snap, self.mark, self.unmark)
         self.assertEqual((r['sent'], r['submitted']), (True, False))
         self.assertNotIn(b'\r', self.received())
 
@@ -546,8 +546,8 @@ class TestNoteWriter(unittest.TestCase):
              mock.patch.object(term_vt, '_claude_alive_in', side_effect=[True, False, False]), \
              mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
              mock.patch.object(term_vt, '_foreground_is_claude', return_value=True), \
-             mock.patch.object(term_vt.time, 'sleep', side_effect=lambda delay: self.frame('[ai-tracker note] hello')):
-            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+             mock.patch.object(term_vt.time, 'sleep', side_effect=lambda delay: self.frame('[bob note] hello')):
+            r = term_vt.type_note(self.pt, 's', '[bob note] hello', self.snap, self.mark, self.unmark)
         self.assertEqual((r['sent'], r['submitted']), (True, False))
         self.assertNotIn(b'\r', self.received())
         self.assertIn('Claude exited', self.pt.notices[-1]['text'])
@@ -566,16 +566,16 @@ class TestNoteWriter(unittest.TestCase):
                         if (phase == 'before text' and count[0] == 1) or (phase == 'before enter' and count[0] == 2):
                             child.kill(); child.wait(timeout=3)
                         return real_gate(*args)
-                    def sleep(delay): self.frame('[ai-tracker note] hello')
+                    def sleep(delay): self.frame('[bob note] hello')
                     with mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=child.pid), \
                          mock.patch.object(term_vt, '_claude_in_pgid', return_value=child.pid), \
                          mock.patch.object(term_vt, '_note_target_ok', side_effect=gate), \
                          mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
-                        r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+                        r = term_vt.type_note(self.pt, 's', '[bob note] hello', self.snap, self.mark, self.unmark)
                     self.assertEqual(r['sent'], phase == 'before enter')
                     self.assertFalse(r['submitted'])
                     output = self.received()
-                    self.assertEqual(output, b'[ai-tracker note] hello' if r['sent'] else b'')
+                    self.assertEqual(output, b'[bob note] hello' if r['sent'] else b'')
                     if r['sent']: self.assertIn('Claude exited', self.pt.notices[-1]['text'])
                 finally:
                     if child.poll() is None:
@@ -585,7 +585,7 @@ class TestNoteWriter(unittest.TestCase):
         with mock.patch.object(term_vt.os, 'tcgetpgrp', side_effect=[42, 99]), \
              mock.patch.object(term_vt, '_claude_in_pgid', return_value=42), \
              mock.patch.object(term_vt, '_claude_alive_in', return_value=True):
-            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+            r = term_vt.type_note(self.pt, 's', '[bob note] hello', self.snap, self.mark, self.unmark)
         self.assertEqual((r['sent'], r['reason']), (False, 'claude not in foreground'))
         self.assertEqual(self.received(), b'')
         self.unmark.assert_called_once()
@@ -594,7 +594,7 @@ class TestNoteWriter(unittest.TestCase):
         class ForbiddenCache(dict):
             def get(self, *args): raise AssertionError('foreground cache read')
         def sleep(delay):
-            self.frame('[ai-tracker note] hello' if delay == term_vt.INJECT_KEY_GAP else '')
+            self.frame('[bob note] hello' if delay == term_vt.INJECT_KEY_GAP else '')
         with mock.patch.object(term_vt, '_FG_CACHE', ForbiddenCache()), \
              mock.patch.object(term_vt, '_fg_claude_pid', side_effect=AssertionError('cached')), \
              mock.patch.object(term_vt, '_foreground_is_claude', side_effect=AssertionError('cached')), \
@@ -602,9 +602,9 @@ class TestNoteWriter(unittest.TestCase):
              mock.patch.object(term_vt, '_claude_alive_in', return_value=True), \
              mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=42), \
              mock.patch.object(term_vt.time, 'sleep', side_effect=sleep):
-            r = term_vt.type_note(self.pt, 's', '[ai-tracker note] hello', self.snap, self.mark, self.unmark)
+            r = term_vt.type_note(self.pt, 's', '[bob note] hello', self.snap, self.mark, self.unmark)
         self.assertTrue(r['submitted'])
-        self.assertEqual(self.received(), b'[ai-tracker note] hello\r')
+        self.assertEqual(self.received(), b'[bob note] hello\r')
 
     def test_failed_first_write_keeps_claim_marked(self):
         with mock.patch.object(term_vt.os, 'write', side_effect=OSError('failed')):
@@ -652,7 +652,7 @@ class TestNoteWriter(unittest.TestCase):
                 for _ in range(8): pipes.extend(os.pipe())
                 self.assertNotIn(self.master, pipes)
                 resume.set(); self.assertTrue(written.wait(3))
-                self.assertEqual(self.received(), b'[ai-tracker note] hello')
+                self.assertEqual(self.received(), b'[bob note] hello')
                 unpin.set(); t.join(3)
                 self.assertFalse(t.is_alive())
                 self.assertFalse(result[0]['submitted'])
@@ -1162,6 +1162,20 @@ console.log('both note renderers show escaped hold reasons');
         with mock.patch.object(self.worker.claude, 'first_prompt_after', return_value=util.TRACKER_LINE_PREFIX + 'hello'):
             self.worker._late_confirm(stamp)
         self.assertEqual([n['id'] for n in store.load_notes()['s']], ['aaaaaaaaaaaa'])
+    def test_late_confirm_accepts_the_legacy_prefix(self):
+        from bob import util
+        stamp = time.time()
+        with mock.patch.object(config, 'NOTE_QUEUE_FILE', os.path.join(self.tmp.name, 'queue.json')):
+            store.save_notes({'s': [{'id': 'aaaaaaaaaaaa', 'text': 'hello', 'pushed': False,
+                                     'unconfirmed': stamp, 'sent_size': 0}]})
+            with mock.patch.object(self.worker.claude, 'first_prompt_after',
+                                   return_value=util.LEGACY_LINE_PREFIXES[0] + 'hello'):
+                self.worker._late_confirm(stamp)
+            self.assertEqual(store.load_notes().get('s', []), [])
+            ledger = store.load_ledger()
+            self.assertEqual((len(ledger), ledger[0]['via'], ledger[0]['id']),
+                             (1, 'term', 'aaaaaaaaaaaa'))
+
     def test_lost_finish_claim_does_not_report_delivery(self):
         from bob import util
         store.add_note('s', 'hello', True)

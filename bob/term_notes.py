@@ -94,7 +94,7 @@ def _idle(sid, pt, states, now, turn):
 
 def _seen(sid, text, offset):
     prompt = claude.first_prompt_after(sid, offset)
-    return prompt is not None and prompt == util.TRACKER_LINE_PREFIX + text
+    return prompt is not None and prompt in tuple(p + text for p in util.LINE_PREFIXES)
 
 
 def _late_confirm(now):

@@ -5,7 +5,7 @@ from collections import Counter
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from .. import plans
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, artifact_entries, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, path_ref, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_bob_line, TRACKER_LINE_PREFIX
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, artifact_entries, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, path_ref, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_bob_line, strip_line_prefix
 from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, permission_decision
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
@@ -3733,7 +3733,7 @@ def parse_session(path):
     for request in requests:
         if not request.get("from_tracker"):
             continue
-        text = request.get("text", "").lstrip()[len(TRACKER_LINE_PREFIX):]
+        text = strip_line_prefix(request.get("text", "")) or ""
         # Stop-hook notes carry a queue-count suffix; it was not part of the
         # original note hashed in the ledger. Consider both interpretations and
         # only report provenance when exactly one ledger entry matches.

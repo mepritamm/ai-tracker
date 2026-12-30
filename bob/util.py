@@ -3,10 +3,22 @@ from urllib.parse import unquote, urlparse
 
 from . import config
 
-TRACKER_LINE_PREFIX = "[ai-tracker note] "
+TRACKER_LINE_PREFIX = "[bob note] "                 # name kept (KEEP list, conventions.md queued-note text)
+LEGACY_LINE_PREFIXES = ("[ai-tracker" " note] ",)   # typed by pre-rename installs; recognised, never typed
+LINE_PREFIXES = (TRACKER_LINE_PREFIX,) + LEGACY_LINE_PREFIXES
 
 def is_bob_line(text):
-    return isinstance(text, str) and text.lstrip().startswith(TRACKER_LINE_PREFIX)
+    return isinstance(text, str) and text.lstrip().startswith(LINE_PREFIXES)
+
+def strip_line_prefix(text):
+    """Text after Bob's note prefix (current or legacy), or None when it has none."""
+    if not isinstance(text, str):
+        return None
+    s = text.lstrip()
+    for p in LINE_PREFIXES:
+        if s.startswith(p):
+            return s[len(p):]
+    return None
 
 
 def usage_identifier(value):

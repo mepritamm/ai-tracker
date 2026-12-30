@@ -1775,6 +1775,7 @@ class TestTermIdleTtlEndToEnd(unittest.TestCase):
         response = json.loads(data)                           # drains n0 -> [n1, n2]
         self.assertEqual(response["note"], "n0")
         self.assertEqual(response["prefixed"], TRACKER_LINE_PREFIX + "n0")
+        self.assertEqual(TRACKER_LINE_PREFIX, "[bob note] ")
         for route in ("/api/notes/push", "/api/notes/delete"):
             st, data = self._req("POST", route, {"session": "S", "index": 1, "text": "n1"})   # the position seen before the drain
             self.assertEqual(st, 409, route)

@@ -401,6 +401,24 @@ class VisibleNameGuardTests(unittest.TestCase):
                      'id = "tracker"', "issue tracker", "seq tracker"):
             self.assertFalse(self._bad(kept), kept)
 
+    def test_old_note_prefix_is_only_recognised_never_typed(self):
+        old = "[ai-tracker" + " note]"
+        me = os.path.abspath(__file__)
+        paths = glob.glob(os.path.join(self.ROOT, "bob", "**", "*.py"), recursive=True)
+        paths += [p for p in glob.glob(os.path.join(self.ROOT, "hooks", "*")) if os.path.isfile(p)]
+        paths += [p for p in glob.glob(os.path.join(self.ROOT, "tests", "*.py"))
+                  if os.path.abspath(p) != me]
+        for dirpath, _dirs, names in os.walk(os.path.join(self.ROOT, "bob", "web")):
+            paths += [os.path.join(dirpath, name) for name in names]
+        hits = []
+        for path in paths:
+            with open(path, encoding="utf-8") as fh:
+                if old in fh.read():
+                    hits.append(os.path.relpath(path, self.ROOT))
+        self.assertEqual(hits, [])
+        with open(os.path.join(self.ROOT, "bob", "util.py"), encoding="utf-8") as fh:
+            self.assertIn('TRACKER_LINE_PREFIX = "[bob note] "', fh.read())
+
     def test_guard_catches_a_planted_mention_deep_in_a_js_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "deep.js")
