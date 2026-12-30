@@ -982,6 +982,26 @@ class RenameSweepTests(unittest.TestCase):
         self.assertNotIn("s3cret-XYZ", err.getvalue())
         self.assertEqual(_snapshot_path(path), before)
 
+    def test_bare_old_name_is_reported_with_file_line_never_edited(self):
+        r = self.roots("user-bare")
+        md = os.path.join(r.home, ".claude", "CLAUDE.md")
+        write(md, "ok\nrestart the Tracker after edits\nsee bob-gap\n"
+                  "keep TRACKER_AUTH, tracker.theme and .ai-tracker.bak\n")
+        prof = os.path.join(r.home, ".zshrc")
+        write(prof, "export GH_TOKEN=ghp_abcdef1234567890ABCDEFxyz # tracker\n")
+        before = (_snapshot_path(md), _snapshot_path(prof))
+        report = self.check(r)
+        bare = [i for i in report["items"] if i["id"].startswith("bare-name:")]
+        self.assertEqual(sorted(i["id"] for i in bare),
+                         sorted(["bare-name:%s:2" % md, "bare-name:%s:1" % prof]))
+        it = _item(report, "bare-name:%s:2" % md, "user")
+        self.assertEqual(it["lines"], [2])
+        self.assertIn("CLAUDE.md:2", it["title"])
+        self.assertIn("restart the Tracker after edits", it["title"])
+        self.assertNotIn("ghp_abcdef1234567890ABCDEFxyz", json.dumps(report))
+        self.sweep(r, report)
+        self.assertEqual((_snapshot_path(md), _snapshot_path(prof)), before)
+
     def test_user_git_remote_and_linked_worktree(self):
         r = self.roots("user-git")
         cfg = os.path.join(r.repo, ".git", "config")

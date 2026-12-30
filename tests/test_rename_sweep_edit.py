@@ -361,7 +361,9 @@ class HermeticSweepTests(unittest.TestCase):
         roots = self._roots()
         cmd = os.path.join(roots.home, ".claude", "CLAUDE.md")
         original = ("tracker-gap tracker-gapless stack-gap tracker-push "
-                    "tracker-add-contributor\n")
+                    "tracker-add-contributor\n"
+                    "file it in the issue tracker\n"
+                    "keep TRACKER_AUTH and the ai-tracker alias\n")
         _write(cmd, original, 0o600)
         rules = os.path.join(roots.home, ".claude", "rules")
         a = os.path.join(rules, "a.md")
@@ -374,12 +376,18 @@ class HermeticSweepTests(unittest.TestCase):
         self.assertEqual(_find(report, "claude-md:" + cmd)["cls"], "edit")
         self.assertEqual(_find(report, "claude-md:" + a)["cls"], "edit")
         self.assertEqual(_find(report, "claude-md:" + b)["cls"], "user")
+        bare = [i for i in report["items"] if i["id"].startswith("bare-name:")]
+        self.assertEqual([i["id"] for i in bare], ["bare-name:%s:2" % cmd])
+        self.assertEqual(bare[0]["cls"], "user")
+        self.assertIn("CLAUDE.md:2", bare[0]["title"])
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
             rename_sweep.sweep(roots, report)
         self.assertEqual(
             _read(cmd).decode(),
-            "bob-gap tracker-gapless stack-gap bob-push bob-add-contributor\n")
+            "bob-gap tracker-gapless stack-gap bob-push bob-add-contributor\n"
+            "file it in the issue tracker\n"
+            "keep TRACKER_AUTH and the ai-tracker alias\n")
         self.assertEqual(_read(a).decode(), "use bob-gap\n")
         self.assertEqual(_read(target), b"tracker-push\n")
         backups = glob.glob(cmd + ".bob-bak-*")

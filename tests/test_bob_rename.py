@@ -1,7 +1,9 @@
 """The ai-tracker -> bob rename: env fallback, the state migration, and the CLI re-bake."""
+import glob
 import hashlib
 import json
 import os
+import re
 import socket
 import stat
 import tempfile
@@ -199,3 +201,66 @@ class UpgradeCreatedTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VisibleNameGuardTests(unittest.TestCase):
+    """User-visible text says Bob: no bare old name (whole word, any case)."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    BARE = re.compile(r"(?<![\w-])tracker(?![\w-])", re.I)
+    # Kept on purpose (reports/bob-visible-name-sweep.md "Kept"): stored
+    # localStorage keys, the quoted palette id `tracker`, a DOM event name. Hyphen- or
+    # underscore-joined names (ai-tracker, tracker-next, TRACKER_*,
+    # .ai-tracker.bak) never match BARE.
+    KEPT = re.compile(
+        r"(?<![\w-])tracker(?:\.(?:uiState|theme|palette|ui|rail|next)\b"
+        r"|/classic\b|:session-error\b)|(?<=['\"`])tracker(?=['\"`])", re.I)
+    STR = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`')
+
+    def _bad(self, text):
+        return bool(self.BARE.search(self.KEPT.sub("", text)))
+
+    def _js_hits(self, path):
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"),
+                      text, flags=re.S)
+        for n, line in enumerate(text.split("\n"), 1):
+            if line.lstrip().startswith("//"):
+                continue
+            for m in self.STR.finditer(line):
+                if self._bad(m.group(0)):
+                    yield "%s:%d %s" % (os.path.relpath(path, self.ROOT), n,
+                                        m.group(0)[:80])
+
+    def _line_hits(self, path, skip_section=None):
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+        inside = False
+        for n, line in enumerate(lines, 1):
+            if skip_section and line.startswith("#"):
+                inside = line.strip() == skip_section
+            if inside:
+                continue
+            if self._bad(line):
+                yield "%s:%d %s" % (os.path.relpath(path, self.ROOT), n,
+                                    line.strip()[:80])
+
+    def hits(self):
+        out = []
+        for path in sorted(glob.glob(os.path.join(self.ROOT, "bob", "web", "*.js"))):
+            out.extend(self._js_hits(path))
+        for rel in ("bob/web/index.html", "bob/help_content.py"):
+            out.extend(self._line_hits(os.path.join(self.ROOT, rel)))
+        out.extend(self._line_hits(os.path.join(self.ROOT, "README.md"),
+                                   skip_section="### Upgrading from ai-tracker"))
+        return out
+
+    def test_no_bare_old_name_in_user_visible_text(self):
+        self.assertEqual(self.hits(), [])
+
+    def test_guard_catches_a_bare_mention(self):
+        self.assertTrue(self._bad('" · tracker"'))
+        self.assertTrue(self._bad("open the Tracker"))
+        for kept in ("'tracker'", "tracker.theme", "ai-tracker", "TRACKER_AUTH",
+                     "tracker-next", ".ai-tracker.bak", "tracker/classic"):
+            self.assertFalse(self._bad(kept), kept)

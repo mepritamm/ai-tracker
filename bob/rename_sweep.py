@@ -751,7 +751,7 @@ def _c_wrapper_keycmd(roots):
             out.append(_item("wrapper-edited:" + path, "user",
                              "wrapper needs a manual re-bake", path, required=True,
                              fix={"dialog": "Models"}, lines=[line],
-                             reason="edited since the tracker wrote it"))
+                             reason="edited since Bob wrote it"))
         else:
             out.append(_item("wrapper-keycmd:" + path, "update",
                              "wrapper names the old config path", path,
@@ -1217,6 +1217,94 @@ def _c_git_remote(roots):
     return out
 
 
+# Bare old-name mentions: whole word, any case, never part of a hyphenated or
+# underscored name (ai-tracker, tracker-gap, TRACKER_AUTH, .ai-tracker.bak are
+# handled above or kept on purpose). Report-only: the word may mean someone
+# else's "issue tracker", so these lines are never edited.
+_BARE_RE = re.compile(r"(?<![\w-])tracker(?![\w-])", re.I)
+# Kept literals that are not hyphen-joined (stored ids/keys, not prose).
+_BARE_KEPT_RE = re.compile(
+    r"(?<![\w-])tracker(?:\.(?:uiState|theme|palette|ui|rail|next)\b|/classic\b"
+    r"|:session-error\b)", re.I)
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(\w*(?:token|secret|passw(?:or)?d|api_?key|auth|key))(\s*[=:]\s*)(\S+)")
+_SECRET_LONG_RE = re.compile(
+    r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[\w-]{24,}(?![\w-])")
+_BARE_MAX = 50
+_SNIPPET = 80
+
+
+def _bare_hit(line):
+    return bool(_BARE_RE.search(_BARE_KEPT_RE.sub("", line)))
+
+
+def _snippet(line):
+    """The line's first ~80 chars with anything secret-shaped removed."""
+    s = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]*@", r"\1", line)
+    s = _SECRET_KV_RE.sub(lambda m: m.group(1) + m.group(2) + "…", s)
+    s = _SECRET_LONG_RE.sub("…", s)
+    s = "".join(c if c.isprintable() else " " for c in s)
+    s = " ".join(s.split())
+    return s if len(s) <= _SNIPPET else s[:_SNIPPET - 1] + "…"
+
+
+def _bare_paths(roots):
+    paths = [os.path.join(roots.home, ".claude", "CLAUDE.md")]
+    rules = os.path.join(roots.home, ".claude", "rules")
+    try:
+        names = sorted(n for n in os.listdir(rules) if n.endswith(".md"))
+    except OSError:
+        names = []
+    paths.extend(os.path.join(rules, n) for n in names[:_RULES_MAX])
+    paths.extend(os.path.join(roots.home, rel) for rel in _PROFILE_FILES)
+    if _repo_item_ok(roots):
+        cfg = _git_config_path(roots)
+        if cfg:
+            paths.append(cfg)
+    return paths
+
+
+@_classifier("bare-name")
+def _c_bare_name(roots):
+    """Report-only: lines in the user's own files that still say the old name."""
+    out = []
+    repo = os.path.realpath(roots.repo)
+    cfg = _git_config_path(roots) if _repo_item_ok(roots) else None
+    base = os.path.join(roots.home, ".claude", "skills")
+    try:
+        skill_names = sorted(os.listdir(base))
+    except OSError:
+        skill_names = []
+    for name in skill_names:
+        if _bare_hit(name) and len(out) < _BARE_MAX:
+            path = os.path.join(base, name)
+            out.append(_item("bare-name:" + path, "user",
+                             "skill folder %s uses the old name" % _snippet(name),
+                             path, command="ls -la %s" % shlex.quote(path),
+                             reason="rename it by hand if it means Bob"))
+    for path in _bare_paths(roots):
+        if len(out) >= _BARE_MAX:
+            break
+        real = os.path.realpath(path)
+        if path != cfg and (real == repo or real.startswith(repo + os.sep)):
+            continue                      # never Bob's own source tree
+        text = _read_text(path, _budget(roots), follow=True)
+        if text is None:
+            continue
+        short = os.path.basename(path) if path != cfg else ".git/config"
+        for n, line in enumerate(text.splitlines(), 1):
+            if not _bare_hit(line):
+                continue
+            out.append(_item(
+                "bare-name:%s:%d" % (path, n), "user",
+                "%s:%d mentions the old name: %s" % (short, n, _snippet(line)),
+                path, command="sed -n '%dp' %s" % (n, shlex.quote(path)),
+                lines=[n], reason="edit it by hand if it means Bob"))
+            if len(out) >= _BARE_MAX:
+                break
+    return out
+
+
 @_classifier("launch-json")
 def _c_launch_json(roots):
     if not _repo_item_ok(roots):
@@ -1339,6 +1427,7 @@ _CLASSIFIERS = (
     _c_claude_md,
     _c_shell_profile,
     _c_git_remote,
+    _c_bare_name,
     _c_launch_json,
     _c_uv_tool,
     _c_projects_slug,
@@ -1548,7 +1637,7 @@ def _a_wrapper_keycmd(roots, item, ctx):
                 line = _first_line(text, _old_config_paths(roots))
             extra = _item(eid, "user", "wrapper needs a manual re-bake", path,
                           required=True, fix={"dialog": "Models"},
-                          reason="edited since the tracker wrote it",
+                          reason="edited since Bob wrote it",
                           **({"lines": [line]} if line else {}))
             for i, e in enumerate(extras):
                 if e.get("id") == eid:

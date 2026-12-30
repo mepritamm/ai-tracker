@@ -92,7 +92,7 @@ If you used this dashboard before it was renamed to Bob, your saved state (the O
 2. Migrate the state into `bob/`: `python3 -m bob --migrate-state`.
 3. Reinstall the service from the new checkout: `make service-reinstall`.
 
-On every start Bob also checks for old-name leftovers: it removes its own (orphaned bytecode, the old search index once `bob/index.db` exists, old logs after a 7-day grace) and lists anything only you can change — with the exact command — in Setup status.
+On every start Bob also checks for old-name leftovers: it removes its own (orphaned bytecode, the old search index once `bob/index.db` exists, old logs after a 7-day grace) and lists anything only you can change — with the exact command — in Setup status. After every update it also lists each line in your own files (`~/.claude/CLAUDE.md`, `~/.claude/rules/*.md`, shell profiles, git config) that still mentions the old name as a bare word, with its file:line, and never edits those lines — only the `tracker-gap`/`tracker-push`/`tracker-add-contributor` skill names are renamed for you.
 
 ## View it on your phone or tablet
 

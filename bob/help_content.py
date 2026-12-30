@@ -874,7 +874,10 @@ GUIDES = [
                   "rename, the first start moves your saved settings and data (the OpenRouter "
                   "key, kept private, flags, titles, notes, wrappers and the search index) "
                   "from the previous version's folder into Bob's own folder, then "
-                  "re-registers the background service under its new name."},
+                  "re-registers the background service under its new name. After each "
+                  "update the check also lists, in Setup status, any line in your own files "
+                  "(CLAUDE.md, rules, shell profiles, git config) that still uses the old "
+                  "name, with its file and line; those lines are never edited for you."},
          {"id": "rename", "title": "Old-name leftovers are cleaned up", "check": ("health", "rename"),
           "optional": True,
           "body": "After the rename, Bob removes its own old files and lists the ones only you can change, with the command to run."},
