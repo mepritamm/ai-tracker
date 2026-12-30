@@ -542,7 +542,7 @@ def _tail_scan_raw(path, nbytes=96000):
     shell_done = set()    # harness shell/task ids marked done via <task-notification> in this tail
     # Plan view (plan §3.2): the newest prompt the user TYPED in this tail, the tail's first
     # timestamp (so a list row can say "unknown" when the window doesn't reach back to a
-    # reply), and the newest non-plan Write/Edit (the "being built" signal). Tracker notes
+    # reply), and the newest non-plan Write/Edit (the "being built" signal). Bob notes
     # and subagent hand-backs are not replies — plans.is_human_reply is the one test.
     last_reply = None
     tail_first = None

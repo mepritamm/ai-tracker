@@ -399,7 +399,7 @@
         var cn = html.slice(lt + 2, ec2).trim().toLowerCase();
         // HTML5-ish implied close: an unclosed foreign (svg/math) element is
         // popped when a closing tag for one of its ancestors arrives (the
-        // tracker's sprite icons rely on the browser doing exactly this).
+        // Bob's sprite icons rely on the browser doing exactly this).
         while (stack.length > 1) {
           var found = -1;
           for (var s2 = stack.length - 1; s2 > 0; s2--) if (stack[s2].tagName.toLowerCase() === cn) { found = s2; break; }

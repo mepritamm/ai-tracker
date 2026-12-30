@@ -1,4 +1,4 @@
-"""agent_cli._agent_outside: show-only rows for sessions not running in a tracker terminal."""
+"""agent_cli._agent_outside: show-only rows for sessions not running in a Bob terminal."""
 import json
 import os
 import shlex

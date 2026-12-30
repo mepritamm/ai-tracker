@@ -1,6 +1,6 @@
 """Regression test for the title-local-only nudge (client half): a small
 dismissible note in the session detail header, shown when `meta.title_local_only`
-is true (a tracker-side rename never reached the tool's own session name --
+is true (a Bob-side rename never reached the tool's own session name --
 either no Claude CLI was attached at rename time, or the tool has no rename
 channel at all, e.g. Auggie). Built once per bundle:
 

@@ -60,7 +60,7 @@ SCRATCH_ROOT = "/tmp/claude-%d" % os.getuid() if hasattr(os, "getuid") else None
 # written into TITLES_FILE) that was last successfully synced into the REAL Claude
 # session via a `/rename` typed into an attached terminal (server._sync_title_to_claude).
 # Read live via store._load_json, same idiom as every other app-owned file here.
-# registry.parse_any() compares this against the CURRENT tracker override (not just "was
+# registry.parse_any() compares this against the CURRENT Bob override (not just "was
 # ANY sync ever recorded") so a later, un-synced override still reports title_local_only.
 TITLE_SYNC_FILE = os.path.join(_HERE, "title_sync.json")
 
@@ -106,7 +106,7 @@ MODEL_KEEP_FILE = os.path.join(_HERE, "model_keep.json")
 # ".lock") serializes concurrent read-modify-write access — see store._update_forks.
 FORKS_FILE = os.path.join(_HERE, "forks.json")
 
-# {"<session id>": entry} -- the merged "Resume all prior terminals" history of every tracker run from this
+# {"<session id>": entry} -- the merged "Resume all prior terminals" history of every Bob run from this
 # checkout. Written only by term_vt.remember_terminals through store._update_json; read live.
 LAST_TERMS_FILE = os.path.join(_HERE, "last_terms.json")
 
@@ -126,7 +126,7 @@ FOLDER_RENAME_FILE = os.path.join(_HERE, "folder_rename.json")
 
 # Model picker (models.py). MIX_FILE = {"sessions": {sid: {wrapper, roles, ...}}, "created": {...}}: the launch
 # record that keeps a session's wrapper + role models across resume; written only by models.py through
-# store._update_json, read live. WRAPPER_BIN_DIR / WRAPPER_CONFIG_ROOT are where a tracker-created wrapper and its
+# store._update_json, read live. WRAPPER_BIN_DIR / WRAPPER_CONFIG_ROOT are where a Bob-created wrapper and its
 # config dir go -- late-bound (config.NAME) so tests repoint them.
 MIX_FILE = os.path.join(_HERE, "mix.json")
 WRAPPER_BIN_DIR = os.path.join(os.path.expanduser("~"), ".local", "bin")
@@ -458,7 +458,7 @@ VALIDATORS = {
     "TERMINAL":      _v_bool,
     "NOTIFY_CMD": _v_notify_cmd,
     "NOTIFY_MIN_TURN": _v_int(30, 3600),
-    "BYPASS_PERMISSIONS": _v_bool,  # offer bypass in Shift+Tab for sessions the tracker opens; read per launch
+    "BYPASS_PERMISSIONS": _v_bool,  # offer bypass in Shift+Tab for sessions Bob opens; read per launch
     "EXTERNAL_TERMINAL": _v_bool,
     "TERM_IDLE_TTL_MIN": _v_int(1, 1440),   # minutes; 1 min .. 24h
     "SNAPSHOT_TTL_MIN": _v_int(1, 1440),    # minutes; 1 min .. 24h
@@ -543,7 +543,7 @@ def _env_backed(key, valid, default, overrides):
 
 def resolve_terminal(overrides):
     """Terminal features (Tiers 1-3) are ON by default. Set BOB_TERMINAL=0 to disable
-    them. They turn the tracker from a read-only viewer into something that can start
+    them. They turn Bob from a read-only viewer into something that can start
     processes. `HOST=0.0.0.0 make serve` (see cli.py's HOST env var) is a supported,
     documented way to reach this server from a LAN or over Tailscale — it is not just a
     `make tunnel` thing. Exposing the terminal that way with no BOB_AUTH would hand an
@@ -663,7 +663,7 @@ def resolve_header_line(overrides):
 
 
 def resolve_bypass_permissions(overrides):
-    """Whether Claude sessions the tracker opens, resumes or shows offer bypass in Shift+Tab
+    """Whether Claude sessions Bob opens, resumes or shows offer bypass in Shift+Tab
     (never started in bypass). config.json > built-in True; a non-bool is ignored."""
     v = overrides.get("BYPASS_PERMISSIONS")
     return v if isinstance(v, bool) else True
@@ -1238,7 +1238,7 @@ def legacy_state_pending():
 
 def _listening_state_port(old):
     """The port named by <old>/port or <_HERE>/port when something is accepting loopback
-    connections on it, else None. A loaded tracker (old or new) means the state must not move."""
+    connections on it, else None. A loaded Bob (old or new) means the state must not move."""
     import socket
     for d in (old, _HERE):
         try:

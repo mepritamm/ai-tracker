@@ -1,7 +1,7 @@
 """Coverage for the rename-sync feature:
 
   * server._sanitize_rename_text -- collapses control bytes to single spaces.
-  * server._sync_title_to_claude / POST /api/title -- a tracker rename best-effort syncs
+  * server._sync_title_to_claude / POST /api/title -- a Bob rename best-effort syncs
     into the REAL Claude session by injecting `/rename <title>` into an attached
     terminal, via registry._attached_pty (tty lookup + foreground-Claude check) and
     term_vt.inject (the pty write itself) -- reused, not reimplemented. Response gains

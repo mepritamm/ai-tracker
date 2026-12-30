@@ -1,7 +1,7 @@
 """Agent CLI Doctor / Upgrade (user-requested; see .claude/rules/conventions.md rule 6, "agent CLI Doctor/Upgrade").
 
 Runs `<agent> --version`, `<claude> doctor`, `<agent> update|upgrade` through update._run (no shell, cwd ~), and after a
-successful update restarts the Claude sessions that run in the tracker's own terminals (term_vt.stop_for_upgrade, then
+successful update restarts the Claude sessions that run in Bob's own terminals (term_vt.stop_for_upgrade, then
 term_vt.open_pty mode=resume). Everything the request picks is the agent id and the action; argv comes from the provider
 descriptor. Every module-level name starts with agent_/_agent_/AGENT_ (the bundle flattens all modules into one
 namespace). term_vt is optional and absent from the bundle, so it is reached through sys.modules only."""
@@ -465,7 +465,7 @@ def agent_plan_upgrade(agent_id):
 
 
 def _agent_outside(spec, installed, owned_pids, owned_ids):
-    """Sessions not running in a tracker terminal: show-only rows with the command to run."""
+    """Sessions not running in a Bob terminal: show-only rows with the command to run."""
     out = []
     if spec["id"] == "claude":
         seen = {}
@@ -571,8 +571,8 @@ AGENT_STEP_CYCLE_NONE = "{name}: aliases changed — restarting its LiteLLM prox
 
 def _agent_job_proxy_cycle(job, path, reason):
     """After an automatic alias sync changed a LiteLLM wrapper's alias set (models.request_proxy_cycle, never a request
-    handler): notice -> stop the tracker terminals running on THAT wrapper (term_vt._wrapper_live) with the agent-upgrade
-    stop code -> restart its proxy with the tracker key -> resume each stopped session once (the prompt only for one that
+    handler): notice -> stop the Bob terminals running on THAT wrapper (term_vt._wrapper_live) with the agent-upgrade
+    stop code -> restart its proxy with Bob's key -> resume each stopped session once (the prompt only for one that
     was busy). A failed stop is reported and never resumed; terminals/sessions outside that wrapper are untouched."""
     tv, models = _agent_tv(), sys.modules.get("bob.models")
     spec = _agent_spec("claude")
@@ -940,7 +940,7 @@ def _agent_stop_tui(spec, cand):
 
 
 def _agent_stop_daemon(spec, cand):
-    """A tracker pane showing a daemon job: `claude stop <short>`, confirm the worker pids are gone, clear the
+    """A Bob pane showing a daemon job: `claude stop <short>`, confirm the worker pids are gone, clear the
     pane's thin client, sweep orphaned tools (plan 5.4, S5). The caller resumes the session."""
     tv = _agent_tv()
     short = cand.get("job_short") or ""

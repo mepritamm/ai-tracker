@@ -148,7 +148,7 @@ def is_corrupt(exc):
 
 
 def _lock_dbfile():
-    """Serialize tracker writers on the parent directory, without an extra file.
+    """Serialize Bob writers on the parent directory, without an extra file.
 
     Locking the database file itself conflicts with SQLite's locks on macOS.
     """

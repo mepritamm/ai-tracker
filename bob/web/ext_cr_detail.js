@@ -1597,7 +1597,7 @@
             '<div class="crd-goalline" hidden></div>' +
           "</div>" +
           // title-local-only nudge (model-update-nudge sibling gap-close): tells the
-          // user a tracker-side rename didn't reach the tool's own session name.
+          // user a Bob-side rename didn't reach the tool's own session name.
           // hidden by default; paintTitleNote() below fills/reveals it on every
           // render pass, same convention as .crd-goalline.
           '<div class="crd-titlenote" hidden></div>' +

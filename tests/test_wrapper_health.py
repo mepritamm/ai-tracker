@@ -1,4 +1,4 @@
-"""Wrapper health (reports/wrapper-health-plan.md): the tracker's saved key reaches every wrapper it launches or
+"""Wrapper health (reports/wrapper-health-plan.md): Bob's saved key reaches every wrapper it launches or
 restarts, aliases cover every listed model, blocked models are unselectable, proxies restart on a key change, and
 Config -> Models can Test a wrapper. Everything runs in temp dirs with fake wrappers/proxies; the real Keychain,
 ~/.local/bin, ~/.config and any running LiteLLM are never touched."""
@@ -308,7 +308,7 @@ class TestSyncEveryListed(_Listed):
 
 class TestUpgrade(_Create):
     def _v1(self, name="claude-old"):
-        """A tracker-created v1 wrapper: its bin, yaml/hooks/master.key with recognisable content, a record w/o sha256."""
+        """A Bob-created v1 wrapper: its bin, yaml/hooks/master.key with recognisable content, a record w/o sha256."""
         self.litellm()
         r = models.create_wrapper(name)
         binp, yp, hp = self.files(name)

@@ -130,7 +130,7 @@ _GIT_BANNED = ("--ext-diff", "--textconv", "--exec-path", "--upload-pack", "--re
 #
 # THE THREAT MODEL, plainly. The cwd comes from the user's own session logs, so this is not a
 # path an anonymous caller picks. The realistic exposure is a maliciously-crafted repository the
-# user has cloned, plus someone holding the tracker password -- and Tier 1 established that
+# user has cloned, plus someone holding the Bob password -- and Tier 1 established that
 # `make tunnel` can put that password on the public internet. Narrow, but real.
 def strip_git_env(env):
     """Drop every INHERITED `GIT_*` variable from `env`, in place. The single source of truth for

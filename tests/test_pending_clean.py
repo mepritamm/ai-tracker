@@ -365,7 +365,7 @@ class CleanTests(unittest.TestCase):
         self.scan_clean("safe")
         self.assertTrue(os.path.isfile(os.path.join(victim, "keep")))
 
-    # -- own tracker
+    # -- own Bob
     def test_M_own_bob_checkout_survives(self):
         wt = self.merged_worktree()
         with mock.patch.object(config, "_HERE", os.path.join(wt, "bob")):

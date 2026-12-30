@@ -288,7 +288,7 @@ class TestCreate(_Create):
         self.assertIn("claude-fable-5-2", [a["name"] for a in e["aliases"]])        # L5: explicit claude-* routes
 
     def test_no_bob_key_in_template_files_or_launch_argv(self):
-        # A5: the OpenRouter key comes from openrouter-poc's own config at run time, never from the tracker
+        # A5: the OpenRouter key comes from openrouter-poc's own config at run time, never from Bob
         self.litellm()
         config.MIX_MODELS = "vendor/new-model"
         models.discover(refresh=True, wait=True)
@@ -400,7 +400,7 @@ class TestCreate(_Create):
         with open(yp, "a") as f:
             f.write("# my edit\n")
         os.unlink(binp)
-        code, out = models.api_wrapper_action({"action": "recreate", "path": binp})      # tracker-made: no confirm needed
+        code, out = models.api_wrapper_action({"action": "recreate", "path": binp})      # Bob-made: no confirm needed
         self.assertEqual(code, 200, out)
         self.assertTrue(os.access(binp, os.X_OK))
         self.assertIn("# my edit", _body(yp))
@@ -463,7 +463,7 @@ class TestCreate(_Create):
         models.discover(refresh=True, wait=True)
         self.assertFalse(models.api_models()["or_key_source"])
         self.assertTrue(models.api_models()["create_ready"])
-        with open(self.ccfg, "w") as f:                             # ...it needs a key SAVED in the tracker
+        with open(self.ccfg, "w") as f:                             # ...it needs a key SAVED in Bob
             json.dump({}, f)
         self.assertFalse(models.api_models()["create_ready"])
         with self.assertRaises(models.ModelError):
@@ -480,7 +480,7 @@ class TestCreate(_Create):
         self.assertEqual(code, 200, out)
         os.unlink(gone)                                                          # gone again, same token within its TTL
         d = json.load(open(config.MIX_FILE))
-        d.pop("created", None)                                                   # (as if the tracker had no record of building it)
+        d.pop("created", None)                                                   # (as if Bob had no record of building it)
         json.dump(d, open(config.MIX_FILE, "w"))
         code, out = models.api_wrapper_action({"action": "recreate", "path": gone, "confirm": True, "token": tok})
         self.assertEqual(code, 400)
@@ -544,7 +544,7 @@ class TestTemplateRuntime(_Create):
     def run_wrapper(self, tag, delay="0"):
         env = dict(os.environ, CLAUDE_WRAPPER_PORT=str(self.port), STUB_DELAY=delay,
                    STUB_STARTED=os.path.join(self.tmp, "started"), STUB_CLAUDE_PID=os.path.join(self.tmp, "claude-" + tag))
-        env.pop("OR_KEY_CMD", None)          # hermetic: never let the tracker's real key source leak into the wrapper
+        env.pop("OR_KEY_CMD", None)          # hermetic: never let Bob's real key source leak into the wrapper
         env.pop("OPENROUTER_API_KEY", None)
         p = subprocess.Popen([self.r["path"]], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -593,7 +593,7 @@ class TestTemplateRuntime(_Create):
         try:
             env = dict(os.environ, CLAUDE_WRAPPER_PORT=str(self.port), STUB_UMASK=out, STUB_DELAY="0",
                        STUB_STARTED=os.path.join(self.tmp, "started"), STUB_CLAUDE_PID=os.path.join(self.tmp, "claude-u"))
-            env.pop("OR_KEY_CMD", None)      # hermetic: never let the tracker's real key source leak into the wrapper
+            env.pop("OR_KEY_CMD", None)      # hermetic: never let Bob's real key source leak into the wrapper
             env.pop("OPENROUTER_API_KEY", None)
             p = subprocess.Popen([self.r["path"]], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -605,7 +605,7 @@ class TestTemplateRuntime(_Create):
         self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
 
     def test_template_v2_proxy_gets_bob_key(self):
-        # the proxy's OPENROUTER_API_KEY is the tracker's saved key even when the Keychain holds a dead one
+        # the proxy's OPENROUTER_API_KEY is Bob's saved key even when the Keychain holds a dead one
         sec = os.path.join(self.tools, "security")
         with open(sec, "w") as f:
             f.write("#!/bin/sh\nprintf dead-keychain-key\n")
@@ -618,7 +618,7 @@ class TestTemplateRuntime(_Create):
         self.assertEqual(_body(os.path.join(self.tmp, "started.key")), hashlib.sha256(SENTINEL.encode()).hexdigest())
 
     def test_restart_proxy_restarts_the_real_stub_with_bob_key(self):
-        # SIGTERM the guarded pid, then run the wrapper with the tracker's key env: a NEW proxy, started with the saved key
+        # SIGTERM the guarded pid, then run the wrapper with Bob's key env: a NEW proxy, started with the saved key
         stub = os.path.join(self.tools, "claude")
         with open(stub, "w") as f:
             f.write('#!/bin/sh\n[ "$1" = "--version" ] && exit 0\necho $$ >"$STUB_CLAUDE_PID"\nexec sleep 60\n')

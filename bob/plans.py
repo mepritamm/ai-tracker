@@ -513,7 +513,7 @@ def _human_text(text):
 
 
 def is_human_reply(req):
-    """Only a prompt the user TYPED counts: not a tracker note, a subagent hand-back,
+    """Only a prompt the user TYPED counts: not a Bob note, a subagent hand-back,
     or a `<...>` injected line. Accepts a request dict or a bare string."""
     if isinstance(req, str):
         return _human_text(req)

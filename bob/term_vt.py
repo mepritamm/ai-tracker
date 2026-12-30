@@ -1466,8 +1466,8 @@ class Pty:
         self.cwd = cwd
         self.cmd = cmd
         self.resume_base = None    # pre-prompt argv for the current resume's fork retry
-        self.exact_sid = ""        # tracker-issued identity, never the heuristic display label
-        self.attach_short = ""     # a tracker-issued attach must still be that thin client
+        self.exact_sid = ""        # Bob-issued identity, never the heuristic display label
+        self.attach_short = ""     # a Bob-issued attach must still be that thin client
         self.ident = None          # last tty + foreground-group identity snapshot
         self.exact_void_pgid = 0   # live identity supersedes the issued key for this group
         self.session = ""          # the session id this pty was opened against, or "" for a
@@ -2097,7 +2097,7 @@ def _reader(pt):
             now = time.time()
             if _idle_due(pt, now):
                 if not _pty_session_ids(pt):
-                    resolve_spawned()    # latch a tracker-launched new/cwd pane's id (no lock held here; 5 s throttled per pty)
+                    resolve_spawned()    # latch a Bob-launched new/cwd pane's id (no lock held here; 5 s throttled per pty)
                 if _claude_busy(pt):
                     pt.touch()       # in-pty tool work counts as activity; re-probed one TTL later
                     pt.busy_touch = pt.last_active
@@ -2601,7 +2601,7 @@ def _argv_name(argv):
 
 
 def _wrapper_live(path):
-    """[{id, title}] of the live tracker panes whose command (after the env prefix) or folder-claim record is exactly
+    """[{id, title}] of the live Bob panes whose command (after the env prefix) or folder-claim record is exactly
     this wrapper."""
     out = []
     with _LOCK:
@@ -4276,7 +4276,7 @@ def _agent_sweep(kids, shell_pid):
 
 
 def stop_for_upgrade(tty, sid, pid, thin=False):
-    """Stop the Claude in tracker pane `tty` (identified by its foreground pgid `pid`) for an agent
+    """Stop the Claude in Bob pane `tty` (identified by its foreground pgid `pid`) for an agent
     upgrade: SIGTERM first, wait PARKED_DETACH_WAIT, SIGKILL fallback, then sweep its tool children.
     A folder pane keeps its shell and tty. -> {stopped, graceful, confirmed, work_children,
     orphans_killed, error, closed}. Never raises. `sid` is informational (the identity check is the pid)."""
@@ -5205,7 +5205,7 @@ def _claude_work_children(claude_pid, strict=False):
 
 
 def upgrade_candidates(light=False):
-    """The tracker panes whose foreground is a Claude, as agent-upgrade rows (plan 5.3). Forks `ps`:
+    """The Bob panes whose foreground is a Claude, as agent-upgrade rows (plan 5.3). Forks `ps`:
     never call under _LOCK. Never raises (-> []). light=True (the last_terms recorder) keeps the pane walk,
     the pid-file-beats-label session id and the daemon target, but skips the transcript parse, `ps` and
     argv work only agent-upgrade needs (thin/needs_slot/stoppable/command come back as inert defaults)."""
@@ -5307,7 +5307,7 @@ def upgrade_candidates(light=False):
 
 
 # --- the "Resume all prior terminals" record (bob/last_terms.json) -----------------------------
-# One flat dict {session id: {cwd, title, seen, cols, rows}}, merged across every tracker run from this
+# One flat dict {session id: {cwd, title, seen, cols, rows}}, merged across every Bob run from this
 # checkout. Entries are only ever added or refreshed, never removed because a pane closed, and a tick with
 # no live Claude pane never writes. Written through store._update_json (locked, atomic).
 LAST_TERMS_MAX = 32

@@ -52,7 +52,7 @@ def _needs_fcntl(fn):
 
 
 def _clean_env(**extra):
-    """os.environ without the tracker's own BOB_*/TRACKER_* mode vars or git's hook vars,
+    """os.environ without Bob's own BOB_*/TRACKER_* mode vars or git's hook vars,
     plus `extra`. A rehearsal subprocess must not inherit a test runner's identity."""
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("BOB_", "TRACKER_"))

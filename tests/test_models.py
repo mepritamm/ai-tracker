@@ -58,14 +58,14 @@ class TestCore(_Base):
         self.assertNotIn("ANTHROPIC_DEFAULT_SONNET_MODEL", orl)
 
     def test_env_prefix_unsets_unpicked_role_vars(self):
-        # M1: a blank role must mean "the wrapper's default", not whatever the tracker's own env carries
+        # M1: a blank role must mean "the wrapper's default", not whatever Bob's own env carries
         got = models.env_prefix({"implementer": "or-high"})
         self.assertEqual(got, [models.ENV_BIN, "-u", "ANTHROPIC_MODEL", "-u", "ANTHROPIC_DEFAULT_OPUS_MODEL",
                                "-u", "ANTHROPIC_DEFAULT_FABLE_MODEL", "-u", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                                "-u", models.AUTO_MODE_ENV, "ANTHROPIC_DEFAULT_SONNET_MODEL=or-high"])
         self.assertNotIn("ANTHROPIC_BASE_URL", got)          # a wrapper keeps its own routing
         plain = models.env_prefix({"main": "claude-opus-5-5"}, kind="plain", plain=True)
-        for v in models.PLAIN_UNSET:                         # PLAIN = Anthropic direct, whatever the tracker inherited
+        for v in models.PLAIN_UNSET:                         # PLAIN = Anthropic direct, whatever Bob inherited
             self.assertIn(v, plain)
             self.assertEqual(plain[plain.index(v) - 1], "-u")
 
@@ -682,7 +682,7 @@ class TestLaunch(_Launch):
             self.assertIn(want, argv)
         self.assertNotIn("ANTHROPIC_DEFAULT_SONNET_MODEL=x/y", argv)
         self.assertEqual(os.stat(self.or_path).st_mtime_ns, before)    # the plugin's file is never rewritten
-        self.assertFalse(any("sk-" in a or "KEY" in a for a in argv))   # A5: no key, no tracker config in argv
+        self.assertFalse(any("sk-" in a or "KEY" in a for a in argv))   # A5: no key, no Bob config in argv
 
     def test_validate_rechecks_only_chosen_path(self):
         with models._SCAN_LOCK:

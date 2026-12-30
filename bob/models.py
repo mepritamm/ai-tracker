@@ -30,7 +30,7 @@ KIND_ENV = {
                "implementer": ("OR_MODEL_MID", "OR_MODEL_SUBAGENT"), "reviewer": ("ANTHROPIC_DEFAULT_FABLE_MODEL",),
                "cheap": ("OR_MODEL_LOW",)},
 }
-# PLAIN must never inherit a mix proxy's routing from the tracker's own environment.
+# PLAIN must never inherit a mix proxy's routing from Bob's own environment.
 PLAIN_UNSET = ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AUTH_TOKEN")
 ANTHROPIC_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
 ID_RE = config.MIX_ID_RE
@@ -283,7 +283,7 @@ def role_vars(kind):
 
 def env_prefix(roles, kind="mix", plain=False, auto_model=""):
     """[/usr/bin/env, (-u VAR)..., (-u OPENROUTER_API_KEY OR_KEY_CMD=cmd), VAR=id...]: env(1) stops reading options at
-    the first NAME=VALUE, so every `-u` (the key pair's included) precedes every assignment. Every role var NOT picked is unset (so the tracker's own inherited
+    the first NAME=VALUE, so every `-u` (the key pair's included) precedes every assignment. Every role var NOT picked is unset (so Bob's own inherited
     env can never override "the wrapper's default"), every picked role sets its vars; PLAIN also unsets the routing
     vars. Pure and always an env prefix, so a launch and a resume build the identical shape."""
     table = KIND_ENV.get(kind) or CLAUDE_ENV
@@ -616,7 +616,7 @@ def _read_wrapper(path):
 
 
 def passes_own_settings(path):
-    """True when the wrapper script passes its own `--settings` to claude (a tracker --settings would replace it,
+    """True when the wrapper script passes its own `--settings` to claude (Bob's --settings would replace it,
     last wins). True also when unreadable: never risk dropping a wrapper's settings."""
     text = _read_wrapper(path) if isinstance(path, str) and path else None
     return True if text is None else bool(_OWN_SETTINGS_RE.search(text)) and GATEWAY_SENTINEL not in text
@@ -1404,7 +1404,7 @@ def _cycle_ensure_thread():
 
 
 def request_proxy_cycle(path, reason):
-    """Ask the agent-CLI `proxy_cycle` job to stop the wrapper's tracker terminals, restart its proxy and resume them. At most
+    """Ask the agent-CLI `proxy_cycle` job to stop the wrapper's Bob terminals, restart its proxy and resume them. At most
     once per wrapper per CYCLE_MIN_INTERVAL (a second request inside the window is parked and coalesced to the window's end);
     a busy agent job slot parks the request and retries it every CYCLE_RETRY_S, CYCLE_MAX_TRIES times. Only ever called
     from the auto-sync thread. -> "started" | "deferred"."""
@@ -1895,7 +1895,7 @@ def _read_pid(p):
 
 
 def restart_proxy(path):
-    """Restart a scanned mix wrapper's LiteLLM proxy with the tracker's key. SIGTERM (then, after 10 s, SIGKILL) goes ONLY to
+    """Restart a scanned mix wrapper's LiteLLM proxy with Bob's key. SIGTERM (then, after 10 s, SIGKILL) goes ONLY to
     the pid in <config_dir>/litellm.pid, and only after lsof (the sole listener on the wrapper's port) and ps (this
     user's, command has `litellm`) agree it is that proxy; otherwise ModelError naming `<wrapper> --stop`. The wrapper's
     own code then starts the new proxy (`env -u OPENROUTER_API_KEY OR_KEY_CMD=... <wrapper> --version`). -> {state, detail}."""
@@ -2048,7 +2048,7 @@ def spawn_gate(path):
 
 
 def live_count(path):
-    """Tracker panes currently running `path` (exact wrapper, so claude-mix2 is not claude-mix). Never raises."""
+    """Bob panes currently running `path` (exact wrapper, so claude-mix2 is not claude-mix). Never raises."""
     tv = sys.modules.get("bob.term_vt")
     try:
         return tv._wrapper_live_count(path) if tv is not None else 0
@@ -2057,7 +2057,7 @@ def live_count(path):
 
 
 def live_panes(path):
-    """[{id, title}] of the tracker panes running `path` (names them in the alias-sync warning). Never raises."""
+    """[{id, title}] of the Bob panes running `path` (names them in the alias-sync warning). Never raises."""
     tv = sys.modules.get("bob.term_vt")
     try:
         return tv._wrapper_live(path) if tv is not None else []
@@ -2105,7 +2105,7 @@ def sync_aliases(path):
     """Rewrite ONLY the fenced block of a scanned LiteLLM wrapper's litellm.yaml so every OpenRouter id in the catalog
     is a `model_name` routed to the OpenRouter US endpoint. Explicit button only (A4): adding an id never calls this.
     Atomic replace; refuses a symlinked/oversized/ambiguous file; skips ids already defined outside the fence (a
-    duplicate model_name would load-balance two deployments); keeps a one-time .ai-tracker.bak for a yaml the tracker
+    duplicate model_name would load-balance two deployments); keeps a one-time .ai-tracker.bak for a yaml Bob
     did not create. -> {written, aliases, live_sessions, live}."""
     wr = _cached()
     if not isinstance(path, str) or path not in {w["path"] for w in wr}:
@@ -2193,11 +2193,11 @@ if [ "$gw" = 1 ]; then
 fi'''
 GATEWAY_SNIPPET_FOR_USER = GATEWAY_SNIPPET + '\n\nand change the last line from `claude "$@"` to `claude ${GWARGS[@]+"${GWARGS[@]}"} "$@"`.'
 
-# The wrapper the tracker writes. Differences from a hand-made claude-mix, all deliberate: (H1) the proxy is started in
+# The wrapper Bob writes. Differences from a hand-made claude-mix, all deliberate: (H1) the proxy is started in
 # its own process group (bash `set -m` in a subshell that exits; parent launchd; nohup), so it is neither in the pane's process group nor a child of Claude (which
 # `term_vt._claude_work_children` would count as tool work); (H3a) a mkdir lock makes concurrent launches start one
-# proxy; (A5, template 2) the OpenRouter key is read by running ${OR_KEY_CMD:-<the tracker's key command>}: a fixed
-# command that prints the key saved in the tracker's config.json -- the file holds that command (a path), never the key.
+# proxy; (A5, template 2) the OpenRouter key is read by running ${OR_KEY_CMD:-<Bob's key command>}: a fixed
+# command that prints the key saved in Bob's config.json -- the file holds that command (a path), never the key.
 WRAPPER_TEMPLATE = r"""#!/usr/bin/env bash
 # @NAME@ -- managed by bob (wrapper template 3). One Claude Code session: subscription Claude models plus
 # OpenRouter models through a local LiteLLM proxy. The proxy starts detached from the terminal, so closing a pane never
@@ -2470,8 +2470,8 @@ def _sha256_file(path):
 
 
 def _check_created_bin(path, rec):
-    """The in-place-write guard for a tracker-created wrapper: a regular, non-symlink file of ours
-    and, when the record has a sha256, unchanged since the tracker wrote it."""
+    """The in-place-write guard for a Bob-created wrapper: a regular, non-symlink file of ours
+    and, when the record has a sha256, unchanged since Bob wrote it."""
     try:
         st = os.lstat(path)
     except OSError:
@@ -2494,7 +2494,7 @@ def _record_created(path, cfg, port, **extra):
 
 
 def create_wrapper(name, confirm_litellm=False):
-    """Write a tracker-managed wrapper `name` (bin + ~/.config/<name>/{litellm.yaml,hooks.py}) from the templates, on its
+    """Write a Bob-managed wrapper `name` (bin + ~/.config/<name>/{litellm.yaml,hooks.py}) from the templates, on its
     own free port; record it in mix.json. LiteLLM missing -> NeedsConfirm first; confirmed -> the install runs in the
     background. Nothing is overwritten and no symlink is followed."""
     _name_free(name)
@@ -2513,7 +2513,7 @@ def create_wrapper(name, confirm_litellm=False):
 
 
 def upgrade_wrapper(path):
-    """Regenerate a tracker-CREATED wrapper from the current template, in place (user decision 2026-12-11: "Yes, with
+    """Regenerate a Bob-CREATED wrapper from the current template, in place (user decision 2026-12-11: "Yes, with
     backup"). Only a path in mix.json.created whose record is older than TEMPLATE_VERSION; the bin must be a regular,
     non-symlink file of ours and, when the record has a sha256, unchanged since. A one-time <bin>.ai-tracker.bak keeps the
     old file; litellm.yaml, hooks.py and master.key are never touched. Then one alias sync (its refusal is reported, not raised)."""
@@ -2628,7 +2628,7 @@ def _upgrade_created():
 
 def recreate_wrapper(path, confirm=False, token=""):
     """Rebuild a MISSING wrapper at `path` from the template (the resume 400's `recreate=<path>`). Only a path in the
-    bin dir that the tracker created, or that a recorded launch used (a user's own wrapper that disappeared -- that one
+    bin dir that Bob created, or that a recorded launch used (a user's own wrapper that disappeared -- that one
     needs the user's confirm: NeedsConfirm with a one-shot token). Existing yaml/hooks/master.key are kept."""
     base = os.path.abspath(config.WRAPPER_BIN_DIR)
     if not isinstance(path, str) or os.path.abspath(path) != path or os.path.dirname(path) != base:
@@ -2661,7 +2661,7 @@ def recreate_wrapper(path, confirm=False, token=""):
 
 
 def managed_name(entry):
-    """A free tracker-managed name for a copy of `entry` (claude-mix -> claude-mix1), or ""."""
+    """A free Bob-managed name for a copy of `entry` (claude-mix -> claude-mix1), or ""."""
     for i in range(1, 10):
         cand = "%s%d" % (entry["name"], i)
         try:
@@ -2792,7 +2792,7 @@ def key_source_line():
     """`. "<script>"`: the line the user's own scanned wrappers use to source their OpenRouter key script (it defines
     `or_key`), or "". Only a double-quoted path of plain characters (no `$(`, backtick, space or `~`) is accepted, and
     only when the wrapper and the sourced file are regular files owned by this user that group/other cannot write;
-    wrappers in WRAPPER_BIN_DIR are preferred. The tracker never holds, reads or writes the key itself -- a created
+    wrappers in WRAPPER_BIN_DIR are preferred. Bob never holds, reads or writes the key itself -- a created
     wrapper sources the same script at run time (A5)."""
     base = os.path.abspath(config.WRAPPER_BIN_DIR)
     for w in sorted(_cached(), key=lambda w: os.path.dirname(w["path"]) != base):
@@ -2892,7 +2892,7 @@ def api_session_models(body):
 
 
 def _missing_wrappers(present):
-    """Wrapper paths mix.json remembers (tracker-created, or a recorded launch) that are gone from the bin dir, in the
+    """Wrapper paths mix.json remembers (Bob-created, or a recorded launch) that are gone from the bin dir, in the
     shape Recreate needs. Only paths recreate_wrapper would accept; never one the scan listed or that is on PATH."""
     base = os.path.abspath(config.WRAPPER_BIN_DIR)
     created = _created()

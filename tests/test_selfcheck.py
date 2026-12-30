@@ -1438,7 +1438,7 @@ def _run():
     try:
         pt = term_vt.Pty(tid="fake-term-1")
         pt.session = "s_done"
-        pt.exact_sid = "s_done"  # tracker-issued session identity
+        pt.exact_sid = "s_done"  # Bob-issued session identity
         pt.mode = "resume"   # _attached_pty = the pty RUNNING the session (a dedicated resume pty)
         pt.done = False
         term_vt.PTYS[pt.id] = pt

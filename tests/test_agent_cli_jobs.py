@@ -471,7 +471,7 @@ class OutcomeTests(JobBase):
 
 
 class DuplicateGroupTests(JobBase):
-    """D15: the same session in two tracker terminals: stop every copy, resume once in the primary's terminal."""
+    """D15: the same session in two Bob terminals: stop every copy, resume once in the primary's terminal."""
 
     def setUp(self):
         super().setUp()

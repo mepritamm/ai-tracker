@@ -18,12 +18,12 @@ common case, since you push a note precisely when you're not sitting in that ter
 Each event takes a different output shape (Stop steers the turn; the other two inject context),
 so this script picks the shape from `hook_event_name`.
 
-Anything unexpected — no tracker, no notes, bad stdin, an unknown event — exits 0 silently.
+Anything unexpected — no Bob, no notes, bad stdin, an unknown event — exits 0 silently.
 A queued note must never be able to break the session it was meant to help.
 
-Finding the tracker: PORT env if set, else the port the server wrote at startup
+Finding Bob: PORT env if set, else the port the server wrote at startup
 (`bob/port`, falling back to the pre-rename `aitracker/port` — it falls back past 8790 when
-something else already holds it), else 8790. If the tracker requires a login, it also writes
+something else already holds it), else 8790. If Bob requires a login, it also writes
 `bob/token` (or the legacy `aitracker/token`) and this hook presents it — a hook is spawned by
 the AI tool, so it never inherits BOB_AUTH from your shell.
 
@@ -108,7 +108,7 @@ elif token:
     req.add_header("Cookie", "ai_auth=" + token)
 
 try:
-    # ponytail: short timeout — a wedged tracker must never stall a turn or a session start.
+    # ponytail: short timeout — a wedged Bob must never stall a turn or a session start.
     payload = json.load(urllib.request.urlopen(req, timeout=2))
     note = payload.get("note")
     prefixed = payload.get("prefixed") or note

@@ -633,7 +633,7 @@ class TermAttachedTests(unittest.TestCase):
     def test_true_when_live_pty_and_claude_foreground(self):
         pt = term_vt.Pty(tid="t1")
         pt.session, pt.done = "s_a", False
-        pt.exact_sid = "s_a"  # tracker-issued identity, not the display label
+        pt.exact_sid = "s_a"  # Bob-issued identity, not the display label
         pt.mode = "resume"
         term_vt.PTYS[pt.id] = pt
         with mock.patch("bob.term_vt._foreground_is_claude", return_value=True):
@@ -642,7 +642,7 @@ class TermAttachedTests(unittest.TestCase):
     def test_false_when_pty_open_but_not_claude_foreground(self):
         pt = term_vt.Pty(tid="t1")
         pt.session, pt.done = "s_a", False
-        pt.exact_sid = "s_a"  # tracker-issued identity, not the display label
+        pt.exact_sid = "s_a"  # Bob-issued identity, not the display label
         pt.mode = "resume"
         term_vt.PTYS[pt.id] = pt
         with mock.patch("bob.term_vt._foreground_is_claude", return_value=False):

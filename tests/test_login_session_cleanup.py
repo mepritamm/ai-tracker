@@ -1,4 +1,4 @@
-"""Config login terminal: `claude auth login` runs in a dedicated pty the tracker never lists as a managed
+"""Config login terminal: `claude auth login` runs in a dedicated pty Bob never lists as a managed
 terminal, records only {at, outcome, ok_at} when it ends, and deletes nothing under ~/.claude."""
 import os
 import tempfile

@@ -74,7 +74,7 @@ def load_title_sync():
 def save_title_sync(sid, title):
     """Record that `sid`'s Claude session was successfully renamed to `title` (already the
     exact, truncated string written into titles.json) -- registry.parse_any() compares this
-    against the CURRENT tracker override to decide meta.title_local_only."""
+    against the CURRENT Bob override to decide meta.title_local_only."""
     sync = load_title_sync()
     sync[sid] = title
     _save_json(config.TITLE_SYNC_FILE, sync)
@@ -1193,7 +1193,7 @@ def capture_fork_snapshot(parent_sid):
 def record_fork(parent_sid, cwd, at, snapshot=None):
     """Record that `parent_sid` forked (via --fork-session) at unix time `at`,
     while the terminal's cwd was `cwd`. Idempotent — the retry path may call
-    this more than once for the same parent (e.g. if the tracker restarts), so
+    this more than once for the same parent (e.g. if Bob restarts), so
     an existing record is left untouched rather than overwritten: that would
     either duplicate work or, worse, wipe out an already-fingerprinted or
     already-resolved record.

@@ -185,7 +185,7 @@ class _RenameSyncCapture:
 
 
 def _sync_title_to_claude(sid, title):
-    """Best-effort sync of a tracker rename into the REAL Claude session, by typing Claude
+    """Best-effort sync of a Bob rename into the REAL Claude session, by typing Claude
     Code's own `/rename <title>` slash command into whatever terminal currently has this
     session's `claude` CLI in its foreground. Hard rule (CLAUDE.md): this NEVER writes to
     ~/.claude/** itself -- the only sync path is this injected slash command, same as a
@@ -1769,7 +1769,7 @@ def bind(host="127.0.0.1", port=8790, tries=20, strict=False, wait=5.0, grace=3.
 
 
 _LOCAL_TTL = 30 * 86400   # ponytail: long-lived because it's rewritten at every startup and a
-                          # tracker can run for weeks; the ceiling is that a leaked token file is
+                          # Bob can run for weeks; the ceiling is that a leaked token file is
                           # good for a month — narrow it if this ever leaves the local disk.
 
 

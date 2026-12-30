@@ -6,7 +6,7 @@ it never edits server.py, page.py, index.html or app.js.
 
 What this route can and cannot promise
 --------------------------------------
-It starts a process on the Mac running the tracker, so it must never act for a remote caller.
+It starts a process on the Mac running Bob, so it must never act for a remote caller.
 **The real gate is `term_gate.guard()`: BOB_TERMINAL=1 *and* a configured BOB_AUTH.**
 Everything below that is a mitigation, not a guarantee:
 

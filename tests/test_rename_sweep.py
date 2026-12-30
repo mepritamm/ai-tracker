@@ -315,7 +315,7 @@ class RenameSweepTests(unittest.TestCase):
         preflight = os.path.join(roots.tmp, "aitracker-preflight-old")
         os.makedirs(preflight)
         _age(preflight, 7200)
-        # a tracker-created wrapper still baking the old config path
+        # a Bob-created wrapper still baking the old config path
         self.wrapper(roots)
         # user-owned files: report only
         write(os.path.join(roots.home, ".zshrc"),

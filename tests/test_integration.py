@@ -2075,7 +2075,7 @@ class TestBundle(unittest.TestCase):
         shutil.copy(self.dist, script)
         env = dict(os.environ, BOB_TUNNEL_READONLY="1", PORT=str(port), HOST="127.0.0.1")
         env.pop("BOB_AUTH", None)
-        env.pop("BOB_NO_BROWSER", None)   # leaks in when the gate runs from a tracker terminal/service; cli.main() would skip the browser launch
+        env.pop("BOB_NO_BROWSER", None)   # leaks in when the gate runs from a Bob terminal/service; cli.main() would skip the browser launch
         env.pop("TRACKER_NO_BROWSER", None)   # config.env() falls back to the legacy prefix
         env.pop("BOB_SERVICE_PID", None)
         env.pop("TRACKER_SERVICE_PID", None)

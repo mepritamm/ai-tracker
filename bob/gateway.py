@@ -81,7 +81,7 @@ def or_key_cmd():
 
 
 def or_key_env():
-    """env(1) args that hand a wrapper the tracker's key source: unset any inherited key, set OR_KEY_CMD. [] w/o a key."""
+    """env(1) args that hand a wrapper Bob's key source: unset any inherited key, set OR_KEY_CMD. [] w/o a key."""
     cmd = or_key_cmd()
     return ["-u", "OPENROUTER_API_KEY", "OR_KEY_CMD=" + cmd] if cmd else []
 
@@ -105,7 +105,7 @@ AUTO_MODE_BASE = ("$defaults",
 
 def auto_mode_dict():
     """The trust settings for a routed session: `$defaults`, then the user's own entries from the gitignored
-    `config.AUTO_MODE_TRUST_FILE` (a JSON list of strings; the tracker never writes it), then the OpenRouter domains.
+    `config.AUTO_MODE_TRUST_FILE` (a JSON list of strings; Bob never writes it), then the OpenRouter domains.
     Read at call time; a missing/oversize/invalid file or entry is skipped, so it can only ever add short plain strings."""
     extra = []
     try:
@@ -126,7 +126,7 @@ def auto_mode_settings():
 
 
 def session_flags(routed, own_settings=False, settings=None):
-    """Trailing claude flags for every interactive session the tracker opens or shows. `routed` = the launcher is a
+    """Trailing claude flags for every interactive session Bob opens or shows. `routed` = the launcher is a
     gateway wrapper (anything but plain claude). The trust --settings is skipped when the wrapper passes its own
     --settings, because repeated --settings are last-wins (verified) and ours would drop the wrapper's.
     config.BYPASS_PERMISSIONS decides the bypass flag at call time, independently of trust settings."""

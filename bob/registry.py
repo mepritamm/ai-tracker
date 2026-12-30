@@ -708,15 +708,15 @@ def parse_any(sid):
                     "label": model_label(newest_id),
                     "current_label": model_label(meta.get("model")),
                 }
-        # title_claude / title_local_only: renaming a session in the tracker (POST
+        # title_claude / title_local_only: renaming a session in Bob (POST
         # /api/title) best-effort syncs the real Claude session by typing `/rename` into
         # an attached terminal (server._sync_title_to_claude) -- but that only works while
         # a terminal with `claude` in its foreground is open, so the client needs an
-        # honest signal for "this title only exists in the tracker" (design_handoff's
+        # honest signal for "this title only exists in Bob" (design_handoff's
         # rename contract). title_claude is Claude's OWN name straight off its log
         # (meta.customTitle, set by a `/rename` line; else meta.aiTitle) -- "" for a
         # provider with no such concept (Auggie/Augment). title_local_only is True only
-        # when ALL of: a tracker override is in effect (store.load_titles), it differs
+        # when ALL of: a Bob override is in effect (store.load_titles), it differs
         # from Claude's own customTitle, AND no successful sync was ever recorded for
         # EXACTLY that override (store.load_title_sync -- comparing against the CURRENT
         # override, not "was any sync ever recorded", so a later un-synced rename still

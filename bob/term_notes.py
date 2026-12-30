@@ -1,4 +1,4 @@
-"""Guarded delivery of queued notes into idle tracker-owned Claude terminals."""
+"""Guarded delivery of queued notes into idle Bob-owned Claude terminals."""
 import json
 import os
 import secrets
