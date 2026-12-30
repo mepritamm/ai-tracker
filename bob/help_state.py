@@ -170,6 +170,35 @@ def _step_state(guide, step, cfg, local, health_rows, overrides):
         entry.update(status="done" if ok else "todo",
                      detail=st.get("reason") or ("Up to date." if ok else "An update is available."))
         return entry
+    if kind == "mix_roles":
+        key = check[1]
+        value, default = _cfg_value(cfg, key)
+        if value in (None, "", [], {}):
+            entry.update(status="todo", value=value, default=default, detail="%s is not set" % key)
+            return entry
+        if not local:                                  # only this machine can read the rollup
+            entry.update(status="done", value=value, default=default, detail="%s is set" % key)
+            return entry
+        bad = []
+        try:
+            from . import models
+            bad = models.role_save_refusals(value) if models is not None else []
+        except Exception:
+            pass
+        if bad:
+            role, mid, why = bad[0]
+            try:
+                from . import models
+                rlabel = models.role_label(role)
+            except Exception:
+                rlabel = role
+            entry.update(status="todo", value=value, default=default,
+                         detail="%s = %s: %s" % (rlabel, mid, why))
+            entry["_failing"] = True                      # a broken mapping is red, not "optional"
+        else:
+            entry.update(status="done" if value != default else "default", value=value, default=default,
+                         detail="%s is set" % key)
+        return entry
     entry.update(status="unknown", detail="Unknown check.")
     return entry
 
@@ -250,7 +279,7 @@ def state(handler_local, readonly, now=None):
     for guide in GUIDES_SORTED:
         for step in guide.get("steps", []):
             entry = steps["%s.%s" % (guide["id"], step["id"])]
-            if step.get("optional") and entry["status"] == "todo":
+            if step.get("optional") and entry["status"] == "todo" and not entry.get("_failing"):
                 entry["status"] = "optional"
     guides = {}
     for guide in GUIDES_SORTED:
@@ -261,6 +290,7 @@ def state(handler_local, readonly, now=None):
         guides[guide["id"]] = _guide_counts(rows)
     for entry in steps.values():
         entry.pop("_optional", None)
+        entry.pop("_failing", None)
     return {
         "viewer": {"local": local, "readonly": bool(readonly),
                    "terminal": bool(config.TERMINAL)},

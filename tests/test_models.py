@@ -973,5 +973,89 @@ class TestModelSources(_Base):
             models._SOURCES_WAKE, models._sources_pass = orig_event, orig_pass
 
 
+class TestResolutionSeam(_Base):
+    """P2: _parse_aliases has_key + catch-all, route_source, claude_version."""
+    from bob import gateway, util  # noqa: E402
+
+    def _yaml(self, body):
+        fd, p = tempfile.mkstemp(suffix=".yaml")
+        os.write(fd, body.encode())
+        os.close(fd)
+        self.addCleanup(os.unlink, p)
+        return p
+
+    def test_parse_aliases_marks_has_key_and_surfaces_the_catch_all(self):
+        p = self._yaml("""model_list:
+  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }
+  - model_name: "anthropic/*"
+    litellm_params: { model: "anthropic/*" }
+  - model_name: or-keyed
+    litellm_params:
+      model: anthropic/vendor/x
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+  - model_name: anthropic/claude-opus-5.5
+    litellm_params:
+      model: anthropic/anthropic/claude-opus-5.5
+      api_base: https://us.openrouter.ai/api
+      api_key: os.environ/OPENROUTER_API_KEY
+litellm_settings:
+  drop_params: true
+""")
+        aliases, catch_all = models._parse_aliases(p)
+        by = {a["name"]: a for a in aliases}
+        self.assertFalse(by["claude-opus-5-5"]["has_key"])
+        self.assertEqual(by["claude-opus-5-5"]["route"], "claude")
+        self.assertTrue(by["or-keyed"]["has_key"])
+        self.assertEqual(by["or-keyed"]["route"], "openrouter")
+        self.assertTrue(by["anthropic/claude-opus-5.5"]["has_key"])          # a keyed anthropic-prefixed id -> openrouter
+        self.assertEqual(by["anthropic/claude-opus-5.5"]["route"], "openrouter")
+        self.assertEqual(catch_all["name"], "anthropic/*")
+        self.assertFalse(catch_all["has_key"])
+
+    def test_catch_all_only_unmatched_claude_id_is_claude(self):
+        p = self._yaml("""model_list:
+  - model_name: "anthropic/*"
+    litellm_params: { model: "anthropic/*" }
+""")
+        aliases, catch_all = models._parse_aliases(p)
+        entry = {"kind": "mix", "path": "/w/mix", "aliases": aliases, "catch_all": catch_all}
+        self.assertEqual(models.route_source(entry, "claude-opus-5-6"), "claude")
+
+    def test_route_source_by_kind_and_entry(self):
+        p = self._yaml("""model_list:
+  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }
+  - model_name: claude-sonnet-5-5
+    litellm_params: { model: anthropic/claude-sonnet-5-5 }
+  - model_name: "anthropic/*"
+    litellm_params: { model: "anthropic/*" }
+  - model_name: anthropic/claude-opus-5.5
+    litellm_params: { model: anthropic/anthropic/claude-opus-5.5, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: amazon/ergo-1.0
+    litellm_params: { model: anthropic/amazon/ergo-1.0, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+litellm_settings:
+  drop_params: true
+""")
+        aliases, catch_all = models._parse_aliases(p)
+        mix = {"kind": "mix", "path": "/w/mix", "aliases": aliases, "catch_all": catch_all}
+        self.assertEqual(models.route_source(mix, "claude-opus-5-5"), "claude")        # main
+        self.assertEqual(models.route_source(mix, ""), "claude")                        # blank opus -> catch-all
+        self.assertEqual(models.route_source(mix, "anthropic/claude-opus-5.5"), "openrouter")
+        self.assertEqual(models.route_source(mix, "amazon/ergo-1.0"), "openrouter")
+        self.assertEqual(models.route_source({"kind": "or-lib"}, "anything"), "openrouter")
+        self.assertEqual(models.route_source(models.plain_entry(), "anything"), "claude")
+
+    def test_claude_version_normalises_and_compares(self):
+        u = models.util
+        self.assertGreater(u.claude_version("anthropic/claude-opus-5.6"), u.claude_version("claude-opus-5-5"))
+        self.assertGreater(u.claude_version("anthropic/claude-opus-5.5"), u.claude_version("claude-opus-5-4"))
+        self.assertEqual(u.claude_version("anthropic/claude-opus-5"), ("opus", (5,)))
+        self.assertEqual(u.claude_version("anthropic/claude-opus-5.6"), ("opus", (5, 6)))
+        self.assertIsNone(u.claude_version("~anthropic/claude-opus-latest"))
+        self.assertIsNone(u.claude_version("amazon/ergo-1.0"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -872,6 +872,24 @@ def model_version(mid):
     return family, tuple(int(n) for n in nums)
 
 
+def claude_version(mid):
+    """`model_version` for a Claude id of any spelling: strips a `:variant` suffix, normalises the
+    OpenRouter dot form `anthropic/claude-<fam>-<a>.<b>` (and the dashless `-<a>`) to the canonical
+    `claude-<fam>-<a>-<b>`, then defers to `model_version`. A `~anthropic/claude-<fam>-latest` alias
+    carries no concrete version and is None by contract. Families that model_version knows are
+    unchanged; a non-Anthropic id falls through to None."""
+    if not isinstance(mid, str) or not mid:
+        return None
+    s = mid.split(":", 1)[0].strip()
+    if s.startswith("~"):
+        return None                          # an alias target: no version to compare
+    m = re.match(r"^anthropic/claude-([a-z]+)-(\d+)(?:\.(\d+))?$", s)
+    if m:
+        fam, a, b = m.group(1), m.group(2), m.group(3)
+        s = "claude-%s-%s-%s" % (fam, a, b) if b else "claude-%s-%s" % (fam, a)
+    return model_version(s)
+
+
 # The fixed diagnostic classes a model-health pipeline distinguishes. `api_error_class` is the
 # single classifier both the usage rollup (P1) and the wrapper-Test job share; callers read `msg`
 # only to split the 400/404 sub-cases and must never store, log or return it.

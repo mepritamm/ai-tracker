@@ -129,5 +129,247 @@ class TestApiErrorTestPath(_Create):
         self.assertNotIn("vendor/2", d["probes"][entry["path"]])
 
 
+class TestResolutionSeamGaps(_Create):
+    """P2: the resolution seam heals a broken pick to a same-source fallback, blocks a saved unroutable pick, and
+    keeps _default_launch/launch_argv/respawn_cmd working through it."""
+
+    MIX_YAML = """model_list:
+  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }
+  - model_name: "anthropic/*"
+    litellm_params: { model: "anthropic/*" }
+  - model_name: vendor/1
+    litellm_params: { model: anthropic/vendor/1, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: vendor/2
+    litellm_params: { model: anthropic/vendor/2, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: vendor/3
+    litellm_params: { model: anthropic/vendor/3, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: vendor/4
+    litellm_params: { model: anthropic/vendor/4, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+litellm_settings:
+  drop_params: true
+"""
+
+    def setUp(self):
+        super().setUp()
+        models._MODEL_HEALTH_MEMO[0] = None
+        self.addCleanup(lambda: models._MODEL_HEALTH_MEMO.__setitem__(0, None))
+        self._w = self.wrapper("claude-mix", MIX_TEXT)
+        d = os.path.join(self.cfg, "claude-mix")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "litellm.yaml"), "w") as f:
+            f.write(self.MIX_YAML)
+        models.discover(refresh=True, wait=True)
+
+    def _entry(self):
+        return models.wrapper_entry(self._w)
+
+    def _rollup(self, rows_by_model):
+        now = models.time.time()
+
+        def row(mid, cls):
+            return {"t": now, "model": mid, "status": 404 if cls == "not_found" else 400, "cls": cls}
+        body = {mid: [row(mid, cls) for cls in clss] for mid, clss in rows_by_model.items()}
+        return body, now
+
+    def _health_stubs(self, rows_by_model, prices=None):
+        import contextlib
+        patchers = [
+            mock.patch.object(models, "_apierr_rollup", return_value=self._rollup(rows_by_model)),
+            mock.patch.object(models, "proxy_check_result", return_value=None),
+        ]
+        if prices is not None:
+            from bob import accounts
+            patchers.append(mock.patch.object(accounts, "openrouter_prices", return_value=prices))
+        stack = contextlib.ExitStack()
+        for p in patchers:
+            p.start()
+            stack.callback(p.stop)
+        return stack
+
+    def test_two_not_found_rows_make_a_pick_unroutable_via_resolve_roles(self):
+        entry = self._entry()
+        with self._health_stubs({"vendor/1": ["not_found", "not_found"], "vendor/2": ["not_found"]},
+                                 prices={"vendor/3": (30, 10), "vendor/4": (10, 10)}):
+            res = models.resolve_roles(entry, {"implementer": "vendor/1"}, saved=True)
+        row = res.rows[0]
+        self.assertEqual(row["state"], "unroutable")
+        self.assertTrue(res.blocking)
+        self.assertEqual(row["fallback"], "vendor/4")            # the cheaper of the two remaining healthy ids
+
+    def test_resume_refuses_an_unroutable_pick_naming_a_same_source_fallback(self):
+        entry = self._entry()
+        rec = {"wrapper": entry["path"], "roles": {"implementer": "vendor/1"}}
+        with self._health_stubs({"vendor/1": ["not_found", "not_found"], "vendor/2": ["not_found"]},
+                                prices={"vendor/3": (30, 10), "vendor/4": (10, 10)}):
+            with self.assertRaises(models.ModelError) as cx:
+                models._resume_argv("s1", entry, rec)
+        msg = str(cx.exception)
+        self.assertIn("unroutable", msg)
+        self.assertIn("use vendor/4 instead", msg)               # same-source (openrouter) fallback
+
+    def test_default_launch_returns_three_values_and_never_drops_to_plain(self):
+        entry = self._entry()
+        config.MIX_WRAPPER, config.MIX_ROLES = entry["path"], "implementer=vendor/3"
+        with self._health_stubs({}):
+            wrapper, roles, notices = models._default_launch()
+        self.assertEqual(wrapper, entry["path"])
+        self.assertEqual(roles, {"implementer": "vendor/3"})
+        self.assertEqual(notices, [])
+
+    def test_launch_argv_with_a_broken_default_returns_notices_not_an_error(self):
+        entry = self._entry()
+        config.MIX_WRAPPER, config.MIX_ROLES = entry["path"], "implementer=vendor/1"
+        with self._health_stubs({"vendor/1": ["not_found", "not_found"], "vendor/2": ["not_found"]},
+                                prices={"vendor/3": (30, 10), "vendor/4": (10, 10)}):
+            out = models.launch_argv({})
+        argv, sid, mix = out
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=vendor/4", argv)
+        self.assertTrue(mix.get("notices"))                      # healed, so the pane can say why
+
+    def test_fallback_skips_a_once_bad_candidate_and_picks_the_cheaper(self):
+        entry = self._entry()
+        prices = {"vendor/3": (30, 10), "vendor/4": (10, 10)}
+        # vendor/2 has ONE recent not_found -> ineligible; vendor/3/vendor/4 healthy; vendor/4 is cheaper.
+        with self._health_stubs({"vendor/1": ["not_found", "not_found"],
+                                 "vendor/2": ["not_found"]}, prices=prices):
+            fb = models.fallback_for(entry, "implementer", "vendor/1", {c["id"]: c for c in models.catalog(models._cached())})
+        self.assertEqual(fb, "vendor/4")
+
+    def test_respawn_cmd_uses_the_fallback_and_empties_with_none(self):
+        e = {"path": "/w/claude-mix", "kind": "mix", "name": "claude-mix", "port": 4010, "config_dir": self.cfg,
+             "pickable": list(models.ROLE_IDS), "role_defaults": {"implementer": "vendor/1"},
+             "aliases": [{"name": "vendor/1", "upstream": "vendor/1", "provider": "openrouter", "has_key": True, "route": "openrouter"},
+                         {"name": "vendor/4", "upstream": "vendor/4", "provider": "openrouter", "has_key": True, "route": "openrouter"}],
+             "catch_all": {"name": "anthropic/*", "provider": "anthropic", "has_key": False, "route": "claude"}}
+        with mock.patch.object(models, "_cached", return_value=[e]):
+            with self._health_stubs({"vendor/1": ["not_found", "not_found"]}):
+                cmd = models.respawn_cmd(e, "deadbeef", "/cwd")
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=vendor/4", cmd)
+        # no healthy fallback -> no command
+        e2 = dict(e, aliases=[a for a in e["aliases"] if a["name"] == "vendor/1"])
+        with mock.patch.object(models, "_cached", return_value=[e2]):
+            with self._health_stubs({"vendor/1": ["not_found", "not_found"]}):
+                self.assertEqual(models.respawn_cmd(e2, "deadbeef", "/cwd"), "")
+
+
+class TestLiveProxyCheck(_Create):
+    """P2 decision 9 / E5: the asynchronous proxy check and the live verdict in resolve_roles."""
+
+    YAML = """model_list:
+  - model_name: claude-opus-5-5
+    litellm_params: { model: anthropic/claude-opus-5-5 }
+  - model_name: "anthropic/*"
+    litellm_params: { model: "anthropic/*" }
+  - model_name: anthropic/claude-opus-5.5
+    litellm_params: { model: anthropic/anthropic/claude-opus-5.5, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: vendor/1
+    litellm_params: { model: anthropic/vendor/1, api_base: https://us.openrouter.ai/api, api_key: os.environ/OPENROUTER_API_KEY }
+litellm_settings:
+  drop_params: true
+"""
+
+    def setUp(self):
+        super().setUp()
+        models._MODEL_HEALTH_MEMO[0] = None
+        models._PROXY_CHECK.clear()
+        models._PROXY_LAST.clear()
+        self.addCleanup(models._PROXY_CHECK.clear)
+        self.addCleanup(models._PROXY_LAST.clear)
+        w = self.wrapper("claude-mix", MIX_TEXT)
+        d = os.path.join(self.cfg, "claude-mix")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "litellm.yaml"), "w") as f:
+            f.write(self.YAML)
+        models.discover(refresh=True, wait=True)
+        self._w = w
+
+    def _entry(self):
+        return models.wrapper_entry(self._w)
+
+    def test_start_then_result_returns_the_completed_50ms_check(self):
+        import time
+        entry = self._entry()
+
+        def slow_call(port, method, path, master, body=None, timeout=0):
+            time.sleep(0.05)
+            return 200, {"data": [{"id": "vendor/1"}]}
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}), \
+             mock.patch.object(models, "_proxy_call", side_effect=slow_call):
+            self.assertTrue(models.proxy_check_start(entry))
+            out = models.proxy_check_result(entry, wait=2.0)
+        self.assertEqual(out["state"], "ok")
+        self.assertEqual(out["ids"], {"vendor/1"})
+
+    def test_two_concurrent_readers_run_one_proxy_call(self):
+        import threading, time
+        entry = self._entry()
+        calls = []
+
+        def slow_call(port, method, path, master, body=None, timeout=0):
+            calls.append(1)
+            time.sleep(0.1)
+            return 200, {"data": [{"id": "vendor/1"}]}
+        results = []
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}), \
+             mock.patch.object(models, "_proxy_call", side_effect=slow_call):
+            ths = [threading.Thread(target=lambda: results.append(models.proxy_check_result(entry, wait=2.0)))
+                   for _ in range(2)]
+            for t in ths:
+                t.start()
+            for t in ths:
+                t.join()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(all(r and r["state"] == "ok" for r in results))
+
+    def _live(self, ids):
+        return {"state": "ok", "at": 1.0, "ids": set(ids), "started_at": 1.0}
+
+    def test_missing_fenced_name_is_proxy_stale_and_falls_back(self):
+        entry = self._entry()
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False, live=self._live({"vendor/1"}))
+        row = res.rows[0]
+        self.assertEqual(row["state"], "proxy_stale")
+        self.assertEqual(row["effective"], "vendor/1")           # same-tier, same-source fallback
+        self.assertTrue(res.notices)
+
+    def test_fenced_name_present_is_not_proxy_stale(self):
+        entry = self._entry()
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False,
+                                       live=self._live({"anthropic/claude-opus-5.5"}))
+        self.assertEqual(res.rows[0]["state"], "ok")
+
+    def test_catch_all_only_id_gets_no_live_verdict(self):
+        entry = self._entry()
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
+            res = models.resolve_roles(entry, {"main": "claude-opus-5-6"}, saved=False, live=self._live({"vendor/1"}))
+        self.assertEqual(res.rows[0]["state"], "ok")             # routed by the catch-all, so never judged against live ids
+
+    def test_aliases_pending_or_failed_change_nothing(self):
+        entry = self._entry()
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": True}):
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False, live=self._live({"vendor/1"}))
+        self.assertEqual(res.rows[0]["state"], "ok")
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False,
+                                       live={"state": "down", "at": 1.0, "ids": None, "started_at": 1.0})
+        self.assertEqual(res.rows[0]["state"], "ok")             # a down/failed check changes nothing
+
+    def test_api_models_never_calls_proxy_call(self):
+        with mock.patch.object(models, "_proxy_call") as pc:
+            models.api_models()
+        pc.assert_not_called()
+
+    def test_proxy_check_status_refuses_bad_wrapper_and_returns_no_ids(self):
+        with self.assertRaises(models.ModelError):
+            models.proxy_check_status("not/a/scanned/path")
+        with mock.patch.object(models, "proxy_check_start", return_value=True):
+            body = models.proxy_check_status(self._w)
+        self.assertIn("state", body)
+        self.assertNotIn("ids", body)                            # the route never returns the id set
+
+
 if __name__ == "__main__":
     unittest.main()

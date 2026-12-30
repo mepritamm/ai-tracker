@@ -2477,7 +2477,7 @@
           var cur = (d.defaults && d.defaults.roles) || {}, sels = {};
           var wrap = h('div', { class: 'mixactions' });
           (d.roles || []).forEach(function (r) {
-            var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', EM.roleDefaultOptions(d, r));
+            var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', EM.roleDefaultOptions(d, r, (d.defaults && d.defaults.wrapper) || ''));
             sel.addEventListener('change', function () {
               onCommit(Object.keys(sels).filter(function (k) { return sels[k].value; }).map(function (k) { return k + '=' + sels[k].value; }).join('\n'));
             });

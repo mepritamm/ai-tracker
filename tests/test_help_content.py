@@ -103,6 +103,14 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("BOB_MODEL_HEALTH", body)
         self.assertIn("failed API request", body)
 
+    def test_models_topic_mentions_the_resolution_seam(self):
+        """P2: a broken role falls back within its source, and a mix wrapper's proxy is checked live."""
+        topic = next(t for t in help_content.TOPICS if t["id"] == "config:models")
+        body = (topic.get("summary") or "") + " " + (topic.get("body") or "")
+        self.assertIn("fallback", body)
+        self.assertIn("proxy", body)
+        self.assertIn("unroutable", body)
+
     def test_every_editable_key_is_documented(self):
         """Every writable key is named by a topic's settings (or explicitly exempt)."""
         documented = set()
@@ -242,7 +250,7 @@ class HelpContentTests(unittest.TestCase):
         """Steps may only use the closed set of check kinds help_state evaluates."""
         self.assertEqual(set(help_content.CHECK_KINDS), {
             "always", "providers_any", "cfg_eq", "cfg_set", "cfg_any", "health",
-            "or_key", "tunnel_on", "tunnel_cred", "update_ok",
+            "or_key", "tunnel_on", "tunnel_cred", "update_ok", "mix_roles",
         })
         for guide in help_content.GUIDES:
             for step in guide["steps"]:

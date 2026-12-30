@@ -28,6 +28,15 @@ class TestModelPickerPage(unittest.TestCase):
         src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
         self.assertNotRegex(src, r"claude-(opus|sonnet|haiku)|claude-mix|claude-or|or-high")
 
+    def test_picker_and_resume_fire_proxy_check_but_load_does_not(self):
+        src = open(os.path.join(_WEB, "ext_models.js"), encoding="utf-8").read()
+        # the only proxy-check fetch is inside the fire-and-forget helper, so load() never starts one inline
+        self.assertEqual(src.count("/api/models/proxy-check?wrapper="), 1)
+        # the New-session picker fires it when the wrapper (initial or a changed selection) is a mix wrapper
+        self.assertIn("if (w.kind === 'mix') fireProxyCheck(w.path)", src)          # resume dialog
+        self.assertIn("kind === 'mix') fireProxyCheck(mw.path)", src)                # picker select change
+        self.assertIn("kind === 'mix') fireProxyCheck(mw0.path)", src)               # picker open
+
     @unittest.skipUnless(_HAS_NODE, "node not available")
     def test_gateway_guess_skips_picker_even_when_forced(self):
         script = r'''
@@ -625,7 +634,7 @@ console.log(JSON.stringify(o));
         self.assertEqual([x for x in out if x[0] == "v/blocked" and (len(x) < 3 or not x[2])], [])
         self.assertTrue([x for x in out if x[0] == "v/blocked" and x[2]])          # it stays visible, disabled
         src = open(os.path.join(_WEB, "ext_cr_dialogs.js"), encoding="utf-8").read()
-        self.assertIn("EM.roleDefaultOptions(d, r)", src)                             # the dialog uses the tested builder
+        self.assertIn("EM.roleDefaultOptions(d, r, (d.defaults && d.defaults.wrapper) || '')", src)   # the dialog uses the tested builder, scoped to its wrapper
 
     def test_j_blocked_cross_tier_saved_default_is_disabled_from_the_server_list(self):   # review F3
         out = self.run_js(r"""

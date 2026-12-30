@@ -13,7 +13,7 @@ import os
 
 CHECK_KINDS = frozenset({
     "always", "providers_any", "cfg_eq", "cfg_set", "cfg_any", "health",
-    "or_key", "tunnel_on", "tunnel_cred", "update_ok",
+    "or_key", "tunnel_on", "tunnel_cred", "update_ok", "mix_roles",
 })
 HELP_EXEMPT = frozenset()
 BLOCK_IDS = frozenset({"openrouterKey", "service", "update", "claudeLogin",
@@ -634,7 +634,9 @@ TOPICS = [
              "the aliases Bob may add inside a wrapper's fenced block. Basic health is always on for "
              "your saved key and role picks: Bob rolls up each failed API request off a session's log, "
              "records what a wrapper Test returned, and uses it to flag unroutable models; "
-             "BOB_MODEL_HEALTH=0 switches that off. Sync models refreshes "
+             "BOB_MODEL_HEALTH=0 switches that off. A broken role takes a same-tier, same-source "
+             "fallback at launch and resume (a live check of a mix wrapper's proxy confirms the models "
+             "it actually serves), and an unroutable saved pick is refused with the fallback named. Sync models refreshes "
              "all sources, and any change is pushed to the page. A wrapper Bob did not create "
              "has a collapsed \"Make <name> work in the background\" block with the lines to "
              "add for a hand-typed launch.",
@@ -832,7 +834,7 @@ GUIDES = [
          {"id": "mix-wrapper", "title": "A default wrapper is chosen", "check": ("cfg_set", "MIX_WRAPPER"),
           "action": "cfg:MIX_WRAPPER", "needs": ["openrouter.key"], "optional": True,
           "body": "The default wrapper for new sessions."},
-         {"id": "mix-roles", "title": "Role defaults are set", "check": ("cfg_set", "MIX_ROLES"),
+         {"id": "mix-roles", "title": "Role defaults are set", "check": ("mix_roles", "MIX_ROLES"),
           "action": "cfg:MIX_ROLES", "needs": ["openrouter.key"], "optional": True,
           "body": "Map opus/sonnet/haiku/subagent roles to the wrapper's model names."},
          {"id": "mix-models", "title": "Extra model ids are listed", "check": ("cfg_set", "MIX_MODELS"),

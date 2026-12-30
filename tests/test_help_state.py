@@ -195,5 +195,22 @@ class TestHelpRoutes(unittest.TestCase):
         self.assertIn(help_content.SETTINGS_PATH, local_raw.decode())
 
 
+class TestMixRolesRow(_StateCase):
+    def _state(self, refusal_rows):
+        _write_config({"MIX_ROLES": "implementer=vendor/1"})
+        with mock.patch("bob.accounts.openrouter_peek", return_value={"key_set": True}), \
+             mock.patch("bob.models.role_save_refusals", return_value=refusal_rows):
+            return help_state.state(True, False)["steps"]["mix-models.mix-roles"]
+
+    def test_mix_roles_row_goes_red_on_an_unroutable_mapping(self):
+        row = self._state([("implementer", "vendor/1", "unroutable: vendor/1")])
+        self.assertEqual(row["status"], "todo")
+        self.assertIn("vendor/1", row["detail"])
+
+    def test_mix_roles_row_is_green_when_healthy(self):
+        row = self._state([])
+        self.assertEqual(row["status"], "done")
+
+
 if __name__ == "__main__":
     unittest.main()

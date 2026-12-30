@@ -98,6 +98,13 @@
   function opt(value, label) { var o = el("option", null, label); o.value = value; return o; }
   function byPath(d, p) { return (d.wrappers || []).filter(function (w) { return w.path === p; })[0]; }
 
+  // Ask the server to (re)check a mix wrapper's proxy's live id set. One-shot, fire-and-forget: the result reaches any
+  // open picker through the models push, and a failed or slow call is simply absent. Never from load()/a poll.
+  function fireProxyCheck(wrapperPath) {
+    if (!wrapperPath) return;
+    try { fetch('/api/models/proxy-check?wrapper=' + encodeURIComponent(wrapperPath)).catch(function () {}); } catch (e) {}
+  }
+
   // A warm reload repaints the role rows; keep the user's in-progress pick for each role when the new options still
   // serve it, falling back to the caller's preset (saved record / server defaults) otherwise. Shared by both pickers.
   function keepPicks(rsel, preset) {
@@ -203,11 +210,17 @@
       wsel.appendChild(opt("", "plain claude (no wrapper)"));
       (d.wrappers || []).filter(function (w) { return !w.missing; }).forEach(function (w) { wsel.appendChild(opt(w.path, w.label || w.name)); });
       wsel.value = (d.defaults && d.defaults.picker_wrapper) || "";     // server-provided: plain claude
-      wsel.addEventListener("change", function () { fillRoles(true); });
+      wsel.addEventListener("change", function () {
+        fillRoles(true);
+        var mw = byPath(data, wsel.value);
+        if (mw && mw.kind === 'mix') fireProxyCheck(mw.path);
+      });
       row.appendChild(wsel);
       inner.appendChild(row);
       inner.appendChild(el("div", "mixroles"));
       fillRoles(true, true);                       // a warm/scan reload keeps the user's picks
+      var mw0 = byPath(data, wsel.value);
+      if (mw0 && mw0.kind === 'mix') fireProxyCheck(mw0.path);
       // server-owned: enabled/known/label, never re-derived here
       listingNote(inner, d, wst, function () { return det.open && det.isConnected !== false; },
                   function () { load(build, true); });
@@ -717,18 +730,34 @@
     return row;
   }
 
-  // Role-defaults select options [value, label, disabled?]: servable ids, blocked ids (disabled, with the server's reason), and a
-  // current default no wrapper serves yet. A blocked id is NEVER offered enabled (the server owns what is blocked).
-  function roleDefaultOptions(d, role) {
-    var all = {}, blk = {}, mapped = {}, mark = (d.labels || {}).mapped;
-    (d.wrappers || []).forEach(function (w) {
-      ((w.servable_by_role || {})[role.id] || []).forEach(function (m) { all[m] = 1; });
-      (((w.pinned || {})[role.id]) || []).forEach(function (m) { mapped[m] = 1; });
+  // Role-defaults select options [value, label, disabled?], scoped to the selected wrapper when one is chosen: servable
+  // ids, blocked ids (disabled, with the server's reason), and a current default no wrapper serves yet. Every option
+  // carries its tier label and, from the rollup, its state — unroutable or removed ids are offered disabled.
+  function roleDefaultOptions(d, role, wPath) {
+    var all = {}, mapped = {}, mark = (d.labels || {}).mapped, health = d.health || {};
+    var w = wPath ? byPath(d, wPath) : null;
+    (d.wrappers || []).forEach(function (x) {
+      if (w && x.path !== w.path) return;
+      ((x.servable_by_role || {})[role.id] || []).forEach(function (m) { all[m] = 1; });
+      (((x.pinned || {})[role.id]) || []).forEach(function (m) { mapped[m] = 1; });
     });
     var cur = ((d.defaults && d.defaults.roles) || {})[role.id];
-    var ids = Object.keys(all).map(function (m) { return [m, mapped[m] && mark ? m + " \u2014 " + mark : m]; });
-    ((d.blocked_by_role || {})[role.id] || []).forEach(function (b) { blk[b.id] = 1; ids.push([b.id, b.id + " \u2014 blocked: " + b.reason, true]); });
-    if (cur && !all[cur] && !blk[cur]) ids.push([cur, cur + " (not served yet \u2014 wrapper's Sync models)"]);
+    var mk = function (m) {
+      var h = health[m] || {};
+      var tag = (w && (w.servable_tier || {})[m]) || h.tier;
+      var label = m;
+      if (tag && d.tier_labels && d.tier_labels[tag]) label += " \u2014 " + d.tier_labels[tag];
+      if (mapped[m] && mark) label += " \u2014 " + mark;
+      if (h.state === 'unroutable') return [m, label + " \u2014 unroutable", true];
+      if (h.state === 'removed') return [m, label + " \u2014 removed from key", true];
+      return [m, label];
+    };
+    var ids = Object.keys(all).map(mk);
+    var blkr = (w ? (w.blocked_by_role || {})[role.id] : (d.blocked_by_role || {})[role.id]) || [];
+    blkr.forEach(function (b) { ids.push([b.id, b.id + " \u2014 blocked: " + b.reason, true]); });
+    if (cur && !all[cur] && !ids.some(function (o) { return o[0] === cur; })) {
+      ids.push([cur, cur + " (not served yet \u2014 wrapper's Sync models)"]);
+    }
     return ids;
   }
 
@@ -754,6 +783,7 @@
         return { resume_gateway_path: chip.dataset.wrapperPath };
       }
       if (!w) return undefined;
+      if (w.kind === 'mix') fireProxyCheck(w.path);
       if (data.silent_gateway) return { resume_gateway_path: w.path };
       var shown = chip ? chip.dataset.wrapperPath : '';
       if (shown && shown !== w.path) force = true;

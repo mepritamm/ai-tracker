@@ -257,7 +257,8 @@ def _local_caller(handler):
     return True, ""
 
 
-_USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/models/openrouter", "/api/models/sources", "/api/usage/auggie", "/api/auggie/auth")
+_USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/models/openrouter", "/api/models/sources",
+              "/api/models/proxy-check", "/api/usage/auggie", "/api/auggie/auth")
 
 
 def _is_config_file(fp):
@@ -879,6 +880,16 @@ class Handler(BaseHTTPRequestHandler):
                 if models is None:
                     return self._json({"error": "the model picker is not part of this build"}, 404)
                 return self._json(models.model_sources(fresh))
+            if p.path == "/api/models/proxy-check":
+                models = sys.modules.get("bob.models")
+                if models is None:
+                    return self._json({"error": "the model picker is not part of this build"}, 404)
+                wrapper = (qs.get("wrapper") or [""])[0]
+                try:
+                    body = models.proxy_check_status(wrapper)
+                except models.ModelError as e:
+                    return self._json({"error": str(e)}, 400)
+                return self._json(body)
             if p.path == "/api/usage/auggie":
                 return self._json(auggie_usage())
             return self._json(auggie_auth_status(fresh))
@@ -1386,9 +1397,9 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._json({"error": "invalid value for %s" % key}, 400)
                 return
-            if key == "MIX_ROLES":                      # server owns policy: a newly chosen blocked id is refused
+            if key == "MIX_ROLES":                      # server owns policy: a blocked, removed or unroutable id is refused
                 m = sys.modules.get("bob.models")
-                bad = m.blocked_new_roles(coerced) if m is not None else []
+                bad = m.role_save_refusals(coerced) if m is not None else []
                 if bad:
                     self._json({"error": "%s = %s: %s" % (m.role_label(bad[0][0]), bad[0][1], bad[0][2])}, 400)
                     return
