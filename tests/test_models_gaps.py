@@ -2,8 +2,9 @@
 read from uv's install metadata. Temp dirs only; nothing is executed."""
 import os
 import unittest
+from unittest import mock
 
-from bob import models
+from bob import config, models, store
 from tests.test_models import MIX_TEXT
 from tests.test_models_write import _Create
 
@@ -74,6 +75,58 @@ class TestLitellmVersion(_Create):
         os.unlink(os.path.join(self.home, ".local", "bin", "litellm"))
         self.tool(receipt=False)
         self.assertIsNone(models.litellm_status()["version"])          # not a uv tool dir
+
+
+class TestApiErrorTestPath(_Create):
+    """P1: the Test job classifies via util.api_error_class and records not_found/guardrail/
+    permission outcomes as mix.json probes, keeping the existing UI states and _BLOCKED_SEEN."""
+
+    def _entry(self, path="/w/claude-mix"):
+        return {"path": path, "kind": "mix", "config_dir": self.cfg, "port": 4010,
+                "aliases": [{"name": "vendor/1"}], "created": True}
+
+    def test_classify_keeps_ui_states_through_the_map(self):
+        self.assertEqual(models._classify(200, ""), "ok")
+        self.assertEqual(models._classify(400, "no healthy deployments"), "not_aliased")
+        self.assertEqual(models._classify(400, "invalid model"), "not_aliased")
+        self.assertEqual(models._classify(401, "bad key"), "key_rejected")
+        self.assertEqual(models._classify(404, "guardrail not allowed"), "blocked")
+        self.assertEqual(models._classify(404, "no such route"), "error")
+
+    def test_real_test_plain_404_writes_not_found_probe(self):
+        models._BLOCKED_SEEN.clear()
+        entry = self._entry()
+        with mock.patch.object(models, "_read_master", return_value="k"), \
+             mock.patch.object(models, "_proxy_call", return_value=(404, {"error": {"message": "no such route"}})), \
+             mock.patch.object(models, "_test_rows", return_value=[]):
+            models._test_real_job(entry, ["vendor/1"])
+        probe = (store._load_json(config.MIX_FILE, {}) or {}).get("probes", {}).get(entry["path"], {})
+        self.assertEqual(probe.get("vendor/1", {}).get("cls"), "not_found")
+        self.assertNotIn("vendor/1", models._BLOCKED_SEEN)   # a plain 404 stays an "error", not a block
+
+    def test_real_test_guardrail_404_still_sets_blocked_and_probes(self):
+        models._BLOCKED_SEEN.clear()
+        entry = self._entry()
+        with mock.patch.object(models, "_read_master", return_value="k"), \
+             mock.patch.object(models, "_proxy_call", return_value=(404, {"error": {"message": "guardrail not allowed"}})), \
+             mock.patch.object(models, "_test_rows", return_value=[]):
+            models._test_real_job(entry, ["vendor/1"])
+        self.assertIn("vendor/1", models._BLOCKED_SEEN)
+        probe = (store._load_json(config.MIX_FILE, {}) or {}).get("probes", {}).get(entry["path"], {})
+        self.assertEqual(probe.get("vendor/1", {}).get("cls"), "guardrail")
+
+    def test_probe_later_success_clears_and_health_off_records_nothing(self):
+        entry = self._entry()
+        models._record_probe(entry, {"vendor/1": {"state": "error", "cls": "not_found"}})
+        d = store._load_json(config.MIX_FILE, {})
+        self.assertEqual(d["probes"][entry["path"]]["vendor/1"]["cls"], "not_found")
+        models._record_probe(entry, {"vendor/1": {"state": "ok", "cls": "other"}})   # a later success clears
+        d = store._load_json(config.MIX_FILE, {})
+        self.assertNotIn("vendor/1", d["probes"][entry["path"]])
+        with mock.patch.object(config, "model_health", lambda: False):
+            models._record_probe(entry, {"vendor/2": {"state": "error", "cls": "permission"}})
+        d = store._load_json(config.MIX_FILE, {})
+        self.assertNotIn("vendor/2", d["probes"][entry["path"]])
 
 
 if __name__ == "__main__":

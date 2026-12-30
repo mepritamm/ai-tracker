@@ -1760,15 +1760,65 @@ def _test_checks_job(entry):
         _set_test(path, phase="checks", state="error", error=_sanitise(str(e), ()))
 
 
+def _record_probe(entry, results):
+    """P1: a real Test that returned not_found/guardrail/permission records a probe in
+    mix.json `probes` (7-day retention; a later success for that id clears it). Gated on
+    BOB_MODEL_HEALTH; the wrapper is keyed by path exactly like mix.json's other records."""
+    if not config.model_health() or not results:
+        return
+    path = entry["path"]
+    bad = ("not_found", "guardrail", "permission")
+    write = {mid: r.get("cls") for mid, r in results.items()
+             if isinstance(r, dict) and r.get("cls") in bad}
+    clear = [mid for mid, r in results.items()
+             if isinstance(r, dict) and r.get("state") == "ok"]
+    if not write and not clear:
+        return
+    changed = [False]
+    now = int(time.time())
+
+    def mut(d):
+        probes = d.get("probes")
+        if not isinstance(probes, dict):
+            probes = d.setdefault("probes", {})
+        wp = probes.get(path)
+        if not isinstance(wp, dict):
+            wp = probes[path] = {}
+        cutoff = now - 7 * 24 * 3600
+        for mid, cls in write.items():
+            old = wp.get(mid)
+            if isinstance(old, dict) and old.get("cls") == cls:
+                continue
+            wp[mid] = {"cls": cls, "at": now}
+            changed[0] = True
+        for mid in clear:
+            if mid in wp:
+                del wp[mid]
+                changed[0] = True
+        for mid in [m for m, r in list(wp.items())
+                    if not (isinstance(r, dict) and isinstance(r.get("at"), (int, float))
+                            and r.get("at") >= cutoff)]:
+            del wp[mid]
+            changed[0] = True
+        return changed[0]
+
+    store._update_json(config.MIX_FILE, mut)
+    if changed[0]:
+        _models_bump("probe")
+
+
 def _classify(status, msg):
-    low = (msg or "").lower()
+    """The UI-facing Test state, mapped from `util.api_error_class` so the rollup (P1) and
+    the Test agree on what each failure class means. A plain 404 (not_found), a guardrail
+    (blocked) and a bad key keep their existing UI states unchanged."""
     if status == 200:
         return "ok"
-    if status == 401:
+    cls = util.api_error_class(status, None, msg)
+    if cls == "key_rejected":
         return "key_rejected"
-    if status == 400 and ("no healthy deployments" in low or "invalid model" in low):
+    if cls in ("no_healthy", "not_aliased"):
         return "not_aliased"
-    if status == 404 and ("guardrail" in low or "no endpoints" in low):
+    if cls == "guardrail":
         return "blocked"
     return "error"
 
@@ -1792,17 +1842,22 @@ def _test_real_job(entry, ids):
                 code, obj = _proxy_call(entry["port"], "POST", "/v1/messages", master,
                                         {"model": mid, "max_tokens": 8, "messages": [{"role": "user", "content": "ping"}]})
                 msg = _sanitise(((obj.get("error") or {}) if isinstance(obj.get("error"), dict) else {}).get("message", ""), secrets)
-                results[mid] = {"state": "error" if code is None else _classify(code, msg), "detail": msg if code != 200 else ""}
+                results[mid] = {"state": "error" if code is None else _classify(code, msg),
+                                "detail": msg if code != 200 else "",
+                                "cls": util.api_error_class(code, None, msg)}
             else:
                 code, msg = accounts.openrouter_probe(mid)
                 msg = _sanitise(msg, secrets)
-                results[mid] = {"state": "error" if code is None else _classify(code, msg), "detail": msg if code != 200 else ""}
+                results[mid] = {"state": "error" if code is None else _classify(code, msg),
+                                "detail": msg if code != 200 else "",
+                                "cls": util.api_error_class(code, None, msg)}
             if results[mid]["state"] == "blocked":
                 with _BLOCKED_LOCK:
                     _BLOCKED_SEEN[mid] = time.time()      # unselectable from now on (cleared when the listing changes)
             with _TEST_LOCK:
                 rows = [dict(r, real=results[r["id"]]) if r["id"] in results else r for r in (_TEST.get(path) or {}).get("rows") or ()]
             _set_test(path, rows=rows)
+        _record_probe(entry, results)
         with _TEST_LOCK:
             checks = list((_TEST.get(path) or {}).get("checks") or ())
         if any(r["state"] == "key_rejected" for r in results.values()) and not any(c["id"] == "hint" for c in checks) \

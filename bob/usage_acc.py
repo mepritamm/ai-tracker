@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import sys
 import threading
 import time
 import zlib
@@ -25,6 +26,11 @@ _SCHEMA = (
     'CREATE TABLE IF NOT EXISTS usage_prices (doc TEXT NOT NULL, mid TEXT NOT NULL, model TEXT NOT NULL, speed TEXT NOT NULL, mode TEXT NOT NULL, rates_json TEXT NOT NULL, PRIMARY KEY(doc, mid, model, speed, mode))',
     'CREATE TABLE IF NOT EXISTS arts (doc TEXT NOT NULL, slug TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(doc, slug))',
     'CREATE TABLE IF NOT EXISTS plans (doc TEXT NOT NULL, path TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(doc, path))',
+    # P1 model-health rollup (additive, like `plans`): one error row per API failure and the
+    # last requested model per document. `t` is an epoch; `status` is the raw HTTP status or
+    # NULL (a connection failure); `cls` is one of util.API_ERROR_CLASSES, never a message.
+    'CREATE TABLE IF NOT EXISTS apierr (doc TEXT NOT NULL, t REAL NOT NULL, model TEXT NOT NULL, status INTEGER, cls TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS lastreq (doc TEXT PRIMARY KEY, model TEXT NOT NULL)',
 )
 
 
@@ -35,7 +41,7 @@ _SCHEMA_VERSION = '4'  # Rebuild cached synthetic usage rows from the source (ad
 # cache, and filled for transcripts already swept by the one-time _backfill_plans pass,
 # so adding it never forces a whole-store rebuild.
 _TABLES = ('ucur', 'oversized', 'minute', 'tools', 'cmds', 'spans', 'imgs',
-           'usage_latest', 'usage_prices', 'arts', 'plans')
+           'usage_latest', 'usage_prices', 'arts', 'plans', 'apierr', 'lastreq')
 
 
 def _ensure_schema(db):
@@ -185,6 +191,8 @@ def _apply_usage(db, doc, mid, timestamp, model, who, usage, speed=None, cost_mo
 _STATE = {'state': 'idle', 'docs': 0, 'oversized': 0, 'built_pct': 0, 'reason': '', 'swept_at': None}
 ARTS_SEQ = 0   # bumps whenever a sweep inserted or updated an `arts` row (the events counter)
 PLANS_SEQ = 0  # bumps whenever a sweep inserted or updated a `plans` row (the events counter)
+APERR_SEQ = 0  # bumps whenever a sweep inserted a counted `apierr` row (drives the model-sources wake)
+_APERR_RETENTION_S = 7 * 24 * 3600
 _SWEEP_LOCK = threading.Lock()
 _START_LOCK = threading.Lock()
 _STARTED = False
@@ -207,7 +215,8 @@ def _cursor_crc(path, offset, n):
 
 def _clear_doc(db, doc, preserve_prices=False):
     global PLANS_SEQ
-    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur', 'arts', 'plans'):
+    for table in ('minute', 'tools', 'cmds', 'spans', 'imgs', 'usage_latest', 'oversized', 'ucur', 'arts', 'plans',
+                  'apierr', 'lastreq'):
         cur = db.execute('DELETE FROM %s WHERE doc=?' % table, (doc,))
         if table == 'plans' and cur.rowcount:
             PLANS_SEQ += 1
@@ -237,7 +246,8 @@ def _time(value):
 
 
 def _apply_events(db, doc, sid, who, events):
-    global ARTS_SEQ
+    global ARTS_SEQ, APERR_SEQ
+    health = config.model_health()
     for event in events:
         if not isinstance(event, dict):
             continue
@@ -250,6 +260,29 @@ def _apply_events(db, doc, sid, who, events):
             _apply_usage(db, doc, str(event.get('mid') or ''), _time(event.get('time')),
                          event.get('model') or '', who, event.get('usage'), event.get('speed'),
                          event.get('cost_mode') or 'priced')
+            # P1: a later successful response for the last requested model clears its prior
+            # error rows. The request model comes from the durable `lastreq` row, so this also
+            # holds when the request and its success landed in different sweeps.
+            if health:
+                row = db.execute('SELECT model FROM lastreq WHERE doc=?', (doc,)).fetchone()
+                if row and row[0]:
+                    db.execute('DELETE FROM apierr WHERE doc=? AND model=?', (doc, row[0]))
+        elif kind == 'lastreq':
+            if health and isinstance(event.get('model'), str) and event.get('model'):
+                db.execute('INSERT INTO lastreq(doc,model) VALUES(?,?) '
+                           'ON CONFLICT(doc) DO UPDATE SET model=excluded.model',
+                           (doc, event.get('model')))
+        elif kind == 'apierr':
+            if health:
+                cls = event.get('cls')
+                if cls in ('rate_limited', 'key_rejected'):
+                    continue               # never count: throttling and bad keys aren't routability
+                at = _time(event.get('time'))
+                model = event.get('model') if isinstance(event.get('model'), str) else ''
+                status = event.get('status')
+                db.execute('INSERT INTO apierr(doc,t,model,status,cls) VALUES(?,?,?,?,?)',
+                           (doc, at, model, status, cls))
+                APERR_SEQ += 1
         elif kind == 'billing':
             minute = int(_time(event.get('time')) // 60) * 60
             model = event.get('model') if isinstance(event.get('model'), str) else ''
@@ -429,6 +462,7 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             docs = docs[at:] + docs[:at]
         next_at = None
         incomplete = False
+        pre = APERR_SEQ
         with _transaction() as db:
             current = {row[1] for row in docs}
             # Preserve old path-matched cursors until each bounded migration runs.
@@ -529,6 +563,15 @@ def sweep(budget_bytes=50 << 20, budget_s=2.0):
             ready_before = db.execute("SELECT 1 FROM cache_meta WHERE key='usage_ready_at'").fetchone() is not None
             if not incomplete:
                 db.execute("INSERT OR IGNORE INTO cache_meta(key,value) VALUES('usage_ready_at', ?)", (str(time.time()),))
+            # Retention runs after the doc loop so a row inserted this sweep with an old
+            # `t` (a re-emitted historical error) is removed in the same commit.
+            db.execute('DELETE FROM apierr WHERE t < ?', (time.time() - _APERR_RETENTION_S,))
+        if APERR_SEQ != pre:
+            # A sweep that recorded new error rows only sets the model-sources wake event;
+            # the thread (P2/P4) decides whether anything needs doing.
+            m = sys.modules.get("bob.models")
+            if m is not None:
+                m.sources_wake("apierr")
         pct = round(100 * done / len(docs)) if docs else 100
         if incomplete:
             pct = min(pct, 99)
@@ -670,6 +713,24 @@ def artifact_count():
     rows = _read_snapshot('SELECT COUNT(*) FROM (SELECT DISTINCT a.slug FROM arts a '
                           'JOIN ucur u ON u.doc=a.doc)')
     return int(rows[0][0]) if rows else 0
+
+
+def api_errors(since):
+    """The error rollup the model-health seam (P2) reads: every counted `apierr` row at or
+    after `since` as `{t, model, status, cls}`, plus the largest `t` (a memo key for the
+    consumer). Read-only and contentless — never a message. `([], 0.0)` when the cache is
+    missing or stale."""
+    rows = _read_snapshot('SELECT t, model, status, cls FROM apierr WHERE t>=? ORDER BY t', (since,))
+    if not rows:
+        return [], 0.0
+    out = []
+    max_t = 0.0
+    for t, model, status, cls in rows:
+        t = _time(t)
+        max_t = max(max_t, t)
+        out.append({'t': t, 'model': model if isinstance(model, str) else '',
+                    'status': status, 'cls': cls if isinstance(cls, str) else ''})
+    return out, max_t
 
 
 def start():

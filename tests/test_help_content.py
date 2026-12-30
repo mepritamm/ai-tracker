@@ -96,6 +96,13 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("Auggie", body)
         self.assertIn("pushed to the page", body)
 
+    def test_models_topic_mentions_the_health_switch(self):
+        """P1: the Models topic documents the api-error rollup and its BOB_MODEL_HEALTH switch."""
+        topic = next(t for t in help_content.TOPICS if t["id"] == "config:models")
+        body = (topic.get("summary") or "") + " " + (topic.get("body") or "")
+        self.assertIn("BOB_MODEL_HEALTH", body)
+        self.assertIn("failed API request", body)
+
     def test_every_editable_key_is_documented(self):
         """Every writable key is named by a topic's settings (or explicitly exempt)."""
         documented = set()

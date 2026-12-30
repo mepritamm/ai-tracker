@@ -5,7 +5,7 @@ from collections import Counter
 from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from .. import plans
-from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, artifact_entries, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, path_ref, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_bob_line, strip_line_prefix
+from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, artifact_entries, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, path_ref, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, api_error_class, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_bob_line, strip_line_prefix
 from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, permission_decision
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
@@ -3983,6 +3983,24 @@ def _usage_line_events(row, line_no, line_start, pending):
     """Extract only usage, tool, duration and image metadata from one record."""
     events = []
     epoch = _ts_epoch(row.get('timestamp'))
+    # P1: remember the last requested model so a following isApiErrorMessage line can be
+    # attributed to it, and hand the request itself to the durable `lastreq` rollup.
+    if row.get('type') == 'api-request':
+        params = row.get('params') if isinstance(row, dict) else None
+        model = params.get('model') if isinstance(params, dict) else None
+        if isinstance(model, str) and config.MIX_ID_RE.match(model):
+            pending['last_model'] = model
+            events.append({'kind': 'lastreq', 'time': epoch, 'model': model})
+        return events
+    if row.get('isApiErrorMessage') is True:
+        ap = row.get('apiErrorParams')
+        text = (ap.get('server_message') if isinstance(ap, dict) else None) or ''
+        cls = api_error_class(row.get('apiErrorStatus'), row.get('error'), text)
+        # `text` is read only to classify and is deliberately dropped here: never stored or
+        # logged. `status` stays raw (an int, or None for a connection failure).
+        events.append({'kind': 'apierr', 'time': epoch,
+                       'model': pending.get('last_model') or '',
+                       'status': row.get('apiErrorStatus'), 'cls': cls})
     msg = row.get('message')
     if row.get('type') == 'system' and row.get('subtype') == 'turn_duration':
         duration = row.get('durationMs')

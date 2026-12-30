@@ -872,6 +872,53 @@ def model_version(mid):
     return family, tuple(int(n) for n in nums)
 
 
+# The fixed diagnostic classes a model-health pipeline distinguishes. `api_error_class` is the
+# single classifier both the usage rollup (P1) and the wrapper-Test job share; callers read `msg`
+# only to split the 400/404 sub-cases and must never store, log or return it.
+API_ERROR_CLASSES = ("no_healthy", "not_aliased", "not_found", "guardrail", "conn_refused",
+                     "key_rejected", "permission", "rate_limited", "other")
+
+
+def api_error_class(status, etype, msg):
+    """Classify one API failure into a fixed `API_ERROR_CLASSES` bucket.
+
+    `status` is the HTTP status (int, numeric string, or None when the request never got a
+    response). `etype` is the error kind and is reserved for future use, not consulted here.
+    `msg` is the sanitised message, read transiently and never kept. Mapping: 400 "no healthy
+    deployments" -> no_healthy, 400 "invalid model" -> not_aliased, 404 "guardrail"/"no
+    endpoints" -> guardrail, other 404 -> not_found, 401 -> key_rejected, 403 -> permission,
+    429 -> rate_limited, status None -> conn_refused, anything else -> other.
+    """
+    if isinstance(status, bool):
+        code = None
+    elif isinstance(status, int):
+        code = status
+    elif isinstance(status, str) and status.strip().isdigit():
+        code = int(status.strip())
+    else:
+        code = None
+    if code is None:
+        return "conn_refused"
+    if code == 401:
+        return "key_rejected"
+    if code == 403:
+        return "permission"
+    if code == 429:
+        return "rate_limited"
+    low = (msg or "").lower()
+    if code == 400:
+        if "no healthy deployments" in low:
+            return "no_healthy"
+        if "invalid model" in low:
+            return "not_aliased"
+        return "other"
+    if code == 404:
+        if "guardrail" in low or "no endpoints" in low:
+            return "guardrail"
+        return "not_found"
+    return "other"
+
+
 def model_label(mid):
     """Human-friendly label for a model id: "Opus 5.5", "Haiku 4.5", "Opus 5 (1M)" for a
     `[1m]` context-window tag, a bare alias title-cased ("opus" -> "Opus"), the id

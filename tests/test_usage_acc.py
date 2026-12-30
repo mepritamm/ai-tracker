@@ -1050,5 +1050,115 @@ class PlanBackfillTests(unittest.TestCase):
         self.assertEqual({self.plan}, {p for p, _ in usage_acc.plan_paths_by_session()['s1']})
 
 
+@unittest.skipUnless(usage_acc.sqlite3 is not None, 'SQLite unavailable')
+class ApiErrorRollupTests(unittest.TestCase):
+    """P1: the api-error rollup (`apierr`/`lastreq`, `api_errors`, retention, later-success
+    clears, the model-sources wake). Temp dirs only; no synthetic message is ever stored."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = os.path.join(self.tmp.name, 'index.db')
+        p = mock.patch.object(config, 'INDEX_DB', self.db)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _req(self, model, ts=None):
+        ts = ts or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 60))
+        return {'type': 'api-request', 'timestamp': ts, 'params': {'model': model}}
+
+    def _err(self, status, msg, ts=None, model='<synthetic>'):
+        ts = ts or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 59))
+        return {'type': 'assistant', 'isApiErrorMessage': True, 'timestamp': ts,
+                'apiErrorStatus': status,
+                'apiErrorParams': {'server_message': msg},
+                'message': {'role': 'assistant', 'model': model, 'id': 'm1', 'content': []}}
+
+    def _ok(self, ts=None):
+        ts = ts or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 58))
+        return {'type': 'assistant', 'timestamp': ts,
+                'message': {'role': 'assistant', 'model': 'claude-sonnet-5-5', 'id': 'mok',
+                            'content': [], 'usage': {'input_tokens': 1, 'output_tokens': 1}}}
+
+    def _sweep_ready(self):
+        projects = os.path.join(self.tmp.name, 'projects')
+        os.makedirs(os.path.join(projects, 'one'), exist_ok=True)
+        path = os.path.join(projects, 'one', 'live.jsonl')
+        return projects, path
+
+    def _run(self, projects, rows):
+        with open(os.path.join(projects, 'one', 'live.jsonl'), 'w') as f:
+            for r in rows:
+                f.write(json.dumps(r) + '\n')
+        with mock.patch.object(config, 'PROJECTS', projects), \
+             mock.patch.object(registry, 'PROVIDERS', [ClaudeProvider()]):
+            for _ in range(6):
+                state = usage_acc.sweep()
+                if state['state'] == 'ready':
+                    break
+        return state
+
+    def test_error_rollup_real_shapes_and_429_ignored(self):
+        projects, _ = self._sweep_ready()
+        rows = [
+            self._req('amazon/ergo-1.0'),
+            self._err(400, 'no healthy deployments'),
+            self._req('vendor/two'),
+            self._err(429, 'rate limit exceeded'),
+            self._req('vendor/three'),
+            self._err(403, 'forbidden'),
+            self._req('vendor/four'),
+            self._err(400, 'invalid model'),
+        ]
+        self.assertEqual('ready', self._run(projects, rows)['state'])
+        out, max_t = usage_acc.api_errors(0)
+        self.assertGreater(max_t, 0)
+        self.assertEqual(
+            {('amazon/ergo-1.0', 400, 'no_healthy'), ('vendor/three', 403, 'permission'),
+             ('vendor/four', 400, 'not_aliased')},
+            {(r['model'], r['status'], r['cls']) for r in out})
+        # a 429 is never counted, and no message text outlives the classification
+        self.assertFalse(any(r['status'] == 429 for r in out))
+        for r in out:
+            self.assertEqual({'t', 'model', 'status', 'cls'}, set(r))
+
+    def test_later_success_clears_prior_error(self):
+        projects, _ = self._sweep_ready()
+        rows = [
+            self._req('amazon/ergo-1.0'),
+            self._err(400, 'no healthy deployments'),
+            self._req('amazon/ergo-1.0'),
+            self._ok(),
+        ]
+        self.assertEqual('ready', self._run(projects, rows)['state'])
+        out, _ = usage_acc.api_errors(0)
+        self.assertEqual([], out)
+
+    def test_retention_deletes_rows_older_than_seven_days(self):
+        projects, _ = self._sweep_ready()
+        # >7 days before now: the retention pass removes it in the same sweep that inserts it.
+        rows = [self._req('amazon/ergo-1.0', ts='2026-12-20T08:00:00Z'),
+                self._err(400, 'no healthy deployments', ts='2026-12-20T08:00:01Z')]
+        self.assertEqual('ready', self._run(projects, rows)['state'])
+        out, _ = usage_acc.api_errors(0)
+        self.assertEqual([], out)
+
+    def test_insert_wakes_model_sources(self):
+        projects, _ = self._sweep_ready()
+        rows = [self._req('amazon/ergo-1.0'), self._err(400, 'no healthy deployments')]
+        with mock.patch('bob.models.sources_wake') as wake:
+            self._run(projects, rows)
+            wake.assert_called_once_with('apierr')
+
+    def test_model_health_off_records_nothing_and_never_wakes(self):
+        projects, _ = self._sweep_ready()
+        rows = [self._req('amazon/ergo-1.0'), self._err(400, 'no healthy deployments')]
+        with mock.patch.object(config, 'model_health', lambda: False), \
+             mock.patch('bob.models.sources_wake') as wake:
+            self.assertEqual('ready', self._run(projects, rows)['state'])
+            self.assertEqual([], usage_acc.api_errors(0)[0])
+            wake.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

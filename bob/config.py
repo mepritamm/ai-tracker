@@ -189,6 +189,13 @@ AUGGIE_SESSIONS = os.path.join(AUGMENT_DIR, "sessions")
 MODEL_CATALOG_DIR = env("MODEL_CATALOG_DIR", os.path.expanduser("~/.claude/cache/model-catalog"))
 
 
+def model_health():
+    """Model health (the api-error rollup and the wrapper-Test probes) is ON by default. Set
+    BOB_MODEL_HEALTH=0 to turn both off — the switch is read at call time, never copied at
+    import, and is env-only (there is no config.json override, like MODEL_CATALOG_DIR)."""
+    return env("MODEL_HEALTH", "") != "0"
+
+
 # Augment VSCode / Cursor extension state — one dir per workspace, containing
 # `Augment.vscode-augment/augment-user-assets/{task-storage,agent-edits}/…`.
 # macOS paths; overridable via env for tests / non-mac hosts. Empty = provider disabled.

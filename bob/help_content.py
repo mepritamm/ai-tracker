@@ -631,7 +631,10 @@ TOPICS = [
      "body": "Models lists every model source Bob can see — your Claude subscription "
              "(~/.claude/cache/model-catalog, which a BOB_MODEL_CATALOG_DIR override can "
              "repoint), your OpenRouter key, and Auggie — the scanned LiteLLM wrappers, and "
-             "the aliases Bob may add inside a wrapper's fenced block. Sync models refreshes "
+             "the aliases Bob may add inside a wrapper's fenced block. Basic health is always on for "
+             "your saved key and role picks: Bob rolls up each failed API request off a session's log, "
+             "records what a wrapper Test returned, and uses it to flag unroutable models; "
+             "BOB_MODEL_HEALTH=0 switches that off. Sync models refreshes "
              "all sources, and any change is pushed to the page. A wrapper Bob did not create "
              "has a collapsed \"Make <name> work in the background\" block with the lines to "
              "add for a hand-typed launch.",
