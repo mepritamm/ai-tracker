@@ -73,6 +73,31 @@ class TestModelPickerPage(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_cr_references_only_defined_extmodels_exports(self):
+        # every EM.<name> / window.ExtModels.<name> reference in the CR files must be a defined export of
+        # ext_models.js — a dangling one (e.g. onModelsMount before it was wired through the event bus) throws
+        # at runtime and breaks Config -> Models.
+        script = r'''
+        global.window = {};
+        global.document = {createElement: function () { throw new Error('no DOM at load'); }};
+        eval(require('fs').readFileSync(process.argv[1], 'utf8'));
+        var exports = Object.keys(window.ExtModels);
+        var missing = [];
+        [process.argv[2], process.argv[3]].forEach(function (f) {
+          var src = require('fs').readFileSync(f, 'utf8');
+          var re = /(?:EM|window\.ExtModels)\.([A-Za-z_$][\w$]*)/g, m;
+          while ((m = re.exec(src)) !== null) {
+            if (exports.indexOf(m[1]) === -1 && missing.indexOf(m[1]) === -1) missing.push(m[1]);
+          }
+        });
+        if (missing.length) { console.error('undefined ExtModels refs: ' + missing.join(',')); process.exit(1); }
+        '''
+        r = subprocess.run(["node", "-e", script, os.path.join(_WEB, "ext_models.js"),
+                            os.path.join(_WEB, "ext_cr_dialogs.js"), os.path.join(_WEB, "ext_cr_boot.js")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
     def test_every_web_js_and_the_baked_script_parse(self):
         for n in sorted(os.listdir(_WEB)):
             if n.endswith(".js"):
@@ -201,7 +226,8 @@ function mk(tag) {
   Object.defineProperty(e, "textContent", {get: function () { return txt; }, set: function (v) { txt = v; if (v === "") kids.length = 0; }});
   return e;
 }
-global.window = {}; global.document = {createElement: mk};
+global.window = {}; global.document = {createElement: mk, addEventListener: function (n, f) { (globalThis._doc = globalThis._doc || {})[n] = f; }, dispatchEvent: function (ev) { var f = (globalThis._doc || {})[ev.type]; if (f) f(ev); }};
+global.CustomEvent = function (type, opts) { return { type: type, detail: (opts && opts.detail) || {} }; };
 function all(n, f, out) { out = out || []; if (f(n)) out.push(n); n.children.forEach(function (c) { all(c, f, out); }); return out; }
 function text(n) { return n.textContent + n.children.map(text).join("|"); }
 function btn(root, label) { return all(root, function (n) { return n.tag === "button" && n.textContent === label; }); }
@@ -1495,10 +1521,11 @@ class TestResumeDialogModels(unittest.TestCase):
 
 _BOOT = r"""
 var cur='one', timer=1, sideTimer=2, eventStreamOpen=false, lastListTick=0, LIST_POLL_MS=5000, LIST_STREAM_POLL_MS=15000;
-var document={visibilityState:'visible',addEventListener:(n,f)=>{globalThis.visibility=f}};
+var document={visibilityState:'visible',addEventListener:(n,f)=>{globalThis.visibility=f},dispatchEvent:(ev)=>{calls.push(ev.type==='bob:models:stream'?'stream:'+ev.detail.open:'models:'+ev.detail.n);}};
+var CustomEvent=function(type,opts){return {type:type,detail:(opts&&opts.detail)||{}};};
 var localStorage={getItem:()=>JSON.stringify(1000)};
 var calls=[], intervals=[];
-var window={ExtModels:{setStream:function(o){calls.push('stream:'+o);}, modelsChanged:function(n){calls.push('models:'+n);}}};
+var window={};
 function clearInterval(x){};
 function setInterval(f,ms){if(f!==poll && f!==sideTick) throw Error('incorrect timer callback');intervals.push(ms);return intervals.length+2;}
 function poll(){calls.push('detail');}
@@ -1561,7 +1588,7 @@ if(calls.join(',')!=='emit:events:v,models:2') throw Error('a models change only
   await flush(); await flush();
   var before = fetches.length;
   w2.isConnected = false;                       // a repaint that detached since it was created
-  EM.modelsChanged(7);
+  document.dispatchEvent(new CustomEvent('bob:models:changed', { detail: { n: 7 } }));
   await flush();
   console.log(JSON.stringify({refetches: fetches.length - before}));
 })();
@@ -1573,11 +1600,11 @@ if(calls.join(',')!=='emit:events:v,models:2') throw Error('a models change only
 (async function () {
   resp = {state: "ok", host: "h", total: 1, refreshing: true, tiers: [{id: "t", label: "T", rule: "r", role: "implementer"}],
           models: [{id: "v/m", name: "M", tier: "t", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
-  EM.setStream(true);
+  document.dispatchEvent(new CustomEvent('bob:models:stream', { detail: { open: true } }));
   var w1 = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
   await flush(); await flush();
   var openPending = Object.keys(timers).length;
-  EM.setStream(false);
+  document.dispatchEvent(new CustomEvent('bob:models:stream', { detail: { open: false } }));
   var w2 = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
   await flush(); await flush();
   var closedPending = Object.keys(timers).length;

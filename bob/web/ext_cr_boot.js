@@ -395,7 +395,7 @@ window.CR = window.CR || {};
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       if (events) { events.close(); events = null; }
       if (eventStreamOpen) { eventStreamOpen = false; applyStreamIntervals(); }
-      if (typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.setStream === 'function') window.ExtModels.setStream(false);
+      if (typeof document !== 'undefined' && document.dispatchEvent) document.dispatchEvent(new CustomEvent('bob:models:stream', { detail: { open: false } }));
       return;
     }
     if (events || typeof EventSource === 'undefined') return;
@@ -407,7 +407,7 @@ window.CR = window.CR || {};
         applyStreamIntervals();
         loadSide();
         if (cur) poll();
-        if (typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.setStream === 'function') window.ExtModels.setStream(true);
+        if (typeof document !== 'undefined' && document.dispatchEvent) document.dispatchEvent(new CustomEvent('bob:models:stream', { detail: { open: true } }));
       };
       source.addEventListener('v', function (ev) {
         if (events !== source) return;
@@ -440,15 +440,15 @@ window.CR = window.CR || {};
           loadSide();
           if (cur) poll();
         }
-        if (modelsMoved && typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.modelsChanged === 'function') {
-          window.ExtModels.modelsChanged(data.models);
+        if (modelsMoved) {
+          if (typeof document !== 'undefined' && document.dispatchEvent) document.dispatchEvent(new CustomEvent('bob:models:changed', { detail: { n: data.models } }));
         }
       });
       source.onerror = function () {
         if (events !== source || !eventStreamOpen) return;
         eventStreamOpen = false;
         applyStreamIntervals();
-        if (typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.setStream === 'function') window.ExtModels.setStream(false);
+        if (typeof document !== 'undefined' && document.dispatchEvent) document.dispatchEvent(new CustomEvent('bob:models:stream', { detail: { open: false } }));
       };
     } catch (e) { events = null; eventStreamOpen = false; }
   }

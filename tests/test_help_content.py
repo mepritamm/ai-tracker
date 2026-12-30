@@ -95,6 +95,7 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("Claude subscription", body)
         self.assertIn("Auggie", body)
         self.assertIn("pushed to the page", body)
+        self.assertIn("BOB_MODEL_CATALOG_DIR", body)
 
     def test_models_topic_mentions_the_health_switch(self):
         """P1: the Models topic documents the api-error rollup and its BOB_MODEL_HEALTH switch."""

@@ -217,6 +217,31 @@ litellm_settings:
         self.assertEqual(roles, {"implementer": "vendor/3"})
         self.assertEqual(notices, [])
 
+    def test_default_launch_heals_a_removed_default_with_notice(self):
+        entry = self._entry()
+        config.MIX_WRAPPER, config.MIX_ROLES = entry["path"], "implementer=vendor/1"
+        # vendor/1 is removed from the key: the catalog marks it blocked, so resolve_roles heals it with a notice.
+        cat = [{"id": "vendor/1", "provider": "openrouter", "blocked": True, "blocked_reason": "removed"},
+               {"id": "vendor/2", "provider": "openrouter", "blocked": False},
+               {"id": "vendor/3", "provider": "openrouter", "blocked": False},
+               {"id": "vendor/4", "provider": "openrouter", "blocked": False}]
+        with mock.patch.object(models, "catalog", return_value=cat), \
+             mock.patch.object(models, "fallback_for", return_value="vendor/4"), \
+             self._health_stubs({}):
+            wrapper, roles, notices = models._default_launch()
+        self.assertEqual(wrapper, entry["path"])
+        self.assertEqual(roles, {"implementer": "vendor/4"})          # healed to a same-source fallback
+        self.assertTrue(notices)                                       # and a notice says why
+
+    def test_default_launch_notices_an_unservable_default(self):
+        entry = self._entry()
+        config.MIX_WRAPPER, config.MIX_ROLES = entry["path"], "implementer=vendor/9"
+        with self._health_stubs({}):
+            wrapper, roles, notices = models._default_launch()
+        self.assertEqual(wrapper, entry["path"])
+        self.assertEqual(roles, {})                                    # the unservable default is dropped
+        self.assertTrue(notices)                                       # but a notice names the role and id
+
     def test_launch_argv_with_a_broken_default_returns_notices_not_an_error(self):
         entry = self._entry()
         config.MIX_WRAPPER, config.MIX_ROLES = entry["path"], "implementer=vendor/1"

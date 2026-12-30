@@ -25,18 +25,22 @@
 
   var cache = null, cacheAt = 0, saving = false;
   // The backend-push seam (P0): the Control Room's one /api/events listener tells us when a model source changed.
+  // It reaches this shared module through a document CustomEvent (the same seam ext_plans.js uses), never a direct
+  // ExtModels call, so the shared->cr identifier ratchet stays flat.
   var _streamOpen = false;
   var _onModels = [];               // {host, fn} of still-open models surfaces; a disconnected host is dropped
-  function setStream(open) { _streamOpen = !!open; }
   function streamOpen() { return _streamOpen; }
-  function onModelsMount(host, fn) { if (host && fn) _onModels.push({ host: host, fn: fn }); }
-  function modelsChanged(n) {
-    cache = null; cacheAt = 0;
-    var keep = [];
-    _onModels.forEach(function (h) {
-      if (h.host && h.host.isConnected !== false) { keep.push(h); try { h.fn(n); } catch (e) {} }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('bob:models:stream', function (ev) { _streamOpen = !!(ev && ev.detail && ev.detail.open); });
+    document.addEventListener('bob:models:changed', function (ev) {
+      cache = null; cacheAt = 0;
+      var n = ev && ev.detail && ev.detail.n;
+      var keep = [];
+      _onModels.forEach(function (h) {
+        if (h.host && h.host.isConnected !== false) { keep.push(h); try { h.fn(n); } catch (e) {} }
+      });
+      _onModels = keep;
     });
-    _onModels = keep;
   }
   function load(cb, force, rescan) {       // rescan: GET /api/models?refresh=1 (the server restarts its wrapper scan)
     if (!force && cache && Date.now() - cacheAt < 5000) { cb(cache); return; }
@@ -227,7 +231,7 @@
     }
 
     det.addEventListener("toggle", function () { if (det.open && !data) load(build); });
-    onModelsMount(det, function () { if (det.isConnected !== false && det.open && data) load(build, true); });
+    _onModels.push({ host: det, fn: function () { if (det.isConnected !== false && det.open && data) load(build, true); } });
     return {
       get: function () {
         if (!det.open || !data || data.error || !wsel) return null;      // what the open section shows is what launches
@@ -483,7 +487,47 @@
   }
 
   // 3b. read-only catalog: per wrapper, the ids the server says it can serve.
-  function catalog(d) {
+  function catalog(d, onChanged) {
+    var box = el("div", "mixactions");
+    // auto-apply banner (P3): while upgrades.seq > upgrades.seen, list every applied heal/upgrade with its Revert.
+    // Rendering reads d.upgrades (the server's mix.json state) and d.model_auto_apply (the server's switch); the
+    // revert/dismiss posts go to POST /api/models/upgrades (this machine, local), never /api/config.
+    var up = d.upgrades || {};
+    var seen = typeof up.seen === "number" ? up.seen : 0;
+    var seq = typeof up.seq === "number" ? up.seq : 0;
+    if (!d.model_auto_apply) {
+      box.appendChild(el("div", "mixnote", "Auto-apply is off: Bob only offers."));
+    } else if (seq > seen) {
+      var items = (up.items || []).filter(function (i) { return i.state === "applied"; });
+      if (items.length) {
+        var banner = el("div", "mixactions mixupgrades");
+        banner.appendChild(el("div", "mixnote", "Bob applied these model changes within each role's own source:"));
+        items.forEach(function (i) {
+          var row = el("div", "mixrow");
+          var verb = i.kind === "heal" ? "replaced" : "upgraded";
+          var when = i.at ? " on " + new Date(i.at * 1000).toLocaleDateString() : "";
+          row.appendChild(el("span", "mixrole", (i.role || "") + " \u00b7 " + (i.source || "")));
+          row.appendChild(el("span", "mixnote", verb + " from " + i.from + " to " + i.to + when));
+          var rev = el("button", "mini", "Revert"), st = el("span", "mixnote");
+          rev.addEventListener("click", function () {
+            rev.disabled = true; st.textContent = "reverting\u2026";
+            postUpgrade({ action: "revert", id: i.id }, function (ok, j) {
+              if (ok) { if (onChanged) onChanged(); }
+              else { rev.disabled = false; st.textContent = (j && j.error) || "failed"; }
+            });
+          });
+          row.appendChild(rev); row.appendChild(st);
+          banner.appendChild(row);
+        });
+        var dis = el("button", "mini", "Dismiss");
+        dis.addEventListener("click", function () {
+          dis.disabled = true;
+          postUpgrade({ action: "dismiss" }, function (ok) { if (ok && onChanged) onChanged(); });
+        });
+        banner.appendChild(dis);
+        box.appendChild(banner);
+      }
+    }
     var wrap = el("details", "mixactions mixcatalog");
     wrap.appendChild(el("summary", null, "Show catalog"));
     var list = (d.wrappers || []).filter(function (w) { return !w.missing; });
@@ -495,7 +539,8 @@
       wrap.appendChild(row);
       (w.blocked || []).forEach(function (b) { wrap.appendChild(el("div", "mixnote", b.id + " \u2014 blocked: " + b.reason)); });
     });
-    return wrap;
+    box.appendChild(wrap);
+    return box;
   }
 
   // 4. LiteLLM: presence, version when the server reports one, Install (the 409 notice is the confirm), job status.
@@ -628,7 +673,7 @@
     filt.addEventListener("input", paint);
     paint();
     fetchIt(false);
-    onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchIt(false); });
+    _onModels.push({ host: wrap, fn: function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchIt(false); } });
     return wrap;
   }
 
@@ -683,55 +728,17 @@
         .then(function (j) { data = j; status.textContent = ""; rb.disabled = false; paint(); });
     }
     rb.addEventListener("click", syncAll);
-    onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchData(false); });
+    _onModels.push({ host: wrap, fn: function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchData(false); } });
     fetchData(false);
     return wrap;
   }
 
-  // ---- auto-apply banner (P3): while upgrades.seq > upgrades.seen, list every applied heal/upgrade with its Revert.
-  // Rendering reads d.upgrades (the server's mix.json state) and d.model_auto_apply (the server's switch); the
-  // revert/dismiss posts go to POST /api/models/upgrades (this machine, local), never /api/config. A models push
-  // repaints the section through onChanged, so the banner refetches with the rest of the Models section.
+  // ---- auto-apply revert/dismiss posts (P3): POST /api/models/upgrades (this machine, local), never /api/config.
   function postUpgrade(body, cb) {
     fetch("/api/models/upgrades", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body) })
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { cb(r.ok, j); }); })
       .catch(function () { cb(false, { error: "couldn't reach the server" }); });
-  }
-  function upgradesBanner(d, onChanged) {
-    var wrap = el("div", "mixactions mixupgrades");
-    var up = d.upgrades || {};
-    var seen = typeof up.seen === "number" ? up.seen : 0;
-    var seq = typeof up.seq === "number" ? up.seq : 0;
-    if (!d.model_auto_apply) { wrap.appendChild(el("div", "mixnote", "Auto-apply is off: Bob only offers.")); return wrap; }
-    if (seq <= seen) return wrap;
-    var items = (up.items || []).filter(function (i) { return i.state === "applied"; });
-    if (!items.length) return wrap;
-    wrap.appendChild(el("div", "mixnote", "Bob applied these model changes within each role's own source:"));
-    items.forEach(function (i) {
-      var row = el("div", "mixrow");
-      var verb = i.kind === "heal" ? "replaced" : "upgraded";
-      var when = i.at ? " on " + new Date(i.at * 1000).toLocaleDateString() : "";
-      row.appendChild(el("span", "mixrole", (i.role || "") + " \u00b7 " + (i.source || "")));
-      row.appendChild(el("span", "mixnote", verb + " from " + i.from + " to " + i.to + when));
-      var rev = el("button", "mini", "Revert"), st = el("span", "mixnote");
-      rev.addEventListener("click", function () {
-        rev.disabled = true; st.textContent = "reverting\u2026";
-        postUpgrade({ action: "revert", id: i.id }, function (ok, j) {
-          if (ok) { if (onChanged) onChanged(); }
-          else { rev.disabled = false; st.textContent = (j && j.error) || "failed"; }
-        });
-      });
-      row.appendChild(rev); row.appendChild(st);
-      wrap.appendChild(row);
-    });
-    var dis = el("button", "mini", "Dismiss");
-    dis.addEventListener("click", function () {
-      dis.disabled = true;
-      postUpgrade({ action: "dismiss" }, function (ok) { if (ok && onChanged) onChanged(); });
-    });
-    wrap.appendChild(dis);
-    return wrap;
   }
 
   // ---- default-wrapper replacement flow. conf = the server's role_conflicts[path]: [{role, id, reason, choices}].
@@ -874,7 +881,7 @@
         var mdata = null, rsel = {}, rowShown = false, wst = {warmed: false};
         function reloadModels() { load(function (d) { mdata = d; paintModels(); }, true); }
         function modelsOpen() { return sec.open && backdrop.isConnected !== false; }
-        onModelsMount(backdrop, function () { if (backdrop.isConnected !== false && modelsOpen() && mdata) reloadModels(); });
+        _onModels.push({ host: backdrop, fn: function () { if (backdrop.isConnected !== false && modelsOpen() && mdata) reloadModels(); } });
         function paintModels() {
           var prev = keepPicks(rsel, {});             // the user's in-progress picks, before the repaint
           mrows.textContent = '';
@@ -965,5 +972,5 @@
     });
   }
 
-  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, modelsChanged: modelsChanged, setStream: setStream, streamOpen: streamOpen, upgradesBanner: upgradesBanner };
+  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, streamOpen: streamOpen };
 })();

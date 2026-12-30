@@ -754,11 +754,42 @@ class TestAutoApply(_Base):
                    mock.patch.object(models, "model_health", return_value={}),
                    mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
                    mock.patch.object(models, "fallback_for", return_value="vendor/other"),
-                   mock.patch.object(models, "tier_of", return_value="haiku")):
+                   mock.patch.object(models, "tier_of",
+                                     side_effect=lambda mid, or_tiers=None: {"amazon/ergo-1.0": "haiku",
+                                                                             "vendor/other": "sonnet"}.get(mid)),
+                   mock.patch.object(models, "_explicit_name", return_value=True),
+                   mock.patch.object(models, "proxy_status", return_value={"running": True, "aliases_pending": False})):
             pt.start(); self.addCleanup(pt.stop)
             models.apply_upgrades()
         bump_mock.assert_not_called()                                # a reverted pair is never re-applied
         self.assertEqual(models.upgrade_state()["seq"], 1)           # and nothing new was recorded
+
+    def test_apply_upgrades_never_heals_via_plain(self):
+        # a global MIX_ROLES role is healed only on the wrapper that serves the id, never the plain pseudo-wrapper
+        # (which would substitute a Claude id for an OpenRouter id). The REAL plain_entry has all five roles pickable.
+        entry = self._mix_entry()
+
+        def fb(entry, role, bad_id, cmap, health=None):
+            return "claude-sonnet-5-6" if entry.get("kind") == "plain" else "vendor/sonnet-model"
+        bumps = []
+        pats = (mock.patch.object(models, "_cached", return_value=[entry]),
+                mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "model_health", return_value={}),
+                mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
+                mock.patch.object(models, "fallback_for", side_effect=fb),
+                mock.patch.object(models, "tier_of",
+                                  side_effect=lambda mid, or_tiers=None: {"amazon/ergo-1.0": "haiku",
+                                                                          "vendor/sonnet-model": "sonnet",
+                                                                          "claude-sonnet-5-6": "sonnet"}.get(mid)),
+                mock.patch.object(models, "_explicit_name", return_value=True),
+                mock.patch.object(models, "proxy_status", return_value={"running": True, "aliases_pending": False}),
+                mock.patch.object(models, "_models_bump", side_effect=lambda r: bumps.append(r)))
+        for pt in pats:
+            pt.start(); self.addCleanup(pt.stop)
+        models.apply_upgrades()
+        st = models.upgrade_state()
+        self.assertFalse([i for i in st["items"] if i.get("scope") == models.PLAIN])   # never a plain heal
+        self.assertEqual(config.MIX_ROLES, "implementer=vendor/sonnet-model\n")        # the OpenRouter id, not claude-sonnet-5-6
 
     def test_first_bad_error_reverts_marks_failed_and_pins(self):
         def seed(d):

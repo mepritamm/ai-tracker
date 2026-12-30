@@ -1729,6 +1729,7 @@ def _default_launch():
     cmap = {c["id"]: c for c in catalog(_cached())}
     names = {a["name"] for a in entry.get("aliases") or ()}
     kept = {}
+    extra_notices = []
     for role, mid in picks.items():
         if not mid:
             continue
@@ -1736,16 +1737,18 @@ def _default_launch():
         alias = next((a for a in entry.get("aliases") or () if a["name"] == mid), None)
         st = _alias_state(alias, cmap) if alias and entry["kind"] == "mix" else "ok"
         if (c and c.get("blocked")) or st == "blocked":
-            continue                              # removed or alias-blocked: drop, never fatal
+            kept[role] = mid                     # removed/alias-blocked: resolve_roles heals it with a notice (or blocks)
+            continue
         if not _serves(entry["kind"], names, mid, c):
-            continue                              # unservable / not in the proxy: drop, never fatal
+            extra_notices.append("%s: %s is not servable on this wrapper; using the wrapper default." % (role_label(role), mid))
+            continue
         kept[role] = mid
     live = proxy_check_result(entry, wait=2.0) if entry["kind"] == "mix" else None
     res = resolve_roles(entry, kept, saved=False, live=live)
     if res.blocking:
         first = next((r for r in res.rows if r.get("reason")), None)
         raise ModelError(first["reason"] if first else "no healthy model for the configured defaults")
-    return wrapper, res.roles, res.notices
+    return wrapper, res.roles, res.notices + extra_notices
 
 
 def launch_argv(body):
@@ -3874,7 +3877,7 @@ def apply_upgrades():
         health = model_health(cmap)
         saved = role_defaults()
         pinned = _up_pinned_pairs()
-        entries = [plain_entry()] + wrappers
+        entries = wrappers
         changed = False
         out_roles = dict(saved)
         for w in entries:
