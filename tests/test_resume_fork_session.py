@@ -197,6 +197,13 @@ class TestBothCallSitesAgree(_ResumeArgvBase):
     def tearDown(self):
         config.TERMINAL, config.AUTH = self._terminal0, self._auth0
         for pt in list(term_vt.PTYS.values()):
+            # kill() is neutered above, so a fake folder shell never reaches `done` and its
+            # deferred folder-start thread keeps polling tcgetpgrp into the next test.
+            pt.done = True
+            pt.closing = True
+            deferred = getattr(pt, "deferred", None)
+            if deferred is not None and deferred.is_alive():
+                deferred.join(2)
             pt.kill()
         term_vt.PTYS.clear()
         term_vt.PTYS.update(self._ptys0)
