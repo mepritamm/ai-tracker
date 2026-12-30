@@ -390,10 +390,12 @@ window.CR = window.CR || {};
   }
   var events = null;
   var cfgSeen = null;
+  var listSeen = null, modelsSeen = null;
   function eventVisibility() {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       if (events) { events.close(); events = null; }
       if (eventStreamOpen) { eventStreamOpen = false; applyStreamIntervals(); }
+      if (typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.setStream === 'function') window.ExtModels.setStream(false);
       return;
     }
     if (events || typeof EventSource === 'undefined') return;
@@ -405,34 +407,48 @@ window.CR = window.CR || {};
         applyStreamIntervals();
         loadSide();
         if (cur) poll();
+        if (typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.setStream === 'function') window.ExtModels.setStream(true);
       };
       source.addEventListener('v', function (ev) {
         if (events !== source) return;
-        // The event payload carries the config counter; a change means a
-        // setting was written in some tab. Help re-reads its state and an
-        // open Config dialog re-reads /api/config. No polling was added.
-        try {
-          var d = ev && ev.data ? JSON.parse(ev.data) : null;
-          if (d && typeof d.cfg === 'number') {
-            if (cfgSeen !== null && d.cfg !== cfgSeen) {
-              emit('config:changed', { cfg: d.cfg });
-            }
-            cfgSeen = d.cfg;
-          }
-        } catch (e) {}
-        // The Plans index refreshes from this same stream (no second
-        // EventSource / poller): ext_plans.js listens for `events:v` and reads
-        // the payload's `plans` counter and `sessions`.
+        // One payload drives the sidebar/detail polls (when `list` moves), the config
+        // readers (when `cfg` moves) and the model picker (when `models` moves) -- each
+        // gated on its own counter, so a change never forces an unrelated refetch.
         var data = null;
         try { data = JSON.parse(ev && ev.data); } catch (e) { data = null; }
+        var listMoved = false, modelsMoved = false, cfgMoved = false;
+        if (data && typeof data === 'object') {
+          if (typeof data.list === 'number') {
+            if (listSeen !== null && data.list !== listSeen) listMoved = true;
+            listSeen = data.list;
+          }
+          if (typeof data.cfg === 'number') {
+            if (cfgSeen !== null && data.cfg !== cfgSeen) cfgMoved = true;
+            cfgSeen = data.cfg;
+          }
+          if (typeof data.models === 'number') {
+            if (modelsSeen !== null && data.models !== modelsSeen) modelsMoved = true;
+            modelsSeen = data.models;
+          }
+        }
+        if (cfgMoved) emit('config:changed', { cfg: cfgSeen });
+        // The Plans index refreshes from this same stream (no second EventSource / poller):
+        // ext_plans.js listens for `events:v` and reads the payload's `plans` counter and `sessions`.
         emit('events:v', data);
-        loadSide();
-        if (cur) poll();
+        // Only a moved list (or an unparseable payload, as before) refetches the sidebar/detail.
+        if (listMoved || data === null) {
+          loadSide();
+          if (cur) poll();
+        }
+        if (modelsMoved && typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.modelsChanged === 'function') {
+          window.ExtModels.modelsChanged(data.models);
+        }
       });
       source.onerror = function () {
         if (events !== source || !eventStreamOpen) return;
         eventStreamOpen = false;
         applyStreamIntervals();
+        if (typeof window !== 'undefined' && window.ExtModels && typeof window.ExtModels.setStream === 'function') window.ExtModels.setStream(false);
       };
     } catch (e) { events = null; eventStreamOpen = false; }
   }

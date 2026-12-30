@@ -31,9 +31,10 @@ class _Bg:
     with no earlier good body stores the error body. A run's result is dropped if invalidate() ran meanwhile.
     producer() -> (body: dict, ok: bool, hold: float seconds before a retry after a failure)."""
 
-    def __init__(self, ttl, floor, producer, placeholder, on_ok=None):
+    def __init__(self, ttl, floor, producer, placeholder, on_ok=None, on_done=None):
         self.ttl, self.floor, self.producer, self.placeholder = ttl, floor, producer, placeholder
         self.on_ok = on_ok                  # on_ok(body): after a good result is STORED and was not invalidated
+        self.on_done = on_done              # on_done(body): after EVERY stored result, ok or failure
         self._lock = threading.Lock()
         self._gen = 0
         self._th = None
@@ -77,6 +78,7 @@ class _Bg:
         except Exception:
             body, ok, hold = {"state": "error", "error": "internal error"}, False, 60.0
         fire = None
+        fire_done = None
         with self._lock:
             self.running = False
             if gen != self._gen:
@@ -90,9 +92,15 @@ class _Bg:
                 self.body = dict(self.body, stale=True, error=body.get("error", ""))
             else:
                 self.body = dict(body, at=at, stale=False)
+            fire_done = self.on_done
         if fire:
             try:
                 fire(self.body)
+            except Exception:
+                pass
+        if fire_done:
+            try:
+                fire_done(self.body)
             except Exception:
                 pass
 
@@ -789,7 +797,15 @@ def _acct_orm_notify(body):
         m.on_listing([r["id"] for r in body["models"]])
 
 
-_ORM = _Bg(3600, 30, _acct_orm_producer, _acct_orm_body("loading"), on_ok=_acct_orm_notify)
+def _acct_orm_done(body):
+    """After _Bg stored ANY result (ok or failure): let the model picker bump its `models` push counter when the
+    stored (state, ids) changed. `models` is absent from a bare error body, so ids is empty there."""
+    m = sys.modules.get("bob.models")
+    if m is not None:
+        m.on_listing_done(body)
+
+
+_ORM = _Bg(3600, 30, _acct_orm_producer, _acct_orm_body("loading"), on_ok=_acct_orm_notify, on_done=_acct_orm_done)
 
 
 def openrouter_models(fresh=False):

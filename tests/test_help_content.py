@@ -86,6 +86,16 @@ class HelpContentTests(unittest.TestCase):
         for name in sections:
             self.assertIn("config:" + _slug(name), topics, "no topic for Config section %r" % name)
 
+    def test_models_topic_mentions_the_sources_and_the_push(self):
+        """P0: the Models topic names every model source and the backend push refresh."""
+        topic = next(t for t in help_content.TOPICS if t["id"] == "config:models")
+        body = (topic.get("summary") or "") + " " + (topic.get("body") or "")
+        self.assertIn("source", body)
+        self.assertIn("OpenRouter key", body)
+        self.assertIn("Claude subscription", body)
+        self.assertIn("Auggie", body)
+        self.assertIn("pushed to the page", body)
+
     def test_every_editable_key_is_documented(self):
         """Every writable key is named by a topic's settings (or explicitly exempt)."""
         documented = set()

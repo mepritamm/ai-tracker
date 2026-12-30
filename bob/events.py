@@ -4,6 +4,7 @@ import json
 import os
 import select
 import socket
+import sys
 import threading
 import time
 
@@ -20,6 +21,8 @@ _started = False
 _version = 0
 _cfg_version = 0
 _cfg_stamp = None
+_models_version = 0
+_catalog_stamp = None
 _plans_version = 0
 _arts_version = 0
 _arts_seq = None
@@ -85,7 +88,7 @@ def _fingerprint():
 
 def sweep():
     """Take one watcher sample; publish a version only when it changes."""
-    global _previous, _version, _cfg_version, _cfg_stamp, _plans_version, _arts_version, _arts_seq
+    global _previous, _version, _cfg_version, _cfg_stamp, _plans_version, _arts_version, _arts_seq, _catalog_stamp
     seq = usage_acc.ARTS_SEQ
     with _lock:
         if _arts_seq is None:
@@ -97,12 +100,20 @@ def sweep():
             _lock.notify_all()
     current = _fingerprint()
     cfg = _stat(config.CONFIG_FILE)
+    catalog = _catalog_stamp_now()
     with _lock:
         old = _previous
         _previous = current
         if _cfg_stamp is not None and cfg != _cfg_stamp:
             _cfg_version += 1
         _cfg_stamp = cfg
+        if _catalog_stamp is not None and catalog != _catalog_stamp:
+            # A catalog change only wakes the model-sources thread (which pushes the `models` counter when it
+            # actually stores something new); it never moves `list` here.
+            m = sys.modules.get("bob.models")
+            if m is not None:
+                m.sources_wake("catalog")
+        _catalog_stamp = catalog
         if old is None or current == old:
             return
         _version += 1
@@ -120,6 +131,25 @@ def sweep():
 
 def cfg_version():
     return _cfg_version
+
+
+def bump_models():
+    """Move the `models` counter (a model source, an auto-applied role, a Test probe or a live proxy check
+    result changed). Deliberately never touches `_version`, so a models change never moves `list`."""
+    global _models_version
+    with _lock:
+        _models_version += 1
+        _lock.notify_all()
+
+
+def _catalog_stamp_now():
+    """(dir mtime, ((name, mtime) of each *-cc.json / *-ccd.json)) — stat-only, no file reads, no socket."""
+    try:
+        files = sorted((e.name, _stat(e.path)) for e in os.scandir(config.MODEL_CATALOG_DIR)
+                       if e.is_file() and (e.name.endswith("-cc.json") or e.name.endswith("-ccd.json")))
+        return (_stat(config.MODEL_CATALOG_DIR), tuple(files))
+    except OSError:
+        return (None, ())
 
 
 def _watch(stop=None):
@@ -166,6 +196,7 @@ def stream(handler, parsed):
             return handler._json({'error': 'too many event streams'}, 503)
         _streams += 1
         seen = _version
+        models_seen = _models_version
     try:
         start()
         handler.close_connection = True
@@ -180,22 +211,24 @@ def stream(handler, parsed):
         ping_at = time.monotonic() + PING_SECONDS
         while True:
             with _lock:
-                if seen == _version:
+                if seen == _version and models_seen == _models_version:
                     _lock.wait(timeout=min(WATCH_SECONDS, max(0, ping_at - time.monotonic())))
                 version = _version
+                models_v = _models_version
                 cfg = _cfg_version
                 plans_v = _plans_version
                 arts_v = _arts_version
                 changed = [sid for sid, v in _session_versions.items() if v > seen]
             if _disconnected(handler.connection):
                 break
-            if version != seen:
-                payload = json.dumps({'list': version, 'plans': plans_v, 'artifacts': arts_v,
+            if version != seen or models_v != models_seen:
+                payload = json.dumps({'list': version, 'models': models_v, 'plans': plans_v, 'artifacts': arts_v,
                                       'sessions': sorted(changed), 'cfg': cfg},
                                      separators=(',', ':'))
                 handler.wfile.write(('event: v\ndata: ' + payload + '\n\n').encode())
                 handler.wfile.flush()
                 seen = version
+                models_seen = models_v
             if time.monotonic() >= ping_at:
                 handler.wfile.write(b': ping\n\n')
                 handler.wfile.flush()

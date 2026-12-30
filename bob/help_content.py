@@ -627,11 +627,14 @@ TOPICS = [
              "Bob sends nothing else.",
      "settings": [], "see": ["concept:wrappers"]},
     {"id": "config:models", "group": "Config", "title": "Config — Models",
-     "summary": "The OpenRouter catalog, wrappers, aliases and the default wrapper.",
-     "body": "Models lists the models your OpenRouter key can use, the scanned LiteLLM "
-             "wrappers, and the aliases Bob may add inside a wrapper's fenced block. "
-             "A wrapper Bob did not create has a collapsed \"Make <name> work in the "
-             "background\" block with the lines to add for a hand-typed launch.",
+     "summary": "Every model source, the wrappers, aliases and the default wrapper.",
+     "body": "Models lists every model source Bob can see — your Claude subscription "
+             "(~/.claude/cache/model-catalog, which a BOB_MODEL_CATALOG_DIR override can "
+             "repoint), your OpenRouter key, and Auggie — the scanned LiteLLM wrappers, and "
+             "the aliases Bob may add inside a wrapper's fenced block. Sync models refreshes "
+             "all sources, and any change is pushed to the page. A wrapper Bob did not create "
+             "has a collapsed \"Make <name> work in the background\" block with the lines to "
+             "add for a hand-typed launch.",
      "settings": ["OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "MIX_WRAPPER", "MIX_MODELS",
                  "MIX_ROLES"],
      "see": ["guide:openrouter", "guide:mix-models"]},
@@ -809,7 +812,7 @@ GUIDES = [
           "body": "Optional: a file of model slots for the OpenRouter launcher."},
          {"id": "catalog", "title": "The model catalog is loaded", "check": None,
           "goto": ["Models", "blk:model-sync"], "needs": ["openrouter.key"],
-          "body": "Open Config → Models to load the catalog for your key."},
+          "body": "Open Config → Models to load every source — your key, your Claude subscription and Auggie — and keep them pushed to the page."},
      ]},
     {"id": "mix-models", "rank": 50, "title": "Mix models with LiteLLM wrappers",
      "summary": "Install uv and LiteLLM, create a wrapper, and choose role defaults.",

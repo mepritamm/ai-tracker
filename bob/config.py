@@ -183,6 +183,11 @@ PLAN_ARTIFACTS_ROW = 20          # artifacts listed per session row in /api/arti
 
 AUGGIE_SESSIONS = os.path.join(AUGMENT_DIR, "sessions")
 
+# The CLI's per-subscription model catalog cache. Env-overridable for tests and non-mac hosts
+# (BOB_MODEL_CATALOG_DIR / legacy TRACKER_MODEL_CATALOG_DIR), like AUGMENT_DIR; read at call time
+# by models.cli_catalog() and events._catalog_stamp_now(), never copied at import.
+MODEL_CATALOG_DIR = env("MODEL_CATALOG_DIR", os.path.expanduser("~/.claude/cache/model-catalog"))
+
 
 # Augment VSCode / Cursor extension state — one dir per workspace, containing
 # `Augment.vscode-augment/augment-user-assets/{task-storage,agent-edits}/…`.

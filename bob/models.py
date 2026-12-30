@@ -1376,6 +1376,34 @@ def on_listing(ids):
         pass
 
 
+_LAST_LISTING_STAMP = [None]
+
+
+def on_listing_done(body):
+    """Called by accounts' listing producer after EVERY stored result (ok or failure; `on_listing` only gets the
+    good ones). Bumps the `models` push counter only when the stored (state, ids) actually changed; a repeat does
+    nothing. `models` is absent from a bare error body, so ids is empty there and an error→ok or ok→error flips the
+    stamp. Never raises."""
+    try:
+        if not isinstance(body, dict):
+            return
+        ids = tuple(r.get("id") for r in (body.get("models") or ()) if isinstance(r, dict) and r.get("id"))
+        stamp = (body.get("state"), ids)
+        if _LAST_LISTING_STAMP[0] != stamp:
+            _LAST_LISTING_STAMP[0] = stamp
+            _models_bump("listing")
+    except Exception:
+        pass
+
+
+def _models_bump(reason):
+    """Ask events.py to move its `models` counter (the page refetches models views when it changes). A no-op in the
+    single-file bundle, which carries neither events.py nor this module. `reason` is for the P1/P3 callers' logs."""
+    ev = sys.modules.get("bob.events")
+    if ev is not None and ev.bump_models is not None:
+        ev.bump_models()
+
+
 def _cycle_now():
     return time.time()
 
@@ -3027,3 +3055,262 @@ def api_models(refresh=False):
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
             "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key()),
             "key_set": bool(gateway._saved_or_key()), "listing_known": _listing()[1]}
+
+
+# --------------------------------------------------------------------------------- per-subscription catalog (P0)
+# One registry over the three model sources (Claude subscription, OpenRouter key, Auggie); each listing's rows are
+# tagged `source`. Pushed to the page via events.bump_models on a real change -- never polled by the client.
+
+def auggie_model():
+    """The one model Auggie keeps (~/.augment/settings.json `model`), or None. E0-bounded: one stat + one
+    ≤1 MiB read, `model` only, no socket, no write."""
+    path = os.path.join(config.AUGMENT_DIR, "settings.json")
+    try:
+        if os.lstat(path).st_size > 1024 * 1024:
+            return None
+        with open(path, "rb") as f:
+            raw = f.read(1024 * 1024 + 1)
+    except OSError:
+        return None
+    if len(raw) > 1024 * 1024:
+        return None
+    try:
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    m = d.get("model")
+    return m if isinstance(m, str) and ID_RE.match(m) else None
+
+
+def _stat_ns(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def _catalog_stamp():
+    """(dir mtime_ns, ((name, mtime_ns, size) of each *-cc.json / *-ccd.json)) -- one scandir, stat only."""
+    try:
+        files = []
+        with os.scandir(config.MODEL_CATALOG_DIR) as it:
+            for e in it:
+                if e.is_file() and (e.name.endswith("-cc.json") or e.name.endswith("-ccd.json")):
+                    st = e.stat()
+                    files.append((e.name, st.st_mtime_ns, st.st_size))
+        return (_stat_ns(config.MODEL_CATALOG_DIR), tuple(sorted(files)))
+    except OSError:
+        return (None, ())
+
+
+_CATALOG_MEMO = [None, None]          # (stamp, result); result None means a real miss
+
+
+def _read_catalog_file(name):
+    """Regular non-symlink ≤256 KiB catalog file -> dict or None. Never *.badges.json / published-floor.json
+    (callers only pass *-cc.json / *-ccd.json names)."""
+    path = os.path.join(config.MODEL_CATALOG_DIR, name)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 262144:
+        return None
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(262144 + 1)
+    except OSError:
+        return None
+    if len(raw) > 262144:
+        return None
+    try:
+        d = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _catalog_label(at_ms):
+    if not isinstance(at_ms, (int, float)):
+        return ""
+    try:
+        return "as of " + time.strftime("%b %d %Y", time.gmtime(at_ms / 1000.0))
+    except (ValueError, OSError, OverflowError):
+        return ""
+
+
+def _parse_cli_catalog():
+    """The newest regular *-cc.json's config: latest/gateway per tier, its models[], and its paired *-ccd.json
+    successor map (api_retired = removed). None when nothing parses (caller falls back to ANTHROPIC_MODELS)."""
+    try:
+        entries = [e.name for e in os.scandir(config.MODEL_CATALOG_DIR) if e.is_file() and e.name.endswith("-cc.json")]
+    except OSError:
+        return None
+    best = None
+    for name in entries:
+        d = _read_catalog_file(name)
+        if not d:
+            continue
+        fetched = d.get("fetchedAt")
+        if not isinstance(fetched, (int, float)):
+            continue
+        if best is None or fetched > best[0]:
+            best = (fetched, name, d)
+    if best is None:
+        return None
+    fetched, name, d = best
+    ccat = d.get("catalog") if isinstance(d.get("catalog"), dict) else {}
+    cfg = ccat.get("config") if isinstance(ccat.get("config"), dict) else {}
+    pat = cfg.get("provider_alias_targets") if isinstance(cfg.get("provider_alias_targets"), dict) else {}
+    models = cfg.get("models") if isinstance(cfg.get("models"), list) else []
+    latest, gateway, rows, seen = {}, {}, [], set()
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        mid = m.get("id")
+        if not isinstance(mid, str) or not ID_RE.match(mid) or mid in seen:
+            continue
+        seen.add(mid)
+        section = m.get("section")
+        nm = m.get("name")
+        rows.append({"id": mid, "name": nm if isinstance(nm, str) and nm else mid,
+                     "section": section if isinstance(section, str) else None})
+    for tier in ("opus", "sonnet", "haiku", "fable"):
+        t = pat.get(tier)
+        if not isinstance(t, dict):
+            continue
+        dflt = t.get("default")
+        if isinstance(dflt, str) and ID_RE.match(dflt):
+            latest[tier] = dflt
+        pp = t.get("per_provider") if isinstance(t.get("per_provider"), dict) else {}
+        gw = pp.get("gateway")
+        if isinstance(gw, str) and ID_RE.match(gw):
+            gateway[tier] = gw
+    successors = {}
+    ccd = _read_catalog_file(name[:-len("-cc.json")] + "-ccd.json")
+    if ccd:
+        ccat = ccd.get("catalog") if isinstance(ccd.get("catalog"), dict) else {}
+        cfg = ccat.get("config") if isinstance(ccat.get("config"), dict) else {}
+        succ = cfg.get("model_successors") if isinstance(cfg.get("model_successors"), dict) else {}
+        for mid, s in succ.items():
+            if isinstance(mid, str) and isinstance(s, dict):
+                successors[mid] = {"model": s.get("model") if isinstance(s.get("model"), str) else None,
+                                   "moves_sessions": s.get("moves_sessions") is True,
+                                   "api_retired": s.get("api_retired") is True}
+    account = name[:-len("-cc.json")].rsplit("-", 1)[0]
+    return {"latest": latest, "gateway": gateway, "rows": rows, "successors": successors,
+            "at": fetched, "account": account, "label": _catalog_label(fetched)}
+
+
+def cli_catalog():
+    """Parse the per-subscription Claude catalog (E0 bounds: no process, no socket, only *-cc.json/*-ccd.json).
+    Memoised on a stat stamp: a changed stamp re-parses and wakes the model-sources thread; an unchanged stamp
+    returns the memo. None means a real miss -- callers fall back to ANTHROPIC_MODELS."""
+    stamp = _catalog_stamp()
+    if _CATALOG_MEMO[0] == stamp:
+        return _CATALOG_MEMO[1]
+    result = _parse_cli_catalog()
+    _CATALOG_MEMO[0], _CATALOG_MEMO[1] = stamp, result
+    if result is not None:
+        sources_wake("catalog")
+    return result
+
+
+_SOURCES_WAKE = threading.Event()
+_SOURCES_THREAD = [None]
+
+
+def sources_wake(reason):
+    """Wakes the model-sources thread (idempotent; the Event is cleared before each pass so a wake during a pass
+    re-arms). Never raises; cheap enough to call once per real change, never per sweep or per check."""
+    try:
+        _SOURCES_WAKE.set()
+    except Exception:
+        pass
+
+
+def _sources_pass():
+    """One model-sources pass. P0 has nothing to compute; later phases (auto-apply, error rollups, proxy auto-cycle)
+    do their work here, driven purely by wakes -- never a timer."""
+    pass
+
+
+def _sources_loop():
+    while True:
+        _SOURCES_WAKE.wait()        # no timeout: change-driven, never a poll
+        _SOURCES_WAKE.clear()       # clear BEFORE the pass, so a wake during the pass runs another
+        try:
+            _sources_pass()
+        except Exception:
+            pass
+
+
+def _start_sources_thread():
+    thr = _SOURCES_THREAD[0]
+    if thr is not None and thr.is_alive():
+        return False
+    thr = threading.Thread(target=_sources_loop, name="model-sources", daemon=True)
+    _SOURCES_THREAD[0] = thr
+    thr.start()
+    return True
+
+
+class Source:
+    def __init__(self, name, label, available, listing):
+        self.name, self.label, self.available = name, label, available
+        self.listing = listing
+
+
+def _claude_listing(fresh):
+    cat = cli_catalog()
+    if cat is None:
+        return {"state": "empty", "at": 0, "stale": False, "error": "", "label": "",
+                "rows": [{"id": mid, "name": mid, "section": None, "source": "claude"} for mid in ANTHROPIC_MODELS]}
+    at = int(cat["at"]) // 1000 if isinstance(cat["at"], (int, float)) else 0
+    return {"state": "ok", "at": at, "stale": False, "error": "",
+            "label": cat["label"], "account": cat.get("account"), "latest": cat["latest"],
+            "gateway": cat["gateway"], "successors": cat["successors"],
+            "rows": [dict(r, source="claude") for r in cat["rows"]]}
+
+
+def _openrouter_listing(fresh):
+    body = accounts.openrouter_models(fresh)
+    rows = [dict(m, source="openrouter") for m in (body.get("models") or ()) if isinstance(m, dict)]
+    out = {"state": str(body.get("state") or "loading"), "at": int(body.get("at") or 0),
+           "stale": bool(body.get("stale")), "error": str(body.get("error") or ""), "rows": rows}
+    for k in ("host", "total", "skipped", "truncated", "tiering", "scores", "tiers", "metrics",
+              "refreshing", "key_set", "retry_in"):
+        if k in body:
+            out[k] = body[k]
+    return out
+
+
+def _auggie_listing(fresh):
+    m = auggie_model()
+    note = "Auggie keeps no model list"
+    if m is None:
+        return {"state": "none", "at": 0, "stale": False, "error": "", "note": note, "rows": []}
+    return {"state": "ok", "at": 0, "stale": False, "error": "", "note": note,
+            "rows": [{"id": m, "name": m, "source": "auggie"}]}
+
+
+SOURCES = (
+    Source("claude", "Claude subscription", lambda: os.path.isdir(config.MODEL_CATALOG_DIR), _claude_listing),
+    Source("openrouter", "OpenRouter key", lambda: True, _openrouter_listing),
+    Source("auggie", "Auggie", lambda: os.path.isdir(config.AUGMENT_DIR), _auggie_listing),
+)
+
+
+def model_sources(fresh=False):
+    """GET /api/models/sources body: one listing per subscription, every row tagged `source`. Never a secret."""
+    out = []
+    for src in SOURCES:
+        out.append({"name": src.name, "label": src.label, "available": bool(src.available()),
+                    "listing": src.listing(bool(fresh))})
+    return {"sources": out}
+
+
+_start_sources_thread()     # the change-driven thread is live whenever the model picker is built (bundle: absent)
+sources_wake("start")       # server start: one wake, so a queued change is never missed

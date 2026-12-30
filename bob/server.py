@@ -257,7 +257,7 @@ def _local_caller(handler):
     return True, ""
 
 
-_USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/models/openrouter", "/api/usage/auggie", "/api/auggie/auth")
+_USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/models/openrouter", "/api/models/sources", "/api/usage/auggie", "/api/auggie/auth")
 
 
 def _is_config_file(fp):
@@ -874,6 +874,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(openrouter_peek() if qs.get("peek") == ["1"] else openrouter_usage(fresh))
             if p.path == "/api/models/openrouter":
                 return self._json(openrouter_models(fresh))
+            if p.path == "/api/models/sources":
+                models = sys.modules.get("bob.models")   # absent from the bundle, like GET /api/models
+                if models is None:
+                    return self._json({"error": "the model picker is not part of this build"}, 404)
+                return self._json(models.model_sources(fresh))
             if p.path == "/api/usage/auggie":
                 return self._json(auggie_usage())
             return self._json(auggie_auth_status(fresh))

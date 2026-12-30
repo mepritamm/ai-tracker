@@ -24,6 +24,20 @@
   }
 
   var cache = null, cacheAt = 0, saving = false;
+  // The backend-push seam (P0): the Control Room's one /api/events listener tells us when a model source changed.
+  var _streamOpen = false;
+  var _onModels = [];               // {host, fn} of still-open models surfaces; a disconnected host is dropped
+  function setStream(open) { _streamOpen = !!open; }
+  function streamOpen() { return _streamOpen; }
+  function onModelsMount(host, fn) { if (host && fn) _onModels.push({ host: host, fn: fn }); }
+  function modelsChanged(n) {
+    cache = null; cacheAt = 0;
+    var keep = [];
+    _onModels.forEach(function (h) {
+      if (h.host && h.host.isConnected !== false) { keep.push(h); try { h.fn(n); } catch (e) {} }
+    });
+    _onModels = keep;
+  }
   function load(cb, force, rescan) {       // rescan: GET /api/models?refresh=1 (the server restarts its wrapper scan)
     if (!force && cache && Date.now() - cacheAt < 5000) { cb(cache); return; }
     fetch(rescan ? "/api/models?refresh=1" : "/api/models").then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
@@ -53,6 +67,7 @@
         fetch("/api/models/openrouter").then(function (r) { return r.json(); }).then(function (j) {
           if (j && j.state === "ok") { resolve(true); return; }
           if (j && (j.state === "loading" || j.refreshing) && n < 20) {
+            if (streamOpen()) { resolve(false); return; }   // pushed change will repaint; no client poll while open
             setTimeout(function () { if (isOpen()) warm(n + 1); else resolve(false); }, 1500);
             return;
           }
@@ -199,6 +214,7 @@
     }
 
     det.addEventListener("toggle", function () { if (det.open && !data) load(build); });
+    onModelsMount(det, function () { if (det.isConnected !== false && det.open && data) load(build, true); });
     return {
       get: function () {
         if (!det.open || !data || data.error || !wsel) return null;      // what the open section shows is what launches
@@ -509,8 +525,10 @@
         .then(function (j) {
           data = j; paint();
           if (j.refreshing && ctx.isOpen && ctx.isOpen() && wrap.isConnected) {
-            if (tries < 30) { tries++; orTimer = setTimeout(function () { if (wrap.isConnected && ctx.isOpen()) fetchIt(false); }, 2000); }
-            else { gaveUp = true; paint(); }
+            if (!streamOpen()) {   // stream open: one fetch, then a pushed models change repaints; the poll stays for a closed stream
+              if (tries < 30) { tries++; orTimer = setTimeout(function () { if (wrap.isConnected && ctx.isOpen()) fetchIt(false); }, 2000); }
+              else { gaveUp = true; paint(); }
+            }
           }
         });
     }
@@ -599,6 +617,56 @@
     rb.addEventListener("click", function () { tries = 0; fetchIt(true); });
     paint();
     fetchIt(false);
+    onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchIt(false); });
+    return wrap;
+  }
+
+  // ---- per-subscription model catalog (P0): one group per source. The OpenRouter group IS the existing
+  // `orListing` panel (its tiers, metrics, Add-to-catalog and Set-role), so there is one row renderer, not two;
+  // Claude and Auggie are read-only rows (the catalog you already subscribe to / the one model Auggie keeps).
+  function sourceListing(d, ctx) {
+    var wrap = el("div", "mixactions mixorlist"), top = el("div", "mixrow");
+    var rb = el("button", "mini", "Sync models"), status = el("span", "mixnote"), listBox = el("div", "mixorgroups");
+    top.appendChild(rb); top.appendChild(status);
+    wrap.appendChild(top); wrap.appendChild(listBox);
+    var data = null;
+    function note(t) { listBox.appendChild(el("div", "mixnote", t)); }
+    function infoRow(m) {
+      var row = el("div", "mixorrow"), head = el("div", "mixrow");
+      head.appendChild(el("code", "mixorid", m.id));
+      if (m.name && m.name !== m.id) head.appendChild(el("span", "mixnote", m.name));
+      head.appendChild(chip(m.source));
+      row.appendChild(head);
+      return row;
+    }
+    function paint() {
+      listBox.textContent = "";
+      var j = data || {};
+      if (j.error) { note(j.error); return; }
+      var srcs = (j.sources || []).filter(function (s) { return s.name !== "openrouter"; });
+      srcs.forEach(function (s) {
+        var st = (s && s.listing) || {};
+        var sub = s.label + (st.state && st.state !== "ok" ? " \u2014 " + st.state : "") +
+                  (st.label ? " \u00b7 " + st.label : "");
+        var g = el("details", "mixorgroup"); g.open = true;
+        g.appendChild(el("summary", null, sub));
+        if (st.error) g.appendChild(el("div", "mixnote", st.error));
+        if (st.note) g.appendChild(el("div", "mixnote", st.note));
+        (st.rows || []).forEach(function (m) { g.appendChild(infoRow(m)); });
+        listBox.appendChild(g);
+      });
+      // The OpenRouter group is the full panel (tiers, warm-up, Add to catalog, Set role), appended last.
+      listBox.appendChild(orListing(d, ctx));
+    }
+    function fetchSources(fresh) {
+      rb.disabled = true; status.textContent = "syncing\u2026";
+      fetch("/api/models/sources" + (fresh ? "?fresh=1" : "")).then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || "unavailable" }; }); })
+        .catch(function () { return { error: "couldn't reach the server" }; })
+        .then(function (j) { data = j; status.textContent = ""; rb.disabled = false; paint(); });
+    }
+    rb.addEventListener("click", function () { fetchSources(true); });
+    onModelsMount(wrap, function () { if (wrap.isConnected !== false && ctx.isOpen && ctx.isOpen()) fetchSources(false); });
+    fetchSources(false);
     return wrap;
   }
 
@@ -725,6 +793,7 @@
         var mdata = null, rsel = {}, rowShown = false, wst = {warmed: false};
         function reloadModels() { load(function (d) { mdata = d; paintModels(); }, true); }
         function modelsOpen() { return sec.open && backdrop.isConnected !== false; }
+        onModelsMount(backdrop, function () { if (backdrop.isConnected !== false && modelsOpen() && mdata) reloadModels(); });
         function paintModels() {
           var prev = keepPicks(rsel, {});             // the user's in-progress picks, before the repaint
           mrows.textContent = '';
@@ -815,5 +884,5 @@
     });
   }
 
-  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing };
+  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, modelsChanged: modelsChanged, setStream: setStream, streamOpen: streamOpen };
 })();

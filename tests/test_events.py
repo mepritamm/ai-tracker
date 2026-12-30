@@ -25,8 +25,10 @@ class EventStreamTests(unittest.TestCase):
         os.makedirs(self.auggie)
         self.plans = os.path.join(self.tmp.name, 'plans')
         os.makedirs(self.plans)
+        self.catalog = os.path.join(self.tmp.name, 'catalog')
+        os.makedirs(self.catalog)
         for name, value in {'PROJECTS': self.projects, 'AUGGIE_SESSIONS': self.auggie,
-                            'PLANS': self.plans,
+                            'PLANS': self.plans, 'MODEL_CATALOG_DIR': self.catalog,
                             'AUTH': '', 'FLAGS_FILE': os.path.join(self.tmp.name, 'flags.json'),
                             'NOTES_FILE': os.path.join(self.tmp.name, 'notes.json'),
                             'TITLES_FILE': os.path.join(self.tmp.name, 'titles.json'),
@@ -44,6 +46,8 @@ class EventStreamTests(unittest.TestCase):
             events._version = 0
             events._cfg_version = 0
             events._cfg_stamp = None
+            events._models_version = 0
+            events._catalog_stamp = None
             events._plans_version = 0
             events._tracked.clear()
             events._session_versions.clear()
@@ -99,7 +103,7 @@ class EventStreamTests(unittest.TestCase):
                 data = json.loads(response.readline().decode()[6:])
                 self.assertEqual(response.readline(), b'\n')
                 self.assertLess(time.monotonic() - started, 3, 'stream notification exceeded 3 s')
-                self.assertEqual(set(data), {'list', 'plans', 'artifacts', 'sessions', 'cfg'})
+                self.assertEqual(set(data), {'list', 'models', 'plans', 'artifacts', 'sessions', 'cfg'})
                 if sid is not None:
                     self.assertIn(sid, data['sessions'])
         finally:
@@ -218,6 +222,49 @@ class EventStreamTests(unittest.TestCase):
             self.assertEqual(events._version, 1, 'config.json is part of the list fingerprint')
             self.assertEqual(events._session_versions, {}, 'a config change must not bump any session')
 
+    def test_bump_models_moves_models_counter_not_list(self):
+        before = events._version, events._models_version
+        events.bump_models()
+        self.assertEqual(events._version, before[0])
+        self.assertEqual(events._models_version, before[1] + 1)
+
+    def test_stream_emits_models_only_change_keeping_list(self):
+        events.sweep()                                # seed the list and catalog stamps
+        events._version = 0
+        events._models_version = 0
+        c, response = self.connect()
+        self.assertEqual(response.readline(), b': ping\n')
+        self.assertEqual(response.readline(), b'\n')
+        events.bump_models()                          # a models-only change must not move `list`
+        self.assertEqual(response.readline(), b'event: v\n')
+        data = json.loads(response.readline().decode()[6:])
+        self.assertEqual(response.readline(), b'\n')
+        self.assertEqual(data['models'], 1)
+        self.assertEqual(data['list'], 0)
+
+    def test_sweep_catalog_change_wakes_models_source_once(self):
+        import bob.models
+        events._catalog_stamp = None
+        events.sweep()                                # seed the catalog stamp (empty dir)
+        cc = os.path.join(self.catalog, 'a-cc.json')
+        with open(cc, 'w') as f:
+            f.write('{}')
+        with mock.patch.object(bob.models, 'sources_wake') as wake:
+            events.sweep()
+            wake.assert_called_once_with('catalog')
+            events.sweep()                            # unchanged catalog: no second wake
+            wake.assert_called_once()
+            self.assertEqual(events._version, 0, 'a catalog change must never move the list counter')
+
+    def test_sweep_unchanged_catalog_wakes_nothing(self):
+        import bob.models
+        events._catalog_stamp = None
+        events.sweep()
+        with mock.patch.object(bob.models, 'sources_wake') as wake:
+            events.sweep()
+            events.sweep()
+            wake.assert_not_called()
+
 
 @unittest.skipUnless(shutil.which('node'), 'node is required for the client test')
 class EventClientTests(unittest.TestCase):
@@ -245,7 +292,11 @@ if(intervals.length) throw Error('initial error reset fallback');
 source.onopen();
 if(intervals.slice(-2).join(',')!=='15000,15000') throw Error('open interval');
 calls=[];source.handlers.v({data:'{"list":1,"sessions":["one"]}'});
-if(calls.join(',')!=='emit:events:v,list,detail') throw Error('event fetches');
+if(calls.join(',')!=='emit:events:v') throw Error('first event only establishes the list baseline');
+calls=[];source.handlers.v({data:'{"list":2,"sessions":["two"]}'});
+if(calls.join(',')!=='emit:events:v,list,detail') throw Error('a moved list refetches');
+calls=[];source.handlers.v({data:'{"list":2,"models":1}'});
+if(calls.join(',')!=='emit:events:v') throw Error('a models-only change must not refetch the list');
 source.onerror();
 if(intervals.slice(-2).join(',')!=='1000,5000') throw Error('fallback interval');
 var count=intervals.length;

@@ -2043,17 +2043,16 @@
     return wrap;
   }
 
-  // Config -> Models -> Model catalog. Its body is ExtModels.orListing: everything shown is the server's
-  // (GET /api/models roles/catalog + GET /api/models/openrouter); saves ride the ctx Config passed in.
+  // Config -> Models -> Model catalog. Its body is ExtModels.sourceListing: every model source — your Claude
+  // subscription, your OpenRouter key and Auggie — grouped by source, refreshed together and pushed to the page.
   function renderModelCatalog(payload) {
-    var chrome = buildChrome('model-catalog', 'Model catalog', 'gear', 'OpenRouter', true);
+    var chrome = buildChrome('model-catalog', 'Model catalog', 'gear', 'All sources', true);
     function paint(p) {
       var EM = window.ExtModels;
       chrome.body.innerHTML = '';
       if (!EM || !p || !p.d || !p.ctx) { chrome.body.appendChild(h('p', { class: 'cr-help-note' }, ['The model catalog is not available in this build.'])); return; }
-      chrome.body.appendChild(h('h3', { class: 'cr-serif-h3 mixhead', text: 'OpenRouter' }));
-      chrome.body.appendChild(h('p', { class: 'cr-help-note', text: 'Sync models pulls the model list your OpenRouter key can use. Add to catalog and Set role save your Models settings.' }));
-      chrome.body.appendChild(EM.orListing(p.d, Object.assign({}, p.ctx, { isOpen: function () { return chrome.panel.isConnected; } })));
+      chrome.body.appendChild(h('p', { class: 'cr-help-note', text: 'Sync models pulls every source — your OpenRouter key, your Claude subscription and Auggie — and pushes changes to the page. Add to catalog and Set role save your Models settings.' }));
+      chrome.body.appendChild(EM.sourceListing(p.d, Object.assign({}, p.ctx, { isOpen: function () { return chrome.panel.isConnected; } })));
     }
     paint(payload);
     return { backdrop: chrome.backdrop, panel: chrome.panel, update: paint };

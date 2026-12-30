@@ -824,5 +824,154 @@ class TestSessionFlags(_Resume):
         self.assertNotIn(models.AUTO_MODE_ENV, b)
         self.assertIn(models.AUTO_MODE_ENV + "=claude-haiku-5-5", b)
 
+class TestModelSources(_Base):
+    def _p(self, name, value):
+        p = mock.patch.object(config, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _cat(self, fetched, models_rows, pat=None, successors=None):
+        return {"version": 1, "fetchedAt": fetched, "staleAt": fetched + 3600000,
+                "catalog": {"surface": None, "state": {},
+                            "config": {"id": "cat", "models": models_rows,
+                                       "provider_alias_targets": pat or {},
+                                       "settings_vocabulary": [], "model_successors": successors or {}}}}
+
+    def _ccd(self, fetched, successors):
+        return {"version": 1, "fetchedAt": fetched, "staleAt": fetched + 3600000,
+                "catalog": {"surface": None, "state": {},
+                            "config": {"id": "cat", "models": [], "provider_alias_targets": {},
+                                       "settings_vocabulary": [], "model_successors": successors}}}
+
+    def _write(self, dir_, name, obj):
+        path = os.path.join(dir_, name)
+        with open(path, "w") as f:
+            json.dump(obj, f)
+        return path
+
+    def test_cli_catalog_real_shape_latest_and_gateway(self):
+        d = self._cat(1798628204110,
+                      [{"id": "claude-opus-5-6", "name": "Opus 5.6", "section": "main"},
+                       {"id": "claude-opus-5-5", "name": "Opus 5.5", "section": "overflow"}],
+                      pat={"opus": {"default": "claude-opus-5-6", "per_provider": {"gateway": "claude-opus-5-5"}},
+                           "haiku": {"default": "claude-haiku-5-5"}},
+                      successors={"claude-haiku-4-5": {"model": "claude-haiku-5-5", "moves_sessions": True}})
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        self._write(self.tmp, "aa-bb-cc.json", d)
+        self._write(self.tmp, "aa-bb-ccd.json", self._ccd(1798628204110, {"claude-haiku-4-5": {"model": "claude-haiku-5-5", "api_retired": True}}))
+        cat = models.cli_catalog()
+        self.assertEqual(cat["latest"]["opus"], "claude-opus-5-6")
+        self.assertEqual(cat["gateway"]["opus"], "claude-opus-5-5")
+        self.assertEqual([r["id"] for r in cat["rows"]], ["claude-opus-5-6", "claude-opus-5-5"])
+        self.assertTrue(cat["successors"]["claude-haiku-4-5"]["api_retired"])
+
+    def test_cli_catalog_newest_wins_over_an_older_account_file(self):
+        fresh = self._cat(1798628204110, [{"id": "claude-opus-5-6", "section": "main"}])
+        stale = self._cat(1798628204110 - 48 * 3600000, [{"id": "claude-opus-5-5", "section": "main"}])
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        self._write(self.tmp, "account-a-inst-cc.json", fresh)
+        self._write(self.tmp, "account-b-inst-cc.json", stale)
+        self.assertEqual([r["id"] for r in models.cli_catalog()["rows"]], ["claude-opus-5-6"])
+
+    def test_cli_catalog_refuses_symlink_oversize_and_badges(self):
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        good = self._cat(1798628204110, [{"id": "claude-opus-5-6", "section": "main"}])
+        self._write(self.tmp, "aa-bb-cc.json", good)
+        os.symlink(os.path.join(self.tmp, "aa-bb-cc.json"), os.path.join(self.tmp, "ln-bb-cc.json"))
+        # a VALID catalog >256 KiB and newer: picked only if the size cap is missing (its account would be 'big')
+        big = self._cat(1798628204110 + 1000, [{"id": "claude-opus-5-6", "name": "N" * 300000, "section": "main"}])
+        self._write(self.tmp, "big-bb-cc.json", big)
+        self._write(self.tmp, "aa-bb-cc.badges.json", {"badge": "x"})
+        self._write(self.tmp, "published-floor.json", {"floor": "x"})
+        # The newest regular file still wins, and its name's account prefix is the first segment.
+        self.assertEqual(models.cli_catalog()["account"], "aa")
+
+    def test_model_sources_tags_every_row(self):
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        self._write(self.tmp, "aa-bb-cc.json", self._cat(1798628204110, [{"id": "claude-opus-5-6", "section": "main"}]))
+        aug = os.path.join(self.tmp, "augment")
+        os.makedirs(aug)
+        with open(os.path.join(aug, "settings.json"), "w") as f:
+            json.dump({"model": "claude-sonnet-5-6"}, f)
+        self._p("AUGMENT_DIR", aug)
+        orm = {"state": "ok", "at": 1, "stale": False, "error": "",
+               "models": [{"id": "v/m", "name": "M", "tier": "opus", "id_ok": True, "context": 1,
+                           "max_output": 1, "in_per_m": 1, "out_per_m": 1}]}
+        with mock.patch.object(models.accounts, "openrouter_models", return_value=orm):
+            body = models.model_sources()
+        rows = [r for s in body["sources"] for r in s["listing"].get("rows", [])]
+        self.assertTrue(rows)
+        self.assertTrue(all("source" in r for r in rows))
+        self.assertEqual(sorted({r["source"] for r in rows}), ["auggie", "claude", "openrouter"])
+
+    def test_model_sources_fresh_refreshes_all(self):
+        made = []
+        def mk(name):
+            def listing(fresh):
+                made.append((name, bool(fresh)))
+                return {"state": "ok", "at": 0, "stale": False, "error": "", "rows": []}
+            return models.Source(name, name, lambda: True, listing)
+        with mock.patch.object(models, "SOURCES", (mk("claude"), mk("openrouter"), mk("auggie"))):
+            models.model_sources()
+            self.assertEqual(made, [("claude", False), ("openrouter", False), ("auggie", False)])
+            models.model_sources(True)
+            self.assertEqual(made[-3:], [("claude", True), ("openrouter", True), ("auggie", True)])
+
+    def test_on_listing_done_same_state_bumps_once(self):
+        models._LAST_LISTING_STAMP[0] = None
+        with mock.patch.object(models, "_models_bump") as bump:
+            body = {"state": "ok", "models": [{"id": "v/m"}]}
+            models.on_listing_done(body)
+            models.on_listing_done(body)
+            self.assertEqual(bump.call_count, 1)
+
+    def test_on_listing_done_error_body_never_raises_or_repeats(self):
+        models._LAST_LISTING_STAMP[0] = None
+        with mock.patch.object(models, "_models_bump") as bump:
+            models.on_listing_done({"state": "error", "error": "x"})       # no `models` key
+            models.on_listing_done({"state": "error", "error": "x"})
+            self.assertEqual(bump.call_count, 1)
+
+    def test_cli_catalog_changed_stamp_reparses_and_wakes(self):
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        models._CATALOG_MEMO[0], models._CATALOG_MEMO[1] = None, None
+        d = self._cat(1798628204110, [{"id": "claude-opus-5-6", "section": "main"}])
+        self._write(self.tmp, "aa-bb-cc.json", d)
+        with mock.patch.object(models, "sources_wake") as wake:
+            self.assertEqual(models.cli_catalog()["rows"][0]["id"], "claude-opus-5-6")
+            wake.assert_called_once_with("catalog")
+            self.assertEqual(models.cli_catalog()["rows"][0]["id"], "claude-opus-5-6")   # memo: no re-wake
+            wake.assert_called_once()
+
+    def test_model_sources_thread_no_timeout_and_midpass_wake(self):
+        class RecordingEvent(threading.Event):
+            def __init__(self):
+                super().__init__(); self.waits = []
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                return super().wait(timeout)
+
+        ev = RecordingEvent()
+        passes, done = [], threading.Event()
+        orig_event, orig_pass = models._SOURCES_WAKE, models._sources_pass
+
+        def pass_fn():
+            passes.append(1)
+            if len(passes) == 1:
+                ev.set()                          # a wake during the pass must re-arm for a second
+            else:
+                done.set()
+
+        models._SOURCES_WAKE, models._sources_pass = ev, pass_fn
+        try:
+            th = threading.Thread(target=models._sources_loop, daemon=True)
+            th.start()
+            ev.set()
+            self.assertTrue(done.wait(2), "a wake during a pass must trigger a second pass")
+            self.assertTrue(ev.waits and all(t is None for t in ev.waits), "the thread waits with no timeout")
+        finally:
+            models._SOURCES_WAKE, models._sources_pass = orig_event, orig_pass
+
+
 if __name__ == "__main__":
     unittest.main()

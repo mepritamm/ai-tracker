@@ -801,7 +801,7 @@ class TestConfigModelsSection(unittest.TestCase):
     def test_listing_is_live_and_renders_server_tiers(self):
         a = self.dlg.index("function renderModelCatalog(")
         tail = self.dlg[a:self.dlg.index("\n  }\n", a)] + self.sec[self.sec.index("function saveMix("):]
-        self.assertIn("EM.orListing(p.d,", tail)
+        self.assertIn("EM.sourceListing(p.d,", tail)
         self.assertNotIn("disabled: 'disabled'", tail)
         self.assertNotIn("mixsoon", self.page)
         self.assertIn("/api/models/openrouter", self.mdl)
@@ -828,7 +828,7 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertIn("'model-catalog': renderModelCatalog", self.dlg)
         a = self.dlg.index("function renderModelCatalog(")
         fn = self.dlg[a:self.dlg.index("\n  }\n", a)]
-        for needle in ("EM.orListing(", "'OpenRouter'", "isConnected"):
+        for needle in ("EM.sourceListing(", "isConnected"):
             self.assertIn(needle, fn)
         self.assertIn("Model catalog", self.page)
 
@@ -1483,3 +1483,98 @@ class TestResumeDialogModels(unittest.TestCase):
         self.assertEqual(out["first"]["disabled"], True)
         self.assertEqual(out["after"], {"disabled": False, "n": 2})
         self.assertEqual(out["calls"], 2)
+
+
+_BOOT = r"""
+var cur='one', timer=1, sideTimer=2, eventStreamOpen=false, lastListTick=0, LIST_POLL_MS=5000, LIST_STREAM_POLL_MS=15000;
+var document={visibilityState:'visible',addEventListener:(n,f)=>{globalThis.visibility=f}};
+var localStorage={getItem:()=>JSON.stringify(1000)};
+var calls=[], intervals=[];
+var window={ExtModels:{setStream:function(o){calls.push('stream:'+o);}, modelsChanged:function(n){calls.push('models:'+n);}}};
+function clearInterval(x){};
+function setInterval(f,ms){if(f!==poll && f!==sideTick) throw Error('incorrect timer callback');intervals.push(ms);return intervals.length+2;}
+function poll(){calls.push('detail');}
+function loadSide(){calls.push('list');}
+function sideTick(){loadSide();}
+function emit(name){calls.push('emit:'+name);}
+function EventSource(url){this.url=url;this.handlers={};globalThis.source=this;}
+EventSource.prototype.addEventListener=function(n,f){this.handlers[n]=f;};
+EventSource.prototype.close=function(){this.closed=true};
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestModelPush(unittest.TestCase):
+    """The backend-push seam (P0): the one /api/events listener gates the sidebar/detail on `list` and the model
+    picker on `models`, and the Shared picker refetches only still-connected mounts, with no client poll while the
+    stream is open."""
+
+    def test_boot_v_handler_gates_list_and_models_and_sets_stream(self):
+        with open(os.path.join(_WEB, "ext_cr_boot.js"), encoding="utf-8") as fh:
+            boot = fh.read()
+        section = boot[boot.index("  function readPollMs()"):boot.index("  // track() (app.js)")]
+        script = _BOOT + section + r"""
+if(source.url!=='/api/events') throw Error('wrong URL');
+source.onopen();
+if(calls.join(',')!=='list,detail,stream:true') throw Error('open refetches then sets stream open: '+calls);
+calls=[];
+source.handlers.v({data:'{"list":3,"models":1}'});
+if(calls.join(',')!=='emit:events:v') throw Error('first event only sets baselines: '+calls);
+calls=[];
+source.handlers.v({data:'{"list":4}'});
+if(calls.join(',')!=='emit:events:v,list,detail') throw Error('a list change refetches: '+calls);
+calls=[];
+source.handlers.v({data:'{"list":4,"models":2}'});
+if(calls.join(',')!=='emit:events:v,models:2') throw Error('a models change only pings the picker: '+calls);
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(script)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", "-e", "eval(require('fs').readFileSync(process.argv[1], 'utf8'))", fh.name],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:600])
+
+    def _run_models(self, script):
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_DOM + script)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:600])
+        import json as _json
+        return _json.loads(r.stdout)
+
+    def test_models_changed_refetches_connected_mount_skips_disconnected(self):
+        out = self._run_models(r"""
+(async function () {
+  resp = {state: "ok", host: "h", total: 1, tiers: [{id: "t", label: "T", rule: "r", role: "implementer"}],
+          models: [{id: "v/m", name: "M", tier: "t", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+  var c1 = mkctx({modelsText: function () { return ""; }}), w1 = EM.orListing({wrappers: []}, c1);
+  var c2 = mkctx({modelsText: function () { return ""; }}), w2 = EM.orListing({wrappers: []}, c2);
+  await flush(); await flush();
+  var before = fetches.length;
+  w2.isConnected = false;                       // a repaint that detached since it was created
+  EM.modelsChanged(7);
+  await flush();
+  console.log(JSON.stringify({refetches: fetches.length - before}));
+})();
+""")
+        self.assertEqual(out["refetches"], 1)     # connected mount refetched; the detached one did not
+
+    def test_orlisting_stream_open_skips_retry_poll(self):
+        out = self._run_models(r"""
+(async function () {
+  resp = {state: "ok", host: "h", total: 1, refreshing: true, tiers: [{id: "t", label: "T", rule: "r", role: "implementer"}],
+          models: [{id: "v/m", name: "M", tier: "t", id_ok: true, context: 1, max_output: 1, in_per_m: 1, out_per_m: 1}]};
+  EM.setStream(true);
+  var w1 = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
+  await flush(); await flush();
+  var openPending = Object.keys(timers).length;
+  EM.setStream(false);
+  var w2 = EM.orListing({wrappers: []}, mkctx({modelsText: function () { return ""; }}));
+  await flush(); await flush();
+  var closedPending = Object.keys(timers).length;
+  console.log(JSON.stringify({open: openPending, closed: closedPending}));
+})();
+""")
+        self.assertEqual(out["open"], 0)          # stream open: one fetch, no setTimeout retry
+        self.assertGreaterEqual(out["closed"], 1) # stream closed: the bounded 2 s retry stays
