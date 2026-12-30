@@ -288,6 +288,9 @@ class VisibleNameGuardTests(unittest.TestCase):
         ('"old-index:aitracker/"', "old index item id (rename_sweep.py)"),
         ('for name in ("ai-tracker", "bob"):',
          "uv tool receipt dir names (rename_sweep.py)"),
+        ('if name == "ai-tracker":', "the old uv tool is really named ai-tracker (rename_sweep.py)"),
+        ('cmd = "uv tool uninstall ai-tracker && " + cmd',
+         "copyable command that removes the old uv tool (rename_sweep.py)"),
         # The managed alias fence — renaming it orphans users' yaml blocks.
         ('FENCE_BEGIN = "# >>> ai-tracker aliases (managed; edit in the tracker) >>>"',
          "alias fence begin, on-disk contract (models.py)"),
