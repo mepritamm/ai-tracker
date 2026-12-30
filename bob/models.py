@@ -537,27 +537,24 @@ def resolve_roles(entry, roles, *, saved=False, cmap=None, live=None):
         effective = target
         reason = ""
         if state in ("unroutable", "proxy_stale", "removed"):
-            if state == "removed" and saved:
-                effective = target                     # resume re-applies a removed pick unchanged (the past launch is history)
-            else:
-                fallback = fallback_for(entry, role, target, cmap, health)
-                if fallback:
-                    if saved:
-                        blocking = True
-                        reason = "%s = %s is %s" % (role_label(role), target,
-                                                    "removed from your key" if state == "removed" else state)
-                    else:
-                        effective, reason = fallback, ""
-                        notices.append("%s: %s is %s; using %s." % (role_label(role), target, state, fallback))
+            fallback = fallback_for(entry, role, target, cmap, health)
+            if fallback:
+                if saved:
+                    blocking = True
+                    reason = "%s = %s is %s" % (role_label(role), target,
+                                                "removed from your key" if state == "removed" else state)
                 else:
-                    if saved:
-                        blocking = True
-                        reason = "%s = %s is %s and no same-source fallback exists" % (role_label(role), target, state)
-                    else:
-                        blocking = True
-                        reason = "%s = %s is %s; no healthy %s fallback on this wrapper" % (
-                            role_label(role), target, state, src or "same-source")
-        elif not tier_ok and tier is not None and not _pinned(role, target):
+                    effective, reason = fallback, ""
+                    notices.append("%s: %s is %s; using %s." % (role_label(role), target, state, fallback))
+            else:
+                if saved:
+                    blocking = True
+                    reason = "%s = %s is %s and no same-source fallback exists" % (role_label(role), target, state)
+                else:
+                    blocking = True
+                    reason = "%s = %s is %s; no healthy %s fallback on this wrapper" % (
+                        role_label(role), target, state, src or "same-source")
+        elif not tier_ok and tier is not None:
             fallback = fallback_for(entry, role, target, cmap, health)
             if fallback and not saved:
                 effective, notices = fallback, notices + ["%s: %s is a %s model; using %s." % (
@@ -1746,17 +1743,11 @@ def _default_launch():
             kept[role] = mid                     # removed/alias-blocked: resolve_roles heals it with a notice (or blocks)
             continue
         if (c and c.get("pending")) or st == "pending":
-            if _pinned(role, mid):               # a pinned default still launches while the key's listing loads
-                c = dict(c, pending=False) if c else c
-            else:
-                extra_notices.append("%s: %s is not servable on this wrapper; using the wrapper default." % (role_label(role), mid))
-                continue
+            c = dict(c, pending=False) if c else c   # a pending pick still launches while the listing loads
         if not _serves(entry["kind"], names, mid, c):
             extra_notices.append("%s: %s is not servable on this wrapper; using the wrapper default." % (role_label(role), mid))
             continue
         kept[role] = mid
-    if not kept and entry["kind"] != "plain" and unpicked_blocked_defaults(entry, {}, cmap):
-        return None, None, []                    # a blank role whose wrapper default is blocked: today's launcher
     live = proxy_check_result(entry, wait=2.0) if entry["kind"] == "mix" else None
     res = resolve_roles(entry, kept, saved=False, live=live)
     if res.blocking:
@@ -3543,7 +3534,7 @@ def _role_conflicts(wrappers, cmap):
             tier_ok = tier is None or ROLE_TIER.get(role) in (None, tier)
             h = health.get((w["path"], mid)) or {}
             state = h.get("state")
-            if mid in sv and state not in ("unroutable", "removed", "proxy_stale") and (tier_ok or _pinned(role, mid)):
+            if mid in sv and tier_ok and state not in ("unroutable", "removed", "proxy_stale"):
                 continue
             if mid not in sv:
                 reason = c["blocked_reason"] if c and c.get("blocked") else "not available on %s" % w.get("name", "")

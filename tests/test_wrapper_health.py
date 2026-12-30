@@ -267,10 +267,10 @@ class TestBlocked(_Listed):
         self.assertNotIn("moonshotai/kimi-k3", rc["reviewer"]["choices"])
         self.assertNotIn("vendor/new-model", rc["reviewer"]["choices"])  # unclassified is Supervisor-only
         self.assertIn("claude-fable-5-2", rc["reviewer"]["choices"])
-        # nothing is replaced silently: a launch drops the unservable role and still works
+        # nothing is replaced silently: a launch refuses the unservable role, naming it (decision 3)
         config.MIX_WRAPPER = self.mix
-        argv, _s, mix = models.launch_argv({})
-        self.assertNotIn("reviewer", mix["roles"])
+        with self.assertRaises(models.ModelError):
+            models.launch_argv({})
 
 
 class TestSyncEveryListed(_Listed):

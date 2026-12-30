@@ -85,9 +85,9 @@ class TestModelTiers(_Tiers):
         self.assertNotIn("or-high", by["opus"])
 
     def test_existing_mapping_with_mismatched_tier_stands(self):
-        """A saved default and the wrapper's own default are the user's mapping: offered under that role and never
-        refused for their (capability) tier, while an unmapped cross-tier pick is still refused. A past launch is
-        history: it pins nothing, but Resume still re-applies it."""
+        """A saved default and the wrapper's own default are the user's mapping: offered under that role, but a
+        wrong-tier saved mapping is healed to that role's tier (decision 8), while an unmapped cross-tier pick is
+        still refused. A past launch is history: it pins nothing, but Resume still re-applies it."""
         path, entry = self.mix()
         config.MIX_WRAPPER = path
         config.MIX_ROLES = "reviewer=" + PRO                                         # a deepseek model as Fable-tier
@@ -100,10 +100,12 @@ class TestModelTiers(_Tiers):
             self.assertEqual(w["pinned"]["reviewer"][:2], [PRO, "or-mid"])            # saved default, then the wrapper's
             self.assertIn("or-mid", w["servable_by_role"]["cheap"])
             self.assertNotIn("or-mid", w["servable_by_role"]["opus"])
-            self.assertEqual(models.validate(path, {"reviewer": PRO})[1], {"reviewer": PRO})
+            self.assertEqual(models.validate(path, {"reviewer": PRO})[1], {"reviewer": "or-mid"})   # wrong-tier: healed
             self.assertEqual(models.validate(path, {"reviewer": "or-mid"})[1], {"reviewer": "or-mid"})
-            self.assertFalse([r for r in data["role_conflicts"].get(path, []) if r["role"] == "reviewer"])
-            self.assertEqual(models._default_launch(), (path, {"reviewer": PRO}, []))
+            self.assertTrue([r for r in data["role_conflicts"].get(path, []) if r["role"] == "reviewer"])
+            wrapper, roles, notices = models._default_launch()
+            self.assertEqual((wrapper, roles), (path, {"reviewer": "or-mid"}))
+            self.assertTrue(any("or-mid" in n for n in notices))
             self.assertEqual(models.blocked_new_roles("opus=" + PRO), [])                # a save is a mapping: not refused
             with self.assertRaisesRegex(models.ModelError, "is not an Opus-tier model"):  # mapped as Fable-tier, not Opus-tier
                 models.validate(path, {"opus": PRO})
@@ -323,9 +325,8 @@ class TestKeyOnlyCatalog(_KeyOnly):
             models.validate(path, {"implementer": TERRA})                          # pinned, but removed: refused
         with self.assertRaisesRegex(models.ModelError, "routes to %s" % TERRA):
             models.validate(path, {"opus": "or-terra"})
-        argv = models.resume_argv_for("old")                                      # resume is unchanged
-        self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--resume", "old"])
-        self.assertTrue(any(TERRA in a for a in argv))
+        with self.assertRaisesRegex(models.ModelError, "removed from your key.*or-high"):
+            models.resume_argv_for("old")                                      # resume refuses a removed pick, naming the fallback
 
     def test_never_loaded_offers_no_openrouter_ids(self):
         path, entry = self.mix()
@@ -407,7 +408,7 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertEqual(self.wr(data, "claude")["default_blocked"], {})
         self.assertEqual(data["defaults"]["picker_wrapper"], "claude")           # the picker starts on plain claude
         self.assertEqual(data["defaults"]["wrapper"], path)                      # the saved default is unchanged
-        self.assertEqual(models._default_launch(), (None, None, []))                 # unusable default: today's launcher
+        self.assertEqual(models._default_launch(), (path, {}, []))                 # unusable default: the mix wrapper, no roles
         config.MIX_ROLES = "implementer=" + TERRA
         self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}, []))
         models.record_session("old", path, {}, "")
