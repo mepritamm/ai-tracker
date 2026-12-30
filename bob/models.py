@@ -92,7 +92,7 @@ def display_label(mid, source):
     label = {"claude": "claude subscription", "openrouter": "openrouter",
              "auggie": "augment subscription"}.get(source, source or "")
     name = mid if source == "openrouter" else friendly_name(mid)
-    return "%s - %s" % (name, label)
+    return name if not label else "%s - %s" % (name, label)
 
 
 def role_hint(role, anchors=None, enabled=True):
@@ -243,8 +243,20 @@ def catalog(wrappers=None):
             e = seen.setdefault(mid, {"id": mid, "provider": gateway.gateway_of(mid), "sources": []})
             if src not in e["sources"]:
                 e["sources"].append(src)
-    for m in ANTHROPIC_MODELS:
-        add(m, "builtin")
+    cc = cli_catalog()
+    claude_ids = []
+    if cc is not None:
+        for row in cc.get("rows") or ():
+            claude_ids.append(row["id"])
+        for tier in ("opus", "sonnet", "haiku", "fable"):
+            for d in (cc.get("latest") or {}, cc.get("gateway") or {}):
+                mid = d.get(tier)
+                if mid:
+                    claude_ids.append(mid)
+    else:
+        claude_ids = list(ANTHROPIC_MODELS)
+    for m in claude_ids:
+        add(m, "claude")
     for m in gateway.slots().values():
         add(m, "slots")
     for w in wrappers or ():

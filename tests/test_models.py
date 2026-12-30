@@ -10,7 +10,7 @@ from bob import config, models
 class _Base(unittest.TestCase):
     _KEYS = ("MIX_FILE", "WRAPPER_BIN_DIR", "WRAPPER_CONFIG_ROOT", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES",
              "OPENROUTER_SLOTS_FILE", "OPENROUTER_LAUNCHER", "PROJECTS", "BYPASS_PERMISSIONS",
-             "GATEWAY_SETTINGS_DIR", "AUTO_MODE_TRUST_FILE")
+             "GATEWAY_SETTINGS_DIR", "AUTO_MODE_TRUST_FILE", "MODEL_CATALOG_DIR")
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="models-test-")
@@ -28,6 +28,7 @@ class _Base(unittest.TestCase):
         config.PROJECTS = os.path.join(self.tmp, "projects")
         config.GATEWAY_SETTINGS_DIR = os.path.join(self.tmp, "gateway-settings")
         config.AUTO_MODE_TRUST_FILE = os.path.join(self.tmp, "auto-mode-trust.json")
+        config.MODEL_CATALOG_DIR = self.tmp          # empty: cli_catalog() is a real miss unless a test writes a fixture
         # Legacy fixtures keep the fail-open picker with OpenRouter on; the D2‴ tests (key-only offers, no-key hide)
         # set both explicitly. test_key_listing_required_by_default pins the production default.
         for p in (mock.patch.object(models, "_or_enabled", return_value=True),
@@ -94,7 +95,7 @@ class TestCore(_Base):
         self.assertEqual(cat["moonshotai/kimi-k3"]["provider"], "openrouter")
         self.assertEqual(cat["slot/high"]["sources"], ["slots"])
         self.assertEqual(cat["moonshotai/kimi-k3"]["sources"], ["wrapper:claude-mix"])
-        self.assertEqual(cat["claude-sonnet-5-5"]["sources"], ["builtin", "user"])    # one row, both sources
+        self.assertEqual(cat["claude-sonnet-5-5"]["sources"], ["claude", "user"])    # one row, both sources
 
     def test_mix_roles_validator_and_defaults(self):
         ok, _v = config.VALIDATORS["MIX_ROLES"]("implementer=or-high\nreviewer=\n\n")
@@ -687,7 +688,8 @@ class TestLaunch(_Launch):
     def test_validate_rechecks_only_chosen_path(self):
         with models._SCAN_LOCK:
             models._SCAN["at"] = 0.0                                   # the cache is stale
-        with mock.patch.object(models.os, "scandir", side_effect=AssertionError("directory walk on the launch path")):
+        with mock.patch.object(models.os, "scandir", side_effect=AssertionError("directory walk on the launch path")), \
+             mock.patch.object(models, "cli_catalog", return_value=None):   # catalog() consults the catalog, never a scan
             entry, roles = models.validate(self.mix_path, {"implementer": "or-high"})
         self.assertEqual((entry["name"], roles), ("claude-mix", {"implementer": "or-high"}))
 
@@ -972,6 +974,43 @@ class TestModelSources(_Base):
         finally:
             models._SOURCES_WAKE, models._sources_pass = orig_event, orig_pass
 
+    def test_catalog_sources_claude_ids_from_cli_catalog(self):
+        # The shared seam: catalog() lists the per-subscription Claude ids (rows + latest + gateway), not just the
+        # hard-coded ANTHROPIC_MODELS, so a newer id like claude-opus-5-6 is servable and labelled everywhere.
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        self._write(self.tmp, "aa-bb-cc.json", self._cat(
+            1798628204110,
+            [{"id": "claude-opus-5-6", "name": "Opus 5.6", "section": "main"},
+             {"id": "claude-sonnet-5-6", "name": "Sonnet 5.6", "section": "main"}],
+            pat={"opus": {"default": "claude-opus-5-6", "per_provider": {"gateway": "claude-opus-5-5"}}}))
+        models._CATALOG_MEMO[0], models._CATALOG_MEMO[1] = None, None
+        cat = {c["id"]: c for c in models.catalog([])}
+        self.assertIn("claude-opus-5-6", cat)
+        self.assertIn("claude-sonnet-5-6", cat)
+        self.assertEqual(cat["claude-opus-5-6"]["provider"], "anthropic")
+        self.assertEqual(cat["claude-opus-5-6"]["sources"], ["claude"])
+
+    def test_api_models_lists_and_labels_cli_catalog_ids(self):
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        self._write(self.tmp, "aa-bb-cc.json", self._cat(
+            1798628204110, [{"id": "claude-opus-5-6", "name": "Opus 5.6", "section": "main"}]))
+        models._CATALOG_MEMO[0], models._CATALOG_MEMO[1] = None, None
+        with mock.patch.object(models, "discover", return_value=[]):
+            body = models.api_models()
+        cmap = {c["id"]: c for c in body["catalog"]}
+        self.assertIn("claude-opus-5-6", cmap)
+        self.assertEqual(cmap["claude-opus-5-6"]["label"], "claude opus 5.6 - claude subscription")
+
+    def test_catalog_falls_back_to_anthropic_models_on_miss(self):
+        # A garbled catalog (no fetchedAt) is a real miss: catalog() falls back to the hard-coded ANTHROPIC_MODELS.
+        self._p("MODEL_CATALOG_DIR", self.tmp)
+        self._write(self.tmp, "aa-bb-cc.json", {"not": "a catalog"})
+        models._CATALOG_MEMO[0], models._CATALOG_MEMO[1] = None, None
+        cat = {c["id"]: c for c in models.catalog([])}
+        for m in models.ANTHROPIC_MODELS:
+            self.assertIn(m, cat)
+        self.assertNotIn("claude-opus-5-6", cat)
+
 
 class TestResolutionSeam(_Base):
     """P2: _parse_aliases has_key + catch-all, route_source, claude_version."""
@@ -1065,6 +1104,10 @@ litellm_settings:
         self.assertEqual(models.friendly_name("claude-sonnet-5-6"), "claude sonnet 5.6")
         self.assertEqual(models.friendly_name("amazon/ergo-1.0"), "amazon/ergo-1.0")
 
+    def test_display_label_no_source_has_no_trailing_dash(self):
+        # A model with no source (an unreadable-yaml route_source) must not render a dangling " - ".
+        self.assertEqual(models.display_label("claude-opus-5-6", None), "claude opus 5.6")
+        self.assertEqual(models.display_label("amazon/ergo-1.0", None), "amazon/ergo-1.0")
 
 if __name__ == "__main__":
     unittest.main()
