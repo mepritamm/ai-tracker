@@ -32,7 +32,13 @@ python -m bob --version | --help | --selfcheck
 - **Shared shapes** both providers emit: the session-list dict and the session-detail dict (`meta/todos/files/commands/narration/agents_bg/shells/overview/counts/…`). The SPA renders any source uniformly.
 - **Overridable paths are late-bound via `config.NAME`** (so tests and callers see one source of truth). `store.py`/`providers/*` reference `config.FLAGS_FILE` etc., not a copied import.
 - **App-owned state:** `flags.json`/`titles.json` via `store._load_json`/`_save_json` — read **live**. Both gitignored. Also `last_terms.json` (written by `term_vt.remember_terminals` via `store._update_json`), and `last_login.json` (written by `store.record_login`). Also `folder_rename.json` (0600, gitignored, deliberately not in `_STATE_FILES`, written by `bob/folder_rename.py`), which records the checkout-folder rename; the old checkout path is left as a compat symlink to `bobthebuilder`.
-- **One sanctioned git write:** `term_gate.recreate_worktree()` recreates a removed worktree on a one-click confirm — see the rule-6 exception in `.claude/rules/conventions.md`; nothing else writes to a repo.
+- **Sanctioned repo writes** (each is a rule-6 exception in `.claude/rules/conventions.md`; nothing else writes
+  to a repo): `term_gate.recreate_worktree()` (`git worktree add`, and `prune` when the target is registered
+  but missing, on a one-click confirm); `update.py` (`git fetch` + `git merge --ff-only` on Check for updates /
+  Update and restart); `pending.py` (non-force `git worktree remove`, `git branch -d`, `git worktree prune`);
+  `rename_sweep.py` (`git worktree repair` and `git remote set-url` after the checkout rename); and
+  `folder_rename.py`, which renames the checkout folder itself to `bobthebuilder` and leaves the old path as a
+  symlink.
 - **Liveness:** one constant — `LIVE_WINDOW` (config, default 300s, live-editable; every server consumer reads `config.LIVE_WINDOW` at call time). The SPA's `LIVE` is served by the server — `page.build_page()` substitutes it into `web/app.js` on every page load — never a second literal.
 
 ## The rule that bites everyone

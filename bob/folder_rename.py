@@ -243,15 +243,22 @@ def plan(roots):
         return out
 
     git = os.path.join(real, ".git")
+    # A linked worktree / sub-checkout / temp root is not this install: skip
+    # silently (no ledger, no failing Setup row, no mv command). Only a real
+    # primary checkout gets the refusals below and their manual command.
     if not os.path.isdir(git) or os.path.islink(git):
-        return refuse("not a git checkout")
+        out["reason"] = "not a git checkout"
+        return out
     top = _git_toplevel(real)
     if top is None or os.path.realpath(top) != real:
-        return refuse("not this checkout")
+        out["reason"] = "not this checkout"
+        return out
     if os.sep + ".claude" + os.sep + "worktrees" + os.sep in real + os.sep:
-        return refuse("linked worktree")
+        out["reason"] = "linked worktree"
+        return out
     if _is_temp(real):
-        return refuse("temp root")
+        out["reason"] = "temp root"
+        return out
     for marker in (os.path.join("Library", "Mobile Documents"),
                    os.path.join("Library", "CloudStorage")):
         if real.startswith(os.path.join(roots.home, marker) + os.sep):
@@ -299,19 +306,35 @@ def _record_failure(roots, old, new, reason):
             "failures": failures, "reason": reason}
 
 
-def rename(roots, now=None):
-    """Plan and perform the rename. Never execs. Returns the ledger-like result."""
-    decision = plan(roots)
-    if decision["action"] == "skip":
-        return {"action": "skip", "state": "skipped", "reason": decision["reason"]}
-    if decision["action"] == "refuse":
-        return _refusal(roots, decision["reason"])
-    old = os.path.realpath(roots.repo)
-    parent = os.path.dirname(old)
-    new = os.path.join(parent, TARGET)
-    tmp = os.path.join(parent, ".bobthebuilder-link-%d" % os.getpid())
-    ledger = _load_ledger(roots)
-    failures = int(ledger.get("failures") or 0)
+def _move_project_slugs(roots, old, new, logical_from):
+    """Move the Claude project slug dirs inside the folder rename (H1).
+
+    Runs synchronously after the compat link, before the bind/ledger, so a
+    ``claude`` started at the new path cannot create the new slug first and
+    split the history. The sweep's projects-slug classifier stays as the retry.
+    Never raises: a failure here leaves the sweep to report it.
+    """
+    moved = exists = 0
+    try:
+        from . import rename_sweep
+        moves = rename_sweep.slug_moves(
+            roots.home, roots.uid, [old, logical_from], new)
+        for old_dir, new_dir, action in moves:
+            if action == "exists":
+                exists += 1
+                continue
+            status = rename_sweep.move_slug(old_dir, new_dir, roots.uid)
+            if status == "edited":
+                moved += 1
+            elif status == "kept (exists)":
+                exists += 1
+    except Exception as exc:
+        _log("bob: folder rename: slug move failed: %s" % type(exc).__name__)
+    return moved, exists
+
+
+def _rename_locked(roots, old, new, tmp, failures, now):
+    """The symlink + two renames, the slug moves and the ledger, under the lock."""
     try:
         if os.path.lexists(tmp):
             return _record_failure(roots, old, new, "EEXIST")
@@ -341,27 +364,62 @@ def rename(roots, now=None):
             pass
         return _record_failure(roots, old, new,
                                errno.errorcode.get(exc.errno, type(exc).__name__))
+    logical_from = os.path.abspath(roots.repo)
+    moved, exists = _move_project_slugs(roots, old, new, logical_from)
     data = {"v": 1, "state": "done", "from": old, "to": new,
-            "logical_from": os.path.abspath(roots.repo),
+            "logical_from": logical_from,
             "at": time.time() if now is None else now,
-            "failures": failures, "reason": ""}
+            "failures": failures, "reason": "",
+            "slugs_moved": moved, "slugs_exist": exists}
     _write_ledger(roots, data, repo=new)
     _log("bob: checkout renamed %s -> %s (compat link kept)" % (old, new))
     return {"action": "rename", "state": "done", "from": old, "to": new,
-            "logical_from": data["logical_from"], "failures": failures,
-            "reason": ""}
+            "logical_from": logical_from, "failures": failures,
+            "reason": "", "slugs_moved": moved, "slugs_exist": exists}
 
 
-def _reexec(old, new):
+def rename(roots, now=None):
+    """Plan and perform the rename. Never execs. Returns the ledger-like result."""
+    decision = plan(roots)
+    if decision["action"] == "skip":
+        return {"action": "skip", "state": "skipped", "reason": decision["reason"]}
+    if decision["action"] == "refuse":
+        return _refusal(roots, decision["reason"])
+    old = os.path.realpath(roots.repo)
+    parent = os.path.dirname(old)
+    new = os.path.join(parent, TARGET)
+    tmp = os.path.join(parent, ".bobthebuilder-link-%d" % os.getpid())
+    ledger = _load_ledger(roots)
+    failures = int(ledger.get("failures") or 0)
+    from . import update
+    try:
+        lock = update._pending_lock()
+    except Exception:
+        return _refusal(roots, "pending busy")
+    with lock as got:
+        if not got:
+            return _refusal(roots, "pending busy")
+        return _rename_locked(roots, old, new, tmp, failures, now)
+
+
+def _reexec(old, new, logical_from=None):
     """Map argv + PYTHONPATH from the old path to the new one and exec in place."""
+    olds = [old]
+    if logical_from and logical_from != old:
+        olds.append(logical_from)
+
+    def mapped(value):
+        for source in olds:
+            value = _mapped(value, source, new)
+        return value
+
     argv = list(getattr(sys, "orig_argv", None)
                 or [sys.executable, "-m", "bob", *sys.argv[1:]])
-    argv = [_mapped(a, old, new) for a in argv]
+    argv = [mapped(a) for a in argv]
     pythonpath = os.environ.get("PYTHONPATH")
     if pythonpath:
         os.environ["PYTHONPATH"] = os.pathsep.join(
-            _mapped(p, old, new) for p in pythonpath.split(os.pathsep))
-    os.environ["BOB_FOLDER_RENAMED"] = new
+            mapped(p) for p in pythonpath.split(os.pathsep))
     try:
         os.chdir(new)
         for stream in (sys.stdout, sys.stderr):
@@ -386,7 +444,8 @@ def run_at_start(service=False):
         if result.get("action") == "refuse":
             _log("bob: folder rename skipped: %s" % result.get("reason"))
         elif result.get("state") == "done":
-            _reexec(result["from"], result["to"])
+            _reexec(result["from"], result["to"],
+                    result.get("logical_from"))
         return result
     except Exception as exc:
         _log("bob: folder rename failed: %s" % type(exc).__name__)
@@ -400,13 +459,18 @@ def status():
         if roots is None:
             return None
         ledger = _load_ledger(roots)
-        state = ledger.get("state") or "skip"
         repo = os.path.realpath(roots.repo)
+        name = os.path.basename(repo)
+        if not ledger and not _has_bob(name):
+            # A linked worktree / sibling checkout / temp root: no ledger,
+            # no failing row, no command (M1).
+            return None
+        state = ledger.get("state") or "skip"
         old = ledger.get("from") or repo
         new = ledger.get("to") or os.path.join(os.path.dirname(repo), TARGET)
         cmd = "mv %s %s && ln -s %s %s" % (
             _shquote(old), _shquote(new), TARGET, _shquote(old))
-        return {"state": state, "from": old, "to": new,
+        return {"state": state, "name": name, "from": old, "to": new,
                 "reason": ledger.get("reason") or "", "command": cmd}
     except Exception:
         return None

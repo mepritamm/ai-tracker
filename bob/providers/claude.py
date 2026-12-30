@@ -34,7 +34,11 @@ def _project_files(pattern="*.jsonl"):
     """
     seen = set()
     out = []
-    for path in glob.glob(os.path.join(config.PROJECTS, "*", pattern)):
+    paths = glob.glob(os.path.join(config.PROJECTS, "*", pattern))
+    # The real directory wins over the old-name symlink, whatever order the
+    # filesystem returns them in.
+    paths.sort(key=lambda p: os.path.islink(os.path.dirname(p)))
+    for path in paths:
         try:
             key = os.path.realpath(path)
         except OSError:

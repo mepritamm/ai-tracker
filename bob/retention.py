@@ -1,12 +1,12 @@
 """Read-only, approximate Claude transcript retention status."""
 import collections
-import glob
 import json
 import os
 import time
 import stat
 import threading
 from . import config
+from .providers.claude import _project_files
 
 MANAGED_SETTINGS = '/Library/Application Support/ClaudeCode/managed-settings.json'
 _SETTINGS_LIMIT = 1024 * 1024
@@ -133,7 +133,7 @@ def claude_retention():
     out.update(oldest=None, at_risk=0, exempt=0, unknown=0, basis='last-write-approx')
     per_cwd = {}
     now = time.time()
-    for path in glob.iglob(os.path.join(config.PROJECTS, '*', '*.jsonl')):
+    for path in _project_files():
         try:
             mtime = os.path.getmtime(path)
         except OSError:

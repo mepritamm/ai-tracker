@@ -423,7 +423,7 @@ class HermeticSweepTests(unittest.TestCase):
 
     def test_clear_old_name_is_edited_with_its_own_backup(self):
         roots = self._roots()
-        original = ("restart the tracker after make serve\n"
+        original = ("restart the tracker service after make serve\n"
                     "restart the Tracker after edits\n"
                     "file it in the issue tracker\n")
         path = self._claude_md(roots, original)
@@ -443,7 +443,7 @@ class HermeticSweepTests(unittest.TestCase):
             rename_sweep.sweep(roots, report)
         self.assertEqual(
             _read(path).decode(),
-            "restart Bob after make serve\n"
+            "restart the Bob service after make serve\n"
             "restart the Tracker after edits\n"
             "file it in the issue tracker\n")
         backups = glob.glob(path + ".bob-name-bak-*")
@@ -466,7 +466,7 @@ class HermeticSweepTests(unittest.TestCase):
 
     def test_old_name_edit_second_sweep_is_a_noop(self):
         roots = self._roots()
-        path = self._claude_md(roots, "open the tracker dashboard\n")
+        path = self._claude_md(roots, "open the tracker dashboard on 8790\n")
         rename_sweep.sweep(roots, rename_sweep.check(roots))
         first = _read(path)
         backups = glob.glob(path + ".bob-name-bak-*")
@@ -480,7 +480,7 @@ class HermeticSweepTests(unittest.TestCase):
 
     def test_restored_old_name_is_not_re_edited(self):
         roots = self._roots()
-        original = "open the tracker dashboard\n"
+        original = "open the tracker dashboard on 8790\n"
         path = self._claude_md(roots, original)
         rename_sweep.sweep(roots, rename_sweep.check(roots))
         self.assertIn("Bob", _read(path).decode())
@@ -496,27 +496,29 @@ class HermeticSweepTests(unittest.TestCase):
 
     def test_token_rail_edit_does_not_block_the_name_rail(self):
         roots = self._roots()
-        path = self._claude_md(roots, "open the tracker dashboard\n")
+        path = self._claude_md(roots, "open the tracker dashboard on 8790\n")
         _write(roots.report_file, json.dumps({"swept": {"edited": {
             path: rename_sweep._sig(path)}}}))
         report = rename_sweep.check(roots)
         self.assertEqual(_find(report, "bare-edit:" + path)["cls"], "edit")
         rename_sweep.sweep(roots, report)
-        self.assertEqual(_read(path).decode(), "open the Bob dashboard\n")
+        self.assertEqual(_read(path).decode(),
+                         "open the Bob dashboard on 8790\n")
 
     def test_tokens_and_old_name_in_one_file_finish_in_one_sweep(self):
         roots = self._roots()
-        original = "tracker-gap\nopen the tracker dashboard\n"
+        original = "tracker-gap\nopen the tracker dashboard on 8790\n"
         path = self._claude_md(roots, original)
         rename_sweep.sweep(roots, rename_sweep.check(roots))
-        self.assertEqual(_read(path).decode(), "bob-gap\nopen the Bob dashboard\n")
+        self.assertEqual(_read(path).decode(),
+                         "bob-gap\nopen the Bob dashboard on 8790\n")
         token_backups = glob.glob(path + ".bob-bak-*")
         name_backups = glob.glob(path + ".bob-name-bak-*")
         self.assertEqual(len(token_backups), 1)
         self.assertEqual(len(name_backups), 1)
         self.assertEqual(_read(token_backups[0]).decode(), original)
         self.assertEqual(_read(name_backups[0]).decode(),
-                         "bob-gap\nopen the tracker dashboard\n")
+                         "bob-gap\nopen the tracker dashboard on 8790\n")
 
     def test_old_name_outside_claude_files_stays_report_only(self):
         roots = self._roots()
@@ -561,12 +563,39 @@ class HermeticSweepTests(unittest.TestCase):
                 fh.write("intruder\n")
             return text.replace("tracker-gap", "bob-gap"), 1
 
-        status, _count, _backup = rename_sweep._safe_rewrite(path, roots, transform)
+        status, _count, backup = rename_sweep._safe_rewrite(path, roots, transform)
         self.assertEqual(status, "changed")
+        self.assertIsNone(backup)
         self.assertIn("intruder", _read(path).decode())
         leftovers = glob.glob(os.path.join(os.path.dirname(path),
                                            ".CLAUDE.md.bob-tmp-*"))
         self.assertEqual(leftovers, [])
+        self.assertEqual(glob.glob(path + ".bob-bak-*"), [])
+
+    def test_changed_since_read_leaves_no_backup_and_next_edit_backs_up_current_bytes(self):
+        roots = self._roots()
+        path = self._claude_md(roots, "v1 tracker-gap\n")
+
+        def racing(text):
+            _write(path, "v2 tracker-gap\nUSER LINE ADDED\n")
+            return text.replace("tracker-gap", "bob-gap"), 1
+
+        status, _count, backup = rename_sweep._safe_rewrite(
+            path, roots, racing, backup_tag="name")
+        self.assertEqual(status, "changed")
+        self.assertIsNone(backup)
+        self.assertEqual(glob.glob(path + ".bob-name-bak-*"), [])
+        status, _count, backup = rename_sweep._safe_rewrite(
+            path, roots,
+            lambda text: (text.replace("tracker-gap", "bob-gap"), 1),
+            backup_tag="name")
+        self.assertEqual(status, "rewritten")
+        backups = glob.glob(path + ".bob-name-bak-*")
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(_read(backups[0]).decode(),
+                         "v2 tracker-gap\nUSER LINE ADDED\n")
+        self.assertEqual(_read(path).decode(),
+                         "v2 bob-gap\nUSER LINE ADDED\n")
 
     def test_shell_profile_exports_only_and_syntax_failure(self):
         roots = self._roots()

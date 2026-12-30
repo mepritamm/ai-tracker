@@ -1010,11 +1010,13 @@ class RenameSweepTests(unittest.TestCase):
     def test_name_plan_classifies_mentions(self):
         plan = rename_sweep._name_plan
         clear = {
-            "restart the tracker after make serve": "restart Bob after make serve",
-            "open the tracker dashboard": "open the Bob dashboard",
-            "The tracker's port is 8790": "Bob's port is 8790",
+            "restart the tracker service after make serve":
+                "restart the Bob service after make serve",
+            "open the tracker dashboard on 8790":
+                "open the Bob dashboard on 8790",
             "AI Session Tracker notes": "Bob notes",
-            "- tracker app keeps state in bob/": "- Bob app keeps state in bob/",
+            "- tracker app keeps state in Bob/":
+                "- Bob app keeps state in Bob/",
         }
         for line, want in clear.items():
             got = plan(line + "\n")
@@ -1022,6 +1024,15 @@ class RenameSweepTests(unittest.TestCase):
             self.assertEqual(got.edit_lines, [1], line)
             self.assertEqual(got.report_lines, [], line)
         reported = [
+            "restart the tracker after make serve",
+            "The tracker's port is 8790",
+            "Jira is the tracker we use, Bob is the dashboard.",
+            "Tracker is our Jira replacement; Bob only reads logs.",
+            "When the tracker flags a bug, tell Bob.",
+            "Ask the tracker team; Bob is unrelated.",
+            "The tracker page in Confluence lists our bugs.",
+            "Use the tracker UI to file issues in Jira.",
+            "The tracker service in our k8s cluster (not Bob).",
             "restart the Tracker after edits",
             "file it in the issue tracker (bob)",
             "a tracker for Bob habits",
@@ -1045,14 +1056,14 @@ class RenameSweepTests(unittest.TestCase):
         self.assertEqual(fenced.new_text, "```\nthe tracker app\n```\n")
         self.assertEqual(fenced.edit_lines, [])
         self.assertEqual(fenced.report_lines, [2])
-        mixed = plan("the tracker app\nrestart the Tracker after edits\n"
+        mixed = plan("the tracker app on 8790\nrestart the Tracker after edits\n"
                      "open the tracker dashboard\n")
         self.assertEqual(mixed.new_text,
-                         "the Bob app\nrestart the Tracker after edits\n"
-                         "open the Bob dashboard\n")
-        self.assertEqual(mixed.edit_lines, [1, 3])
-        self.assertEqual(mixed.report_lines, [2])
-        self.assertEqual(mixed.count, 2)
+                         "the Bob app on 8790\nrestart the Tracker after edits\n"
+                         "open the tracker dashboard\n")
+        self.assertEqual(mixed.edit_lines, [1])
+        self.assertEqual(mixed.report_lines, [2, 3])
+        self.assertEqual(mixed.count, 1)
 
     def test_bare_name_does_not_starve_launch_json(self):
         r = self.roots("user-bare-budget")
@@ -1149,8 +1160,9 @@ class RenameSweepTests(unittest.TestCase):
         write(receipt, "")
         before = _snapshot_path(receipt)
         item = _item(self.check(r), "uv-tool:ai-tracker", "user")
-        self.assertIn("uv tool install --force", item["command"])
-        self.assertIn(r.repo, item["command"])
+        self.assertTrue(item["command"].startswith(
+            "uv tool uninstall ai-tracker && uv tool install --force"))
+        self.assertIn(os.path.realpath(r.repo), item["command"])
         self.assertEqual(_snapshot_path(receipt), before)
 
     def test_user_projects_slug_after_checkout_rename(self):
@@ -1499,6 +1511,65 @@ class RenameSweepTests(unittest.TestCase):
         self.sweep(r, report)
         with open(path) as fh:
             self.assertIn("{not json", fh.read())
+
+    def test_settings_hook_is_not_re_edited_after_user_revert(self):
+        r, old = self._renamed("settings-revert")
+        path = os.path.join(r.home, ".claude", "settings.json")
+        original = json.dumps({"hooks": {"Stop": [{"hooks": [{
+            "command": old + "/hooks/drain-notes.py"}]}]}})
+        write(path, original)
+        report = self.check(r)
+        _item(report, "settings-hook:" + path, "edit")
+        self.sweep(r, report)
+        with open(path) as fh:
+            self.assertIn(r.repo, fh.read())
+        write(path, original)             # the user restores the old path
+        report = self.check(r)
+        item = _item(report, "settings-hook:" + path, "user")
+        self.assertIn("reverted", item["reason"])
+        self.sweep(r, report)
+        with open(path) as fh:
+            self.assertEqual(fh.read(), original)
+
+    def test_claude_json_read_has_its_own_budget(self):
+        r = self.roots("claude-json-budget")
+        write(os.path.join(r.home, ".claude.json"), json.dumps({
+            "projects": {}, "pad": "x" * (3 * 1024 * 1024)}))
+        profile = os.path.join(r.home, ".zshrc")
+        write(profile, "export TRACKER_AUTH=x\n")
+        report = self.check(r)
+        _item(report, "shell-profile:" + profile)
+        self.assertGreaterEqual(r._read_budget[0], 0)
+
+    def test_old_root_report_ignores_new_path_and_sibling_prefix(self):
+        r, old = self._renamed("old-root-prefix")
+        parent = os.path.dirname(r.repo)
+        path = os.path.join(r.home, ".claude", "CLAUDE.md")
+        write(path, "cd %s\nsee %s\n" % (
+            r.repo, os.path.join(parent, "ai-tracker-tests")))
+        report = self.check(r)
+        self.assertFalse([i for i in report["items"]
+                          if i["id"].startswith("old-root:")])
+
+    def test_claude_json_command_copies_worktree_project_keys(self):
+        r, old = self._renamed("claude-json-keys")
+        path = os.path.join(r.home, ".claude.json")
+        wt = old + "/.claude/worktrees/wt"
+        write(path, json.dumps({"projects": {old: {"trust": 1},
+                                              wt: {"trust": 2}}}))
+        report = self.check(r)
+        item = _item(report, "claude-json-projects", "user")
+        body = item["command"].split("python3 - <<'PY'\n", 1)[1].rsplit(
+            "\nPY", 1)[0]
+        with mock.patch.dict(os.environ, {"HOME": r.home}):
+            exec(compile(body, "<claude-json-snippet>", "exec"),
+                 {"__name__": "__main__"})
+        with open(path) as fh:
+            data = json.load(fh)
+        self.assertEqual(data["projects"][r.repo], {"trust": 1})
+        self.assertEqual(data["projects"][r.repo + "/.claude/worktrees/wt"],
+                         {"trust": 2})
+        self.assertEqual(data["projects"][old], {"trust": 1})
 
     def test_remote_target_and_tracked_remote(self):
         r, old = self._renamed("remote")

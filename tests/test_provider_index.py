@@ -1,3 +1,4 @@
+import glob as _glob
 import json
 import os
 import tempfile
@@ -42,19 +43,25 @@ class ProviderIndexTests(unittest.TestCase):
             self.assertFalse(restart)
 
     def test_claude_listing_dedupes_symlinked_project_dirs(self):
-        real = os.path.join(self.root, '-Users-x-ai-tracker')
+        real = os.path.join(self.root, '-Users-x-bobthebuilder')
+        alias = os.path.join(self.root, '-Users-x-ai-tracker')
+        # The old slug sorts before the real name and is a symlink to it, as
+        # the checkout-folder rename leaves it. A plain glob would list the
+        # session twice; the kept path must be the real directory.
+        os.symlink(os.path.basename(real), alias)
         os.makedirs(real)
         path = os.path.join(real, 'session.jsonl')
         with open(path, 'w') as fh:
             fh.write(json.dumps({'type': 'user', 'cwd': '/x/proj',
                                  'message': {'role': 'user', 'content': 'hi'}}) + '\n')
-        # The old slug is a symlink to the real new-name directory, as the
-        # checkout-folder rename leaves it. A plain glob would list it twice.
-        os.symlink(os.path.basename(real),
-                   os.path.join(self.root, '-Users-x-bobthebuilder'))
         p = ClaudeProvider()
-        with mock.patch.object(config, 'PROJECTS', self.root):
-            self.assertEqual(len(p.index_docs()), 1)
+        real_glob = _glob.glob
+        with mock.patch.object(config, 'PROJECTS', self.root), \
+             mock.patch('bob.providers.claude.glob.glob',
+                        lambda pattern, **kw: sorted(real_glob(pattern, **kw))):
+            docs = p.index_docs()
+            self.assertEqual(len(docs), 1)
+            self.assertFalse(os.path.islink(os.path.dirname(docs[0][1])))
             self.assertEqual([r['id'] for r in p.list(limit=10)], ['session'])
             self.assertEqual(len(p.list(limit=10)), 1)
 

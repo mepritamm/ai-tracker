@@ -261,9 +261,13 @@ def checks(now=None):
                 st = fr.status()
                 if st is not None:
                     state = st.get('state')
-                    if state in ('done', 'skip', 'skipped'):
+                    name = st.get('name') or ''
+                    if state == 'done' or 'bob' in name.lower():
                         rows.append(_item('folder-rename', True, 'Checkout folder',
-                                          'The checkout folder is bobthebuilder.', None))
+                                          'The checkout folder is %s.'
+                                          % (name or 'bobthebuilder'), None))
+                    elif state in ('skip', 'skipped'):
+                        pass      # a non-primary checkout: silent (M1)
                     else:
                         row = _item('folder-rename', False, 'Checkout folder',
                                     'The checkout folder could not be renamed: %s.'

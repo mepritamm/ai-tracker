@@ -261,9 +261,82 @@ class VisibleNameGuardTests(unittest.TestCase):
         # Generic English, not the product name.
         ("issue tracker", "generic noun, not the app"),
     ]
-    def _allowed_spans(self, text):
+    # The hyphenated/underscored old name in user-visible text. The boundaries
+    # skip dot- and hyphen-joined forms (.ai-tracker.bak, com.aitracker.*,
+    # ai-tracker-server.log), which are on-disk names, not the product name.
+    OLD_NAME = re.compile(r"(?<![\w.-])(ai-tracker|aitracker)(?![\w-])", re.I)
+    OLD_NAME_ALLOW = [
+        # Legacy on-disk locations the rename/migration code must keep naming.
+        ('os.path.join(os.path.dirname(_HERE), "aitracker")',
+         "legacy package dir (config.py)"),
+        ('add(os.path.join(parent, "ai-tracker"))',
+         "historical checkout dir (folder_rename.py)"),
+        ('("bob", "port"), ("aitracker", "port"), ("dist", "port")',
+         "legacy port-file dir (folder_rename.py)"),
+        ('grand in ("aitracker", "bob")',
+         "legacy gateway-settings dir (models.py)"),
+        ('_HUSKS = ("aitracker/web/vendor", "aitracker/web",',
+         "legacy husk dirs (rename_sweep.py)"),
+        ('"aitracker/providers/__pycache__", "aitracker/providers")',
+         "legacy husk dirs (rename_sweep.py)"),
+        ('os.path.join(os.path.dirname(roots.repo), "ai-tracker",',
+         "legacy checkout path (rename_sweep.py)"),
+        ('"aitracker", "config.json")]',
+         "legacy config path (rename_sweep.py)"),
+        ('paths.append(os.path.join(old, "aitracker", "config.json"))',
+         "legacy config path (rename_sweep.py)"),
+        ('"old-index:aitracker/"', "old index item id (rename_sweep.py)"),
+        ('for name in ("ai-tracker", "bob"):',
+         "uv tool receipt dir names (rename_sweep.py)"),
+        # The managed alias fence — renaming it orphans users' yaml blocks.
+        ('FENCE_BEGIN = "# >>> ai-tracker aliases (managed; edit in the tracker) >>>"',
+         "alias fence begin, on-disk contract (models.py)"),
+        ('FENCE_END = "# <<< ai-tracker aliases <<<"',
+         "alias fence end, on-disk contract (models.py)"),
+        # The legacy queued-note prefix, recognised and never typed.
+        ('LEGACY_LINE_PREFIXES = ("[ai-tracker" " note] ",)',
+         "legacy note prefix, split literal (util.py)"),
+        # The Windows scheduled-task path.
+        ('r"ai-tracker\\pending"', "legacy scheduled-task path (schedule.py)"),
+        # The sweep's own detection patterns: old-name text it exists to find.
+        ('_MODULE_RE = re.compile(r"python[0-9.]*\\s+-m\\s+aitracker\\b")',
+         "old module invocation pattern (rename_sweep.py)"),
+        ('_CMD_RE = re.compile(r"(?:^|[\\s;&|])ai-tracker(?=\\s|$)")',
+         "old command pattern (rename_sweep.py)"),
+        (r'parts.append(r"s/\bpython[0-9.]*\s+-m\s+aitracker\b/python3 -m bob/g")',
+         "old module rewrite command (rename_sweep.py)"),
+        (r'parts.append(r"s/(^|[\s;&|])ai-tracker(?=\s|$)/$1bob/g")',
+         "old command rewrite command (rename_sweep.py)"),
+        ('return "grep -nE \'TRACKER_|aitracker\' %s" % shlex.quote(path)',
+         "report-only grep command (rename_sweep.py)"),
+        ('if re.search(r"(?:^|[/:])ai-tracker(?:\\.git)?/*$", url):',
+         "old remote URL pattern (rename_sweep.py)"),
+        ('return re.sub(r"ai-tracker(?=(?:\\.git)?/*$)", "bobthebuilder", url)',
+         "old remote URL rewrite (rename_sweep.py)"),
+        ('old_name = "ai-tracker" if "ai-tracker" in url else "bob"',
+         "remote old-name label (rename_sweep.py)"),
+        (r'r"ai-tracker|aitracker|\bBob\b|bob-gap|bob-push|bob-add-contributor|"',
+         "name-classifier anchor pattern (rename_sweep.py)"),
+        (r'r"make serve|python3? -m (?:bob|aitracker)|(?<!\d)8787(?!\d)|(?<!\d)8790(?!\d)")',
+         "name-classifier anchor pattern (rename_sweep.py)"),
+        # README / skills: the upgrade section and the name-check wording.
+        ("grep -niwE 'tracker|aitracker'", "bob-gap name-check command"),
+        ("`# >>> ai-tracker aliases`", "bob-gap compatibility literal"),
+        ("`ai-tracker` command alias", "bob-gap compatibility literal"),
+        # Dot/hyphen-joined legacy names the boundaries above already exclude;
+        # listed so the intent survives a regex change.
+        (".ai-tracker.bak", "wrapper backup suffix (on-disk contract)"),
+        ("com.aitracker.", "legacy launchd labels"),
+        (".ai-tracker-pending.lock", "legacy pending lock path"),
+        ("ai-tracker-server.log", "legacy server log name"),
+        ("ai-tracker-pending.log", "legacy pending log name"),
+        ("aitracker-tunnel.log", "legacy tunnel log name"),
+        ("aitracker-cf.log", "legacy tunnel log name"),
+        ("aitracker-preflight-", "legacy preflight temp prefix"),
+    ]
+    def _allowed_spans(self, text, allow=None):
         spans = []
-        for literal, _why in self.ALLOW:
+        for literal, _why in (self.ALLOW if allow is None else allow):
             start = 0
             while True:
                 i = text.find(literal, start)
@@ -282,11 +355,11 @@ class VisibleNameGuardTests(unittest.TestCase):
         return any(not self._covered(m.start(), m.end(), spans)
                    for m in self.BARE.finditer(text))
 
-    def _hits_text(self, text, label, skip_lines=()):
-        spans = self._allowed_spans(text)
+    def _hits_text(self, text, label, skip_lines=(), pattern=None, allow=None):
+        spans = self._allowed_spans(text, allow)
         lines = text.split("\n")
         out = []
-        for m in self.BARE.finditer(text):
+        for m in (self.BARE if pattern is None else pattern).finditer(text):
             if self._covered(m.start(), m.end(), spans):
                 continue
             line = text.count("\n", 0, m.start()) + 1
@@ -295,31 +368,41 @@ class VisibleNameGuardTests(unittest.TestCase):
             out.append("%s:%d %s" % (label, line, lines[line - 1].strip()[:100]))
         return out
 
-    def _file_hits(self, path, label=None):
+    def _old_hits_text(self, text, label, skip_lines=()):
+        return self._hits_text(text, label, skip_lines, self.OLD_NAME, self.OLD_NAME_ALLOW)
+
+    def _file_hits(self, path, label=None, old=False):
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-        return self._hits_text(text, label or os.path.relpath(path, self.ROOT))
+        hit = self._old_hits_text if old else self._hits_text
+        return hit(text, label or os.path.relpath(path, self.ROOT))
 
-    def _web_hits(self):
+    def _web_hits(self, old=False):
         out = []
         web = os.path.join(self.ROOT, "bob", "web")
         for dirpath, _dirs, names in os.walk(web):
             for name in sorted(names):
                 if name.endswith((".js", ".css", ".html")):
-                    out.extend(self._file_hits(os.path.join(dirpath, name)))
+                    out.extend(self._file_hits(os.path.join(dirpath, name), old=old))
         return out
 
-    def _served_hits(self):
+    def _served_hits(self, old=False):
         from bob import deeplink, page
         from bob.server import login_page
+        hit = self._old_hits_text if old else self._hits_text
         out = []
         for label, text in (("page.build_page()", page.build_page()),
                             ("server.login_page()", login_page()),
                             ("deeplink.error_page()", deeplink.error_page("DL-ROUTE"))):
-            out.extend(self._hits_text(text, label))
+            out.extend(hit(text, label))
         return out
 
-    def _py_file_hits(self, path):
+    def _py_scan_tokens(self, path):
+        """(rel, src, [(lineno, text, offset)]) for non-docstring string tokens.
+
+        Python 3.12+ splits f-strings into FSTRING_START/MIDDLE/END, so the
+        visible literal parts arrive as FSTRING_MIDDLE, not STRING.
+        """
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
         rel = os.path.relpath(path, self.ROOT)
@@ -327,7 +410,7 @@ class VisibleNameGuardTests(unittest.TestCase):
             tree = ast.parse(src)
             tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
         except (SyntaxError, tokenize.TokenError):
-            return []
+            return rel, src, []
         doc_lines = set()
         for node in ast.walk(tree):
             if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -341,20 +424,33 @@ class VisibleNameGuardTests(unittest.TestCase):
         for line in src.splitlines(keepends=True):
             offsets.append(pos)
             pos += len(line)
-        spans = self._allowed_spans(src)
+        fstring_middle = getattr(tokenize, "FSTRING_MIDDLE", -1)
         out = []
         for tok in tokens:
-            if tok.type != tokenize.STRING or tok.start[0] in doc_lines:
+            if tok.type == tokenize.STRING:
+                if tok.start[0] in doc_lines:
+                    continue
+            elif tok.type != fstring_middle:
                 continue
             base = offsets[tok.start[0] - 1] + tok.start[1]
-            for m in self.BARE.finditer(tok.string):
+            out.append((tok.start[0], tok.string, base))
+        return rel, src, out
+
+    def _py_file_hits(self, path, old=False):
+        rel, src, tokens = self._py_scan_tokens(path)
+        pattern, allow = (self.OLD_NAME, self.OLD_NAME_ALLOW) if old else (self.BARE, self.ALLOW)
+        spans = self._allowed_spans(src, allow)
+        out = []
+        for lineno, text, base in tokens:
+            for m in pattern.finditer(text):
                 if self._covered(base + m.start(), base + m.end(), spans):
                     continue
-                out.append("%s:%d %s" % (rel, tok.start[0], tok.string[:100]))
+                out.append("%s:%d %s" % (rel, lineno, text[:100]))
         return out
 
-    def _doc_hits(self):
-        out = [self._file_hits(os.path.join(self.ROOT, "bob", "help_content.py"))]
+    def _doc_hits(self, old=False):
+        hit_text = self._old_hits_text if old else self._hits_text
+        out = [self._file_hits(os.path.join(self.ROOT, "bob", "help_content.py"), old=old)]
         readme = os.path.join(self.ROOT, "README.md")
         with open(readme, encoding="utf-8") as fh:
             lines = fh.read().split("\n")
@@ -364,11 +460,11 @@ class VisibleNameGuardTests(unittest.TestCase):
                 inside = line.strip() == "### Upgrading from ai-tracker"
             if inside:
                 skip.add(n)
-        out.append(self._hits_text("\n".join(lines), "README.md", skip))
+        out.append(hit_text("\n".join(lines), "README.md", skip))
         for skill in self.SKILLS:
             path = os.path.join(self.ROOT, ".claude", "skills", skill, "SKILL.md")
             if os.path.isfile(path):
-                out.append(self._file_hits(path))
+                out.append(self._file_hits(path, old=old))
         return [hit for group in out for hit in group]
 
     def hits(self):
@@ -378,6 +474,15 @@ class VisibleNameGuardTests(unittest.TestCase):
                                      recursive=True)):
             out.extend(self._py_file_hits(path))
         out.extend(self._doc_hits())
+        return out
+
+    def old_name_hits(self):
+        out = self._web_hits(old=True)
+        out.extend(self._served_hits(old=True))
+        for path in sorted(glob.glob(os.path.join(self.ROOT, "bob", "**", "*.py"),
+                                     recursive=True)):
+            out.extend(self._py_file_hits(path, old=True))
+        out.extend(self._doc_hits(old=True))
         return out
 
     def test_no_bare_old_name_in_user_visible_text(self):
@@ -401,6 +506,25 @@ class VisibleNameGuardTests(unittest.TestCase):
                      "tracker:session-error", 'bg_parity === "tracker"',
                      'id = "tracker"', "issue tracker", "seq tracker"):
             self.assertFalse(self._bad(kept), kept)
+
+    def test_no_old_name_in_user_visible_text(self):
+        self.assertEqual(self.old_name_hits(), [])
+
+    def test_guard_catches_fstring_and_hyphenated_old_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "planted.py")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write('x = f"open the tracker {1}"\n')
+                fh.write('y = "Open ai-tracker"\n')
+            bare = self._py_file_hits(path)
+            old = self._py_file_hits(path, old=True)
+        self.assertTrue(any("open the tracker" in h for h in bare), bare)
+        self.assertTrue(any("Open ai-tracker" in h for h in old), old)
+        for kept in ('x = ".ai-tracker.bak"', 'x = "com.aitracker.server"',
+                     'FENCE_BEGIN = "# >>> ai-tracker aliases (managed; edit in the tracker) >>>"',
+                     'LEGACY_LINE_PREFIXES = ("[ai-tracker" " note] ",)',
+                     'x = "ai-tracker-server.log"', 'x = "aitracker-tunnel.log"'):
+            self.assertFalse(self._old_hits_text(kept, "kept"), kept)
 
     def test_old_note_prefix_is_only_recognised_never_typed(self):
         old = "[ai-tracker" + " note]"

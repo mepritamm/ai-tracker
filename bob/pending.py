@@ -242,6 +242,8 @@ def build_ctx():
         projs = []
     for proj in projs:
         d = os.path.join(config.PROJECTS, proj)
+        if os.path.islink(d):
+            continue                  # old slug symlink; the real dir is listed
         try:
             files = [f for f in os.listdir(d) if f.endswith(".jsonl")]
         except OSError:
@@ -298,6 +300,8 @@ def session_evidence(full):
         projs = []
     for proj in projs:
         d = os.path.join(config.PROJECTS, proj)
+        if os.path.islink(d):
+            continue                  # old slug symlink; the real dir is listed
         try:
             files = [f for f in os.listdir(d) if f.endswith(".jsonl")]
         except OSError:

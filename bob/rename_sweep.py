@@ -304,8 +304,10 @@ def _backup_bytes(path, roots, data, mode, tag=""):
     """Write `<file>.bob[-<tag>]-bak-<timestamp>` O_EXCL|O_NOFOLLOW, at most 0600.
 
     At most one backup per path and rail: an existing sibling with the same
-    prefix is reused (it holds the pre-edit bytes). Returns the backup
-    basename, or None when it cannot be created.
+    prefix is reused (it holds the pre-edit bytes). Returns
+    ``(basename, created)``; ``created`` says whether this call wrote it, so a
+    caller that does not rewrite can remove exactly its own backup. Returns
+    ``(None, False)`` when it cannot be created.
     """
     directory = os.path.dirname(path) or "."
     stem = os.path.basename(path) + (".bob-%s-bak-" % tag if tag else ".bob-bak-")
@@ -315,22 +317,26 @@ def _backup_bytes(path, roots, data, mode, tag=""):
     except OSError:
         existing = []
     if existing:
-        return existing[0]
+        return existing[0], False
     backup = path + (".bob-%s-bak-" % tag if tag else ".bob-bak-") + \
         time.strftime("%Y%m%dT%H%M%S")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(backup, flags, mode & 0o600)
     except OSError:
-        return None
+        return None, False
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
     except OSError:
-        return None
-    return os.path.basename(backup)
+        try:
+            os.unlink(backup)
+        except OSError:
+            pass
+        return None, False
+    return os.path.basename(backup), True
 
 
 def _backup_file(path, roots):
@@ -344,7 +350,9 @@ def _backup_file(path, roots):
             data = fh.read()
     except OSError:
         return None
-    return _backup_bytes(path, roots, data, stat.S_IMODE(st.st_mode))
+    backup, _created = _backup_bytes(path, roots, data,
+                                      stat.S_IMODE(st.st_mode))
+    return backup
 
 
 def _safe_rewrite(path, roots, transform, check_tmp=None, backup_tag=""):
@@ -380,9 +388,26 @@ def _safe_rewrite(path, roots, transform, check_tmp=None, backup_tag=""):
     if new_data == data:
         return "unchanged", 0, None
     mode = stat.S_IMODE(st.st_mode)
-    backup = _backup_bytes(path, roots, data, mode, backup_tag)
+    backup, backup_created = _backup_bytes(path, roots, data, mode, backup_tag)
     if backup is None:
         return "refused", 0, None
+
+    def drop_backup():
+        # Only a backup written by this call is ours to remove; a reused one
+        # holds the bytes of an earlier successful edit and must stay.
+        if not backup_created:
+            return backup
+        try:
+            os.unlink(os.path.join(os.path.dirname(path), backup))
+        except OSError:
+            pass
+        return None
+
+    def drop_tmp(name):
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
     tmp = os.path.join(os.path.dirname(path),
                        "." + os.path.basename(path) + ".bob-tmp-%d" % os.getpid())
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -392,14 +417,14 @@ def _safe_rewrite(path, roots, transform, check_tmp=None, backup_tag=""):
         tst = _lstat(tmp)
         if not (tst is not None and stat.S_ISREG(tst.st_mode)
                 and tst.st_uid == roots.uid and tst.st_nlink == 1):
-            return "refused", 0, None
+            return "refused", 0, drop_backup()
         try:
             os.unlink(tmp)
             fd = os.open(tmp, flags, mode)
         except OSError:
-            return "refused", 0, None
+            return "refused", 0, drop_backup()
     except OSError:
-        return "refused", 0, None
+        return "refused", 0, drop_backup()
     try:
         os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as fh:
@@ -407,42 +432,26 @@ def _safe_rewrite(path, roots, transform, check_tmp=None, backup_tag=""):
             fh.flush()
             os.fsync(fh.fileno())
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        return "failed", 0, None
+        drop_tmp(tmp)
+        return "failed", 0, drop_backup()
     if check_tmp is not None:
         try:
             ok = check_tmp(tmp)
         except Exception:
             ok = False
         if not ok:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            try:
-                os.unlink(os.path.join(os.path.dirname(path), backup))
-            except OSError:
-                pass
-            return "refused", 0, None
+            drop_tmp(tmp)
+            return "refused", 0, drop_backup()
     now = _lstat(path)
     if now is None or (now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns) != \
             (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns):
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        return "changed", 0, backup
+        drop_tmp(tmp)
+        return "changed", 0, drop_backup()
     try:
         os.replace(tmp, path)
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        return "failed", 0, backup
+        drop_tmp(tmp)
+        return "failed", 0, drop_backup()
     return "rewritten", count, backup
 
 
@@ -1365,8 +1374,9 @@ def _c_git_remote(roots):
 
 # Bare old-name mentions: whole word, any case, never part of a hyphenated or
 # underscored name (ai-tracker, tracker-gap, TRACKER_AUTH, .ai-tracker.bak are
-# handled above or kept on purpose). Report-only: the word may mean someone
-# else's "issue tracker", so these lines are never edited.
+# handled above or kept on purpose). The word may mean someone else's "issue
+# tracker", so a clear edit needs BOTH a following app noun and a Bob anchor on
+# the line; every other mention is report-only.
 _BARE_RE = re.compile(r"(?<![\w-])tracker(?![\w-])", re.I)
 # Kept literals that are not hyphen-joined (stored ids/keys, not prose).
 _BARE_KEPT_RE = re.compile(
@@ -1406,7 +1416,22 @@ _NAME_GENERIC_PREV = frozenset("a an any another my your our this that".split())
 _NAME_ANCHOR_RE = re.compile(
     r"ai-tracker|aitracker|\bBob\b|bob-gap|bob-push|bob-add-contributor|"
     r"make serve|python3? -m (?:bob|aitracker)|(?<!\d)8787(?!\d)|(?<!\d)8790(?!\d)")
+_NAME_NEGATED_RE = re.compile(r"\bnot\s+$", re.I)
 _NAME_PHRASE_RE = re.compile(r"\bAI Session Tracker\b", re.I)
+
+
+def _name_anchor(line):
+    """True when the line names Bob/ai-tracker outside a "not …" negation.
+
+    A line like "The tracker service in our k8s cluster (not Bob)" is about a
+    different tracker; the negation must not become the anchor that makes it
+    editable.
+    """
+    for m in _NAME_ANCHOR_RE.finditer(line):
+        if _NAME_NEGATED_RE.search(line[:m.start()]):
+            continue
+        return True
+    return False
 _NAME_URL_RE = re.compile(r"\w+://\S+")
 _NAME_FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _NAME_FOLLOW_RE = re.compile(r"\s*[:=(\[]")
@@ -1523,19 +1548,19 @@ def _name_plan(text):
                 remaining = True
                 continue
             nxt = _name_next_word(body, e)
-            if nxt not in _NAME_NOUNS and not _NAME_ANCHOR_RE.search(body):
+            # Conjunctive: an app noun follows AND the line names Bob.
+            # Either alone is too weak ("the tracker page in Confluence",
+            # "Jira is the tracker we use, Bob is the dashboard").
+            if nxt not in _NAME_NOUNS or not _name_anchor(body):
                 remaining = True
                 continue
             possessive = body[e:e + 2].lower() == "'s"
             if possessive:
-                if prev == "the" and prev_start is not None:
-                    repls.append((prev_start, e + 2, "Bob's"))
-                else:
-                    repls.append((s, e + 2, "Bob's"))
-            elif prev == "the" and prev_start is not None and nxt not in _NAME_NOUNS:
-                repls.append((prev_start, e, "Bob"))
-            else:
-                repls.append((s, e, "Bob"))
+                # A possessive has no following noun word, so it never gets
+                # here; keep the branch for completeness.
+                remaining = True
+                continue
+            repls.append((s, e, "Bob"))
             count += 1
             edit_lines.add(lineno)
         if repls:
@@ -1662,7 +1687,12 @@ def _c_uv_tool(roots):
         if text and re.search(r"\beditable\b", text):
             editable = True
         cmd = "uv tool install --force %s%s" % (
-            "--editable " if editable else "", shlex.quote(roots.repo))
+            "--editable " if editable else "",
+            shlex.quote(os.path.realpath(roots.repo)))
+        if name == "ai-tracker":
+            # Installing `bob` does not remove the old tool, so the item
+            # would never clear.
+            cmd = "uv tool uninstall ai-tracker && " + cmd
         out.append(_item(
             "uv-tool:" + name, "user",
             "uv tool %s is installed" % name, receipt, command=cmd,
@@ -1674,16 +1704,17 @@ def _slug(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
 
 
-def _project_slug_moves(roots):
-    """[(old_dir, new_dir)] for the old checkout's Claude project slug dirs.
+def slug_moves(home, uid, old_paths, new_real):
+    """[(old_dir, new_dir, action)] for the old checkout's Claude project slugs.
 
-    The real directory must carry the new name; the old name is left as a
-    symlink. A new name that already exists is reported, never merged or
-    overwritten (duplicate session ids break ``--resume``).
+    Pure planning half of the slug move, shared by the synchronous folder
+    rename and the sweep's retry. The real directory must carry the new name;
+    the old name is left as a symlink. A new name that already exists is
+    reported, never merged or overwritten (duplicate session ids break
+    ``--resume``). ``action`` is "move" or "exists".
     """
-    repo = os.path.realpath(roots.repo)
-    new_slug = _slug(repo)
-    base = os.path.join(roots.home, ".claude", "projects")
+    new_slug = _slug(new_real)
+    base = os.path.join(home, ".claude", "projects")
     try:
         names = sorted(os.listdir(base))
     except OSError:
@@ -1691,7 +1722,9 @@ def _project_slug_moves(roots):
     moves = []
     seen = set()
     claimed = set()
-    for old_root in _folder_roots(roots):
+    for old_root in dict.fromkeys(old_paths):
+        if not isinstance(old_root, str) or not old_root:
+            continue
         old_slug = _slug(old_root)
         for name in names:
             if name in seen:
@@ -1700,8 +1733,9 @@ def _project_slug_moves(roots):
                 continue
             old_dir = os.path.join(base, name)
             st = _lstat(old_dir)
-            if st is None or not stat.S_ISDIR(st.st_mode) or os.path.islink(old_dir):
-                continue                      # already a link, or not a directory
+            if (st is None or not stat.S_ISDIR(st.st_mode)
+                    or os.path.islink(old_dir) or st.st_uid != uid):
+                continue                  # already a link, not ours, not a directory
             suffix = name[len(old_slug):]
             new_name = new_slug + suffix
             new_dir = os.path.join(base, new_name)
@@ -1712,6 +1746,54 @@ def _project_slug_moves(roots):
                 claimed.add(new_dir)
             seen.add(name)
     return moves
+
+
+def _project_slug_moves(roots):
+    """Sweep wrapper: slug moves from the ledger's old checkout paths."""
+    return slug_moves(roots.home, roots.uid, _folder_roots(roots),
+                      os.path.realpath(roots.repo))
+
+
+def move_slug(old_dir, new_dir, uid):
+    """Move one project slug dir and leave the old name as a relative symlink.
+
+    Returns "edited", "kept (exists)", "refused" or "failed". Never copies
+    or merges; a failed second rename rolls the directory back.
+    """
+    st = _lstat(old_dir)
+    if (st is None or not stat.S_ISDIR(st.st_mode) or os.path.islink(old_dir)
+            or st.st_uid != uid):
+        return "refused"
+    if os.path.lexists(new_dir):
+        return "kept (exists)"
+    parent = os.path.dirname(old_dir)
+    tmp = os.path.join(parent, ".%s.bob-slug-%d" % (
+        os.path.basename(new_dir), os.getpid()))
+    try:
+        if os.path.lexists(tmp):
+            return "refused"
+        os.symlink(os.path.basename(new_dir), tmp)   # relative, within projects/
+        os.rename(old_dir, new_dir)
+    except OSError:
+        try:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed"
+    try:
+        os.rename(tmp, old_dir)
+    except OSError:
+        try:
+            os.rename(new_dir, old_dir)             # roll back the move
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return "failed"
+    return "edited"
 
 
 @_classifier("projects-slug")
@@ -1741,40 +1823,10 @@ def _a_projects_slug(roots, item, ctx):
     old_dir, new_dir = fix.get("old"), fix.get("new")
     if not old_dir or not new_dir:
         return "skipped (no action)", 0, 0
-    st = _lstat(old_dir)
-    if (st is None or not stat.S_ISDIR(st.st_mode) or os.path.islink(old_dir)
-            or st.st_uid != roots.uid):
-        return "refused", 0, 0
-    if os.path.lexists(new_dir):
-        return "kept (exists)", 0, 0
-    parent = os.path.dirname(old_dir)
-    tmp = os.path.join(parent, ".%s.bob-slug-%d" % (
-        os.path.basename(new_dir), os.getpid()))
-    try:
-        if os.path.lexists(tmp):
-            return "refused", 0, 0
-        os.symlink(os.path.basename(new_dir), tmp)   # relative, within projects/
-        os.rename(old_dir, new_dir)
-    except OSError:
-        try:
-            if os.path.lexists(tmp):
-                os.unlink(tmp)
-        except OSError:
-            pass
-        return "failed", 0, 0
-    try:
-        os.rename(tmp, old_dir)
-    except OSError:
-        try:
-            os.rename(new_dir, old_dir)             # roll back the move
-        except OSError:
-            pass
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        return "failed", 0, 0
-    return "edited", 0, 1
+    status = move_slug(old_dir, new_dir, roots.uid)
+    if status == "edited":
+        return "edited", 0, 1
+    return status, 0, 0
 
 
 def _old_git_path(text, old_roots):
@@ -1867,6 +1919,7 @@ def _c_settings_hook(roots):
     if not old_roots:
         return []
     out = []
+    edited = _edited_paths(roots)
     for path in _settings_hook_paths(roots):
         text = _read_text_once(path, roots)
         if text is None:
@@ -1881,11 +1934,14 @@ def _c_settings_hook(roots):
         cmd = "sed -i '' %s %s" % (
             " ".join("-e 's#%s#%s/hooks/drain-notes.py#g'" % (n, roots.repo)
                      for n in needles), shlex.quote(path))
+        was_edited = path in edited
         out.append(_item(
-            "settings-hook:" + path, "edit",
+            "settings-hook:" + path, "user" if was_edited else "edit",
             "the drain-notes hook names the old checkout", path,
             command=cmd, fix={"old": old_roots, "new": roots.repo},
-            sig=_sig(path), reason="the checkout folder was renamed"))
+            sig=None if was_edited else _sig(path),
+            reason=("you reverted this; repoint it by hand if you want"
+                    if was_edited else "the checkout folder was renamed")))
     return out
 
 
@@ -1923,6 +1979,15 @@ def _a_settings_hook(roots, item, ctx):
     return status, 0, 0
 
 
+def _old_path_hit(line, old):
+    """True when `old` appears as a whole path component, not a substring.
+
+    `<parent>/bob` must not match `<parent>/bobthebuilder`, nor
+    `<parent>/ai-tracker` match `<parent>/ai-tracker-tests`.
+    """
+    return re.search(re.escape(old) + r"(?=/|$|[\s'\"` )\]:;,])", line) is not None
+
+
 @_classifier("old-root")
 def _c_old_root(roots):
     """Report-only: lines in the user's own files naming the old checkout path."""
@@ -1936,7 +2001,7 @@ def _c_old_root(roots):
             continue
         for n, line in enumerate(text.splitlines(), 1):
             for old in old_roots:
-                if old + "/" not in line and old not in line:
+                if not _old_path_hit(line, old):
                     continue
                 cmd = "perl -pi.bob-bak -e 's#%s/#%s/#g' %s" % (
                     old, roots.repo, shlex.quote(path))
@@ -1957,7 +2022,9 @@ def _c_claude_json_projects(roots):
     if not old_roots:
         return []
     path = os.path.join(roots.home, ".claude.json")
-    text = _read_text(path, _budget(roots), 8 * 1024 * 1024, follow=True)
+    # Own budget: an 8 MiB .claude.json must not starve the shared 2 MiB
+    # run budget the other classifiers read from.
+    text = _read_text(path, [8 * 1024 * 1024], 8 * 1024 * 1024, follow=True)
     if text is None:
         return []
     try:
@@ -1975,14 +2042,17 @@ def _c_claude_json_projects(roots):
         "cp -p ~/.claude.json ~/.claude.json.bob-bak && python3 - <<'PY'\n"
         "import json, os\n"
         "p = os.path.expanduser(\"~/.claude.json\")\n"
-        "t = open(p).read()\n"
+        "d = json.load(open(p))\n"
+        "pr = d.get(\"projects\", {})\n"
         "for o, n in %r:\n"
-        "    t = t.replace(json.dumps(o), json.dumps(n))\n"
-        "json.loads(t)\n"
+        "    for k in list(pr):\n"
+        "        if k == o or k.startswith(o + \"/\"):\n"
+        "            pr.setdefault(n + k[len(o):], pr[k])\n"
+        "json.loads(json.dumps(d))\n"
         "tmp = p + \".bobtmp\"\n"
         "fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n"
         "with os.fdopen(fd, \"w\") as f:\n"
-        "    f.write(t)\n"
+        "    json.dump(d, f)\n"
         "os.replace(tmp, p)\n"
         "PY" % (pairs,))
     return [_item("claude-json-projects", "user",

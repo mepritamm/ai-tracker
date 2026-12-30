@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest import mock
 
-from bob import health, server
+from bob import health, retention, server
 from tests.test_tunnel import _ServerCase, _get
 
 
@@ -111,6 +111,33 @@ class HealthChecks(unittest.TestCase):
              mock.patch.object(health.tindex, 'status', return_value={'state': 'idle'}):
             rows = {x['id']: x for x in health.checks(100)}
             self.assertTrue(rows['folder-rename']['ok'])
+
+    def test_folder_rename_row_uses_the_real_basename_and_skips_silently(self):
+        def row_for(status):
+            health._CACHE = {'at': 0, 'value': None}
+            fake = types.SimpleNamespace(status=lambda: status)
+            with mock.patch.dict('sys.modules', {'bob.folder_rename': fake,
+                                                 'bob.agent_cli': None,
+                                                 'bob.models': None,
+                                                 'bob.usage_acc': None}), \
+                 mock.patch.object(health, '_hook', return_value=True), \
+                 mock.patch.object(health.gateway, 'claude_auth_cached',
+                                   return_value=None), \
+                 mock.patch.object(health.accounts, 'openrouter_peek',
+                                   return_value={'key_set': True}), \
+                 mock.patch.object(health.tindex, 'status',
+                                   return_value={'state': 'idle'}):
+                return {x['id']: x for x in health.checks(100)}.get('folder-rename')
+
+        row = row_for({'state': 'skip', 'name': 'bob'})
+        self.assertTrue(row['ok'])
+        self.assertEqual(row['detail'], 'The checkout folder is bob.')
+        self.assertIsNone(row_for({'state': 'skip', 'name': 'ai-tracker'}))
+        self.assertIsNone(row_for({'state': 'skipped', 'name': 'ai-tracker'}))
+        row = row_for({'state': 'done', 'name': 'bobthebuilder'})
+        self.assertTrue(row['ok'])
+        self.assertEqual(row['detail'],
+                         'The checkout folder is bobthebuilder.')
 
     def test_empty_caches_are_not_checked(self):
         with mock.patch.dict('sys.modules', {'bob.agent_cli': None, 'bob.models': None}), \
@@ -322,6 +349,28 @@ class HealthChecks(unittest.TestCase):
             row = next(x for x in health.checks(101) if x['id'] == 'retention')
             self.assertIs(row['ok'], False)
             self.assertIn('3 sessions at risk', row['detail'])
+
+    def test_retention_counts_a_symlinked_project_slug_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            real = os.path.join(root, '-Users-x-bobthebuilder')
+            os.makedirs(real)
+            path = os.path.join(real, 'session.jsonl')
+            with open(path, 'w') as fh:
+                fh.write('{}\n')
+            old = time.time() - 100 * 86400
+            os.utime(path, (old, old))
+            # The old slug sorts first but is only a symlink to the real dir.
+            os.symlink(os.path.basename(real),
+                       os.path.join(root, '-Users-x-ai-tracker'))
+            settings = {'days': 30, 'desktop_days': 0,
+                        'days_source': 'default'}
+            with mock.patch.object(retention.config, 'PROJECTS', root), \
+                 mock.patch.object(retention, 'resolve_settings',
+                                   return_value=settings), \
+                 mock.patch.object(retention, '_identity',
+                                   return_value=('cli', '/x/proj')):
+                out = retention.claude_retention()
+            self.assertEqual(out['at_risk'], 1)
 
     def test_healthy_and_unknown_are_not_failures(self):
         health.note_service({'supported': True, 'installed': True, 'error': ''})

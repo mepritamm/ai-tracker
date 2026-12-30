@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from bob import schedule
+from bob import pending, schedule
 
 # captured at import, before HOME is patched: the REAL LaunchAgents dir
 LA = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
@@ -238,6 +238,30 @@ class AutoInstallTest(ScheduleTest):
         def boom(*a, **k):
             raise OSError("nope")
         self.assertEqual(schedule.autoinstall_once(boom)["action"], "failed")
+
+
+class PendingProjectWalkTests(unittest.TestCase):
+    def test_session_evidence_skips_symlinked_project_dirs(self):
+        with tempfile.TemporaryDirectory() as root:
+            real = os.path.join(root, "-Users-x-bobthebuilder")
+            os.makedirs(real)
+            with open(os.path.join(real, "s.jsonl"), "w") as fh:
+                fh.write("{}\n")
+            alias = os.path.join(root, "-Users-x-ai-tracker")
+            os.symlink(os.path.basename(real), alias)
+            calls = []
+            real_listdir = os.listdir
+
+            def spy(path):
+                calls.append(path)
+                return real_listdir(path)
+
+            with mock.patch.object(pending.config, "PROJECTS", root), \
+                 mock.patch.object(pending.os, "listdir", side_effect=spy), \
+                 mock.patch.object(pending, "other_sessions", return_value=[]):
+                pending.session_evidence(False)
+            self.assertIn(real, calls)
+            self.assertNotIn(alias, calls)
 
 
 if __name__ == "__main__":
