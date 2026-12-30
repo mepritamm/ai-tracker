@@ -98,6 +98,36 @@ class TestModelPickerPage(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
     @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_models_changed_listener_bound_once_not_per_render(self):
+        # B2 HIGH: the bob:models:changed listener must be bound ONCE at module scope, never re-registered inside
+        # modelsSection() (which re-runs on every render -> exponential leak). Load the module with a counting
+        # document.addEventListener and assert exactly one registration; then assert the render path (modelsSection)
+        # no longer registers it, so re-rendering the section can never grow the count.
+        script = r'''
+        global.window = {};
+        global._regs = [];
+        global.document = {
+          createElement: function () { throw new Error('no DOM at load'); },
+          addEventListener: function (n, f) { global._regs.push(n); }
+        };
+        eval(require('fs').readFileSync(process.argv[1], 'utf8'));
+        var count = global._regs.filter(function (n) { return n === 'bob:models:changed'; }).length;
+        var src = require('fs').readFileSync(process.argv[1], 'utf8');
+        var a = src.indexOf('function modelsSection() {');
+        var b = src.indexOf('function renderSection() {', a);
+        var body = src.slice(a, b);
+        var inSection = body.indexOf("addEventListener('bob:models:changed'") >= 0
+                     || body.indexOf('addEventListener("bob:models:changed"') >= 0;
+        console.log(JSON.stringify({count: count, inSection: inSection}));
+        '''
+        r = subprocess.run(["node", "-e", script, os.path.join(_WEB, "ext_cr_dialogs.js")],
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[:600])
+        out = json.loads(r.stdout)
+        self.assertEqual(out["count"], 1)          # bound once, at module scope
+        self.assertFalse(out["inSection"])         # the render path never re-registers it
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
     def test_every_web_js_and_the_baked_script_parse(self):
         for n in sorted(os.listdir(_WEB)):
             if n.endswith(".js"):

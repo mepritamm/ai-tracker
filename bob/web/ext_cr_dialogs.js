@@ -32,6 +32,16 @@
   var _stack = [];        // [{name, el, backdrop, opener, trapCleanup, onClose}]
   var _idSeq = 0;
   var _cfgChannel = null;
+  // A models push (alias sync, a listing change, an auto-applied role, a revert) re-renders the Models section, so
+  // the banner and the role defaults stay current without a client poll. The listener is bound ONCE here at module
+  // scope and calls the repaint pointer `modelsSection()` sets — never re-registered per render (the old per-render
+  // registration leaked exponentially: every dispatch doubled the listener count, each doing a full DOM rebuild).
+  var _modelsRepaint = null;
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('bob:models:changed', function () {
+      if (typeof _modelsRepaint === 'function') _modelsRepaint();
+    });
+  }
   // The Config section names are UI structure (not server policy); the deep-link
   // router reads this one list to validate /config/<Section> instead of keeping
   // a second copy that could drift.
@@ -2442,8 +2452,9 @@
       }
       var repaint = function () { mdlData = null; if (active === 'Models') renderSection(); };
       // a models push (alias sync, a listing change, an auto-applied role, a revert) re-renders the section, so the
-      // banner and the role defaults stay current without a client poll.
-      if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('bob:models:changed', function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } });
+      // banner and the role defaults stay current without a client poll. The listener itself is bound once at module
+      // scope; here we only (re)point it at this render's repaint, so re-rendering never re-registers it.
+      _modelsRepaint = function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } };
       sec('Wrappers', 'Launchers the scan found. Sync models publishes the catalog into a wrapper’s alias block.');
       var wrapEl = EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); });
       if (wrapEl && wrapEl.setAttribute) {

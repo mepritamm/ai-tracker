@@ -1714,8 +1714,9 @@ def resume_defaults(info, sid):
 
 def _default_launch():
     """(wrapper, roles, notices) from config.MIX_WRAPPER/MIX_ROLES for a launch that named neither, else
-    (None, None, []). PLAIN with no roles is today's launcher. A configured default the wrapper cannot serve (or that
-    is blocked) is dropped, never fatal; a servable role whose id is unhealthy takes its same-source fallback with a
+    (None, None, []). PLAIN with no roles is today's launcher. A configured default the wrapper cannot serve is
+    dropped with a notice, never fatal; a blocked/removed default takes its same-source fallback with a notice, and
+    refuses when no fallback exists; a servable role whose id is unhealthy takes its same-source fallback with a
     notice; a broken role with no fallback refuses, naming it."""
     wrapper = default_wrapper(_cached())
     if not wrapper:
@@ -3877,17 +3878,21 @@ def apply_upgrades():
         health = model_health(cmap)
         saved = role_defaults()
         pinned = _up_pinned_pairs()
-        entries = wrappers
+        dw = default_wrapper(wrappers)          # the configured MIX_WRAPPER entry (PLAIN, a scanned path, or "")
+        entries = [plain_entry()] + wrappers
         changed = False
         out_roles = dict(saved)
         for w in entries:
             entry = wrapper_entry(w["path"]) or w if w["path"] != PLAIN else w
             if entry.get("kind") not in ("mix", "or-lib", "plain"):
                 continue
+            configured = entry["path"] == dw
             own = entry.get("role_defaults") or {}
             for role in entry.get("pickable", ()):
-                cur = saved.get(role) or own.get(role) or ""
+                cur = (saved.get(role) if configured else "") or own.get(role) or ""
                 if not cur or (role, cur) in pinned:
+                    continue
+                if entry.get("kind") == "plain" and not cur.startswith("claude-"):
                     continue
                 src = route_source(entry, cur)
                 if not src:
@@ -3909,7 +3914,7 @@ def apply_upgrades():
                     continue
                 if _up_record(entry, kind, role, src, cur, target, reason):
                     changed = True
-                if role in saved:
+                if configured and role in saved:
                     out_roles[role] = target
         if out_roles != saved:
             _rewrite_mix_roles("".join("%s=%s\n" % (r, m) for r, m in out_roles.items()))

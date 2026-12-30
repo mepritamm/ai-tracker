@@ -711,6 +711,7 @@ class TestAutoApply(_Base):
         bumps = []
         pats = (mock.patch.object(models, "_cached", return_value=[entry]),
                 mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "default_wrapper", return_value="/x/claude-mix"),
                 mock.patch.object(models, "plain_entry", return_value={"path": models.PLAIN, "kind": "plain",
                                                                        "pickable": [], "role_defaults": {},
                                                                        "aliases": [], "catch_all": None, "config_dir": None}),
@@ -748,6 +749,7 @@ class TestAutoApply(_Base):
         bump_mock = bump.start(); self.addCleanup(bump.stop)
         for pt in (mock.patch.object(models, "_cached", return_value=[entry]),
                    mock.patch.object(models, "wrapper_entry", return_value=None),
+                   mock.patch.object(models, "default_wrapper", return_value="/x/claude-mix"),
                    mock.patch.object(models, "plain_entry", return_value={"path": models.PLAIN, "kind": "plain",
                                                                           "pickable": [], "role_defaults": {},
                                                                           "aliases": [], "catch_all": None, "config_dir": None}),
@@ -774,6 +776,7 @@ class TestAutoApply(_Base):
         bumps = []
         pats = (mock.patch.object(models, "_cached", return_value=[entry]),
                 mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "default_wrapper", return_value="/x/claude-mix"),
                 mock.patch.object(models, "model_health", return_value={}),
                 mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
                 mock.patch.object(models, "fallback_for", side_effect=fb),
@@ -790,6 +793,87 @@ class TestAutoApply(_Base):
         st = models.upgrade_state()
         self.assertFalse([i for i in st["items"] if i.get("scope") == models.PLAIN])   # never a plain heal
         self.assertEqual(config.MIX_ROLES, "implementer=vendor/sonnet-model\n")        # the OpenRouter id, not claude-sonnet-5-6
+
+    def test_apply_upgrades_still_upgrades_plain_claude_roles(self):
+        # plain claude (MIX_WRAPPER=claude) must still upgrade a saved Claude id within its own source; the C-MED
+        # fix dropped plain entirely, which also dropped plain's legitimate claude->claude upgrades.
+        def seed(d):
+            d["upgrades"] = {"seq": 0, "seen": 0, "items": []}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        bumps = []
+        pats = (mock.patch.object(models, "_cached", return_value=[]),
+                mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "default_wrapper", return_value=models.PLAIN),
+                mock.patch.object(models, "model_health", return_value={}),
+                mock.patch.object(models, "role_defaults", return_value={"main": "claude-opus-5-5"}),
+                mock.patch.object(models, "newest_for", return_value="claude-opus-5-6"),
+                mock.patch.object(models, "_models_bump", side_effect=lambda r: bumps.append(r)))
+        for pt in pats:
+            pt.start(); self.addCleanup(pt.stop)
+        models.apply_upgrades()
+        self.assertEqual(bumps, ["apply"])
+        self.assertEqual(config.MIX_ROLES, "main=claude-opus-5-6\n")
+
+    def test_apply_upgrades_plain_never_rewrites_non_claude_id(self):
+        # plain claude must never touch a non-claude id: an OpenRouter id is healed on its own wrapper, never
+        # substituted for a Claude id through the plain pseudo-wrapper (the C-MED cross-source heal).
+        def seed(d):
+            d["upgrades"] = {"seq": 0, "seen": 0, "items": []}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        bumps = []
+        pats = (mock.patch.object(models, "_cached", return_value=[]),
+                mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "default_wrapper", return_value=models.PLAIN),
+                mock.patch.object(models, "model_health", return_value={}),
+                mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
+                mock.patch.object(models, "fallback_for", return_value="claude-sonnet-5-6"),
+                mock.patch.object(models, "tier_of",
+                                  side_effect=lambda mid, or_tiers=None: {"amazon/ergo-1.0": "haiku",
+                                                                          "claude-sonnet-5-6": "sonnet"}.get(mid)),
+                mock.patch.object(models, "_models_bump", side_effect=lambda r: bumps.append(r)))
+        for pt in pats:
+            pt.start(); self.addCleanup(pt.stop)
+        models.apply_upgrades()
+        self.assertEqual(bumps, [])                 # nothing applied
+        self.assertEqual(config.MIX_ROLES, "")      # MIX_ROLES untouched (never rewritten to a Claude id)
+
+    def test_apply_upgrades_non_configured_wrapper_never_rewrites_mix_roles(self):
+        # MIX_ROLES is healed/upgraded only against the configured MIX_WRAPPER entry; a second, non-configured
+        # Claude-only mix wrapper must never rewrite MIX_ROLES (its catch-all would misclassify an OpenRouter id
+        # as claude and substitute a Claude id).
+        def seed(d):
+            d["upgrades"] = {"seq": 0, "seen": 0, "items": []}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        configured = self._mix_entry()   # /x/claude-mix, catch_all openrouter
+        other = {"path": "/x/claude-only", "name": "claude-only", "kind": "mix", "pickable": ["implementer"],
+                 "role_defaults": {}, "aliases": [], "catch_all": {"route": "claude"},
+                 "config_dir": "/x/cfg2", "port": 4011}
+
+        def fb(entry, role, bad_id, cmap, health=None):
+            return "claude-sonnet-5-6" if entry.get("path") == "/x/claude-only" else "vendor/sonnet-model"
+        bumps = []
+        pats = (mock.patch.object(models, "_cached", return_value=[configured, other]),
+                mock.patch.object(models, "wrapper_entry", return_value=None),
+                mock.patch.object(models, "default_wrapper", return_value="/x/claude-mix"),
+                mock.patch.object(models, "model_health", return_value={}),
+                mock.patch.object(models, "role_defaults", return_value={"implementer": "amazon/ergo-1.0"}),
+                mock.patch.object(models, "fallback_for", side_effect=fb),
+                mock.patch.object(models, "tier_of",
+                                  side_effect=lambda mid, or_tiers=None: {"amazon/ergo-1.0": "haiku",
+                                                                          "vendor/sonnet-model": "sonnet",
+                                                                          "claude-sonnet-5-6": "sonnet"}.get(mid)),
+                mock.patch.object(models, "_explicit_name", return_value=True),
+                mock.patch.object(models, "proxy_status", return_value={"running": True, "aliases_pending": False}),
+                mock.patch.object(models, "_models_bump", side_effect=lambda r: bumps.append(r)))
+        for pt in pats:
+            pt.start(); self.addCleanup(pt.stop)
+        models.apply_upgrades()
+        self.assertEqual(config.MIX_ROLES, "implementer=vendor/sonnet-model\n")
+        st = models.upgrade_state()
+        self.assertFalse([i for i in st["items"] if i.get("scope") == "/x/claude-only"])
 
     def test_first_bad_error_reverts_marks_failed_and_pins(self):
         def seed(d):
