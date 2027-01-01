@@ -126,8 +126,8 @@ class LoadOrderTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("bundle_under_test", path)
         bundle = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bundle)
-        self.assertEqual(tuple(bundle.SHARED_CSS), ("tokens.css", "ui.css", "shared.css"))
-        self.assertEqual(tuple(bundle.SHARED_JS), ("ui.js", "shared.js"))
+        self.assertEqual(tuple(bundle.SHARED_CSS), ("tokens.css", "ui.css", "shared.css", "session_search.css"))
+        self.assertEqual(tuple(bundle.SHARED_JS), ("ui.js", "shared.js", "session_search.js"))
         page = bundle.inlined_page()
         self.assertLess(page.index(_first_nonempty_line(_read("tokens.css"))),
                         page.index(_first_nonempty_line(_read("app.css"))))

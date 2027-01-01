@@ -44,6 +44,40 @@ def _tr(tid, content, is_error=False):
 IDE = {"ide_state_node": {"current_terminal": {"current_working_directory": "/work/repo"}}}
 
 
+def _p26_session(sid="p26"):
+    """One session exercising every pass-1 kind, the record ids and the pass-1-only
+    bounds (A2 / D4b): a command and output past today's display caps, a prompt with a
+    word past its 300-character cut, a sub-agent dispatch with a result, a question, an
+    image and one todo (via task-storage, wired by rootTaskUuid)."""
+    long_cmd = "echo deltauniquecmd " + ("x" * 5200)          # > 4,000, < 65,536
+    long_out = ("y" * 100) + " outputonlytoken " + ("y" * 30000)   # > 20,000, < 200,000
+    prompt = "betauniqueprompt " + ("z" * 320) + " oversize-tailoken"   # past the 300 cut
+    return {
+        "sessionId": sid, "modified": "2026-07-01T00:00:00Z", "customTitle": "P26",
+        "rootTaskUuid": "root",
+        "chatHistory": [
+            {"finishedAt": "2026-07-01T00:00:01Z", "exchange": {
+                "request_id": "req-a", "model_id": "m",
+                "request_message": prompt, "response_text": "alphauniquenarr reply",
+                "request_nodes": [IDE, {"image_node": {"format": "png", "image_data": "iVBORw0KGgo="}}],
+                "response_nodes": [
+                    _tu("cmd_long", "launch-process", {"command": long_cmd}),
+                    _tu("f_save", "save-file", {"path": "/work/repo/gammauniquefile.py",
+                                                "file_content": "a\nb\n"}),
+                    _tu("sa1", "sub-agent-explore", {"action": "run", "instruction": "read the seam"}),
+                    _tu("q1", "ask-user", {"question": "which way?", "suggested_responses": ["left", "right"]}),
+                ]}},
+            {"finishedAt": "2026-07-01T00:00:02Z", "exchange": {
+                "request_id": "req-b",
+                "request_nodes": [
+                    _tr("cmd_long", long_out),
+                    _tr("sa1", "subagent result text here"),
+                    _tr("q1", "User responded: left"),
+                ],
+                "response_text": "done"}},
+        ]}
+
+
 def _session(sid="s1"):
     """One realistic session: 2 commands (one failing), a created file, an edited
     file, a deleted file and a sub-agent — results arriving the exchange after."""
@@ -459,9 +493,9 @@ class TestDrillDownRoutes(_AuggieEnv):
         config.PROJECTS = self._proj
         super().tearDown()
 
-    def _get(self, path):
+    def _get(self, path, headers=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("GET", path)
+        c.request("GET", path, headers=headers or {})
         r = c.getresponse()
         body = r.read()
         c.close()
@@ -489,6 +523,42 @@ class TestDrillDownRoutes(_AuggieEnv):
         self.assertFalse(d["ok"])
         self.assertIn("return-code", d["out"])
 
+    def test_p26_search_and_full_click_through(self):
+        self.write(_p26_session())
+        tasks = os.path.join(config.AUGMENT_DIR, "task-storage", "tasks")
+        os.makedirs(tasks)
+        for tid, data in [("root", {"subTasks": ["child"]}),
+                          ("child", {"name": "epsilonuniquetodo", "state": "PENDING"})]:
+            with open(os.path.join(tasks, tid), "w") as fh:
+                json.dump(dict(data, uuid=tid), fh)
+        sid = "auggie:p26"
+        for word, kind in [("alphauniquenarr", "narration"), ("betauniqueprompt", "prompt"),
+                           ("gammauniquefile", "file"), ("deltauniquecmd", "command"),
+                           ("epsilonuniquetodo", "todo"), ("read%20the%20seam", "agent"),
+                           ("which%20way", "decision"), ("image/png", "image"),
+                           ("outputonlytoken", None), ("oversize-tailoken", None)]:
+            with self.subTest(word=word):
+                st, search = self._get(f"/api/session_search?id={sid}&q={word}")
+                self.assertEqual(st, 200)
+                self.assertIs(search["deep"], False)
+                self.assertIn("For Auggie sessions", search["notice"])
+                self.assertEqual([h["kind"] for h in search["hits"]], [kind] if kind else [])
+        self.assertEqual(self._get(f"/api/session_search?id={sid}&q=echo&deep=1")[0], 400)
+        _, search = self._get(f"/api/session_search?id={sid}&q=deltauniquecmd")
+        hit, = search["hits"]
+        url = f"/api/output?id={sid}&cmd={hit['id']}"
+        st, full = self._get(url + "&full=1")
+        self.assertEqual(st, 200)
+        self.assertEqual((len(full["cmd"]), len(full["out"])), (len("echo deltauniquecmd ") + 5200, 30117))
+        self.assertIn("outputonlytoken", full["out"])
+        _, short = self._get(url + "&full=1", {"X-Forwarded-For": "192.0.2.1"})
+        self.assertEqual((len(short["cmd"]), len(short["out"])), (4000, 20000))
+        _, detail = self._get(f"/api/session?id={sid}")
+        call, = detail["agents"]
+        self.assertEqual((call["desc"], call["result"]), ("read the seam", "subagent result text here"))
+        self.assertEqual(detail["agent_sessions"], [])
+        self.assertEqual(self._get(f"/api/agent?id={sid}&agent={call['id']}&full=1"), (200, {}))
+
     def test_diff_route(self):
         st, d = self._get("/api/session?id=auggie:s1")
         self.assertEqual(st, 200)
@@ -508,6 +578,76 @@ class TestDrillDownRoutes(_AuggieEnv):
             self.assertEqual(st, 404, path)
         st, d = self._get("/api/diff?id=auggie:nope&ref=" + "a" * 16)
         self.assertEqual(d["code"], "DL-SESSION")
+
+
+# ------------------------------------------- (P26) Auggie is pass 1 only (D4b)
+
+class TestAuggiePassOneOnly(_AuggieEnv):
+    """Auggie keeps one JSON document per session, so it gets NO scanner (deep_search
+    stays False, base scan_items is never overridden). Its search is pass 1 over the
+    parsed detail, and every record a result clicks through to carries a stable id."""
+
+    def setUp(self):
+        super().setUp()
+        tasks = os.path.join(config.AUGMENT_DIR, "task-storage", "tasks")
+        os.makedirs(tasks)
+        with open(os.path.join(tasks, "root"), "w") as fh:
+            json.dump({"uuid": "root", "subTasks": ["sub1"]}, fh)
+        with open(os.path.join(tasks, "sub1"), "w") as fh:
+            json.dump({"uuid": "sub1", "name": "epsilonuniquetodo task", "state": "PENDING"}, fh)
+        self.write(_p26_session())
+        self.d = A.parse_auggie("p26")
+
+    def test_pass_one_kinds_are_found(self):
+        for word, kind in (("alphauniquenarr", "narration"), ("betauniqueprompt", "prompt"),
+                           ("gammauniquefile", "file"), ("deltauniquecmd", "command"),
+                           ("epsilonuniquetodo", "todo")):
+            hits = registry.search_detail(self.d, word)["hits"]
+            self.assertEqual([h["kind"] for h in hits], [kind], word)
+
+    def test_a_word_only_in_a_command_output_is_not_found(self):
+        self.assertEqual(registry.search_detail(self.d, "outputonlytoken")["total"], 0)
+
+    def test_a_word_past_a_prompts_300_character_cut_is_not_found(self):
+        self.assertEqual(registry.search_detail(self.d, "oversize-tailoken")["total"], 0)
+
+    def test_no_scanner(self):
+        p = A.AuggieProvider()
+        self.assertFalse(p.deep_search)
+        base = p.scan_items("auggie:p26", ["x"])
+        self.assertEqual((base["items"], base["cursor"]), ([], ""), "no scanner: base default only")
+
+    def test_record_ids(self):
+        # requests/replies: the exchange's request_id + ":p"/":r" (A2), not a position
+        self.assertEqual([r["id"] for r in self.d["requests"]], ["req-a:p"])
+        # narrative is newest-first (parse_auggie reverses it)
+        self.assertEqual([n["id"] for n in self.d["narrative"]], ["req-b:r", "req-a:r"])
+        # a decision carries its tool-call id
+        self.assertEqual([x["id"] for x in self.d["decisions"]], ["q1"])
+
+    def test_command_output_full_is_the_wider_click_through(self):
+        short = A.command_output("p26", "cmd_long")
+        self.assertEqual((len(short["cmd"]), len(short["out"])), (4000, 20000))
+        full = A.command_output("p26", "cmd_long", full=True)
+        self.assertGreater(len(full["cmd"]), 5000)      # the whole command, not the 4k display cut
+        self.assertGreater(len(full["out"]), 20000)     # ditto the 30,000-char output
+        self.assertTrue(full["cmd"].startswith("echo deltauniquecmd"))
+        self.assertIn("outputonlytoken", full["out"])
+
+    def test_sub_agent_call_opens_with_instruction_and_result(self):
+        a = self.d["agents"][0]
+        self.assertEqual((a["id"], a["desc"]), ("sa1", "read the seam"))
+        self.assertIn("subagent result text here", a["result"])
+        # Auggie keeps no per-sub-agent transcript, so the transcript view stays empty.
+        self.assertEqual(self.d["agent_sessions"], [])
+        self.assertEqual(registry.drill("auggie:p26", "agent", "sa1"), {})
+
+    def test_diff_operations_carry_ids_for_a_local_click(self):
+        # full=False is exactly today's {ts, kind, diff} (no id); full=True adds the id
+        plain = A.file_diffs("p26", "/work/repo/gammauniquefile.py")
+        self.assertEqual(set(plain[0]), {"ts", "kind", "diff"})
+        ops = A.file_diffs("p26", "/work/repo/gammauniquefile.py", full=True)
+        self.assertEqual([o["id"] for o in ops], ["f_save"])
 
 
 if __name__ == "__main__":

@@ -60,17 +60,18 @@ def _kill_proc_group(p):
             pass
 
 
-def _run(argv, timeout, env=None, cwd=None):
-    """argv -> (rc, stdout_bytes, stderr_bytes). stdin closed, no controlling tty (own session, so
+def _run(argv, timeout, env=None, cwd=None, stdin=None):
+    """argv -> (rc, stdout_bytes, stderr_bytes). stdin closed unless supplied as bytes; no controlling tty (own session, so
     ssh cannot read a passphrase from /dev/tty), and on timeout the whole group is killed: (None, b"", b"timeout")."""
     kw = {} if os.name == "nt" else {"start_new_session": True}
     try:
-        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, env=env or _git_env(), cwd=cwd, **kw)
     except OSError as e:
         return None, b"", str(e).encode()
     try:
-        out, err = p.communicate(timeout=timeout)
+        out, err = (p.communicate(timeout=timeout) if stdin is None
+                    else p.communicate(input=stdin, timeout=timeout))
     except subprocess.TimeoutExpired:
         _kill_proc_group(p)
         try:

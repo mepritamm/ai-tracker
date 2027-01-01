@@ -20,6 +20,7 @@ concurrently) — the small amount of harness code is duplicated here on purpose
 Skips cleanly (not a failure) when node is unavailable, same as its siblings.
 """
 import datetime
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -812,15 +813,16 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
     def test_classic_narration_resync_source_pin(self):
         js = open(os.path.join(_ROOT, "bob", "web", "app.js"), encoding="utf-8").read()
         self.assertIn("delta<0||delta>fresh.length", js)
-        i = js.index("const moreNarr=async()=>{")
-        self.assertIn("narrState!==st", js[i:i + 700])
-        self.assertIn(".slice(shift)", js[i:i + 900])
-        self.assertNotIn("narrState.total=j.total", js[i:i + 900])
+        more = self._fn_slice(js, "const moreNarr=()=>{", "\n  };")
+        self.assertIn("if(st.loading)return st.loading", more)
+        self.assertIn("narrState!==st", more)
+        self.assertIn(".slice(shift)", more)
+        self.assertNotRegex(more, r"\b(?:narrState|st)\.total\s*=(?!=)")
 
     def test_repaint_sites_wired_source_pins(self):
         js = open(os.path.join(_ROOT, "bob", "web", "ext_cr_detail.js"), encoding="utf-8").read()
         tl = self._fn_slice(js, "function renderTimelineEntries")
-        for needle in ("focusedQKey(scrollEl)", "refocusQ(scrollEl, fq)", "openAsks !== ui.timelineOpenAsks"):
+        for needle in ("focusedQKey(scrollEl)", "refocusQ(scrollEl, fq)", "askHtml !== ui.timelineAskHtml"):
             self.assertIn(needle, tl)
         for fn in ("function renderDecisions", "function renderPhoneAwaiting"):
             body = self._fn_slice(js, fn)
@@ -953,3 +955,174 @@ assert.strictEqual(api.timelineEntryModalPayload(e).title, 'Message from general
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestControlRoomSearchAndScripts(unittest.TestCase):
+    def probe(self, js):
+        rc, out, err = _run_node("\n".join([
+            _JS_PREAMBLE, _extract_script_content(_read_page()), _JS_MID, js]))
+        self.assertEqual(rc, 0, err + out)
+        self.assertNotIn("[CR]", err)
+        return json.loads(out.strip().splitlines()[-1]) if out.strip() else None
+
+    def render_script(self, decision):
+        return self.probe(r"""
+const I = CR.detail._internal, d = __DECISION__;
+const session = {decisions:[d]}, e = I.mergeTimeline(session)[0];
+const ui = {sid:'script-session', qPage:{}, timelineEntries:[e]};
+const panel = makeEl(), phone = makeEl();
+I.renderDecisions(panel, session, ui);
+I.renderPhoneAwaiting(phone, session, ui);
+I.openTimelineEntry(ui, 0);
+console.log(JSON.stringify({panel:panel.innerHTML, phone:phone.innerHTML,
+  bubble:I.entryHtml(e, null, null, ui), modal:document.getElementById('msgbody').innerHTML}));
+""".replace("__DECISION__", json.dumps(decision)))
+
+    def raw_script(self, markup):
+        class ScriptParser(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.blocks = []
+
+            def handle_starttag(self, tag, attrs):
+                attrs = dict(attrs)
+                if tag == 'div' and 'pcmd-cblock' in attrs.get('class', '').split():
+                    self.blocks.append(attrs['data-raw'])
+
+        parser = ScriptParser()
+        # Browser HTML input preprocessing normalizes literal CR, not &#13;.
+        parser.feed(markup.replace("\r\n", "\n").replace("\r", "\n"))
+        self.assertEqual(len(parser.blocks), 1, 'expected one literal script block')
+        return parser.blocks[0]
+
+    def test_pending_script_surfaces_and_modal(self):
+        cmd = "\n".join(["# start", "printf '```'"] + [f"line {i}" for i in range(3, 75)])
+        d = {"kind":"permission", "tool":"Bash", "open":True, "t":iso_ms(BASE),
+             "pending_commands":[{"cmd":cmd, "lines":74, "len":len(cmd), "id":"call-1"}],
+             "questions":[{"q":"Allow Bash?"}]}
+        out = self.render_script(d)
+        for name in ("panel", "phone", "bubble"):
+            self.assertIn("line 74", out[name], name)
+            self.assertEqual(bool(re.search(r'<details class="pcmd"[^>]* open>', out[name])),
+                             name == "panel", name)
+        self.assertIn("Allow Bash?", out["modal"])
+        self.assertIn("View-only", out["modal"])
+        self.assertIn("line 74", out["modal"])
+        self.assertRegex(out["modal"], r'<details class="pcmd"[^>]* open>')
+        self.assertEqual(self.raw_script(out["modal"]), cmd)
+
+    def test_remote_and_local_scripts_keep_raw_clipboard_text(self):
+        from bob.util import md_fence
+        cmd = "echo '<img onerror=x>'\r\n# comment\r\nprintf '```'\r\n"
+        base = {"kind":"permission", "tool":"Bash", "open":True, "t":iso_ms(BASE)}
+        remote = dict(base, questions=[{"q":"Allow Bash?\n" + md_fence(cmd) + "\nAgent description"}])
+        local = dict(base, questions=[{"q":"Allow Bash?\n\nAgent description"}],
+                     pending_commands=[{"cmd":cmd, "lines":3, "len":len(cmd), "id":"call-1"}])
+        for decision in (remote, local):
+            out = self.render_script(decision)
+            raw = {}
+            for surface in ("panel", "phone", "bubble", "modal"):
+                self.assertIn("Agent description", out[surface])
+                self.assertNotRegex(out[surface], r"<(?:h[1-6]|img)\b")
+                self.assertIn('onclick="copyRaw(this)"', out[surface])
+                raw[surface] = self.raw_script(out[surface])
+                self.assertEqual(raw[surface], cmd, surface)
+            copied = self.probe(r"""
+const scripts = __RAW__, copied = {};
+for (const [surface, raw] of Object.entries(scripts)) {
+  navigator.clipboard = {writeText(v) { copied[surface] = v; return Promise.resolve(); }};
+  const block = makeEl(), toolbar = makeEl(), b = makeEl();
+  block.getAttribute = k => k === 'data-raw' ? raw : null;
+  toolbar.parentNode = block;
+  b.parentNode = toolbar;
+  b.closest = selector => selector === '.pcmd-cblock' ? block : null;
+  copyRaw(b);
+}
+console.log(JSON.stringify(copied));
+""".replace("__RAW__", json.dumps(raw)))
+            self.assertEqual(copied, dict.fromkeys(raw, cmd))
+        for control in (dict(remote, tool="Read"), dict(remote, kind="question",
+                        questions=[{"q":"Graph\n```mermaid\ngraph TD\n A-->B\n```"}])):
+            self.assertNotIn('data-raw=', self.render_script(control)["panel"])
+
+    def test_script_copy_without_clipboard_uses_exact_lf_text(self):
+        out = self.probe(r"""
+const raw = '  echo hi\n\n';
+const b = makeEl(), toolbar = makeEl(), block = makeEl();
+b.parentNode = toolbar;
+toolbar.parentNode = block;
+toolbar.querySelector = () => null;
+b.closest = selector => selector === '.pcmd-cblock' ? block : null;
+block.getAttribute = k => k === 'data-raw' ? raw : null;
+navigator.clipboard = undefined;
+let selected = '', copied = '';
+document.createElement = tag => ({tagName:tag.toUpperCase(), style:{}, select() { selected = this.value; }});
+document.body.removeChild = () => {};
+document.execCommand = command => { if (command === 'copy') copied = selected; return true; };
+copyRaw(b);
+console.log(JSON.stringify({copied, reported: b.innerHTML.includes('Copied')}));
+""")
+        self.assertEqual(out, {"copied": "  echo hi\n\n", "reported": True})
+
+    def test_answered_decision_and_goto_reach_the_popup(self):
+        self.probe(r"""
+const assert = require('assert'), I = CR.detail._internal;
+UI.nav.on('session:message', function () {});
+const d = {id:'dec-1',t:'2026-01-01T00:00:00Z',open:false,questions:[{q:'Ship?',answer:'Yes'}]};
+I.openTimelineEntry({sid:'s', timelineEntries:I.mergeTimeline({decisions:[d]})}, 0);
+assert.match(document.getElementById('msgbody').innerHTML, /Yes/);
+assert.strictEqual(POPUP_GOTO.key, 'dec-1');
+assert.strictEqual(document.getElementById('msggoto').style.display, '');
+""")
+
+    def test_goto_pages_switches_filter_and_tracks_ids_on_poll(self):
+        self.probe(r"""
+(async function () {
+  const assert = require('assert'), I = CR.detail._internal;
+  const notes = [], requests = [];
+  UI.toast = s => notes.push(s);
+  const data = Array.from({length:650}, (_, i) => ({id:'id-' + i, text:'Same reply',
+    t:new Date(Date.UTC(2026, 0, 1) - Math.floor(i / 2) * 1000).toISOString()}));
+  fetch = async url => {
+    const query = new URLSearchParams(url.split('?')[1]);
+    const offset = +query.get('offset'), limit = +query.get('limit'); requests.push(limit);
+    return {ok:true, json:async () => ({total:data.length, items:data.slice(offset, offset+limit)})};
+  };
+  const session = {narrative_total:data.length, narrative:data.slice(0,60)};
+  const scroll = makeEl(), wrap = makeEl(), node = makeEl(), older = makeEl();
+  scroll.childNodes = []; scroll.scrollTop = 50; scroll.scrollHeight = 2000;
+  let rows = [], revealed = [], focus = [];
+  scroll.querySelector = s => s === '.crd-timeline-older' ? older : null;
+  scroll.querySelectorAll = s => s === '.crd-entry[data-key]' ? rows : [];
+  Object.defineProperty(scroll, 'innerHTML', {set(h) {
+    rows = Array.from(h.matchAll(/data-act="timeline-entry-open" data-key="([^"]+)"/g), m => {
+      const r = makeEl(); r.getAttribute = () => m[1];
+      r.scrollIntoView = () => { revealed.push(m[1]); scroll.scrollTop = 500; };
+      r.focus = o => focus.push(o); return r;
+    });
+  }});
+  node.querySelector = wrap.querySelector = s => s === '.crd-timeline-scroll' ? scroll : wrap;
+  const ui = {sid:'s', lastSession:session, panels:{timeline:wrap},
+    timelineFilter:'all', timelineKindsOn:{prompts:true}, timelineStuckLatest:true};
+  CR.detail._root = {_crDetail:{node,ui}};
+  assert.strictEqual(CR.detail.revealEntry('other', {kind:'narration', key:'id-600'}), false);
+  assert.strictEqual(CR.detail.revealEntry('s', {kind:'narration', key:'id-601', t:data[601].t}), true);
+  for (let i=0; i<30; i++) await Promise.resolve();
+  assert.deepStrictEqual(requests, [200,200,200]);
+  assert.deepStrictEqual(revealed, ['n48']);
+  assert.deepStrictEqual(focus, [{preventScroll:true}]);
+  assert.strictEqual(ui.timelineFilter, 'all');
+  assert.match(notes[0], /filter/);
+  assert.strictEqual(ui.timelineStuckLatest, false);
+  // Add a new prompt above the target, as a poll would, and repaint.
+  session.requests = [{t:'2026-01-02T00:00:00Z', text:'new prompt'}];
+  I.renderTimelineEntries(scroll, ui, session, false, null);
+  assert.deepStrictEqual(revealed, ['n48','n48']);
+  assert.strictEqual(scroll.scrollTop, 500);
+  assert.strictEqual(CR.detail.revealEntry('s', {kind:'narration', key:'gone', t:data[601].t}), true);
+  for (let i=0; i<30; i++) await Promise.resolve();
+  assert.match(notes.at(-1), /no longer/);
+  assert.strictEqual(revealed.length, 2);
+})().catch(e => { console.error(e); process.exitCode=1; });
+""")

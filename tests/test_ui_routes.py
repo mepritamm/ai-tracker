@@ -9,9 +9,11 @@ Python-side source assertions pin the router surface and the security
 requirement that no web file builds a /api/file or /api/diff URL carrying a
 raw ``path=``/``file=`` parameter.
 """
+import json
 import os
 import re
 import unittest
+from pathlib import Path
 
 from tests import _websrc
 from tests.test_cr_rail_cap_and_selection import (
@@ -328,3 +330,97 @@ class UiRouteSourceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+@unittest.skipUnless(_HAS_NODE, "node not installed")
+class ControlRoomSearchRoutes(unittest.TestCase):
+    def probe(self, tail, register=False):
+        from tests import _remote_fixture as fixture
+        js = _bundle_js()
+        if register:
+            # The shell bootstrap needs layout; isolate its parent-view mount.
+            # Keep the actual navigation handlers and drill dispatch intact.
+            start = js.index("  function openSessionDialog(route")
+            end = js.index("  function openBoardForGlobal()", start)
+            router = js[start:end].replace("if (crOnly[route.name]) setView('cr');", "")
+            router = router.replace("    openSessionParent(sid);", "")
+            router = router.replace("      var mode = getUiMode();", "      var mode = 'next';")
+            router = router.replace("          setView('cr');\n          ensureMounted();", "")
+            js = js[:start] + router + js[end:]
+            boot = js.index("  function init() {\n    buildRoots();")
+            at = js.index("  setTimeout(init, 0);", boot)
+            js = js[:at] + js[at:].replace("  setTimeout(init, 0);",
+                "  registerNav(); window.__crRouteBus = {emit:emit,on:on};", 1)
+        suffix = [tail, _DOM_MID] if register else [_DOM_MID, tail]
+        return fixture._run_node_harness("\n".join([_dom_preamble(), fixture._PRE, js, *suffix]))
+
+    def test_back_looks_through_route_less_popup_only_for_agent_map(self):
+        from tests import _remote_fixture as fixture
+        result = self.probe(fixture._SNAP_JS + r"""
+var out = {};
+UI.route.on(CR.boot.renderRoute);
+UI.route.start();
+CR.dialogs.open('agent-map', {sessionId:'s',session:{meta:{title:'T'},
+    agents_bg:[{aid:'a1',state:'running'}]},focus:'a1',route:{name:'session.agents',sid:'s'}});
+openText('Call','', 'A tool call', null);
+out.frontRoute = UI.modals.front().route || null;
+out.mapRoute = UI.modals.topRouted().route.name;
+out.before = snap('before-back');
+history.back();
+out.after = snap('after-back');
+out.popupHidden = document.getElementById('msgmodal').style.display === 'none';
+console.log('===ROUTE_TEARDOWN===' + JSON.stringify(out));
+""")
+        self.assertIsNone(result["frontRoute"])
+        self.assertEqual(result["mapRoute"], "session.agents")
+        self.assertEqual(result["before"]["url"], "/session/s/agents")
+        self.assertEqual(result["after"]["url"], "/")
+        self.assertEqual(result["after"]["wraps"], 0)
+        self.assertFalse(result["after"]["front"])
+        self.assertTrue(result["popupHidden"])
+
+    def test_back_under_config_popup_still_matches_base(self):
+        from tests import _remote_fixture as fixture
+        path = Path(__file__).with_name("fixtures") / "route_teardown_956453c.json"
+        expected = json.loads(path.read_text())["sequences"]["M3d"]
+        self.assertEqual(self.probe(fixture._M3D_TAIL), expected)
+
+    def test_agent_nav_forwards_focus_step_key_and_paging(self):
+        result = self.probe(r"""
+(async function () {
+  const out = {urls:[]};
+  cur = 's'; lastData = {id:'s', agents_bg:[{aid:'a1'}]};
+  pick = poll = loadSide = function () {};
+  CR.dialogs.open = function (name, args) { out.dialog = [name,args.focus,args.at,args.key,args.routePush]; };
+  CR.dialogs.update = function (args) { out.update = [args.kind,args.aid,args.seq]; };
+  sessJSON = async function (url) { out.urls.push(url); return {steps:[]}; };
+  out.handled = UI.nav.open('session:item', {route:{name:'session.agents',sid:'s'},
+    focus:'a1',at:{step:'call:/x'},key:'abc'});
+  __crRouteBus.emit('cr:drill-request', {kind:'agent',sessionId:'s',arg:'a1',reply:'agent-map',
+    full:true,at:'call:/x',from:0,seq:4});
+  await Promise.resolve();
+  console.log('===ROUTE_TEARDOWN===' + JSON.stringify(out));
+})().catch(e => { console.error(e); process.exitCode=1; });
+""", register=True)
+        self.assertTrue(result["handled"])
+        self.assertEqual(result["dialog"], ["agent-map", "a1", {"step":"call:/x"}, "abc", True])
+        self.assertEqual(result["urls"], ["/api/agent?id=s&agent=a1&full=1&from=0&at=call%3A%2Fx"])
+        self.assertEqual(result["update"], ["agent-detail", "a1", 4])
+
+    def test_route_opens_the_matched_edit_not_the_last_edit(self):
+        result = self.probe(r"""
+(async function () {
+  const out = {urls:[]}, ref = 'abcdef0123456789', path = '/file';
+  cur = 's'; lastData = {id:'s',files:[{path,ref}]};
+  pick = poll = loadSide = function () {};
+  __crRouteBus.on('dialog:open', function (x) { out.dialog = [x.name,x.data.diff,x.data.routePush]; });
+  sessJSON = async function (url) {
+    out.urls.push(url);
+    return url.startsWith('/api/diff') ? {file:path,ops:[{id:'target',diff:'+older'},{id:'latest',diff:'+newer'}]} : {content:'newer'};
+  };
+  UI.nav.open('session:item', {route:{name:'session.diff',sid:'s',value:ref,id:'target'}});
+  for (let i=0; i<12; i++) await Promise.resolve();
+  console.log('===ROUTE_TEARDOWN===' + JSON.stringify(out));
+})().catch(e => { console.error(e); process.exitCode=1; });
+""", register=True)
+        self.assertEqual(result["urls"], ["/api/diff?id=s&ref=abcdef0123456789", "/api/file?id=s&ref=abcdef0123456789"])
+        self.assertEqual(result["dialog"], ["file-diff", "+older", True])

@@ -1,0 +1,1138 @@
+{
+  "commit": "956453c",
+  "note": "Remote key sets measured on base, before wave 1. Every key set here is today's answer to a proxy-header (remote) caller.",
+  "routes": {
+    "/api/agent": {
+      "shape": {
+        "activity": [
+          {
+            "label": null,
+            "t": null,
+            "tool": null
+          }
+        ],
+        "messages": [
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "t": null,
+            "text": null
+          }
+        ],
+        "messages_total": null,
+        "narration": null,
+        "report": null,
+        "report_index": null,
+        "running": null,
+        "tail": null,
+        "task": null,
+        "tools": null
+      },
+      "status": 200
+    },
+    "/api/diff": {
+      "shape": {
+        "file": null,
+        "ops": [
+          {
+            "diff": null,
+            "kind": null,
+            "ts": null
+          }
+        ]
+      },
+      "status": 200
+    },
+    "/api/narration": {
+      "shape": {
+        "items": [
+          {
+            "from_agent": {
+              "aid": null,
+              "desc": null,
+              "name": null,
+              "via": null
+            },
+            "t": null,
+            "text": null
+          },
+          {
+            "t": null,
+            "text": null
+          },
+          {
+            "t": null,
+            "text": null
+          }
+        ],
+        "offset": null,
+        "total": null
+      },
+      "status": 200
+    },
+    "/api/output": {
+      "shape": {
+        "cmd": null,
+        "ok": null,
+        "out": null
+      },
+      "status": 200
+    },
+    "/api/session": {
+      "shape": {
+        "agent_sessions": [],
+        "agents": [
+          {
+            "desc": null,
+            "model": null,
+            "t": null,
+            "tool": null,
+            "type": null
+          }
+        ],
+        "agents_bg": [
+          {
+            "aid": null,
+            "ctx_peak": null,
+            "ctx_peak_relative": null,
+            "ctx_tok": null,
+            "depth": null,
+            "desc": null,
+            "doing": {
+              "kind": null,
+              "label": null,
+              "t": null
+            },
+            "dur_s": null,
+            "ended": null,
+            "id": null,
+            "last": null,
+            "model": null,
+            "model_label": null,
+            "model_req": null,
+            "n_msgs": null,
+            "parent": null,
+            "running": null,
+            "started": null,
+            "state": null,
+            "task": null,
+            "tools": null,
+            "ts": null,
+            "type": null,
+            "waiting_on": [],
+            "wf": null
+          }
+        ],
+        "artifacts": [],
+        "commands": [
+          {
+            "cmd": null,
+            "id": null,
+            "kind": null,
+            "ok": null,
+            "t": null
+          },
+          {
+            "cmd": null,
+            "id": null,
+            "kind": null,
+            "ok": null,
+            "t": null
+          },
+          {
+            "cmd": null,
+            "id": null,
+            "kind": null,
+            "ok": null,
+            "t": null
+          },
+          {
+            "cmd": null,
+            "id": null,
+            "kind": null,
+            "ok": null,
+            "t": null
+          }
+        ],
+        "commits": [],
+        "context": {
+          "current": null,
+          "limit": null,
+          "pct": null
+        },
+        "context_series": [],
+        "continued_as": null,
+        "continued_from": null,
+        "cost": {
+          "agents": [
+            {
+              "aid": null,
+              "label": null,
+              "usd": null
+            }
+          ],
+          "agents_usd": null,
+          "basis": null,
+          "cache": {
+            "read_tokens": null,
+            "saved_gross_usd": null,
+            "saved_net_usd": null,
+            "write_premium_usd": null
+          },
+          "main_usd": null,
+          "models": [],
+          "note": null,
+          "reported_unknown": null,
+          "reported_usd": null,
+          "total_usd": null,
+          "unpriced": []
+        },
+        "counts": {
+          "agents": null,
+          "commits": null,
+          "created": null,
+          "done": null,
+          "edited": null,
+          "errors": null,
+          "read": null,
+          "searches": null,
+          "tests": null,
+          "tests_failed": null,
+          "todos": null
+        },
+        "decisions": [
+          {
+            "agent": null,
+            "answer": null,
+            "kind": null,
+            "open": null,
+            "questions": [
+              {
+                "header": null,
+                "options": [],
+                "q": null
+              }
+            ],
+            "t": null,
+            "tool": null
+          }
+        ],
+        "fail_cmd": null,
+        "files": [
+          {
+            "absolute": null,
+            "alive": null,
+            "created": null,
+            "dir": null,
+            "ext": null,
+            "last": null,
+            "ops": null,
+            "path": null,
+            "ref": null,
+            "rel": null
+          }
+        ],
+        "flag_text": null,
+        "headline": {
+          "band": null,
+          "label": null,
+          "mode": null,
+          "source": null,
+          "state": null,
+          "text": null,
+          "updated": null
+        },
+        "heartbeat": {
+          "agents_n": null,
+          "beats": [
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            },
+            {
+              "cache": null,
+              "calls": null,
+              "fresh": null,
+              "out": null,
+              "t": null
+            }
+          ],
+          "bucket_s": null,
+          "by_agent": {
+            "rest": null,
+            "rows": [
+              {
+                "aid": null,
+                "cache": null,
+                "fresh": null,
+                "label": null,
+                "model": null,
+                "out": null
+              }
+            ]
+          },
+          "by_model": {
+            "rest": null,
+            "rows": []
+          },
+          "by_tool": {
+            "rest": null,
+            "rows": [
+              {
+                "busy_ms": null,
+                "calls": null,
+                "name": null
+              },
+              {
+                "busy_ms": null,
+                "calls": null,
+                "name": null
+              },
+              {
+                "busy_ms": null,
+                "calls": null,
+                "name": null
+              },
+              {
+                "busy_ms": null,
+                "calls": null,
+                "name": null
+              },
+              {
+                "busy_ms": null,
+                "calls": null,
+                "name": null
+              }
+            ]
+          },
+          "note": null,
+          "span": [
+            null,
+            null
+          ],
+          "total": {
+            "cache": null,
+            "calls": null,
+            "fresh": null,
+            "out": null
+          },
+          "waiting_ms": null
+        },
+        "id": null,
+        "images": [],
+        "job": null,
+        "mcp": {
+          "chip": null,
+          "configured": [
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            },
+            {
+              "name": null,
+              "scope": null,
+              "type": null
+            }
+          ],
+          "count": null,
+          "label": null,
+          "loaded": [
+            null
+          ],
+          "missing": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "reload": null,
+          "reload_status": null,
+          "servers": null,
+          "stale": null,
+          "started": null,
+          "summary": null
+        },
+        "message": null,
+        "meta": {
+          "ended": null,
+          "gateway": null,
+          "job_gateway": null,
+          "mix": null,
+          "model_hints": {},
+          "model_label": null,
+          "model_ladder": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "model_slot": null,
+          "model_update": null,
+          "resume_cmd": null,
+          "term_home": null,
+          "term_home_note": null,
+          "title": null,
+          "title_claude": null,
+          "title_local_only": null,
+          "wrapper": {
+            "confidence": null,
+            "error": null,
+            "kind": null,
+            "name": null,
+            "note": null,
+            "path": null,
+            "source": null
+          },
+          "wrapper_silent_gateway": null
+        },
+        "mtime": null,
+        "narrative": [
+          {
+            "from_agent": {
+              "aid": null,
+              "desc": null,
+              "name": null,
+              "via": null
+            },
+            "t": null,
+            "text": null
+          },
+          {
+            "t": null,
+            "text": null
+          },
+          {
+            "t": null,
+            "text": null
+          }
+        ],
+        "narrative_total": null,
+        "note_count": null,
+        "note_hold": null,
+        "note_queue": {
+          "paused": null,
+          "typing": null
+        },
+        "note_total": null,
+        "notes": [],
+        "now": null,
+        "open_flags": null,
+        "overview": {
+          "commits": [],
+          "goal": null,
+          "now": null,
+          "now_kind": null,
+          "sofar": null,
+          "where": null
+        },
+        "parse_error": null,
+        "pinned": null,
+        "plan": null,
+        "prs": [],
+        "push_when": null,
+        "reads": [
+          {
+            "path": null,
+            "t": null
+          }
+        ],
+        "requests": [
+          {
+            "t": null,
+            "text": null
+          },
+          {
+            "from_tracker": null,
+            "t": null,
+            "text": null
+          }
+        ],
+        "scoped_notes": null,
+        "shells": [
+          {
+            "agent": null,
+            "cmd": null,
+            "desc": null,
+            "id": null,
+            "last": null,
+            "out": null,
+            "running": null,
+            "ts": null
+          }
+        ],
+        "term_attached": null,
+        "term_tty": null,
+        "tests": [],
+        "todo_times_approximate": null,
+        "todos": [],
+        "tokens": {
+          "in": null,
+          "out": null
+        },
+        "usage_mix": {
+          "cache_hit_pct": null,
+          "cache_read": null,
+          "cache_write_1h": null,
+          "cache_write_5m": null,
+          "cache_write_total": null,
+          "input_segments": [
+            {
+              "label": null,
+              "pct": null,
+              "value": null
+            },
+            {
+              "label": null,
+              "pct": null,
+              "value": null
+            },
+            {
+              "label": null,
+              "pct": null,
+              "value": null
+            },
+            {
+              "label": null,
+              "pct": null,
+              "value": null
+            }
+          ],
+          "input_total": null,
+          "note": null,
+          "out_thinking": null,
+          "out_total": null,
+          "out_visible": null,
+          "output_segments": [
+            {
+              "label": null,
+              "pct": null,
+              "value": null
+            },
+            {
+              "label": null,
+              "pct": null,
+              "value": null
+            }
+          ],
+          "uncached_in": null
+        },
+        "waiting": null
+      },
+      "status": 200
+    },
+    "/api/session_search": {
+      "shape": {
+        "hits": [
+          {
+            "kind": null,
+            "snippet": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "snippet": null,
+            "t": null,
+            "text": null
+          },
+          {
+            "kind": null,
+            "snippet": null,
+            "t": null,
+            "text": null
+          }
+        ],
+        "q": null,
+        "total": null
+      },
+      "status": 200
+    }
+  }
+}

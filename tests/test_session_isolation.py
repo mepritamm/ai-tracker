@@ -659,13 +659,17 @@ class TestSessionIsolationStaticSweep(unittest.TestCase):
         self.assertGreater(seen, 3, "sweep found suspiciously few tty GET sites")
 
     def test_app_js_session_reads_go_through_sessJSON(self):
-        seen = 0
+        seen = set()
+        classic_reads = re.compile(r"/api/(narration|output|shell|agent)\?id=")
         for line in _code_only(_web_src("app.js")).split("\n"):
-            if "encodeURIComponent(cur)" in line and "fetch(" in line:
-                self.fail("app.js reads a session-scoped URL with bare fetch(): " + line.strip()[:160])
-            if "encodeURIComponent(cur)" in line and "sessJSON(" in line:
-                seen += 1
-        self.assertGreater(seen, 4)
+            route = classic_reads.search(line)
+            if route or "encodeURIComponent(cur)" in line:
+                self.assertNotIn("fetch(", line, "unguarded session read: " + line.strip()[:160])
+            if route:
+                self.assertIn("sessJSON(", line, "missing session guard for " + route.group(1))
+                seen.add(route.group(1))
+        # Narration now uses the accumulator's captured st.id rather than cur.
+        self.assertEqual(seen, {"narration", "output", "shell", "agent"})
 
     def test_every_cr_detail_dialog_is_session_bound(self):
         code = _code_only(_web_src("ext_cr_detail.js"))

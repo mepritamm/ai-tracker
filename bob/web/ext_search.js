@@ -22,7 +22,7 @@
     loading: false, done: false, error: '', seq: 0, indexScan: false
   };
   var els = {};
-  var searchMounted = false;
+  var searchPageMounted = false;
   var searchLayer = null;
   var observer = null;
 
@@ -94,37 +94,8 @@
     return Math.floor(s / 86400) + 'd ago';
   }
 
-  // Build the snippet from the server's [start,end] offsets. The server's
-  // offsets are Unicode CODE POINTS (registry._marks matches the original
-  // string, never a lower() copy), so index an Array.from() code-point array
-  // here too -- a UTF-16 slice would land two units off after one astral
-  // character (e.g. "🚩 plan"). Ranges are clamped, sorted and merged so a
-  // malformed/overlapping set can never split a surrogate pair or drop text.
-  function markedSnippet(text, marks) {
-    var src = String(text || '');
-    var cps = Array.from(src);
-    var ranges = (Array.isArray(marks) ? marks : []).map(function (r) {
-      var a = Math.max(0, Math.min(cps.length, Number(r && r[0]) || 0));
-      var b = Math.max(0, Math.min(cps.length, Number(r && r[1]) || 0));
-      return [Math.min(a, b), Math.max(a, b)];
-    }).filter(function (r) { return r[1] > r[0]; })
-      .sort(function (a, b) { return a[0] - b[0]; });
-    var merged = [];
-    ranges.forEach(function (r) {
-      var last = merged[merged.length - 1];
-      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
-      else merged.push([r[0], r[1]]);
-    });
-    var wrap = h('span', { class: 'ext-search-snippet' });
-    var pos = 0;
-    merged.forEach(function (r) {
-      if (r[0] > pos) wrap.appendChild(document.createTextNode(cps.slice(pos, r[0]).join('')));
-      wrap.appendChild(h('mark', { class: 'ext-search-mark' }, [cps.slice(r[0], r[1]).join('')]));
-      pos = r[1];
-    });
-    if (pos < cps.length) wrap.appendChild(document.createTextNode(cps.slice(pos).join('')));
-    return wrap;
-  }
+  // markedSnippet lives in the shared prefix (session_search.js): one
+  // code-point-safe highlighter for this page and the session widget.
 
   function openHit(hit) {
     var target = hit && hit.open && hit.open.target;
@@ -209,7 +180,7 @@
   }
 
   function render() {
-    if (!searchMounted) return;
+    if (!searchPageMounted) return;
     var chips = chipRow();
     els.chips.innerHTML = '';
     els.chips.appendChild(chips);
@@ -386,7 +357,7 @@
     els.sentinel = h('div', { class: 'ext-search-sentinel', 'aria-hidden': 'true' });
     panel.appendChild(els.sentinel);
     host.appendChild(panel);
-    searchMounted = true;
+    searchPageMounted = true;
     return true;
   }
 
@@ -396,7 +367,7 @@
   }
 
   function open(args) {
-    if (!searchMounted && !build()) return;
+    if (!searchPageMounted && !build()) return;
     args = args || {};
     state.q = String(args.q == null ? '' : args.q).trim();
     state.type = args.type ? String(args.type) : '';

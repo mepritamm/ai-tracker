@@ -366,9 +366,10 @@ Object.defineProperty(FEl.prototype, 'textContent', {
 Object.defineProperty(FEl.prototype, 'innerHTML', {
   get: function () { return ''; },
   set: function (v) {
-    if (v !== '') throw new Error('innerHTML only for clearing');
     if (this.contains(document.activeElement)) document.activeElement = document.body;
     this.children = [];
+    this.html = v;
+    if (v) this.appendChild(new FText(v.replace(/<[^>]+>/g, '')));
   },
 });
 var document = { body: new FEl('body'), activeElement: null,
@@ -553,6 +554,253 @@ class TestAgentMapDialogBehaviour(unittest.TestCase):
         self.assertEqual(self.o["f_pane_after"], "hidden")
         self.assertEqual(self.o["f_root_closes"], "hidden")
         self.assertTrue(self.o["f_wide"])
+
+
+_TRANSCRIPT_TAIL = r"""
+var jump, toolCall;
+function openCall(id, opts) { toolCall = {id: id, opts: opts}; }
+function markedSnippet(text, marks) { return h('mark', {class: 'fixture-mark'}, [text.slice(marks[0][0], marks[0][1]) + text.slice(marks[0][1])]); }
+function mdBlock(text) { return text; }
+window.UI = { nav: {
+  has: function (target) { return target === 'session:message'; },
+  open: function (target, args) { jump = {target: target, args: args}; }
+}};
+function act(d, id) {
+  return paneEl(d).querySelectorAll('[data-act]').filter(function (el) { return el.getAttribute('data-act') === id; })[0];
+}
+function reply(d, detail) {
+  var req = EMITS[EMITS.length - 1];
+  if (req) d.update({kind: 'agent-detail', sid: 'S', aid: req[1].arg, seq: req[1].seq, detail: detail});
+}
+function steps(ids) {
+  return ids.map(function (id) { return id === 'toolu_hit'
+    ? {id: id, kind: 'tool', tool: 'Bash', label: 'Check' }
+    : {id: id, kind: 'text', text: 'Message ' + id}; });
+}
+var baseRows = [row('p', {state: 'running'}), row('before', {parent: 'p'}), row('chosen', {parent: 'p'}), row('after', {parent: 'p'})];
+var picked = sess(baseRows);
+picked.narrative = [
+  {id: 'report-id', t: 'report-time', from_agent: {aid: 'chosen'}},
+  {id: 'newer-id', t: 'later-time', from_agent: {aid: 'chosen'}},
+];
+EMITS.length = 0; SCROLLS = 0;
+var savedTimeout = setTimeout;
+setTimeout = function (fn) { fn(); };
+d = renderAgentMap({sessionId: 'S', session: picked, focus: 'chosen', at: {step: 'toolu_hit', snippet: 'matched line', marks: [[0, 7]]}, key: 'report-id'});
+setTimeout = savedTimeout;
+OUT.hitRequest = EMITS[0] && EMITS[0][1];
+OUT.tree = d.panel.querySelectorAll('[data-aid]').map(function (n) { return n.getAttribute('data-aid'); });
+OUT.nested = !!(nodeBtn(d, 'before') && nodeBtn(d, 'before').parentNode.parentNode.parentNode === nodeBtn(d, 'chosen').parentNode.parentNode.parentNode);
+reply(d, {report: 'Final result', steps: steps(['s3', 'toolu_hit', 's5']), from: 3, next: 6, steps_total: 8});
+OUT.paneKey = paneEl(d).getAttribute('data-key');
+var matched = paneEl(d).querySelector('.is-match');
+OUT.matched = matched && matched.textContent;
+OUT.scrolls = SCROLLS;
+var goto = act(d, 'go-to-message'); if (goto) goto.click(); OUT.jump = jump || null;
+var tool = act(d, 'step:toolu_hit'); if (tool) tool.click(); OUT.toolCall = toolCall || null;
+OUT.range = paneEl(d).textContent;
+var earlier = act(d, 'load-earlier'); var later = act(d, 'load-later');
+OUT.paging = !!(earlier && later);
+if (earlier) {
+  earlier.click(); OUT.earlier = EMITS[EMITS.length - 1][1];
+  // The log changed: s3 now overlaps at offset 2, before the remembered offset 3.
+  reply(d, {steps: steps(['s0', 's1', 's3']), from: 0, next: 3, steps_total: 7});
+  OUT.earlierText = paneEl(d).textContent;
+  later = act(d, 'load-later');
+  if (later) { later.click(); OUT.later = EMITS[EMITS.length - 1][1]; }
+}
+var back = act(d, 'pane-close'); OUT.backLabel = back && back.textContent;
+if (back) back.click();
+OUT.backHere = !!(nodeBtn(d, 'chosen') && nodeBtn(d, 'chosen').classList.contains('is-here'));
+OUT.backFocused = document.activeElement.getAttribute('data-aid');
+OUT.backHidden = paneEl(d).getAttribute('hidden');
+
+EMITS.length = 0;
+d = renderAgentMap({sessionId: 'S', session: sess([row('a')])});
+nodeBtn(d, 'a').click();
+reply(d, {messages: [{text: 'Old message'}], activity: [{label: 'Old action'}]});
+OUT.remoteText = paneEl(d).textContent;
+OUT.escHandled = d.onEscape();
+OUT.escHere = nodeBtn(d, 'a').classList.contains('is-here');
+
+d = renderAgentMap({sessionId: 'S', session: sess([row('a')])});
+nodeBtn(d, 'a').click();
+reply(d, {report: 'A result', steps: steps(['s1']), from: 0, next: null, steps_total: 1});
+OUT.unknownJump = !!act(d, 'go-to-message');
+OUT.unknownReason = paneEl(d).textContent;
+
+// C3: a historical hand-back whose id is not in the loaded narration page must NOT
+// jump to a newer message from the same agent; the pane says the location is unknown.
+jump = null;
+EMITS.length = 0;
+setTimeout = function (fn) { fn(); };
+d = renderAgentMap({sessionId: 'S', session: picked, focus: 'chosen', key: 'old-report-key'});
+setTimeout = savedTimeout;
+reply(d, {report: 'Final result', steps: steps(['s1']), from: 0, next: null, steps_total: 1});
+OUT.historicalJump = !!act(d, 'go-to-message');
+OUT.historicalReason = paneEl(d).textContent;
+OUT.historicalPath = jump;
+
+// No id at all: a hand-back time is used only when it names this agent's own report.
+jump = null;
+EMITS.length = 0;
+setTimeout = function (fn) { fn(); };
+d = renderAgentMap({sessionId: 'S', session: picked, focus: 'chosen', at: {t: 'report-time'}});
+setTimeout = savedTimeout;
+reply(d, {report: 'Final result', steps: steps(['s1']), from: 0, next: null, steps_total: 1});
+var timeBtn = act(d, 'go-to-message'); if (timeBtn) timeBtn.click();
+OUT.timeJump = jump || null;
+console.log('===TRANSCRIPT===' + JSON.stringify(OUT));
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestAgentMapTranscript(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = _DOM_JS.split('console.log("%s" + JSON.stringify(OUT));')[0] % _fns(
+            "h", "buildChrome", "emptyState", "amapFmtK", "amapFmtDur", "agentMapModel",
+            "agentMapSubtitle", "amapFocusKey", "amapNowLine", "agentPaneModel", "paneNeedsFetch", "renderAgentMap")
+        rc, out, err = _run_node(source + _TRANSCRIPT_TAIL)
+        if rc != 0:
+            raise AssertionError(err + out)
+        cls.out = json.loads(out.split("===TRANSCRIPT===", 1)[1])
+
+    def test_m1_focus_finished_neighbours_and_matched_tool_step(self):
+        o = self.out
+        self.assertEqual(o["hitRequest"]["arg"], "chosen")
+        self.assertTrue(o["hitRequest"]["full"])
+        self.assertEqual(o["hitRequest"]["at"], "toolu_hit")
+        self.assertEqual(o["tree"], ["p", "before", "chosen", "after"])
+        self.assertTrue(o["nested"])
+        self.assertEqual(o["paneKey"], "report-id")
+        self.assertIn("matched line", o["matched"])
+        self.assertGreaterEqual(o["scrolls"], 2)
+        self.assertEqual(o["toolCall"]["id"], "toolu_hit")
+        self.assertTrue(o["toolCall"]["opts"]["full"])
+        self.assertIsNone(o["toolCall"]["opts"]["route"])
+
+    def test_known_report_jumps_and_unknown_report_has_no_button(self):
+        self.assertEqual(self.out["jump"], {"target": "session:message", "args": {
+            "sid": "S", "goto": {"kind": "narration", "key": "report-id", "t": "report-time"}}})
+        self.assertFalse(self.out["unknownJump"])
+        self.assertIn("No location in the main conversation", self.out["unknownReason"])
+        # C3: a historical hand-back id outside the loaded page is never redirected to a
+        # newer message from the same agent; it is the same honest notice.
+        self.assertFalse(self.out["historicalJump"])
+        self.assertIsNone(self.out["historicalPath"])
+        self.assertIn("No location in the main conversation", self.out["historicalReason"])
+        # With no id, the hand-back time still finds that agent's own report.
+        self.assertEqual(self.out["timeJump"], {"target": "session:message", "args": {
+            "sid": "S", "goto": {"kind": "narration", "key": "report-id", "t": "report-time"}}})
+
+    def test_m2_back_and_escape_leave_the_selected_agent_marked(self):
+        o = self.out
+        self.assertEqual(o["backLabel"], "‹ Back to agents")
+        self.assertTrue(o["backHere"])
+        self.assertEqual(o["backFocused"], "chosen")
+        self.assertEqual(o["backHidden"], "hidden")
+        self.assertTrue(o["escHandled"])
+        self.assertTrue(o["escHere"])
+
+    def test_m5_page_navigation_does_not_repeat_overlap(self):
+        o = self.out
+        self.assertIn("Showing steps 4 to 6 of 8", o["range"])
+        self.assertIn("Final result", o["range"])
+        self.assertTrue(o["paging"])
+        self.assertEqual(o["earlier"]["from"], 0)
+        self.assertIn("Message s1", o["earlierText"])
+        self.assertNotIn("Message s3", o["earlierText"])
+        self.assertEqual(o["later"]["from"], 2)
+
+    def test_m5_remote_uses_existing_pane_and_notice(self):
+        self.assertIn("Old message", self.out["remoteText"])
+        self.assertIn("Old action", self.out["remoteText"])
+        self.assertIn("only on the machine running Bob", self.out["remoteText"])
+
+
+_HOSTED_TAIL = r"""
+var out = {}, route = {name: 'session.agents', sid: 's'};
+UI.route.start();
+var pushes = 0, push = window.history.pushState;
+window.history.pushState = function () { pushes++; return push.apply(this, arguments); };
+CR.dialogs.open('agent-map', {sessionId: 's', route: route,
+  session: {meta: {title: 'T'}, agents_bg: [{aid: 'a1', task: 'x', state: 'running'}]}});
+var map = UI.modals.front();
+function select() { root.querySelectorAll('.cr-amap-btn')[0]._listeners.click(); }
+select(); esc(); select();
+out.pushes = pushes;
+out.mapUrl = window.location.pathname;
+var popup = UI.modals.open({title: 'Above map'});
+out.topRouted = typeof UI.modals.topRouted === 'function' && UI.modals.topRouted() === map;
+out.frontUnchanged = UI.modals.front() === popup;
+UI.modals.closeAll({silent: true});
+out.closed = snap('closed');
+out.events = opened.slice();
+var remove = UI.nav.on('session:item', function () {});
+out.navHas = typeof UI.nav.has === 'function' && UI.nav.has('session:item');
+remove();
+out.navGone = typeof UI.nav.has === 'function' && !UI.nav.has('session:item');
+console.log('===ROUTE_TEARDOWN===' + JSON.stringify(out));
+"""
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestAgentMapHosted(unittest.TestCase):
+    @staticmethod
+    def run_harness(tail, extra=""):
+        from tests._remote_fixture import _PRE, _run_node_harness
+        from tests.test_cr_modal_stack import _read
+        from tests.test_cr_rail_cap_and_selection import _DOM_MID, _dom_preamble
+        return _run_node_harness("\n".join([
+            _dom_preamble(), _PRE, _read("ui.js"), _read("ext_cr_dialogs.js"), extra, _DOM_MID, tail]))
+
+    def test_m2_and_m3_hosted_history_and_silent_teardown(self):
+        from tests._remote_fixture import _SNAP_JS
+        out = self.run_harness(_SNAP_JS + _HOSTED_TAIL)
+        self.assertEqual(out["pushes"], 1)
+        self.assertEqual(out["mapUrl"], "/session/s/agents")
+        self.assertTrue(out["topRouted"])
+        self.assertTrue(out["frontUnchanged"])
+        self.assertFalse(out["closed"]["front"])
+        self.assertEqual(out["closed"]["wraps"], 0)
+        self.assertIsNone(out["closed"]["top"])
+        self.assertEqual(out["events"], ["dialog:opened:agent-map", "dialog:closed:agent-map"])
+        self.assertTrue(out["navHas"])
+        self.assertTrue(out["navGone"])
+
+    def test_m3c_escape_and_config_teardown_match_base(self):
+        from tests._remote_fixture import _CONFIG_TAIL, _MAP_TAIL
+        with open(os.path.join(_TESTS_DIR, "fixtures", "route_teardown_956453c.json"), encoding="utf-8") as fh:
+            expected = json.load(fh)["sequences"]["M3c"]
+        self.assertEqual({**self.run_harness(_MAP_TAIL), **self.run_harness(_CONFIG_TAIL)}, expected)
+
+    def test_open_call_respects_explicit_route_less_overlay(self):
+        from tests.test_cr_modal_stack import _read
+        src = _read("shared.js")
+        fns = "\n".join(_extract_function(src, n) for n in (
+            "_openModal", "_callInputText", "openCall", "popupToken", "popupAlive"))
+        # openCall's popup ownership token (B4) needs its shared counter too.
+        fns = "var POPUP_SEQ=0;\n" + fns
+        out = self.run_harness(r"""
+var parts = {};
+function $(id) { return parts[id] || (parts[id] = makeReal('div')); }
+function esc(v) { return String(v); }
+function _popupGotoSet() {}
+function sessJSON() { return Promise.resolve({cmd: 'demo'}); }
+UI.route.start();
+(async function () {
+  await openCall('c1', {sid: 's'});
+  var out = {routed: UI.modals.front().route.name};
+  UI.modals.closeAll({silent: true});
+  var before = window.location.pathname;
+  await openCall('c1', {sid: 's', route: null});
+  out.routeLess = UI.modals.front().route === null;
+  out.noUrlChange = before === window.location.pathname;
+  console.log('===ROUTE_TEARDOWN===' + JSON.stringify(out));
+})().catch(function(e) { console.error(e); process.exitCode = 1; });
+""", fns.replace("function openCall(", "var openCall = async function("))
+        self.assertEqual(out, {"routed": "session.cmd", "routeLess": True, "noUrlChange": True})
 
 
 @unittest.skipUnless(_HAS_NODE, "node not available")

@@ -566,7 +566,19 @@ TOPICS = [
              "the files, commands and tests behind the summary. The columns compact to one when the "
              "detail has too little width (a narrow window, or the session rail taking its share), "
              "so nothing is clipped. The Control Room / classic choice "
-             "is a server setting in Config → Interface → View, not a button on this page.",
+             "is a server setting in Config → Interface → View, not a button on this page.\n\n"
+             "A waiting command shows its script in full up to 65,536 characters, with Copy for the exact "
+             "text; a longer one shows the first 65,536 characters and says how much was cut. "
+             "Above it, Explain sends the script to the Explain model and shows a short AI-written "
+             "summary; the button names the model and where the script goes. Pick or change that model "
+             "in Config → Agents → Explain model; a LiteLLM wrapper's proxy must be running. The "
+             "waiting-command view and Explain are for the machine's owner only: a tunnel or remote "
+             "visitor sees the script inside the permission question instead, and Explain is refused. Search "
+             "covers everything in the session: prompts, replies, commands and their output, files, "
+             "agents and Claude's thinking. For Auggie sessions, search covers what the session view "
+             "shows. A search result opens its record; a match in the conversation offers Go to "
+             "message, and an agent result opens the agent map, where Back to agents returns to the "
+             "list. The Explain setting can be changed only on the machine running Bob.",
      "caps": [11, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 60, 61],
      "keys": ["?", "Esc", "⌘K / Ctrl+K"], "settings": ["SNAPSHOT_TTL_MIN", "HEADER_LINE"]},
     {"id": "view:insights", "group": "Views", "title": "Insights",
@@ -617,10 +629,12 @@ TOPICS = [
                  "TERM_APP", "TERM_ALLOW", "GATEWAY", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL"],
      "see": ["concept:terminal", "concept:wrappers"]},
     {"id": "config:agents", "group": "Config", "title": "Config — Agents",
-     "summary": "Claude and Auggie CLI versions, doctor and upgrade.",
+     "summary": "Claude and Auggie CLI versions, doctor and upgrade, and the Explain model.",
      "body": "The Agents section checks the CLIs Bob launches. Version checks run in "
-             "the background; doctor and upgrade run only when you press their buttons.",
-     "settings": [], "see": ["guide:stay-current", "guide:launch"]},
+             "the background; doctor and upgrade run only when you press their buttons. "
+             "Explain model picks the subscription and model that write a waiting command's "
+             "summary; the choice is stored on this machine and can be changed only there.",
+     "settings": ["EXPLAIN_WRAPPER", "EXPLAIN_MODEL"], "see": ["guide:stay-current", "guide:launch"]},
     {"id": "config:usage", "group": "Config", "title": "Config — Usage",
      "summary": "Claude plan usage and the OpenRouter key's usage.",
      "body": "Usage reads are on demand and local. They use the CLIs' own credentials; the "
@@ -937,6 +951,10 @@ ACTIONS = {
     "cfg:MIX_WRAPPER": {"kind": "cfg", "key": "MIX_WRAPPER", "input": "str", "risk": "reversible"},
     "cfg:MIX_ROLES": {"kind": "cfg", "key": "MIX_ROLES", "input": "roles", "risk": "reversible"},
     "cfg:MIX_MODELS": {"kind": "cfg", "key": "MIX_MODELS", "input": "lines", "risk": "reversible"},
+    "cfg:EXPLAIN_WRAPPER": {"kind": "cfg", "key": "EXPLAIN_WRAPPER", "input": "str",
+                            "risk": "reversible"},
+    "cfg:EXPLAIN_MODEL": {"kind": "cfg", "key": "EXPLAIN_MODEL", "input": "str",
+                          "risk": "reversible"},
     "secret:OPENROUTER_API_KEY": {"kind": "block", "block": "openrouterKey", "local_only": True},
     "block:service": {"kind": "block", "block": "service", "local_only": True},
     "block:update": {"kind": "block", "block": "update", "local_only": True},

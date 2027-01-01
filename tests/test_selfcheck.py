@@ -1742,13 +1742,32 @@ class PermissionWaitTests(unittest.TestCase):
         with open(self.pidfile, 'w') as f:
             json.dump(d, f)
 
-    def subagent(self, rows, finished=False):
-        folder = os.path.join(self.project, self.sid, 'subagents')
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, 'agent-abc.jsonl')
+    def subagent(self, rows, finished=False, name='agent-abc.jsonl', mtime=None):
+        path = os.path.join(self.project, self.sid, 'subagents', name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         self.write_rows(path, rows)
         with open(path[:-6] + '.meta.json', 'w') as f:
             json.dump({'description': 'Research agent', 'finished': finished}, f)
+        stamp = self.epoch + 1 if mtime is None else mtime
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def named_call(self):
+        return self.claude.pending_permission(self.sid, self.path, self.claude.live_waits()[self.sid])
+
+    def pending_decision(self):
+        return self.views()[2][0]
+
+    def assert_remote_generic(self, decision, count=1):
+        expected = ('Claude Code is waiting on a permission prompt. '
+                    "The tool and reason are shown only in the session's own terminal.")
+        if count > 1:
+            expected += ' %d calls are pending.' % count
+        self.assert_remote_question(decision, expected)
+
+    def assert_remote_question(self, decision, expected='Allow **Bash**: `echo safe`\n\nRun command'):
+        from bob.util import permission_question_remote
+        self.assertEqual(permission_question_remote(decision), expected)
 
     def views(self):
         row = next(x for x in self.claude.list_sessions() if x['id'] == self.sid)
@@ -1760,7 +1779,195 @@ class PermissionWaitTests(unittest.TestCase):
         self.assertTrue(row['waiting'] and detail['waiting'])
         self.assertIn('Run command', row['needs'])
         self.assertEqual(decisions[0]['tool'], 'Bash')
-        self.assertIn('echo safe', decisions[0]['questions'][0]['q'])
+        self.assertEqual(decisions[0]['pending_commands'][0]['cmd'], 'echo safe')
+        self.assertNotIn('echo safe', decisions[0]['questions'][0]['q'])
+
+    def test_pending_full_script(self):
+        cmd = '\n'.join(['echo ' + 'a' * 56] * 74)
+        self.write_rows(self.path, [self.prompt, self.tool('Bash', 'one', {'command': cmd})])
+        d = self.pending_decision()
+        self.assertEqual(d['pending_commands'][0],
+                         dict(id='one', cmd=cmd, len=len(cmd), lines=74, desc='', agent=''))
+        self.assertEqual(d['questions'][0]['q'], 'Allow **Bash** to run this 74-line script?')
+
+    def test_pending_script_original_size(self):
+        self.write_rows(self.path, [self.prompt, self.tool('Bash', 'one', {'command': 'x' * 80000})])
+        command, = self.pending_decision()['pending_commands']
+        self.assertEqual((len(command['cmd']), command['len'], command['lines']), (65536, 80000, 1))
+
+    def test_pending_script_from_subagent(self):
+        cmd = '\n'.join(['echo ' + 'a' * 56] * 74)
+        self.write_rows(self.path, [self.prompt])
+        self.subagent([self.prompt, self.tool('Bash', 'one', {'command': cmd})])
+        command, = self.pending_decision()['pending_commands']
+        self.assertEqual((command['cmd'], command['lines'], command['agent']), (cmd, 74, 'Research agent'))
+
+    def test_pending_large_line_and_already_covered_tail(self):
+        self.write_rows(self.path, [self.prompt, self.tool('Bash', 'one', {'command': 'x' * 500000})])
+        command, = self.pending_decision()['pending_commands']
+        self.assertEqual((len(command['cmd']), command['len']), (65536, 500000))
+
+        self.write_rows(self.path, [{'type': 'padding', 'x': 'x' * 500000}, self.prompt, self.call])
+        with mock.patch('builtins.open', wraps=open) as opened:
+            call, n = self.named_call()
+        self.assertEqual((call['id'], n), ('one', 1))
+        self.assertEqual(sum(c.args == (self.path, 'rb') for c in opened.call_args_list), 1)
+
+    def test_pending_expands_past_complete_rows_and_keeps_uncertainty(self):
+        big = self.tool('Bash', 'big', {'command': 'x' * 500000})
+        closed = self.tool('Bash', 'closed', {'command': 'echo done'})
+        result = {'type': 'user', 'message': {'content': [
+            {'type': 'tool_result', 'tool_use_id': 'closed', 'content': 'ok'}]}}
+        self.write_rows(self.path, [self.prompt, big, self.call, closed, result])
+        self.assertEqual(self.named_call(), (None, 2))
+        d = self.pending_decision()
+        self.assertEqual([c['id'] for c in d['pending_commands']], ['big', 'one'])
+        self.assertIn("can't tell which", d['questions'][0]['q'])
+        self.assert_remote_question(d)
+
+        big['message']['content'][0]['input']['command'] = 'x' * (5 << 20)
+        self.write_rows(self.path, [self.prompt, big, self.call, closed, result])
+        self.assertEqual(self.named_call(), (None, 1))
+        d = self.pending_decision()
+        self.assertEqual([c['id'] for c in d['pending_commands']], ['one'])
+        self.assertIn("can't tell which", d['questions'][0]['q'])
+        self.assert_remote_question(d)
+
+    def test_pending_coverage_requires_every_agent(self):
+        self.subagent([self.prompt, {'type': 'padding', 'x': 'x' * (5 << 20)}, {'type': 'progress'}])
+        self.assertEqual(self.named_call(), (None, 1))
+        d = self.pending_decision()
+        self.assertEqual([c['id'] for c in d['pending_commands']], ['one'])
+        self.assertIn("can't tell which", d['questions'][0]['q'])
+        self.assert_remote_question(d)
+
+    def test_pending_coverage_includes_nested_agents(self):
+        self.subagent([self.tool('Bash', 'nested', {'command': 'echo nested'})], name='wf/agent-x.jsonl')
+        self.assertEqual(self.named_call(), (None, 2))
+        d = self.pending_decision()
+        self.assertEqual([c['id'] for c in d['pending_commands']], ['one', 'nested'])
+        self.assert_remote_question(d)
+
+    def test_a5_partial_or_failed_enumeration_is_not_coverage(self):
+        with open(self.path, "a") as f:
+            f.write('{"type":"assistant"')
+        with self.subTest("unfinished row"):
+            self.assertEqual(self.named_call(), (None, 1))
+            self.assert_remote_question(self.pending_decision())
+        second = self.tool('Bash', 'two', {'command': 'echo second'})
+        self.write_rows(self.path, [self.prompt, self.call, second])
+        self.assertEqual(self.named_call(), (None, 2))
+        self.assert_remote_generic(self.pending_decision(), 2)
+        self.write_rows(self.path, [self.prompt, self.call])
+        sub = self.subagent([], name="wf/agent-a.jsonl")
+        scandir = os.scandir
+        def unreadable(path):
+            if os.fspath(path) == os.path.dirname(sub):
+                raise PermissionError("synthetic permission denied")
+            return scandir(path)
+        with self.subTest("failed traversal"), mock.patch("os.scandir", side_effect=unreadable):
+            self.assertEqual(self.named_call(), (None, 1))
+            self.assert_remote_question(self.pending_decision())
+
+    def test_pending_agent_file_cap_is_not_coverage(self):
+        for i in range(32):
+            self.subagent([self.prompt], name=f'agent-{i}.jsonl')
+        call, n = self.named_call()
+        self.assertEqual((call['id'], n), ('one', 1))
+        self.subagent([self.prompt], name='agent-extra.jsonl')
+        self.assertEqual(self.named_call(), (None, 1))
+
+    def test_pending_does_not_open_old_agent_files_or_meta(self):
+        for i in range(200):
+            rows = [self.tool('Bash', 'old', {'command': 'echo old'}, stamp='2026-12-20T10:00:00Z')] if i == 0 else []
+            self.subagent(rows, name=f'agent-{i}.jsonl', mtime=self.epoch - 3)
+        with mock.patch('builtins.open', wraps=open) as opened:
+            call, n = self.named_call()
+        self.assertEqual((call['id'], n), ('one', 1))
+        self.assertFalse(any('agent-' in os.fspath(c.args[0]) for c in opened.call_args_list))
+
+    def test_pending_agent_stat_error_is_not_an_old_file(self):
+        af = self.subagent([self.prompt])
+        stat, real_open = os.stat, open
+
+        def fail_stat(path, *a, **kw):
+            if path == af:
+                raise PermissionError(af)
+            return stat(path, *a, **kw)
+
+        def fail_open(path, *a, **kw):
+            if path == af:
+                raise PermissionError(af)
+            return real_open(path, *a, **kw)
+
+        with mock.patch('os.stat', side_effect=fail_stat), mock.patch('builtins.open', side_effect=fail_open):
+            self.assertEqual(self.named_call(), (None, 1))
+
+    def test_pending_nested_only_without_description_is_explainable(self):
+        self.write_rows(self.path, [self.prompt])
+        cmd = 'echo nested\n' * 74
+        self.subagent([self.tool('Bash', 'nested', {'command': cmd})], name='wf/agent-x.jsonl')
+        d = self.pending_decision()
+        self.assertEqual(d['tool'], 'Bash')
+        self.assertEqual(d['pending_commands'][0]['cmd'], cmd)
+        call = self.claude.ClaudeProvider().pending_call(self.sid, 'nested')
+        self.assertEqual((call['cmd'], call['desc']), (cmd, ''))
+        self.write_pid(status='busy')
+        self.assertIsNone(self.claude.ClaudeProvider().pending_call(self.sid, 'nested'))
+
+    def test_pending_parallel_bash_scripts_and_cap(self):
+        calls = [self.call, self.tool('Bash', 'two', {'command': 'echo two'})]
+        self.write_rows(self.path, [self.prompt, *calls])
+        d = self.pending_decision()
+        self.assertEqual(d['tool'], '')
+        self.assertEqual([c['cmd'] for c in d['pending_commands']], ['echo safe', 'echo two'])
+        self.assertIn("can't tell which", d['questions'][0]['q'])
+        self.assert_remote_generic(d, 2)
+
+        calls = [self.tool('Bash', str(i), {'command': f'echo {i}'}) for i in range(10)]
+        self.write_rows(self.path, [self.prompt, *calls])
+        d = self.pending_decision()
+        self.assertEqual([c['id'] for c in d['pending_commands']], list(map(str, range(8))))
+        self.assertEqual(d['pending_more'], 2)
+
+    def test_pending_remote_script_uses_literal_fence(self):
+        from bob.util import md_fence, permission_question_remote
+        cmd = "echo '```'\r\n# comment\r\n"
+        self.write_rows(self.path, [self.prompt])
+        self.subagent([self.tool('Bash', 'one', {'command': cmd, 'description': 'Run script'})])
+        self.assertEqual(md_fence(cmd), '````\n' + cmd + '\n````')
+        self.assertEqual(permission_question_remote(self.pending_decision()),
+                         'Allow **Bash**:\n\n' + md_fence(cmd) + '\n\nRun script\n\n_in subagent: Research agent_')
+
+    def test_c2_remote_script_reports_its_character_cap(self):
+        from bob.util import PENDING_CMD_MAX, permission_question_remote
+        cmd = 'x' * (PENDING_CMD_MAX + 7)
+        self.write_rows(self.path, [self.prompt, self.tool('Bash', 'one', {'command': cmd})])
+        self.assertIn(f'cut at {PENDING_CMD_MAX} characters', permission_question_remote(self.pending_decision()))
+
+    def test_pending_public_fields_do_not_leak_agent_context(self):
+        marker = 'fixture-private-assistant-text'
+        # The pre-existing agent status exposes the first line, not the whole block.
+        said = 'Fixture progress\n' + marker
+        cmd = ' ' * 310 + 'echo fixture-script-tail\n' + 'echo x\n' * 74
+        self.write_rows(self.path, [self.prompt])
+        call = self.tool('Bash', 'one', {'command': cmd})
+        call['message']['content'].insert(0, {'type': 'text', 'text': said})
+        self.subagent([call])
+        row, detail, decisions = self.views()
+        self.assertLess(len(row['needs']), 80)
+        self.assertNotIn('fixture-script-tail', json.dumps(row))
+        self.assertEqual(set(decisions[0]['pending_commands'][0]), {'id', 'cmd', 'len', 'lines', 'desc', 'agent'})
+        data = json.dumps([row, detail])
+        for private in ('"said"', '"sure"', marker):
+            self.assertNotIn(private, data)
+        self.assertEqual(self.claude.ClaudeProvider().pending_call(self.sid, 'one')['said'], said)
+
+    def test_pending_non_bash_has_no_scripts(self):
+        self.write_rows(self.path, [self.prompt, self.tool('Edit', 'edit', {'file_path': '/x'})])
+        d = self.pending_decision()
+        self.assertEqual(d['pending_commands'], [])
+        self.assertEqual(d['questions'][0]['q'], 'Allow **Edit** `/x`')
 
     def test_running_without_marker_is_not_waiting(self):
         self.write_pid(status='busy')

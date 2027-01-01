@@ -7,11 +7,14 @@ parsed) and only an exact GET allow-list is served.
 Proxied calls are simulated with `Cf-Connecting-Ip` (what cloudflared adds). The non-loopback
 peer case uses a stub handler, since a real socket here is always 127.0.0.1. Config / state
 files are redirected to a tempdir so no test touches the real pins/flags/notes."""
+import copy
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
+from pathlib import Path
+from urllib.parse import urlencode
 
 import bob.config as config
 from bob import server as _server
@@ -55,6 +58,7 @@ POST_ROUTES = [
     ("/api/notes/push", {"session": "s1", "id": "1"}),
     ("/api/notes/next", {"session": "s1"}),
     ("/api/notes/delete", {"session": "s1", "id": "1"}),
+    ("/api/session/explain", {}),
     ("/api/term/open", {}), ("/api/term/run", {}), ("/api/term/kill", {}), ("/api/term/pty", {}),
     ("/api/term/keys", {}), ("/api/term/resize", {}), ("/api/term/inject", {}), ("/api/term/close", {}),
 ]
@@ -360,6 +364,230 @@ class TestGuards(_RO):
         d = json.loads(self.get("/api/tunnel", proxied=False)[1])
         self.assertIs(d["readonly"], True)
         self.assertIs(d["readonly_env"], True)
+
+
+class RemoteStaysAsItWas(unittest.TestCase):
+    def setUp(self):
+        from tests import _remote_fixture as fixture
+        self.fixture = fixture
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        self.built = fixture.build(root)
+        rows = fixture._session_rows(self.built["file_path"])
+        for n, row in enumerate(rows):
+            row["uuid"] = "fixture-row-%d" % n
+        fixture._write(self.built["path"], rows)
+        self.enterContext(fixture.env(root))
+        self.enterContext(mock.patch.object(config, "AUTH", CRED))
+        self.enterContext(mock.patch.object(config, "CONFIG_FILE", os.path.join(root, "config.json")))
+        self.enterContext(mock.patch.dict(os.environ, {"BOB_TUNNEL_READONLY": "0"}))
+        golden = Path(__file__).with_name("fixtures") / "remote_shapes_956453c.json"
+        self.golden = json.loads(golden.read_text())["routes"]
+        self.port = self.enterContext(fixture.serving())
+
+    def callers(self):
+        return [("0", self.fixture.PROXIED), ("1", self.fixture.PROXIED),
+                ("0", {"Host": "foreign.invalid"})]
+
+    def fetch(self, route, headers=None, *, raw=False, **params):
+        path = route + "?" + urlencode({"id": self.built["sid"], **params})
+        status, body, response_headers = _get(self.port, path, cred=CRED, headers=headers)
+        if raw:
+            return status, body, response_headers
+        return status, json.loads(body)
+
+    def legacy(self, route, headers, **params):
+        status, body = self.fetch(route, headers, **params)
+        self.assertEqual({"status": status, "shape": self.fixture.shape(body)}, self.golden[route])
+        return body
+
+    def test_rr0_authenticated_foreign_host_is_not_owner(self):
+        handler = TestCallerIdentity._Stub("127.0.0.1", {"Host": "foreign.invalid"})
+        self.assertTrue(_server._local_caller(handler)[0])
+        self.assertFalse(_server._owner_caller(handler)[0])
+        self.assertTrue(self.fetch("/api/session_search", q="alpha")[1]["deep"])
+        self.assertNotIn("deep", self.fetch("/api/session_search", handler.headers, q="alpha")[1])
+
+    def test_rr1_session_and_narration_keep_keys_and_cached_detail(self):
+        data = _server.parse_any(self.built["sid"])
+        saved = copy.deepcopy(data)
+        with mock.patch.object(_server, "parse_any", return_value=data):
+            for flag, headers in self.callers():
+                os.environ["BOB_TUNNEL_READONLY"] = flag
+                d = self.legacy("/api/session", headers)
+                self.assertIn("```\nrm -rf /tmp/demo\n```", d["decisions"][-1]["questions"][0]["q"])
+                for key in ("commands", "agents_bg", "shells"):
+                    self.assertTrue(d[key][0]["id"], key)
+                self.legacy("/api/narration", headers, offset=0, limit=50)
+                self.assertEqual({k: v for k, v in data.items() if k != "narrative_total"}, saved)
+                local = self.fetch("/api/session")[1]
+                dec = local["decisions"][-1]
+                self.assertEqual(dec["id"], self.built["pending_id"])
+                self.assertIn("pending_more", dec)
+                self.assertTrue(dec["pending_commands"])
+                self.assertIn("id", local["narrative"][0])
+                self.assertIn("id", local["requests"][0])
+        with open(self.built["path"], "a") as log:
+            log.write(json.dumps(self.fixture._tool_use(21, "toolu-second", "Bash",
+                                                       {"command": "echo second"})) + "\n")
+        for flag, headers in self.callers():
+            os.environ["BOB_TUNNEL_READONLY"] = flag
+            status, detail = self.fetch("/api/session", headers)
+            self.assertEqual(status, 200)
+            dec = detail["decisions"][-1]
+            self.assertEqual(self.fixture.shape(dec), self.golden["/api/session"]["shape"]["decisions"][-1])
+            q = dec["questions"][0]["q"]
+            self.assertIn("2 calls are pending", q)
+            self.assertNotIn("```", q)
+            self.assertNotIn("echo second", q)
+            self.assertEqual(len(self.fetch("/api/session")[1]["decisions"][-1]["pending_commands"]), 2)
+
+    def test_a1_auggie_dispatch_extras_stay_owner_only(self):
+        from tests.test_auggie_drilldown import _p26_session
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(config, "AUGMENT_DIR", root):
+            os.mkdir(os.path.join(root, "sessions"))
+            path = os.path.join(root, "sessions", "p26.json")
+            Path(path).write_text(json.dumps(_p26_session()))
+            sid = "auggie:p26"
+            with mock.patch.object(config, "AUGGIE_SESSIONS", os.path.dirname(path)):
+                data = _server.parse_any(sid)
+            self.assertTrue(data)
+            saved = copy.deepcopy(data)
+            with mock.patch.object(_server, "parse_any", return_value=data):
+                for flag, headers in [*self.callers(), ("1", {"Cf-Ray": "fixture-ray"})]:
+                    os.environ["BOB_TUNNEL_READONLY"] = flag
+                    status, remote = self.fetch("/api/session", headers)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(remote["agents"], [dict(t="2026-07-01T00:00:01Z",
+                        type="explore", desc="read the seam", model="")])
+                    self.assertNotIn("subagent result text here", json.dumps(remote))
+                status, owner = self.fetch("/api/session")
+                self.assertEqual(status, 200)
+                self.assertEqual((owner["agents"][0]["id"], owner["agents"][0]["result"]),
+                                 ("sa1", "subagent result text here"))
+                self.assertEqual(data, saved)
+
+    def test_a2_remote_permission_uses_legacy_attribution(self):
+        from bob.util import md_fence
+        f = self.fixture
+        generic = ("Claude Code is waiting on a permission prompt. "
+                   "The tool and reason are shown only in the session's own terminal.")
+        nested = Path(self.built["path"]).with_suffix("") / "subagents" / "workflow" / "agent-nested.jsonl"
+        preview = "Allow **Bash**: `echo main`\n\nMain description"
+        bash = f._tool_use(19, "nested", "Bash", {"command": "echo nested", "description": "Nested description"})
+        read = f._tool_use(19, "read", "Read", {"file_path": "/synthetic/nested"})
+        main = f._tool_use(20, "main", "Bash", {"command": "echo main", "description": "Main description"})
+        for nested_row, main_rows, expected in [(read, [], ("", "", generic)),
+                (bash, [], ("", "", generic + "\n\n" + md_fence("echo nested"))),
+                (read, [main], ("Bash", "", preview))]:
+            with self.subTest(row=nested_row["message"]["content"][0]["name"], main=bool(main_rows)):
+                f._write(self.built["path"], [f._row("user", 0, "go"), *main_rows])
+                f._write(nested, [nested_row])
+                for flag, headers in self.callers():
+                    os.environ["BOB_TUNNEL_READONLY"] = flag
+                    status, remote = self.fetch("/api/session", headers)
+                    self.assertEqual(status, 200)
+                    dec = remote["decisions"][-1]
+                    self.assertEqual((dec["tool"], dec["agent"], dec["questions"][0]["q"]), expected)
+
+    def test_a6_remote_search_failure_matches_legacy_plain_and_deep(self):
+        for exc in (ValueError("synthetic value"), RuntimeError("synthetic runtime")):
+            with mock.patch.object(_server, "search_session", side_effect=exc):
+                for deep in ("0", "1"):
+                    status, body = self.fetch("/api/session_search", self.fixture.PROXIED,
+                                              q="alpha", deep=deep)
+                    self.assertEqual((status, body), (500, {"error": str(exc)}))
+        status, _ = self.fetch("/api/session_search", q="alpha", deep="1", cursor="bad")
+        self.assertEqual(status, 400)
+        with mock.patch.object(_server, "search_session", side_effect=ValueError("synthetic parser failure")):
+            status, body = self.fetch("/api/session_search", q="alpha")
+            self.assertEqual((status, body), (500, {"error": "Couldn't search this session"}))
+
+    def test_rr3_only_legacy_search_kinds_and_no_new_text(self):
+        from bob import registry
+        for flag, headers in self.callers():
+            os.environ["BOB_TUNNEL_READONLY"] = flag
+            d = self.legacy("/api/session_search", headers, q="alpha")
+            self.assertTrue(d["hits"])
+            self.assertTrue({h["kind"] for h in d["hits"]} <= {"narration", "prompt", "file", "command", "todo"})
+            for secret in self.fixture.SECRETS.values():
+                status, answer = self.fetch("/api/session_search", headers, q=secret)
+                self.assertEqual((status, answer), (200, {"q": secret, "total": 0, "hits": []}))
+            d = self.fetch("/api/session_search", headers, q="needle")[1]
+            self.assertEqual(d, registry.search_detail_legacy(_server.parse_any(self.built["sid"]), "needle"))
+            self.assertFalse(any("decision" in hit for hit in self.fetch(
+                "/api/session_search", headers, q="remove the demo")[1]["hits"]))
+        local = self.fetch("/api/session_search", q="remove the demo")[1]
+        self.assertTrue(any("decision" in hit for hit in local["hits"]))
+        for secret in self.fixture.SECRETS.values():
+            self.assertTrue(self.fetch("/api/session_search", q=secret, deep=1)[1]["items"], secret)
+
+    def test_rr4_deep_ignored_without_entering_scanner(self):
+        from bob.providers.claude import ClaudeProvider
+        with mock.patch.object(_server, "scan_session", side_effect=AssertionError("remote scan"),
+                               create=True) as scan, mock.patch.object(
+                ClaudeProvider, "scan_items", side_effect=AssertionError("remote scanner")) as items:
+            for flag, headers in self.callers():
+                os.environ["BOB_TUNNEL_READONLY"] = flag
+                plain = self.fetch("/api/session_search", headers, q="alpha", raw=True)[:2]
+                deep = self.fetch("/api/session_search", headers, q="alpha", raw=True, deep=1, cursor=":0:0")[:2]
+                self.assertEqual(deep, plain)
+            scan.assert_not_called()
+            items.assert_not_called()
+        self.assertTrue(self.fetch("/api/session_search", q="alpha", deep=1)[1]["items"])
+
+    def test_rr5_output_keeps_existing_drills_and_caps(self):
+        f = self.fixture
+        rows = f._session_rows(self.built["file_path"])
+        rows[10]["message"]["content"][0]["input"]["command"] = "x" * 4100
+        f._write(self.built["path"], rows)
+        for flag, headers in self.callers():
+            os.environ["BOB_TUNNEL_READONLY"] = flag
+            cmds = self.fetch("/api/session", headers)[1]["commands"]
+            cid = next(c["id"] for c in cmds if c["cmd"] == "echo alpha-one")
+            self.assertEqual(self.legacy("/api/output", headers, cmd=cid, full=1),
+                             {"cmd": "echo alpha-one", "out": "alpha-one", "ok": True})
+            self.assertEqual(self.legacy("/api/output", headers, cmd="toolu-agent-read"),
+                             {"cmd": "", "out": "", "ok": True})
+            self.assertEqual(self.legacy("/api/output", headers, cmd=f._MCP_ID)["cmd"], "")
+            capped = self.legacy("/api/output", headers, cmd=f._LONG_ID)
+            self.assertEqual((len(capped["cmd"]), len(capped["out"])), (4000, 20000))
+            self.assertNotIn(f.SECRETS["long_output"], capped["out"])
+            local = self.fetch("/api/output", cmd=f._LONG_ID)[1]
+            self.assertEqual(len(local["cmd"]), 4100)
+            self.assertIn(f.SECRETS["long_output"], local["out"])
+            self.assertEqual(self.fetch("/api/output", cmd=f._MCP_ID)[1]["input"]["token"], f.SECRETS["mcp_input"])
+
+    def test_rr6_agent_full_is_ignored(self):
+        for flag, headers in self.callers():
+            os.environ["BOB_TUNNEL_READONLY"] = flag
+            agent = self.built["agent"]
+            d = self.legacy("/api/agent", headers, agent=agent)
+            self.assertEqual(len(d["messages"]), 50)
+            self.assertNotIn("agent message 09", [m["text"] for m in d["messages"]])
+            self.assertEqual(self.fetch("/api/agent", headers, agent=agent, raw=True)[:2],
+                             self.fetch("/api/agent", headers, agent=agent, raw=True, full=1, at="x", **{"from": 0})[:2])
+            self.assertTrue(self.fetch("/api/agent", agent=agent, full=1)[1]["steps"])
+
+    def test_rr7_diff_keeps_legacy_operation_shape(self):
+        for flag, headers in self.callers():
+            os.environ["BOB_TUNNEL_READONLY"] = flag
+            ref = self.fetch("/api/session", headers)[1]["files"][0]["ref"]
+            self.assertTrue(self.legacy("/api/diff", headers, ref=ref, full=1)["ops"])
+            self.assertEqual(self.fetch("/api/diff", ref=ref)[1]["ops"][0]["id"], self.fixture._WRITE_ID)
+
+    def test_rr9_thinking_is_refused_before_touching_transcript(self):
+        for flag, headers in self.callers():
+            os.environ["BOB_TUNNEL_READONLY"] = flag
+            with mock.patch("bob.providers.claude.open", create=True, wraps=open) as file_open:
+                status, result = self.fetch("/api/thinking", headers, ref=":0:0", key="ignored")
+            self.assertEqual(status, 403)
+            self.assertEqual(set(result), {"error"})
+            file_open.assert_not_called()
+        marker = self.fixture.SECRETS["thinking"]
+        hit = self.fetch("/api/session_search", q=marker, deep=1)[1]["items"][0]
+        self.assertEqual(hit["kind"], "thinking")
+        status, d, h = self.fetch("/api/thinking", ref=hit["ref"], key=hit["key"], raw=True)
+        self.assertEqual((status, h.get("Cache-Control"), json.loads(d)["text"]), (200, "no-store", marker))
 
 
 if __name__ == "__main__":

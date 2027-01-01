@@ -211,8 +211,9 @@ console.log('@@JSON@@' + JSON.stringify(steps));
 
     def _drill(self, reply, mode):
         s = _src("ext_cr_boot.js")
-        i = s.index("on('cr:drill-request', function (payload)")
-        handler = _balanced(s, s.index("function (payload)", i))
+        registration = "on('cr:drill-request', drillRequest);"
+        self.assertIn(registration, s)
+        handler = _fn(s, "drillRequest") + "\n" + registration
         js = r"""
 var calls = [];
 var handler = null;
@@ -230,7 +231,7 @@ var sessJSON = function(){
   if (mode === 'reject') return Promise.reject(new Error('x'));
   return Promise.resolve(mode === 'error' ? {error: 'nope'} : {narration: 'hi'});
 };
-on('cr:drill-request', %s);
+%s
 handler({kind: 'agent', sessionId: 'S1', arg: 'A1', seq: 7%s});
 setTimeout(function(){ console.log('@@JSON@@' + JSON.stringify(calls)); }, 20);
 """ % (json.dumps(mode), handler, ", reply: 'agent-map'" if reply else "")

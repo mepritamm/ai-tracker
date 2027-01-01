@@ -6,6 +6,14 @@ always "not a background session"; stub it that way once, here. Tests of the fea
 it back per test (`mock.patch.object(term_vt, "_background_target", ...)`), and the roster-reading
 original stays reachable as `term_vt._real_background_target`.
 """
+import os as _os
+
+# Git hooks export repository and index overrides. Clear them before any test imports
+# or subprocesses so Git commands in a temporary fixture cannot act on the caller's repo.
+for _key in tuple(_os.environ):
+    if _key.startswith("GIT_"):
+        del _os.environ[_key]
+
 from bob import term_vt as _term_vt
 
 from bob import term_launch as _term_launch
@@ -22,7 +30,6 @@ _term_launch._background_target = lambda sid: ""
 # ponytail: zsh only -- a bash login shell reads ~/.bash_profile via HOME, which tests can't swap
 # globally (config paths derive from it). Add a temp HOME for spawned shells if bash users appear.
 import atexit as _atexit
-import os as _os
 import shutil as _shutil
 import tempfile as _tempfile
 

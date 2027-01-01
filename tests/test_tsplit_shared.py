@@ -14,6 +14,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests import _tsplit_dom as D  # noqa: E402
 
 
+def _without_pending_command_markup(fn, src):
+    # Pending Bash scripts need a labelled disclosure; it is not a split-button menu.
+    if fn in ("shared.js", "ext_cr_detail.js"):
+        return src.replace('<details class="pcmd" data-call="', "").replace('<summary class="pcmd-sum">', "")
+    return src
+
+
 def _css():
     return D.read("shared.css")
 
@@ -396,7 +403,7 @@ class TestSources(unittest.TestCase):
 
     def test_15c_shared_helpers_have_no_details_markup(self):
         for fn in ("shared.js", "shared.css"):
-            src = D.read(fn)
+            src = _without_pending_command_markup(fn, D.read(fn))
             for bad in ("tsplit-menu", "<details", "<summary"):
                 self.assertFalse(bad in src, "%s: %s" % (fn, bad))
 
@@ -483,7 +490,7 @@ class TestNoStrayCallerStyling(unittest.TestCase):
     def test_15d_no_details_markup_anywhere_in_web(self):
         for fn in sorted(os.listdir(D.WEB)):
             if fn.endswith((".js", ".css", ".html")):
-                src = D.read(fn)
+                src = _without_pending_command_markup(fn, D.read(fn))
                 for bad in ("tsplit-menu", "<details", "<summary"):
                     self.assertFalse(bad in src, "%s: %s" % (fn, bad))
 

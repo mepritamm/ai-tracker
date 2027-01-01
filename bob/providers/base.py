@@ -7,6 +7,16 @@ class DirectScanRequired(ValueError):
 class Provider:
     prefix = ""              # id namespace ("" = default/Claude with bare ids)
     agent_cli = None         # optional {id,label,bin,version,doctor,update,update_timeout,restarts_sessions}
+    deep_search = False
+
+    def scan_items(self, sid, terms, cursor="", deadline=None):
+        return {"items": [], "cursor": "", "share": 1.0, "skipped": 0, "missed": 0}
+
+    def pending_call(self, sid, call_id):
+        return None
+
+    def thinking_block(self, sid, ref, key):
+        return None
 
     def running(self):       # live agent processes: [{id,pid,version,kind,entrypoint,job,host,state,status_raw,cwd,title,model}]
         return []

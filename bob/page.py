@@ -15,8 +15,8 @@ _WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 # Shared foundation, loaded before app.css/app.js in both build_page() and
 # scripts/bundle.py (the parity test asserts the tuples match).
-SHARED_CSS = ("tokens.css", "ui.css", "shared.css")
-SHARED_JS = ("ui.js", "shared.js")
+SHARED_CSS = ("tokens.css", "ui.css", "shared.css", "session_search.css")
+SHARED_JS = ("ui.js", "shared.js", "session_search.js")
 
 
 def build_page():

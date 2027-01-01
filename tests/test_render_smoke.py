@@ -1506,5 +1506,698 @@ class TestRenderSmokeIsNonVacuous(unittest.TestCase):
         self.assertTrue(obs["providers"]["claude"]["classic"]["labelInHmeta"])
 
 
+# ---------------------------------------------------------------------------
+# Shared page code (plan part 1's script block + part 2's popup helpers).
+# These run the ASSEMBLED bundle (shared.js + app.js + every ext_*.js) in node,
+# so the real functions are exercised in the scope the page ships them in.
+# ---------------------------------------------------------------------------
+_PROBE_END = "===SHARED_PROBE==="
+
+
+def _run_probe(web_dir, body, timeout=60, details=None, *, html=None, mutate=None):
+    """Run `body` (async-capable JS) inside the assembled bundle; return its `out`."""
+    if html is None:
+        html = _build_page(web_dir)
+    bundle = _bundle_from(html)
+    if mutate is not None:
+        bundle = mutate(bundle)
+    static_body = re.search(r"</head>\s*<body[^>]*>(.*)</body>", html, re.S).group(1)
+    static_body = re.sub(r"<script[^>]*>.*?</script>", "", static_body, flags=re.S)
+    help_manifest, help_state = _help_fixture()
+    shim = _read(os.path.join(_FIX, "dom_shim.js"))
+    pre = (
+        "globalThis.__DARK__ = false;\n"
+        "globalThis.__DETAILS__ = %s;\n"
+        "globalThis.__STATIC_BODY__ = %s;\n"
+        "globalThis.__INJECT_LABEL__ = false;\n"
+        "globalThis.__HELP_MANIFEST__ = %s;\n"
+        "globalThis.__HELP_STATE__ = %s;\n"
+        "globalThis.__CONTROLS__ = %s;\n"
+    ) % (
+        json.dumps(details or {}),
+        json.dumps(static_body),
+        json.dumps(help_manifest),
+        json.dumps(help_state),
+        json.dumps(_controls_fixture()),
+    )
+    tail = (
+        "\n;(async function(){\nvar out={};\ntry{\n" + body +
+        "\n}catch(e){out.__err=String(e&&e.stack||e);}\n"
+        "console.log('" + _PROBE_END + "'+JSON.stringify(out));\n})();\n"
+    )
+    script = pre + shim + "\n" + bundle + "\n" + tail
+    with tempfile.TemporaryDirectory(prefix="render-probe-") as d:
+        path = os.path.join(d, "probe.js")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        proc = subprocess.run(["node", path], capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise AssertionError("node exited %d\nstdout:\n%s\nstderr:\n%s" %
+                             (proc.returncode, proc.stdout[-4000:], proc.stderr[-4000:]))
+    idx = proc.stdout.find(_PROBE_END)
+    if idx < 0:
+        raise AssertionError("probe marker missing\nstdout:\n%s\nstderr:\n%s" %
+                             (proc.stdout[-4000:], proc.stderr[-4000:]))
+    out = json.loads(proc.stdout[idx + len(_PROBE_END):].strip().splitlines()[0])
+    if "__err" in out:
+        raise AssertionError("probe threw: " + out["__err"])
+    return out
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class TestSharedPageCode(unittest.TestCase):
+    """T8, T11, T18 and R5's popup half (plan step 3)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.web_dir = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
+
+    def _probe(self, body):
+        return _run_probe(self.web_dir, body)
+
+    def test_t8_script_renders_as_text_with_over_cap_notice(self):
+        out = self._probe(r"""
+ExplainCmd.target={ok:true,label:'claude haiku 5.5 - claude subscription',recipient:'Anthropic, with your Claude login',fp:'f1'};
+var script='#!/bin/bash\n# comment <img src=x onerror=alert(1)>\necho `date` && ls';
+var block=cmdBlockHtml(script);
+out.blockHasImg=block.indexOf('<img')>=0;
+out.blockHasHeading=/<h[1-6]/.test(block);
+out.blockEscaped=block.indexOf('&lt;img src=x onerror=alert(1)&gt;')>=0;
+out.blockKeepsBackticks=block.indexOf('echo `date` &amp;&amp; ls')>=0;
+out.blockKeepsComment=block.indexOf('# comment')>=0;
+out.blockHasPre=block.indexOf('<pre class="mdpre pcmd-pre">')>=0;
+out.blockHasRaw=block.indexOf('data-raw=')>=0;
+var d={id:'sid1',pending_commands:[{id:'toolu_1',cmd:'echo hi',len:80000,lines:3,desc:'',agent:'a1b2'}],pending_more:2};
+var html=pendingCmdsHtml(d,true);
+out.details=html.indexOf('<details class="pcmd" data-call="toolu_1" open>')>=0;
+out.notice=html.indexOf('Showing the first 7 of 80,000 characters. Read the rest in the session\u2019s terminal before you approve.')>=0;
+out.subagent=html.indexOf('in subagent: a1b2')>=0;
+out.more=html.indexOf('2 more pending calls.')>=0;
+""")
+        self.assertFalse(out["blockHasImg"], "a script's <img> reached the page unescaped")
+        self.assertFalse(out["blockHasHeading"], "a # comment line became a heading")
+        self.assertTrue(out["blockEscaped"])
+        self.assertTrue(out["blockKeepsBackticks"])
+        self.assertTrue(out["blockKeepsComment"])
+        self.assertTrue(out["blockHasPre"])
+        self.assertTrue(out["blockHasRaw"])
+        self.assertTrue(out["details"])
+        self.assertTrue(out["notice"], "the over-cap notice did not show")
+        self.assertTrue(out["subagent"])
+        self.assertTrue(out["more"])
+
+    def test_t11_keep_cmd_view_restores_scroll_and_open_state(self):
+        out = self._probe(r"""
+function el(id){ var pre={scrollTop:0,scrollLeft:0}; var e={open:true,pre:pre,_id:id,
+  getAttribute:function(k){return k==='data-call'?this._id:null;},
+  querySelector:function(sel){return sel==='.pcmd-pre'?this.pre:null;}}; return e; }
+var a=el('x'); a.open=true; a.pre.scrollTop=120; a.pre.scrollLeft=7;
+var b=el('y'); b.open=false; b.pre.scrollTop=3;
+var list=[a,b];
+var root={querySelectorAll:function(){return list;}};
+var n=el('x'); n.open=false; n.pre.scrollTop=0; n.pre.scrollLeft=0;
+var m=el('y'); m.open=true; m.pre.scrollTop=0;
+var painted=0;
+keepCmdView(root,function(){ painted++; list=[n,m]; });
+out.painted=painted;
+out.xOpen=n.open; out.xTop=n.pre.scrollTop; out.xLeft=n.pre.scrollLeft;
+out.yOpen=m.open; out.yTop=m.pre.scrollTop;
+""")
+        self.assertEqual(out["painted"], 1)
+        self.assertTrue(out["xOpen"], "an open block was closed after the repaint")
+        self.assertEqual(out["xTop"], 120)
+        self.assertEqual(out["xLeft"], 7)
+        self.assertFalse(out["yOpen"], "a closed block was opened after the repaint")
+        self.assertEqual(out["yTop"], 3)
+
+    def test_t18_explain_row_states(self):
+        out = self._probe(r"""
+var calls=[];
+fetch=function(url,opts){
+  calls.push(url);
+  if(url.indexOf('/api/session/explain/target')===0) return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve({ok:true,label:'claude haiku 5.5 - claude subscription',recipient:'Anthropic, with your Claude login',fp:'fp1'});}});
+  return Promise.resolve({ok:true,status:202,json:function(){return Promise.resolve({state:'loading'});}});
+};
+var d={id:'sid1',pending_commands:[{id:'toolu_1',cmd:'rm -rf /',len:9,lines:1,desc:'',agent:''}]};
+await explainTargetEnsure();
+var idle=pendingCmdsHtml(d,true);
+out.idleExplain=idle.indexOf('Explain with claude haiku 5.5 - claude subscription')>=0;
+out.idleHint=idle.indexOf('Sends this script to Anthropic, with your Claude login.')>=0;
+out.noNote=idle.indexOf('note:')<0;
+explainStart('sid1','toolu_1');
+var loading=pendingCmdsHtml(d,true);
+out.loading=loading.indexOf('Asking claude haiku 5.5 - claude subscription\u2026')>=0;
+ExplainCmd.state['toolu_1']={phase:'done',text:'<script>alert(1)</script>',model:'claude haiku 5.5'};
+var done=pendingCmdsHtml(d,true);
+out.doneLabel=done.indexOf('AI-generated by claude haiku 5.5. It can be wrong; read the script before you approve.')>=0;
+out.doneEscaped=done.indexOf('&lt;script&gt;alert(1)&lt;/script&gt;')>=0;
+out.doneRaw=done.indexOf('<script>alert(1)</script>')>=0;
+ExplainCmd.state['toolu_1']={phase:'error',error:'No OpenRouter key saved.'};
+var err=pendingCmdsHtml(d,true);
+out.err=err.indexOf('No OpenRouter key saved.')>=0 && err.indexOf('Try again')>=0;
+ExplainCmd.target={ok:false,label:'claude-mix',recipient:'',error:'The proxy is not running.'};
+var bad=pendingCmdsHtml(d,true);
+out.bad=bad.indexOf('disabled')>=0 && bad.indexOf('The proxy is not running.')>=0 && bad.indexOf('Choose the Explain model')>=0;
+ExplainCmd.target=null; ExplainCmd.missing=true;
+var miss=pendingCmdsHtml(d,true);
+out.missing=miss.indexOf('not available in this build')>=0;
+""")
+        self.assertTrue(out["idleExplain"])
+        self.assertTrue(out["idleHint"])
+        self.assertTrue(out["noNote"], "an empty description still drew an Agent's note line")
+        self.assertTrue(out["loading"])
+        self.assertTrue(out["doneLabel"], "the AI-generated label did not name the answer's model")
+        self.assertTrue(out["doneEscaped"], "a summary's <script> was not escaped")
+        self.assertFalse(out["doneRaw"])
+        self.assertTrue(out["err"])
+        self.assertTrue(out["bad"], "ok:false did not show a disabled button, its error and Choose the Explain model")
+        self.assertTrue(out["missing"])
+
+    def test_f_opencall_renders_the_full_tool_input(self):
+        out = self._probe(r"""
+fetch=function(){ return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve(
+  {cmd:'',out:'10 matches',ok:true,tool:'Grep',done:true,cmd_len:0,out_len:10,
+   input:{pattern:'<img src=x onerror=alert(1)>',path:'/tmp/x'}});}}); };
+await openCall('c1',{sid:'s',route:null,cmd:'',title:'Grep'});
+var b=document.getElementById('msgbody');
+out.html=b.innerHTML; out.imgs=b.querySelectorAll('img').length; out.text=b.textContent;
+out.heading=/<h[1-6]/.test(out.html);
+out.copyRaw=out.html.indexOf('onclick="copyRaw(this)"')>=0;
+out.raw=out.html.indexOf('data-raw=')>=0;
+""")
+        self.assertIn("Grep", out["html"], "the tool name is not shown")
+        self.assertFalse(out["imgs"], "a tool input's <img> created a real element")
+        self.assertIn("&lt;img src=x onerror=alert(1)&gt;", out["html"])
+        self.assertIn("<img src=x onerror=alert(1)>", out["text"])
+        self.assertFalse(out["heading"], "a tool input line became a heading")
+        self.assertTrue(out["copyRaw"], "the input is not on the shared literal Copy path")
+        self.assertTrue(out["raw"], "the input block carries no data-raw")
+        self.assertIn("<pre class=\"mdpre pcmd-pre\">", out["html"])
+        self.assertIn("10 matches", out["html"])
+
+    def test_f_opencall_over_cap_notices_use_cmd_and_out_lengths(self):
+        out = self._probe(r"""
+fetch=function(){ return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve(
+  {cmd:'echo hi',out:'abc',ok:true,tool:'Bash',done:true,cmd_len:80000,out_len:250000,
+   input:{command:'echo hi'}});}}); };
+await openCall('c2',{sid:'s',route:null,cmd:'',title:'Command'});
+var b=document.getElementById('msgbody');
+out.html=b.innerHTML;
+out.cmdNotice=out.html.indexOf('Showing the first 7 of 80,000 characters.')>=0;
+out.outNotice=out.html.indexOf('Showing the first 3 of 250,000 characters.')>=0;
+""")
+        self.assertTrue(out["cmdNotice"], "the command's over-cap notice did not show")
+        self.assertTrue(out["outNotice"], "the output's over-cap notice did not show")
+
+    def test_f_opencall_without_input_is_todays_popup(self):
+        out = self._probe(r"""
+var replies=[{cmd:'ls -la',out:'total 0',ok:true},
+             {cmd:'sleep 1',out:'',ok:true,done:false}];
+fetch=function(){ var r=replies.shift();
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve(r);}}); };
+await openCall('c3',{sid:'s',route:null,cmd:'',title:'Command'});
+var b=document.getElementById('msgbody');
+out.html=b.innerHTML;
+await openCall('c3',{sid:'s',route:null,cmd:'',title:'Command'});
+out.pending=b.innerHTML;
+""")
+        self.assertIn("<div class=cmdcode>", out["html"])
+        self.assertIn("ls -la", out["html"])
+        self.assertIn("<pre class=cmdout>total 0</pre>", out["html"])
+        self.assertNotIn("pcmd-cblock", out["html"], "an input block appeared with no input")
+        self.assertNotIn("pcmd-cap", out["html"], "a cap notice appeared with no lengths")
+        self.assertNotIn("data-raw", out["html"])
+        self.assertIn("No output yet", out["pending"])
+        self.assertNotIn("no output captured", out["pending"])
+
+    def test_r5_popup_keeps_an_img_tag_as_text(self):
+        out = self._probe(r"""
+openText('Text','', 'look <img src=x onerror=alert(1)> here', {});
+var b=document.getElementById('msgbody');
+out.html=b.innerHTML;
+out.imgs=b.querySelectorAll('img').length;
+out.text=b.textContent;
+""")
+        self.assertNotIn("<img", out["html"])
+        self.assertEqual(out["imgs"], 0, "the popup created a real <img> element")
+        self.assertIn("look &lt;img", out["html"])
+        self.assertIn("<img src=x onerror=alert(1)>", out["text"])
+
+
+class TestClassicPendingRevealAndSearch(unittest.TestCase):
+    """Step 9: T9/T9b (Classic), R8, and R9's Classic half, on the assembled page."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.web_dir = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
+        cls.details = _fixture_details()
+
+    def _probe(self, body):
+        return _run_probe(self.web_dir, body, details=self.details)
+
+    def test_t9_classic_shows_the_whole_pending_script(self):
+        out = self._probe(r"""
+var d=JSON.parse(JSON.stringify(__DETAILS__.claude));
+cur=d.id; dSid=d.id; lastData=d;
+var lines=[]; for(var i=1;i<=73;i++) lines.push('line '+i);
+lines.push('echo LAST-LINE-9f');
+var script=lines.join('\n');
+d.decisions=[{id:'d1',kind:'permission',tool:'Bash',open:true,t:'2026-06-22T09:05:00Z',
+  questions:[{q:'Allow **Bash**: echo LAST-LINE-9f',header:'',options:[]}],
+  pending_commands:[{id:'toolu_1',cmd:script,len:script.length,lines:74,desc:'',agent:''}],pending_more:0}];
+render(d);
+var html=document.getElementById('dec').innerHTML;
+out.last=html.indexOf('echo LAST-LINE-9f')>=0;
+out.details=html.indexOf('class="pcmd"')>=0;
+out.opened=html.indexOf('data-call="toolu_1" open')>=0;
+out.label=html.indexOf('74-line script')>=0;
+""")
+        self.assertTrue(out["last"], "Classic lost the last line of the 74-line script")
+        self.assertTrue(out["details"], "Classic has no pending-command block")
+        self.assertTrue(out["opened"], "the decisions panel must show the script open")
+        self.assertTrue(out["label"])
+
+    def test_t9b_classic_remote_fence_is_literal_and_copyable(self):
+        out = self._probe(r"""
+var d=JSON.parse(JSON.stringify(__DETAILS__.claude));
+cur=d.id; dSid=d.id; lastData=d;
+var body=['#!/bin/bash','# comment line','echo one','echo two'].join('\r\n')+'\r\n';
+var F='```';
+var q='Allow **Bash**:\n'+F+'\n'+body+'\n'+F+'\nRun it in /tmp.';
+d.decisions=[{kind:'permission',tool:'Bash',open:true,t:'2026-06-22T09:05:00Z',
+  questions:[{q:q,header:'',options:[]}]}];
+render(d);
+var html=document.getElementById('dec').innerHTML;
+// Parse the RENDERED markup with the real HTML parser: that is what proves the
+// escaped data-raw round-trips, not a hand-rolled regex decoder.
+var holder=document.createElement('div'); holder.innerHTML=html;
+var rawEl=holder.querySelector('[data-raw]');
+out.hasRaw=!!rawEl;
+out.rawOk=!!rawEl && rawEl.getAttribute('data-raw')===body;
+out.body=body;
+out.headingFree=!/<h[1-6]/.test(html);
+out.tail=html.indexOf('Run it in /tmp.')>=0;
+out.copyWired=html.indexOf('onclick="copyRaw(this)"')>=0;
+var copied=''; navigator.clipboard={writeText:function(t){copied=String(t);return Promise.resolve();}};
+if(rawEl){ var copyBtn=rawEl.querySelector('button'); copyRaw(copyBtn); }
+out.copied=copied;
+// A permission question for another tool, and a mermaid fence, keep today's renderer.
+d.decisions=[{kind:'permission',tool:'Edit',open:true,t:'2026-06-22T09:05:00Z',
+  questions:[{q:'Allow **Edit**: x.py',header:'',options:[]}]}];
+render(d);
+out.otherTool=document.getElementById('dec').innerHTML.indexOf('data-raw')<0;
+d.decisions=[{kind:'question',open:true,t:'2026-06-22T09:06:00Z',
+  questions:[{q:'Pick one\n```mermaid\ngraph TD; A-->B\n```',header:'',options:[]}]}];
+render(d);
+var h2=document.getElementById('dec').innerHTML;
+out.mermaid=h2.indexOf('data-raw')<0 && h2.indexOf('graph TD')>=0;
+""")
+        self.assertTrue(out["hasRaw"], "the remote script has no literal block")
+        self.assertTrue(out["rawOk"], "data-raw does not decode to the script exactly (CR lost)")
+        self.assertTrue(out["headingFree"], "a # comment line became a heading")
+        self.assertTrue(out["tail"], "the description after the fence was dropped")
+        self.assertTrue(out["copyWired"], "the block's Copy is not copyRaw")
+        self.assertEqual(out["copied"], out["body"], "Copy did not hand over the exact script")
+        self.assertTrue(out["otherTool"], "a non-Bash permission question changed")
+        self.assertTrue(out["mermaid"], "a mermaid fence went through the script path")
+
+    def test_r8_reveal_message_past_the_window(self):
+        out = self._probe(r"""
+var d=JSON.parse(JSON.stringify(__DETAILS__.claude));
+cur=d.id; dSid=d.id; lastData=d;
+function at(i){ return new Date(Date.UTC(2026,5,22,9,0,i)).toISOString(); }
+var narr=[]; for(var i=0;i<45;i++) narr.push({t:at(i),text:'row '+i,id:'r'+i});
+d.narrative=narr; d.narrative_total=narr.length;
+d.requests=[{id:'p41',t:at(41),text:'request 41'}];
+d.commands=[{id:'c1',cmd:'echo c1',ok:true,kind:'cmd',t:at(5)},
+            {id:'c2',cmd:'echo c2',ok:true,kind:'cmd',t:at(6)}];
+d.decisions=[{id:'dec1',kind:'question',open:false,answer:'ok',t:at(7),
+  questions:[{q:'Which?',header:'',options:[]}]}];
+render(d);
+out.win0=_win.narr;
+revealMessage({kind:'narration',key:'r40',t:''});
+var n=document.getElementById('narr');
+out.narrHit=n.children[40].classList.contains('reveal-hit');
+out.narrScrolled=n.children[40]._scrolledIntoView===true;
+out.win1=_win.narr;
+revealMessage({kind:'prompt',key:'p41',t:''});
+out.promptHit=document.getElementById('reqs').children[0].classList.contains('reveal-hit');
+revealMessage({kind:'command',key:'c2',t:''});
+out.cmdHit=document.getElementById('cmds').children[1].classList.contains('reveal-hit');
+revealMessage({kind:'question',key:'dec1',t:''});
+out.decHit=document.getElementById('dec').children[0].classList.contains('reveal-hit');
+// No record id (a remote page): the closest message at or before its time.
+d.narrative=[{t:at(3),text:'a',id:''},{t:at(2),text:'b',id:''},{t:at(1),text:'c',id:''}];
+d.narrative_total=3; render(d);
+revealMessage({kind:'narration',key:'',id:'',t:at(2)});
+var rel=document.getElementById('narr').children;
+out.byTimeIndex=-1;
+for(var j=0;j<rel.length;j++){ if(rel[j].classList.contains('reveal-hit')){ out.byTimeIndex=j; break; } }
+out.byTime=out.byTimeIndex>=0;
+""")
+        self.assertEqual(out["win0"], 30)
+        self.assertTrue(out["narrHit"], "revealMessage did not reach the older narration row")
+        self.assertTrue(out["narrScrolled"])
+        self.assertGreater(out["win1"], 40, "the 30-row window was not raised")
+        self.assertTrue(out["promptHit"], "a prompt record did not reveal")
+        self.assertTrue(out["cmdHit"], "a command record did not reveal")
+        self.assertTrue(out["decHit"], "a decision record did not reveal")
+        self.assertTrue(out["byTime"], "a row with no record id was not found by time")
+        self.assertEqual(out["byTimeIndex"], 1, "the closest message at or before its time")
+
+    def test_r9_classic_popup_shows_the_answer_and_go_to_message(self):
+        out = self._probe(r"""
+// The smoke shim stubs timers; the widget debounces, so flush it on a microtask.
+setTimeout=function(fn){ Promise.resolve().then(fn); return 0; };
+clearTimeout=function(){};
+var d=JSON.parse(JSON.stringify(__DETAILS__.claude));
+cur=d.id; dSid=d.id; lastData=d;
+function at(i){ return new Date(Date.UTC(2026,5,22,9,0,i)).toISOString(); }
+var narr=[]; for(var i=0;i<45;i++) narr.push({t:at(i),text:'row '+i,id:'r'+i});
+d.narrative=narr; d.narrative_total=narr.length; d.decisions=[];
+render(d);
+var hits=[
+  {kind:'narration',key:'r41',t:at(41),text:'row 41',snippet:'row 41',marks:[]},
+  {kind:'question',key:'q1',t:at(10),text:'Which?',snippet:'Which?',marks:[],
+   decision:{open:false,answer:'Use Option B',questions:[{q:'Which?'}]}}
+];
+fetch=function(){return Promise.resolve({ok:true,status:200,json:function(){
+  return Promise.resolve({q:'x',total:2,hits:hits});}});};
+_detailSearchMount();
+await SessionSearch.run('demo-claude','x');
+SessionSearch.open(1);
+out.answer=document.getElementById('msgbody').textContent.indexOf('Use Option B')>=0;
+out.hasMsg=UI.nav.has('session:message');
+SessionSearch.open(0);
+out.gotoShown=document.getElementById('msggoto').style.display!=='none';
+goToMessage();
+out.revealed=document.getElementById('narr').children[41].classList.contains('reveal-hit');
+""")
+        self.assertTrue(out["answer"], "the decided question's answer is missing in the popup")
+        self.assertTrue(out["hasMsg"], "app.js did not register the session:message target")
+        self.assertTrue(out["gotoShown"], "Go to message is hidden with a handler behind it")
+        self.assertTrue(out["revealed"], "Go to message did not reveal the row")
+
+    def test_classic_and_control_room_share_the_widget_without_clobbering(self):
+        out = self._probe(r"""
+setTimeout=function(fn){ Promise.resolve().then(fn); return 0; };
+clearTimeout=function(){};
+var answer={q:'x',total:1,hits:[{kind:'narration',key:'k',t:'2026-06-22T09:00:01Z',
+  text:'CLASSIC-HIT',snippet:'CLASSIC-HIT',marks:[]}]};
+fetch=function(){return Promise.resolve({ok:true,status:200,json:function(){
+  return Promise.resolve(answer);}});};
+var d=JSON.parse(JSON.stringify(__DETAILS__.claude));
+cur=d.id; dSid=d.id; lastData=d; render(d);
+_detailSearchMount();
+await SessionSearch.run(d.id,'alpha');
+out.classicRows=document.getElementById('dresults').textContent.indexOf('CLASSIC-HIT')>=0;
+// Leaving for Control Room gives the shared widget up.
+out.released=_classicSearchRelease();
+out.classicCleared=document.getElementById('dresults').textContent.indexOf('CLASSIC-HIT')<0;
+// Control Room mounts its own host lazily and searches.
+var crHost=document.createElement('div'); crHost.id='crhost'; document.body.appendChild(crHost);
+answer={q:'x',total:1,hits:[{kind:'narration',key:'k',t:'2026-06-22T09:00:01Z',
+  text:'CR-HIT',snippet:'CR-HIT',marks:[]}]};
+SessionSearch.mount(crHost,{detail:function(){return {};}});
+await SessionSearch.run(d.id,'beta');
+out.crRows=crHost.textContent.indexOf('CR-HIT')>=0;
+// A background Classic repaint (session reset) must not reset Control Room's search.
+clearDetailSearch();
+out.crKept=crHost.textContent.indexOf('CR-HIT')>=0;
+// Back in Classic, its own search mounts its own host again.
+answer={q:'x',total:1,hits:[{kind:'narration',key:'k',t:'2026-06-22T09:00:01Z',
+  text:'CLASSIC-AGAIN',snippet:'CLASSIC-AGAIN',marks:[]}]};
+_detailSearchMount();
+await SessionSearch.run(d.id,'gamma');
+out.classicAgain=document.getElementById('dresults').textContent.indexOf('CLASSIC-AGAIN')>=0;
+out.crIntact=crHost.textContent.indexOf('CLASSIC-AGAIN')<0;
+""")
+        self.assertTrue(out["classicRows"], "Classic's search does not render in its own box")
+        self.assertTrue(out["released"], "leaving Classic did not release the shared widget")
+        self.assertTrue(out["classicCleared"], "Classic's rows were left behind on release")
+        self.assertTrue(out["crRows"], "Control Room's own mount did not render")
+        self.assertTrue(out["crKept"], "a background Classic repaint reset Control Room's search")
+        self.assertTrue(out["classicAgain"], "Classic did not remount after returning")
+        self.assertTrue(out["crIntact"], "Classic's run drew into Control Room's host")
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class TestReviewFixesW1(unittest.TestCase):
+    """Reconciliation section C/B4 review fixes: C1, C2, B4, C4's shared.js part,
+    C6 (T9b, above) and the two Go-to-message additions for W2."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.web_dir = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
+        cls.details = _fixture_details()
+
+    def _probe(self, body):
+        return _run_probe(self.web_dir, body, details=self.details)
+
+    def test_explain_target_settles_existing_cards_in_both_views(self):
+        out = self._probe(r"""
+var d=__DETAILS__.claude, root=document.createElement('div');
+document.body.appendChild(root);
+CR.detail.mount(root,{markdown:function(){return document.createElement('div');},emit:function(){},on:function(){return function(){};},dialog:function(){},go:function(){},toast:function(){}});
+cur=dSid=d.id;
+for(var outcome of ['success','failure']) {
+  Object.assign(ExplainCmd,{target:null,missing:false,error:'',_target:null});
+  var resolve, reject, hits=0;
+  fetch=function(url){
+    if(url!=='/api/session/explain/target') return new Promise(function(){});
+    hits++;
+    return new Promise(function(yes,no){resolve=yes;reject=no;});
+  };
+  var id='toolu_'+outcome;
+  d=Object.assign({},d,{decisions:[{id:id,kind:'permission',tool:'Bash',open:true,
+    questions:[{q:'Allow script?',options:[]}],pending_commands:[{id:id,cmd:'echo fixture',lines:1,desc:'Fixture note'}]}]});
+  render(d);
+  CR.detail.update({session:d,sid:d.id,now:d.now});
+  var cards=[$('dec'),root.querySelector('.crd-panel[data-panel="decisions"]')];
+  var details=cards.map(card=>card.querySelector('.pcmd'));
+  details[0].open=false;
+  details[1].open=true;
+  var seen=out[outcome]={pending:cards.map(card=>card.textContent.includes('Reading the Explain model'))};
+  var pending=ExplainCmd._target;
+  if(outcome==='success') resolve({ok:true,status:200,json:function(){return Promise.resolve({ok:true,label:'fixture model',fp:'fp'});}});
+  else reject(new Error('offline'));
+  await pending;
+  seen.text=cards.map(card=>card.textContent);
+  seen.sameDetails=cards.every((card,i)=>card.querySelector('.pcmd')===details[i] && details[i].open===!!i);
+  seen.fetches=hits;
+}
+""")
+        for outcome, expected in [("success", "Explain with fixture model"),
+                                  ("failure", "Couldn't reach Bob to read the Explain model.")]:
+            with self.subTest(outcome=outcome):
+                seen = out[outcome]
+                self.assertEqual(seen["pending"], [True, True])
+                self.assertEqual(seen["fetches"], 1)
+                self.assertTrue(seen["sameDetails"])
+                for text in seen["text"]:
+                    self.assertIn(expected, text)
+                    self.assertIn("Fixture note", text)
+                    self.assertNotIn("Reading the Explain model", text)
+
+    def test_c1_explain_click_posts_parent_session_not_tool_id(self):
+        # A provider-shaped decision: its `id` IS the tool-call id (claude.py:4458),
+        # so the two must reach the Explain POST as different values.
+        out = self._probe(r"""
+var d=JSON.parse(JSON.stringify(__DETAILS__.claude));
+d.decisions=[{id:'toolu_9f',kind:'permission',tool:'Bash',open:true,t:'2026-06-22T09:05:00Z',
+  questions:[{q:'Allow **Bash**: script',header:'Permission',options:[]}],
+  pending_commands:[{id:'toolu_9f',cmd:'echo hi',len:7,lines:1,desc:'',agent:''}],pending_more:0}];
+ExplainCmd.target={ok:true,label:'claude haiku',recipient:'Anthropic, with your Claude login',fp:'fp9'};
+ExplainCmd.missing=false; ExplainCmd.error=''; ExplainCmd.state={};
+var posted=[];
+fetch=function(url,opts){
+  posted.push({url:String(url),body:opts&&opts.body?String(opts.body):''});
+  return Promise.resolve({ok:true,status:202,json:function(){return Promise.resolve({state:'loading'});}});
+};
+var root=document.createElement('div'); document.body.appendChild(root);
+CR.detail.mount(root,{markdown:function(){return document.createElement('div');},emit:function(){},on:function(){return function(){};},dialog:function(){},go:function(){},toast:function(){}});
+CR.detail.update({session:d,sid:d.id,now:d.now,refreshing:false});
+var node=root._crDetail&&root._crDetail.node;
+var btn=node?node.querySelector('.crd-panel[data-panel="decisions"] [data-explain]'):null;
+out.btnFound=!!btn;
+out.btnSid=btn?btn.getAttribute('data-sid'):'';
+// Fire the page's one delegated click listener the way a browser does when the
+// button is clicked (the shim's bubbling stops at document.body).
+if(btn) document.dispatchEvent({type:'click',target:btn,preventDefault:function(){},stopPropagation:function(){}});
+var post=null;
+for(var i=0;i<posted.length;i++){ if(posted[i].url.indexOf('/api/session/explain')===0&&posted[i].body) post=posted[i]; }
+out.session=''; out.call='';
+out.posted=posted.length;
+if(post){ try{ var b=JSON.parse(post.body); out.session=String(b.session||''); out.call=String(b.call||''); }catch(e){ out.parseErr=String(e); } }
+// The Classic panel must carry the same parent sid (it falls back to `cur`).
+ExplainCmd.state={};
+cur=d.id; dSid=d.id; lastData=d; render(d);
+var classicBtn=document.getElementById('dec').querySelector('[data-explain]');
+out.classicSid=classicBtn?classicBtn.getAttribute('data-sid'):'';
+""")
+        self.assertTrue(out["btnFound"], "the Explain button did not render on the Control Room decision")
+        self.assertGreater(out["posted"], 0, "clicking Explain made no POST")
+        self.assertEqual(out["session"], "demo-claude", "Explain POSTed the wrong session id (btnSid=%r posted=%r)" % (out.get("btnSid"), out.get("posted")))
+        self.assertEqual(out["call"], "toolu_9f", "Explain POSTed the wrong tool-call id")
+        self.assertNotEqual(out["session"], out["call"],
+                            "the tool-call id was used as the session id")
+        self.assertEqual(out["classicSid"], "demo-claude",
+                         "the Classic panel did not carry the parent session id")
+
+    def test_c2_ask_modal_literal_crlf_script_copies_exactly(self):
+        # 74 CRLF lines with tabs, backticks, # lines, a </script> and a long line:
+        # the ask modal must use the literal builder (exact Copy, over-cap notice,
+        # Explain row above the script), not a markdown fence.
+        out = self._probe(r"""
+var lines=[];
+for(var i=1;i<=70;i++) lines.push('\tstep '+i+' `tick` #'+i);
+lines.push('# a comment line');
+lines.push('echo "<'+'/script>"');
+lines.push('echo LAST-C2-'+new Array(41).join('9f'));
+var body=lines.join('\r\n')+'\r\n';
+var d={id:'toolu_c2',kind:'permission',tool:'Bash',open:true,t:'2026-06-22T09:05:00Z',
+  questions:[{q:'Allow **Bash**: run it',header:'Permission',options:[]}],
+  pending_commands:[{id:'toolu_c2',cmd:body,len:body.length+5000,lines:74,desc:'',agent:''}],pending_more:0};
+ExplainCmd.target={ok:true,label:'claude haiku',recipient:'Anthropic, with your Claude login',fp:'fp'};
+ExplainCmd.missing=false; ExplainCmd.error=''; ExplainCmd.state={};
+var ui={sid:'demo-claude',timelineEntries:[{kind:'ask',key:'k0',t:'2026-06-22T09:05:00Z',id:'dec1',decision:d}]};
+CR.detail._internal.openTimelineEntry(ui,0);
+var mb=document.getElementById('msgbody');
+var rawEl=mb.querySelector('.pcmd-cblock');
+out.hasBlock=!!rawEl;
+out.rawOk=!!rawEl && rawEl.getAttribute('data-raw')===body;
+out.hasCap=mb.innerHTML.indexOf('Showing the first')>=0 && mb.innerHTML.indexOf('characters')>=0;
+out.hasExplain=!!mb.querySelector('[data-explain]');
+var html=mb.innerHTML;
+out.summaryAbove=html.indexOf('data-explain')>=0 && html.indexOf('data-raw')>=0 && html.indexOf('data-explain')<html.indexOf('data-raw');
+out.copyInToolbar=!!mb.querySelector('.pcmd-toolbar button');
+var copied=''; navigator.clipboard={writeText:function(t){copied+=String(t);return Promise.resolve();}};
+if(rawEl){ copyRaw(rawEl.querySelector('button')); }
+out.copied=copied; out.body=body;
+// With no exact clipboard the fallback must SAY it cannot, never hand over an
+// LF-normalised script silently.
+var toasted=''; UI.toast=function(m){toasted=String(m);};
+navigator.clipboard={writeText:function(){return Promise.reject(new Error('denied'));}};
+var fbBtn=rawEl.querySelector('button');
+copyRaw(fbBtn);
+await Promise.resolve(); await Promise.resolve();
+out.fallbackSays=toasted.indexOf('line endings')>=0 || fbBtn.innerHTML.indexOf('Copy failed')>=0;
+""")
+        self.assertTrue(out["hasBlock"], "the ask modal did not use the literal script block")
+        self.assertTrue(out["rawOk"], "the script did not round-trip exactly (CR lost)")
+        self.assertTrue(out["hasCap"], "the ask modal omitted the over-cap notice")
+        self.assertTrue(out["hasExplain"], "the ask modal omitted the Explain row")
+        self.assertTrue(out["summaryAbove"], "the summary/Explain row is not above the script")
+        self.assertTrue(out["copyInToolbar"], "Copy is not in the in-flow toolbar")
+        self.assertEqual(out["copied"], out["body"], "Copy did not hand over the exact 74-line script")
+        self.assertTrue(out["fallbackSays"], "the CR fallback copied silently or gave no notice")
+
+    def test_c2_copy_focus_survives_a_poll_repaint(self):
+        out = self._probe(r"""
+ExplainCmd.target={ok:true,label:'m',recipient:'r',fp:'f'};
+ExplainCmd.missing=false; ExplainCmd.error=''; ExplainCmd.state={};
+var d={id:'toolu_1',pending_commands:[{id:'toolu_1',cmd:'echo hi',len:7,lines:1}]};
+var root=document.createElement('div'); document.body.appendChild(root);
+root.innerHTML=pendingCmdsHtml(d,true,'s');
+var btn=root.querySelector('.pcmd-copy');
+btn.focus();
+out.before=document.activeElement===btn;
+keepCmdView(root,function(){ root.innerHTML=pendingCmdsHtml(d,true,'s'); });
+out.afterCopy=document.activeElement===root.querySelector('.pcmd-copy');
+var ex=root.querySelector('[data-explain]');
+if(ex){ ex.focus(); keepCmdView(root,function(){ root.innerHTML=pendingCmdsHtml(d,true,'s'); }); }
+out.afterExplain=!!ex && document.activeElement===root.querySelector('[data-explain]');
+""")
+        self.assertTrue(out["before"], "the Copy button could not be focused")
+        self.assertTrue(out["afterCopy"], "a poll repaint dropped Copy's focus")
+        self.assertTrue(out["afterExplain"], "a poll repaint dropped the Explain button's focus")
+
+    def test_b4_late_popup_response_is_dropped(self):
+        out = self._probe(r"""
+cur='s1';
+var resolvers=[];
+fetch=function(url){
+  if(String(url).indexOf('/api/output')===0){
+    return new Promise(function(r){ resolvers.push(function(){ r({ok:true,status:200,json:function(){return Promise.resolve({cmd:'OLD',out:'OLD-OUT',ok:true});}}); }); });
+  }
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve({});}});
+};
+// replaced: a newer popup opens before the first answer lands
+var p1=openCall('c1',{sid:'s1',route:null,cmd:'OLD',title:'Command'});
+openText('Newer','','NEWER-BODY',{});
+resolvers.shift()();
+await p1;
+var mb=document.getElementById('msgbody');
+out.newerKept=mb.innerHTML.indexOf('NEWER-BODY')>=0;
+out.oldGone=mb.innerHTML.indexOf('OLD-OUT')<0;
+// closed: the popup closes before the answer lands
+var p2=openCall('c2',{sid:'s1',route:null,cmd:'OLD',title:'Command'});
+mb.innerHTML='SENTINEL-CLOSED';
+closeMsg();
+resolvers.shift()();
+await p2;
+out.closedKept=mb.innerHTML.indexOf('SENTINEL-CLOSED')>=0;
+""")
+        self.assertTrue(out["newerKept"], "a late answer overwrote a newer popup")
+        self.assertTrue(out["oldGone"], "the new popup shows the older call's output")
+        self.assertTrue(out["closedKept"], "a late answer wrote into a closed popup")
+
+    def test_c4_stale_explain_target_is_not_refetched_on_repaint(self):
+        out = self._probe(r"""
+var hits=0;
+fetch=function(url){
+  if(String(url).indexOf('/api/session/explain/target')===0) hits++;
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve({ok:true,label:'m',recipient:'r',fp:'f'});}});
+};
+ExplainCmd.target={ok:true,label:'m',recipient:'r',fp:'f'};
+ExplainCmd.at=Date.now()-61000; ExplainCmd.missing=false; ExplainCmd.error='';
+var d={id:'toolu_1',pending_commands:[{id:'toolu_1',cmd:'echo hi',len:7,lines:1}]};
+pendingCmdsHtml(d,true,'s');
+pendingCmdsHtml(d,true,'s');
+out.repaintHits=hits;
+// A real config change (at=0 + refresh) still fetches once.
+var before=hits; ExplainCmd.at=0; await explainTargetRefresh();
+out.refreshHits=hits-before;
+""")
+        self.assertEqual(out["repaintHits"], 0, "a repaint refetched a stale Explain target")
+        self.assertEqual(out["refreshHits"], 1, "a config change did not refresh the Explain target")
+
+    def test_openmsg_offers_go_to_message_and_fallback_notice(self):
+        out = self._probe(r"""
+cur='demo-claude';
+curNarr=[{id:'r41',t:'2026-06-22T09:00:01Z',text:'hello'}];
+var opened=null, toasts=[];
+var realOpen=UI.nav.open, realToast=UI.toast;
+UI.nav.open=function(t,a){ opened={t:t,a:a}; return true; };
+UI.toast=function(m){ toasts.push(String(m)); };
+openMsg(0);
+out.gotoKind=POPUP_GOTO&&POPUP_GOTO.kind;
+out.gotoKey=POPUP_GOTO&&POPUP_GOTO.key;
+out.gotoSid=POPUP_GOTO&&POPUP_GOTO.sid;
+goToMessage();
+out.target=opened&&opened.t;
+out.gotoArg=opened&&opened.a&&opened.a.goto&&opened.a.goto.kind;
+// A thinking jump that fell back to its turn's prompt says so.
+toasts.length=0;
+POPUP_GOTO={kind:'narration',key:'x',t:'2026-06-22T09:00:01Z',sid:'demo-claude',fallback:true};
+goToMessage();
+out.toastFallback=toasts.length?toasts[toasts.length-1]:'';
+// No fallback: no notice.
+toasts.length=0;
+POPUP_GOTO={kind:'narration',key:'x',t:'2026-06-22T09:00:01Z',sid:'demo-claude'};
+goToMessage();
+out.toastPlain=toasts.length;
+UI.nav.open=realOpen; UI.toast=realToast;
+""")
+        self.assertEqual(out["gotoKind"], "narration", "openMsg did not carry a Go-to-message target")
+        self.assertEqual(out["gotoKey"], "r41")
+        self.assertEqual(out["gotoSid"], "demo-claude")
+        self.assertEqual(out["target"], "session:message", "Go to message used the wrong nav target")
+        self.assertEqual(out["gotoArg"], "narration")
+        self.assertEqual(out["toastFallback"],
+                         "No reply followed this thinking. Showing the prompt from that turn.")
+        self.assertEqual(out["toastPlain"], 0, "the fallback notice showed without a fallback")
+
+
 if __name__ == "__main__":
     unittest.main()

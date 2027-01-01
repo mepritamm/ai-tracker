@@ -626,7 +626,7 @@
 /* ---- Agent map dialog ---- */
 .cr .cr-dialog-map { width: min(1100px, calc(100vw - 32px)); }
 .cr .cr-amap { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 16px; align-items: start; }
-.cr .cr-amap.has-pane { grid-template-columns: 260px minmax(0, 1fr) 340px; }
+.cr .cr-amap.has-pane { grid-template-columns: 260px minmax(0, 1fr) minmax(340px, 1.2fr); }
 .cr .cr-amap-pane[hidden] { display: none; }
 .cr .cr-amap-rootcard { padding: 12px; border: 1px solid var(--line-default); border-radius: var(--radius-md-min, 8px); background: var(--surface-raised); }
 .cr .cr-amap-roottitle { font-weight: 600; overflow-wrap: anywhere; }
@@ -663,9 +663,20 @@
 .cr .cr-amap-facts dd { margin: 0; }
 .cr .cr-amap-label { margin: 10px 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
 .cr .cr-amap-text { max-height: 220px; overflow: auto; font-size: 12px; background: var(--surface-sunken); border-radius: var(--radius-sm, 6px); }
+.cr .cr-amap-panehead strong, .cr .cr-amap-facts dd, .cr .cr-amap-text { overflow-wrap: anywhere; }
+.cr .cr-amap-btn.is-here, .cr .cr-amap-msg.is-match { outline: 2px solid var(--line-focus); outline-offset: -2px; }
+.cr .cr-amap-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cr .cr-amap-matchline { white-space: pre-wrap; overflow-wrap: anywhere; padding: 4px 8px; }
+.cr .cr-amap-msg > [data-act^="step:"] { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+@media (max-width: 900px) {
+  .cr .cr-amap.has-pane { grid-template-columns: minmax(0, 1fr) minmax(340px, 1.2fr); }
+  .cr .cr-amap.has-pane .cr-amap-root { grid-column: 1 / -1; }
+}
 @media (max-width: 720px) {
   .cr .cr-amap, .cr .cr-amap.has-pane { grid-template-columns: minmax(0, 1fr); }
+  .cr .cr-amap.has-pane .cr-amap-root, .cr .cr-amap.has-pane .cr-amap-tree { display: none; }
   .cr .cr-amap-tree { max-height: none; }
+  .cr .cr-amap button, .cr .cr-dialog-map .cr-dialog-close { min-height: 44px; min-width: 44px; }
 }
 
 .cr .cr-dialog-login .cr-login-term { position: relative; height: min(60vh, 520px); overflow: hidden; }

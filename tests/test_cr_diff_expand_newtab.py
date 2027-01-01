@@ -309,7 +309,8 @@ class TestDrillHandlerFeedsFile(unittest.TestCase):
         self.assertIn("&ref=", handler)
         self.assertNotIn("/api/file?path=", handler)
         self.assertIn("fileText", handler)
-        self.assertIn("diff: lastOp ? lastOp.diff : ''", handler)
+        self.assertIn("ops.find(function (row) { return row.id === payload.operation; }) : ops[ops.length - 1]", handler)
+        self.assertIn("diff: op ? op.diff : ''", handler)
         self.assertNotIn("expandAboveLabel: false", handler)
 
 

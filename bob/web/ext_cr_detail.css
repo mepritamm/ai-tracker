@@ -512,22 +512,8 @@
   color: var(--text-primary);
 }
 .cr .crd-search-everywhere { display: inline-block; margin-top: 8px; }
-.cr .crd-search-results { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-.cr .crd-search-hit {
-  display: flex;
-  gap: 8px;
-  font-size: 12.5px;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--surface-sunken);
-}
-.cr .crd-search-kind {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  flex: 0 0 auto;
-}
+.cr .crd-search-results { margin-top: var(--space-3); min-width: 0; }
+.cr .crd-entry.crd-entry-revealed { outline: 2px solid var(--line-focus); outline-offset: -2px; }
 .cr .crd-flag-count { color: var(--text-muted); margin-bottom: 8px; }
 /* FIX 7: the open flag's own text, visible here (not hover-title-only) so it
    reaches touch/phone/tablet readers too. */
@@ -2288,6 +2274,7 @@
     padding: 12px 14px;
   }
   .cr .crd-col-side { order: 3; }
+  .cr .crd-phone-awaiting .pcmd > summary { min-height: 44px; line-height: 44px; }
   .cr .crd-phone-awaiting-head {
     display: flex;
     align-items: center;

@@ -1002,8 +1002,9 @@ def _parse_aliases(path):
         up = m[len("anthropic/"):] if m.startswith("anthropic/") else m
         host = re.sub(r"^https?://", "", cur.get("api_base") or "").split("/")[0].split(":")[0]
         has_key = bool(cur.get("api_key"))
-        provider = gateway.OPENROUTER if host.endswith("openrouter.ai") else gateway.ANTHROPIC
-        if host.endswith("openrouter.ai"):
+        is_openrouter = host == "openrouter.ai" or host.endswith(".openrouter.ai")
+        provider = gateway.OPENROUTER if is_openrouter else gateway.ANTHROPIC
+        if is_openrouter:
             route = "openrouter"
         elif m.startswith("anthropic/") and not cur.get("api_base") and not has_key:
             route = "claude"
@@ -1209,10 +1210,10 @@ def scanning():
         return bool(th and th.is_alive())
 
 
-def default_wrapper(wrappers):
+def default_wrapper(wrappers, raw=None):
     """config.MIX_WRAPPER resolved against the scan: PLAIN, or the matching scanned path, else "" (today's behaviour).
     It only SELECTS among scanned entries -- a configured path that was never scanned is ignored."""
-    raw = os.path.expanduser((config.MIX_WRAPPER or "").strip())
+    raw = os.path.expanduser(((config.MIX_WRAPPER if raw is None else raw) or "").strip())
     if raw == PLAIN:
         return PLAIN
     for w in wrappers:

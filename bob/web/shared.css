@@ -202,5 +202,31 @@
 .plan-art-copy{flex:0 0 auto}
 .plan-arts-more{margin-top:6px}
 
+/* ---- pending permission scripts + Explain (both views) ----
+ * A script is data: it lives in a <pre> (never markdown), bounded and scrollable.
+ * Bases are unscoped, so Classic (which has no `.msgbody`/`.cr` ancestor here)
+ * gets the same box Control Room already had. Semantic tokens only. */
+.pcmd{min-width:0;margin:0 0 8px}
+.pcmd>summary{cursor:pointer;color:var(--text-secondary);font-size:12px;padding:2px 0;overflow-wrap:anywhere}
+.pcmd-cblock{min-width:0}
+/* Copy is a UI.button in its own flow row, never laid over the script, so the
+ * first lines stay readable in every palette and mode. */
+.pcmd-toolbar{display:flex;justify-content:flex-end;align-items:center;gap:6px;margin:0 0 6px}
+.pcmd-toolbar .pcmd-copy{flex:0 0 auto}
+.pcmd .mdpre,.pcmd-cblock .mdpre{background:var(--surface-sunken);border:1px solid var(--line-default);border-radius:8px;padding:11px 13px;margin:0 0 6px;overflow:auto;white-space:pre}
+.pcmd .mdpre code,.pcmd-cblock .mdpre code{background:none;border:0;padding:0;margin:0;color:var(--text-secondary)}
+.pcmd-pre{max-height:50vh;overflow:auto;white-space:pre}
+.pcmd-cap{margin:0 0 6px;font-size:11.5px;color:var(--state-awaiting)}
+.pcmd-more{margin:4px 0 0;font-size:11.5px}
+.pcmd-exp{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0 0 8px}
+.pcmd-note{flex-basis:100%;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere}
+.pcmd-explaining{flex-basis:100%}
+.pcmd-hint{font-size:11.5px;color:var(--text-muted);overflow-wrap:anywhere}
+.pcmd-state{flex-basis:100%;font-size:12px;color:var(--text-secondary);overflow-wrap:anywhere}
+.pcmd-err{color:var(--state-failed)}
+.pcmd-link{background:none;border:0;padding:0;color:var(--text-link);font:inherit;font-size:12px;cursor:pointer;text-decoration:underline}
+.pcmd-ai{flex-basis:100%;font-size:11.5px;color:var(--text-muted)}
+.pcmd-text{flex-basis:100%;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12.5px;color:var(--text-primary);background:var(--surface-raised);border:1px solid var(--line-subtle);border-radius:6px;padding:7px 9px}
+
 /* read-only: the one universal split rule (kept last, as in app.css) */
 html.tracker-readonly .tsplit{display:none!important}

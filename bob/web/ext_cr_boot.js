@@ -431,7 +431,10 @@ window.CR = window.CR || {};
             modelsSeen = data.models;
           }
         }
-        if (cfgMoved) emit('config:changed', { cfg: cfgSeen });
+        if (cfgMoved) {
+          emit('config:changed', { cfg: cfgSeen });
+          if (typeof window.explainTargetRefresh === 'function') window.explainTargetRefresh();
+        }
         // The Plans index refreshes from this same stream (no second EventSource / poller):
         // ext_plans.js listens for `events:v` and reads the payload's `plans` counter and `sessions`.
         emit('events:v', data);
@@ -661,7 +664,15 @@ window.CR = window.CR || {};
   var DRILL_URL = {
     diff: function (sid, arg) { return '/api/diff?id=' + encodeURIComponent(sid) + '&ref=' + encodeURIComponent(arg || ''); },
     output: function (sid, arg) { return '/api/output?id=' + encodeURIComponent(sid) + '&cmd=' + encodeURIComponent(arg || ''); },
-    agent: function (sid, arg) { return '/api/agent?id=' + encodeURIComponent(sid) + '&agent=' + encodeURIComponent(arg || ''); },
+    agent: function (sid, arg, payload) {
+      var params = '';
+      if (payload.full) {
+        params += '&full=1';
+        if (payload.from != null) params += '&from=' + encodeURIComponent(payload.from);
+        if (payload.at != null) params += '&at=' + encodeURIComponent(payload.at);
+      }
+      return '/api/agent?id=' + encodeURIComponent(sid) + '&agent=' + encodeURIComponent(arg || '') + params;
+    },
     shell: function (sid, arg) { return '/api/shell?id=' + encodeURIComponent(sid) + '&shell=' + encodeURIComponent(arg || ''); },
   };
   // Turns one edit-op's unified-diff text (op.diff, e.g. "+foo\n-bar\n baz") into
@@ -680,7 +691,9 @@ window.CR = window.CR || {};
     });
     return out;
   }
-  on('cr:drill-request', function (payload) {
+  var matchedEditSeq = 0;
+  on('cr:drill-request', drillRequest);
+  function drillRequest(payload) {
     var kind = payload && payload.kind;
     var name = DRILL_DIALOG_NAME[kind];
     var urlFn = DRILL_URL[kind];
@@ -689,24 +702,35 @@ window.CR = window.CR || {};
     // A drill request for any session other than the one selected is stale (switched away).
     if (typeof cur !== 'undefined' && sid !== cur) return;
     // The agent map asks via reply:'agent-map' and gets its answer through CR.dialogs.update, never a new dialog.
-    var toMap = payload && payload.reply === 'agent-map';
+    var toMap = payload.reply === 'agent-map';
+    var options = payload.routeOptions || {};
+    var routeAtStart = payload.operation && UI.route.current();
+    var editSeq = payload.operation && ++matchedEditSeq;
     function out(x) {
+      if (payload.operation) {
+        if (editSeq !== matchedEditSeq || !UI.route.same(routeAtStart, UI.route.current())) return;
+        if (x.error) { UI.toast(x.error); return; }
+      }
       if (toMap) {
         if (window.CR && window.CR.dialogs && typeof window.CR.dialogs.update === 'function') {
           window.CR.dialogs.update(Object.assign({ kind: 'agent-detail', sid: sid, aid: arg, seq: payload.seq }, x));
         }
         return;
       }
-      dialog(name, Object.assign({ sessionId: sid }, x));
+      dialog(name, Object.assign({ sessionId: sid }, options, x));
     }
-    sessJSON(urlFn(sid, arg)).then(function (d) {
+    return sessJSON(urlFn(sid, arg, payload)).then(function (d) {
       if (d === STALE) return;
       if (!d || d.error) { out({ error: (d && d.error) || 'not found', code: d && d.code }); return; }
       if (toMap) { out({ detail: d }); return; }
       if (kind === 'diff') {
         var ops = d.ops || [];
-        var lastOp = ops.length ? ops[ops.length - 1] : null;
-        var lines = lastOp ? parseDiffOpLines(lastOp.diff) : [];
+        var op = payload.operation ? ops.find(function (row) { return row.id === payload.operation; }) : ops[ops.length - 1];
+        if (!op && payload.operation) {
+          out({ error: 'That edit is no longer in this session’s log.' });
+          return;
+        }
+        var lines = op ? parseDiffOpLines(op.diff) : [];
         var adds = 0, dels = 0;
         lines.forEach(function (l) { if (l.type === 'add') adds++; else if (l.type === 'del') dels++; });
         // The recorded op is only the edit's snippet. Fetch the real file too so the
@@ -715,12 +739,12 @@ window.CR = window.CR || {};
         // a tunnel 403 / error / stale selection still opens the diff, without bars.
         var diffPayload = {
           path: d.file || payload.path || '', lines: lines, additions: adds, deletions: dels,
-          diff: lastOp ? lastOp.diff : '', fileText: null, sessionId: sid,
+          diff: op ? op.diff : '', fileText: null,
         };
         function openDiffPopout(ft) {
           var p = {}; for (var k in diffPayload) p[k] = diffPayload[k];
           p.fileText = ft;
-          dialog(name, p);
+          out(p);
         }
         try {
           sessJSON('/api/file?id=' + encodeURIComponent(sid) + '&ref=' + encodeURIComponent(arg || '')).then(function (r) {
@@ -736,7 +760,7 @@ window.CR = window.CR || {};
     }).catch(function () {
       out({ error: 'couldn’t reach the server' });
     });
-  });
+  }
 
   // ----------------------------------------------------------------------
   // Rename — the ONLY write cr_dialogs.js's rename dialog performs is emitting
@@ -1254,6 +1278,7 @@ window.CR = window.CR || {};
   // its per-session state via 'session:reset'.
   if (typeof onSessionReset === 'function') {
     onSessionReset(function (next, prev) {
+      matchedEditSeq++;
       state.sid = next || null;
       if (window.CR.dialogs && typeof window.CR.dialogs.closeSession === 'function') {
         try { window.CR.dialogs.closeSession(next); } catch (e) { console.error('[CR] dialogs.closeSession threw', e); }
@@ -1416,9 +1441,22 @@ window.CR = window.CR || {};
       }
       return true;
     });
+    UI.nav.on('session:item', function (args) {
+      if (!args || !args.route) return false;
+      openSessionDialog(args.route, { push: true, focus: args.focus, at: args.at, key: args.key,
+        agentRow: args.agentRow, id: args.id || args.route.id });
+      return true;
+    });
+    UI.nav.on('session:message', function (args) {
+      if (!args || !args.sid || typeof cur === 'undefined' || args.sid !== cur) return false;
+      if (getUiMode() === 'next') {
+        return state.view === 'detail' && !!(CR.detail && CR.detail.revealEntry(args.sid, args.goto));
+      }
+      return typeof revealMessage === 'function' && revealMessage(args.goto);
+    });
     UI.nav.on('config', function (args) {
       if (window.CR && typeof window.CR.openConfigSection === 'function') {
-        window.CR.openConfigSection(args && args.section);
+        window.CR.openConfigSection(args && args.section, { show: args && args.show });
       }
     });
     UI.nav.on('detail:stale', function (args) {
@@ -1661,7 +1699,7 @@ window.CR = window.CR || {};
     } catch (e) {}
     return out;
   }
-  function openDiagramAt(sid, idx, route, parent) {
+  function openDiagramAt(sid, idx, route, parent, routePush) {
     var entries = diagramEntriesFor(sessionData(sid) || {});
     var entry = entries[idx];
     if (!entry) {
@@ -1687,20 +1725,40 @@ window.CR = window.CR || {};
       src: entry.src,
       route: route,
       parent: parent,
-      routePush: false,
+      routePush: routePush,
       onPrev: idx > 0 ? step(idx - 1) : null,
       onNext: idx < entries.length - 1 ? step(idx + 1) : null,
       onLatest: entries.length ? step(entries.length - 1) : null
     });
   }
-  function openSessionDialog(route) {
+  // Merge a row the search widget fetched from /api/agent into the session data
+  // WITHOUT touching lastData: a clone with its own agents_bg array, and only when
+  // no row with that aid is already there. Every other case returns `d` unchanged.
+  function withAgentRow(d, row) {
+    if (!d || !row || !row.aid) return d;
+    var rows = Array.isArray(d.agents_bg) ? d.agents_bg : [];
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i] && rows[i].aid === row.aid) return d;
+    }
+    var copy = {};
+    for (var k in d) if (Object.prototype.hasOwnProperty.call(d, k)) copy[k] = d[k];
+    copy.agents_bg = rows.concat([row]);
+    return copy;
+  }
+  function openSessionDialog(route, opts) {
+    opts = opts || {};
+    var routePush = !!opts.push;
     var sid = route.sid || '';
     var parent = { name: 'session', sid: sid };
     var crOnly = {
       'session.agents': 1, 'session.diagram': 1, 'session.lineage': 1,
       'session.rename': 1, 'session.model': 1, 'session.effort': 1, 'session.run': 1
     };
-    if (crOnly[route.name]) setView('cr');
+    var selectView = function () { if (crOnly[route.name]) setView('cr'); };
+    // Mounting Control Room can paint its previous screen. It must not push
+    // that screen between the opener's history entry and this dialog.
+    if (window.UI && UI.route && typeof UI.route.suppress === 'function') UI.route.suppress(selectView);
+    else selectView();
     openSessionParent(sid);
     waitForRoute(function () { return !!sessionData(sid); }, function (ok) {
       var d = sessionData(sid);
@@ -1728,10 +1786,15 @@ window.CR = window.CR || {};
           if (hits.length > 1) return err('DL-AMBIGUOUS', 'diff', 'Diff', 'diff');
           if (!hits.length) return err('DL-FILE', 'diff', 'Diff', 'diff');
           if (mode === 'next') {
-            CR.dialogs.open('file-diff', { sessionId: sid, ref: ref, path: hits[0].path,
-              route: route, parent: parent, routePush: false });
+            if (opts.id) {
+              drillRequest({ kind: 'diff', sessionId: sid, arg: ref, path: hits[0].path,
+                operation: opts.id, routeOptions: { route: route, parent: parent, routePush: routePush } });
+            } else {
+              CR.dialogs.open('file-diff', { sessionId: sid, ref: ref, path: hits[0].path,
+                route: route, parent: parent, routePush: routePush });
+            }
           } else {
-            openDiff((d.files || []).indexOf(hits[0]), { route: route, parent: parent, routePush: false });
+            openDiff((d.files || []).indexOf(hits[0]), { route: route, parent: parent, routePush: routePush, operation: opts.id });
           }
           return;
         }
@@ -1742,9 +1805,9 @@ window.CR = window.CR || {};
           if (!hits.length) return err('DL-ITEM', 'cmd', 'Command', 'cmd');
           if (mode === 'next') {
             CR.dialogs.open('command-output', { sessionId: sid, cmdId: cmdId,
-              route: route, parent: parent, routePush: false });
+              route: route, parent: parent, routePush: routePush });
           } else {
-            openCmd((d.commands || []).indexOf(hits[0]), { route: route, parent: parent, routePush: false });
+            openCmd((d.commands || []).indexOf(hits[0]), { route: route, parent: parent, routePush: routePush });
           }
           return;
         }
@@ -1755,9 +1818,9 @@ window.CR = window.CR || {};
           if (!hits.length) return err('DL-ITEM', 'agent', 'Agent', 'agent');
           if (mode === 'next') {
             CR.dialogs.open('agent-transcript', { sessionId: sid, agentId: aid,
-              route: route, parent: parent, routePush: false });
+              route: route, parent: parent, routePush: routePush });
           } else {
-            openAgent((d.agents_bg || []).indexOf(hits[0]), false, { route: route, parent: parent, routePush: false });
+            openAgent((d.agents_bg || []).indexOf(hits[0]), false, { route: route, parent: parent, routePush: routePush });
           }
           return;
         }
@@ -1768,9 +1831,9 @@ window.CR = window.CR || {};
           if (!hits.length) return err('DL-ITEM', 'shell', 'Shell', 'shell');
           if (mode === 'next') {
             CR.dialogs.open('shell-tail', { sessionId: sid, shellId: shid,
-              route: route, parent: parent, routePush: false });
+              route: route, parent: parent, routePush: routePush });
           } else {
-            openShell((d.shells || []).indexOf(hits[0]), false, { route: route, parent: parent, routePush: false });
+            openShell((d.shells || []).indexOf(hits[0]), false, { route: route, parent: parent, routePush: routePush });
           }
           return;
         }
@@ -1787,7 +1850,8 @@ window.CR = window.CR || {};
             var n = found.item;
             if (typeof curModal !== 'undefined') curModal = null;
             openText(n.from_agent ? 'Message from ' + (n.from_agent.name || 'agent') : 'Narration',
-              n.t ? tago(n.t) : '', n.text || '', { route: route, parent: parent, routePush: false });
+              n.t ? tago(n.t) : '', n.text || '', { route: route, parent: parent, routePush: routePush,
+                goto: { sid: sid, kind: 'narration', key: n.id || key, t: n.t } });
           });
           return;
         }
@@ -1802,7 +1866,7 @@ window.CR = window.CR || {};
             openMoved('prompt', idx, reqs[idx]);
             return;
           }
-          openReq(reqDisp, { route: route, parent: parent, routePush: false });
+          openReq(reqDisp, { route: route, parent: parent, routePush: routePush });
           return;
         }
         case 'session.task': {
@@ -1816,7 +1880,7 @@ window.CR = window.CR || {};
             openMoved('task', idx, todo);
             return;
           }
-          openTodo(todoDisp, { route: route, parent: parent, routePush: false });
+          openTodo(todoDisp, { route: route, parent: parent, routePush: routePush });
           return;
         }
         case 'session.plan': {
@@ -1829,39 +1893,41 @@ window.CR = window.CR || {};
           if (route.rev && rev !== 0 && (rev === null || !revs.some(function (r) { return r && r.n === rev; }))) {
             if (window.PlanReader && PlanReader.openWide) {
               PlanReader.openWide(0, { sid: sid, plan: plan, owner: 'deeplink',
-                route: route, parent: parent, routePush: false, errorCode: 'DL-REV' });
+                route: route, parent: parent, routePush: routePush, errorCode: 'DL-REV' });
             }
             reportRoute('DL-REV', 'plan', { sid: sid, view: 'session.dialog', resolver: 'plan' });
             return;
           }
           if (window.PlanReader && PlanReader.openWide) {
             PlanReader.openWide(rev, { sid: sid, plan: plan, owner: 'deeplink',
-              route: route, parent: parent, routePush: false });
+              route: route, parent: parent, routePush: routePush });
           }
           return;
         }
         case 'session.artifacts': {
           var arts = d.artifacts || [];
           if (!arts.length) return err('DL-ITEM', 'artifacts', 'Artifacts', 'artifacts');
-          openArtifacts(arts, { route: route, parent: parent, routePush: false, forceList: true });
+          openArtifacts(arts, { route: route, parent: parent, routePush: routePush, forceList: true });
           return;
         }
         case 'session.agents': {
-          var hasAgents = (d.agents_bg && d.agents_bg.length) || (d.agent_sessions && d.agent_sessions.length);
+          var agentData = withAgentRow(d, opts.agentRow);
+          var hasAgents = (agentData.agents_bg && agentData.agents_bg.length) ||
+            (agentData.agent_sessions && agentData.agent_sessions.length);
           if (!hasAgents) return err('DL-ITEM', 'agents', 'Agent map', 'agents');
           setView('cr');
           ensureMounted();
           CR.dialogs.open('agent-map', {
-            sessionId: sid, session: d, focus: '',
+            sessionId: sid, session: agentData, focus: opts.focus || '', at: opts.at, key: opts.key,
             onOpenSession: function (id) { go('detail', id); },
-            route: route, parent: parent, routePush: false
+            route: route, parent: parent, routePush: routePush
           });
           return;
         }
         case 'session.diagram': {
           idx = parseIndex(route.value);
           if (idx === null) return err('DL-TOKEN', 'diagram', 'Diagram', 'diagram');
-          openDiagramAt(sid, idx, route, parent);
+          openDiagramAt(sid, idx, route, parent, routePush);
           return;
         }
         case 'session.lineage': {
@@ -1877,7 +1943,7 @@ window.CR = window.CR || {};
               CR.dialogs.open('fork-lineage', {
                 sid: sid, lineage: graph,
                 onOpen: function (target) { go('detail', target); },
-                route: route, parent: parent, routePush: false
+                route: route, parent: parent, routePush: routePush
               });
             }).catch(function () {
               err('DL-ITEM', 'lineage', 'Fork lineage', 'lineage');
@@ -1897,12 +1963,12 @@ window.CR = window.CR || {};
           if (!hits.length) return err('DL-ITEM', 'image', 'Image', 'image');
           item = hits[0];
           openImageLightbox('/api/image?id=' + encodeURIComponent(sid) + '&ref=' + encodeURIComponent(item.ref),
-            imgs.indexOf(item) + 1, item.ref, { route: route, parent: parent, routePush: false });
+            imgs.indexOf(item) + 1, item.ref, { route: route, parent: parent, routePush: routePush });
           return;
         }
         case 'session.cost': {
           if (!d.cost) return err('DL-ITEM', 'cost', 'Cost', 'cost');
-          openCostModal(d.cost, d.usage_mix, { route: route, parent: parent, routePush: false });
+          openCostModal(d.cost, d.usage_mix, { route: route, parent: parent, routePush: routePush });
           return;
         }
         case 'session.rename': {
@@ -1912,7 +1978,7 @@ window.CR = window.CR || {};
             sessionId: sid,
             currentTitle: (d.meta && d.meta.title) || '',
             readOnly: (typeof trackerReadOnly !== 'undefined' && !!trackerReadOnly),
-            route: route, parent: parent, routePush: false
+            route: route, parent: parent, routePush: routePush
           });
           return;
         }
@@ -1927,7 +1993,7 @@ window.CR = window.CR || {};
             sessionId: sid,
             ladder: meta.model_ladder || (window.ExtVT && window.ExtVT.MODEL_LADDER) || ['haiku', 'sonnet', 'opus', 'fable'],
             hints: meta.model_hints || null,
-            route: route, parent: parent, routePush: false
+            route: route, parent: parent, routePush: routePush
           });
           return;
         }
@@ -1938,7 +2004,7 @@ window.CR = window.CR || {};
           CR.dialogs.open('effort', {
             current: meta.effort || null,
             ladder: (window.ExtVT && window.ExtVT.EFFORT_LADDER) || ['low', 'medium', 'high', 'xhigh', 'max'],
-            route: route, parent: parent, routePush: false
+            route: route, parent: parent, routePush: routePush
           });
           return;
         }
@@ -1948,7 +2014,7 @@ window.CR = window.CR || {};
           ensureMounted();
           CR.dialogs.open('run-output', {
             sessionId: sid, cmd: '', jobId: route.value,
-            route: route, parent: parent, routePush: false
+            route: route, parent: parent, routePush: routePush
           });
           return;
         }
@@ -2066,6 +2132,10 @@ window.CR = window.CR || {};
     try {
       var frontLayer = (window.UI && UI.modals && typeof UI.modals.front === 'function')
         ? UI.modals.front() : null;
+      if (frontLayer && !frontLayer.route && typeof UI.modals.topRouted === 'function') {
+        var routed = UI.modals.topRouted();
+        if (routed && routed.route.name === 'session.agents') frontLayer = routed;
+      }
       if (frontLayer && frontLayer.route && window.UI && UI.route &&
           typeof UI.route.same === 'function') {
         if (UI.route.same(frontLayer.route, route)) return; // already showing it

@@ -803,43 +803,58 @@ function openSearchAllDetail(){
   if(window.UI && UI.nav && typeof UI.nav.open==='function') UI.nav.open('search',{q:q});
 }
 
-// in-session search — find text across THIS session's narration/prompts/files/commands/todos.
-// Server searches the full parsed detail (both providers, one endpoint); each hit carries full
-// text so a click opens the existing modal (diff/output for files/commands, text otherwise).
-let dHits=null, dSid=null, dTimer=null;
-const DKIND={narration:ico('chat')+" narration",prompt:ico('keyboard')+" prompt",file:ico('file')+" file",command:"$ command",todo:ico('circle')+" todo"};
-function doDetailSearch(){ clearTimeout(dTimer); dTimer=setTimeout(runDetailSearch,180); }
-async function runDetailSearch(){
-  const q=$("dq").value.trim();
-  $("dqclear").style.display=q?"":"none";
-  if(!q||!cur){ dHits=null; $("dsc").textContent=""; $("dresults").style.display="none"; return; }
-  $("dresults").style.display="";
-  $("dresults").innerHTML="<div class=empty>searching…</div>";
-  try{ const r=await sessJSON(`/api/session_search?id=${encodeURIComponent(cur)}&q=${encodeURIComponent(q)}`); if(r===STALE)return; dHits=r.hits||[]; }
-  catch(e){ dHits=[]; }
-  renderDetailSearch(q);
+// in-session search — the shared SessionSearch widget (session_search.js) draws the rows and
+// owns every click; Classic only owns the box and its openers for the legacy hit kinds a remote
+// page gets (a file row, a command row). Exactly what openHit did.
+let dSid=null, dTimer=null, ssMounted=false;
+// Park Classic's results when the shared widget changes hosts, rather than
+// discarding the query's loaded pages when opening a Control Room dialog.
+function _classicSearchRelease(){
+  clearTimeout(dTimer);
+  if(!ssMounted)return false;
+  ssMounted=false;
+  if(window.SessionSearch) SessionSearch.park($("dresults"));
+  return true;
 }
-function renderDetailSearch(q){
-  if(dHits===null){ $("dsc").textContent=""; $("dresults").style.display="none"; return; }
-  $("dresults").style.display="";
-  $("dsc").textContent=dHits.length?`${dHits.length} match${dHits.length==1?"":"es"}`:"";
-  if(!dHits.length){ $("dresults").innerHTML=`<div class=empty>no matches for “${esc(q)}” in this session</div>`+
-    '<div class="empty dsearchall"><button type="button" class="ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="openSearchAllDetail()">Search everywhere</button></div>'; return; }
-  $("dresults").innerHTML=dHits.map((h,i)=>
-      `<div class="item dsr clk" onclick="openHit(${i})"><span class=dsrk>${DKIND[h.kind]||h.kind}</span>`+
-      `<span class=dsrt>${h.t?ago(Math.floor(listNow)-Date.parse(h.t)/1000):""}</span>`+
-      `<div class=dsrsnip>${dhl(h.snippet,q)}</div><span class=chev>›</span></div>`).join("");
-  // Same escape hatch as the sidebar: the in-session search stays local; this
-  // opens the shared all-types page for the same query.
-  $("dresults").innerHTML += '<div class="empty dsearchall"><button type="button" class="ui-btn ui-button" data-kind="ghost" data-size="sm" onclick="openSearchAllDetail()">Search everywhere</button></div>';
+document.addEventListener('ui:view',e=>{
+  if(!e||!e.detail)return;
+  if(e.detail.mode==='cr') _classicSearchRelease();
+  else Promise.resolve().then(()=>{
+    // Let the outgoing view release the widget before reclaiming its host.
+    if(ssMounted||UI.view.current()!=='classic'||!window.SessionSearch)return;
+    const host=$("dresults"), q=$("dq");
+    if(host&&q&&host.style.display!=="none") ssMounted=SessionSearch.restore(host,cur,q.value.trim());
+  });
+});
+function _detailSearchMount(){
+  if(ssMounted) return true;
+  const host=$("dresults");
+  if(!host||!window.SessionSearch||typeof SessionSearch.mount!=="function") return false;
+  SessionSearch.mount(host,{
+    detail:()=>lastData||{},
+    openFile:row=>{ const j=curFiles.indexOf(row); if(j>=0)return openDiff(j); const k=curFiles.findIndex(f=>f&&f.path===row.path); return k>=0?openDiff(k):false; },
+    openCommand:row=>{ const j=curCmds.indexOf(row); if(j>=0)return openCmd(j); const k=curCmds.findIndex(c=>c&&c.cmd===row.cmd); return k>=0?openCmd(k):false; }
+  });
+  ssMounted=true;
+  return true;
 }
-function openHit(i){
-  const h=dHits[i]; if(!h)return;
-  if(h.kind==="file"){ const j=curFiles.findIndex(f=>f.path===h.text); if(j>=0)return openDiff(j); }
-  if(h.kind==="command"){ const j=curCmds.findIndex(c=>c.cmd===h.text); if(j>=0)return openCmd(j); }
-  openText(DKIND[h.kind]?DKIND[h.kind].replace(/^(?:<svg[\s\S]*?<\/svg>|\S+)\s*/,""):h.kind, h.t?tago(h.t):"", h.text);
+function doDetailSearch(){
+  clearTimeout(dTimer);
+  dTimer=setTimeout(()=>{
+    if(UI.view.current()!=="classic") return;
+    const q=($("dq").value||"").trim();
+    $("dqclear").style.display=q?"":"none";
+    if(!q||!cur){ clearDetailSearch(); return; }
+    $("dresults").style.display="";
+    if(_detailSearchMount()) SessionSearch.run(cur,q);
+  },180);
 }
-function clearDetailSearch(){ $("dq").value=""; dHits=null; $("dqclear").style.display="none"; $("dsc").textContent=""; $("dresults").style.display="none"; }
+function clearDetailSearch(){
+  clearTimeout(dTimer);
+  $("dq").value=""; $("dqclear").style.display="none"; $("dsc").textContent=""; $("dresults").style.display="none";
+  // Only the view that mounted the shared widget may reset it (see _classicSearchRelease).
+  if(ssMounted&&window.SessionSearch&&typeof SessionSearch.reset==="function") SessionSearch.reset();
+}
 function toggleDetailSearch(){   // header 🔍 reveals/hides the full-width search card, like the flag card
   const c=$("dsearchcard"); if(!c)return;
   c.classList.add("ui-card"); c.setAttribute("data-kind","panel");
@@ -848,11 +863,6 @@ function toggleDetailSearch(){   // header 🔍 reveals/hides the full-width sea
   const b=$("dsearchbtn"); if(b)b.classList.toggle("on",show);
   if(show){ c.scrollIntoView({behavior:"smooth",block:"nearest"}); $("dq").focus(); }
   else clearDetailSearch();
-}
-function dhl(s,q){   // highlight matched terms inside an escaped snippet
-  let out=esc(s);
-  q.trim().split(/\s+/).forEach(t=>{ if(t){ const re=new RegExp("("+t.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+")","ig"); out=out.replace(re,"<mark>$1</mark>"); } });
-  return out;
 }
 async function renameSession(e,id){
   e.stopPropagation();
@@ -1778,16 +1788,23 @@ function render(d){
     narrState.total=total;
   }
   curNarr=narrState.items;
-  const moreNarr=async()=>{
-    if(narrState.items.length>=narrState.total) return null;
+  const moreNarr=()=>{
     const st=narrState;
-    const j=await sessJSON(`/api/narration?id=${encodeURIComponent(cur)}&offset=${narrState.items.length}&limit=60`);
-    if(j===STALE||j.error||narrState!==st) return null;
-    const shift=j.total!=null?j.total-st.total:0;   // entries that landed since the last poll: the page's first `shift` items are already held
-    if(shift<0) return null;                         // shrank: the next poll resyncs
-    narrState.items=narrState.items.concat((j.items||[]).slice(shift));   // total is the poll's to move
-    curNarr=narrState.items;
-    return {items:narrState.items,total:narrState.total};
+    if(st.loading)return st.loading;
+    if(st.items.length>=st.total)return Promise.resolve(null);
+    const offset=st.items.length;
+    st.loading=sessJSON(`/api/narration?id=${encodeURIComponent(st.id)}&offset=${offset}&limit=60`)
+      .then(j=>{
+        if(j===STALE||j.error||narrState!==st)return null;
+        const shift=st.items.length-offset+(j.total==null?0:j.total-st.total);
+        if(shift<0)return null; // the log shrank; let the next poll resync
+        const older=(j.items||[]).slice(shift);
+        if(!older.length)return null;
+        st.items=st.items.concat(older);
+        curNarr=st.items;
+        return {items:st.items,total:st.total};
+      }).finally(()=>{st.loading=null;});
+    return st.loading;
   };
   winList("narr", narrState.items, (x,i)=>
     `<div class=narr onclick="openMsg(${i})" title="Read full message"><span class=t>${x.t?ago(d.now-Date.parse(x.t)/1000):""}</span><span class=x>${x.from_agent?`<span class=agenttag>${ico('agent')} ${esc(x.from_agent.name||'agent')}</span> `:''}${md(x.text)}</span><span class=chev>›</span></div>`,
@@ -1811,18 +1828,22 @@ function render(d){
   const dec=d.decisions||[], nOpen=dec.filter(x=>x.open).length;
   $("decpanel").style.display=dec.length?"":"none";
   $("decc").textContent=dec.length?(nOpen?nOpen+" open · "+dec.length:dec.length):"";
-  $("dec").innerHTML=dec.length?dec.map(x=>{
+  // The full script is data, never markdown: a local caller's pending_commands and a remote
+  // question's fenced script both take the shared literal path (part 1, F5). A repaint keeps
+  // each block's open state and scroll (part 1, T11).
+  const decHtml=dec.length?dec.map(x=>{
     const qs=(x.questions||[]).map(q=>
       (q.header?`<span class=dechd>${esc(q.header)}</span>`:"")+
-      `<div class=decq>${md(q.q||"")}</div>`+
+      `<div class=decq>${fencedCmdHtml(x,q.q,md)||md(q.q||"")}</div>`+
       (q.options&&q.options.length?`<div class=decopts>${q.options.map(o=>`<span class=decopt>${esc(o)}</span>`).join("")}</div>`:"")
     ).join("");
     const foot=x.open
       ? `<div class="decans open">${ico('hourglass')} ${x.kind==='permission'?'awaiting your approval — approve or deny in the session’s terminal':'awaiting your answer — decide in the session'}</div>`
       : `<div class=decans><span class=deck>${ico('check')} decided</span> ${md(x.answer||"")}</div>`;
-    return `<div class="decitem${x.open?' isopen':''}">${qs}${foot}`+
+    return `<div class="decitem${x.open?' isopen':''}" data-call="${esc(x.id||'')}">${pendingCmdsHtml(x,true)}${qs}${foot}`+
            `<div class=dectime>${x.t?ago(d.now-Date.parse(x.t)/1000):""}</div></div>`;
   }).join(""):"<div class=empty>no questions asked</div>";
+  keepCmdView($("dec"),()=>{ $("dec").innerHTML=decHtml; });
 
   // todos
   const td=d.todos||[];
@@ -1855,6 +1876,7 @@ function render(d){
     `<div class="item clk" onclick="openCmd(${i})"><span class="${x.ok?'ok':'bad'}">${x.ok?ico('check'):ico('x')}</span> <span class=muted>${KICON[x.kind]||'$'}</span> `+
     `<span class="cmd mono">${esc(x.cmd)}</span> <span class=chev style=float:right;color:var(--text-faint)>output ›</span></div>`, "—");
 
+  _restoreReveal();
   syncModal();   // keep an open narration/request modal live with this poll
 
   EXT.forEach(f=>{try{f(d)}catch(e){console.error("ext render",e)}});
@@ -2224,7 +2246,7 @@ function openReq(i,opts){
   const ri=_reqRouteIndex(i);
   const ro=opts&&opts.route?opts:{route:{name:"session.prompt",sid:cur,value:String(ri)},parent:{name:"session",sid:cur}};
   _setNav(openReq,i,curReqs.length,{len:()=>curReqs.length,live:true,key:()=>_reqKey(i),expect:key,kind:"prompt",routeIndex:ri});
-  openText("Prompt",tago(r.t),r.text,ro);
+  openText("Prompt",tago(r.t),r.text,{...ro,goto:{kind:"prompt",key:r.id||"",t:r.t,sid:cur}});
 }
 async function openCmd(i,opts){
   const x=curCmds[i]; if(!x||!cur)return;
@@ -2309,7 +2331,7 @@ onSessionReset(function(){
   closeDiff(); closeMsg(); curModal=null;
   curFiles=[]; curDiffFile=null; curDiffOps=[]; diffExpand=[]; curDiffText=null; diffAllExpanded=false;
   curNarr=[]; curCmds=[]; curReqs=[]; curOv={}; curShells=[]; curAgents=[]; curTodos=[];
-  narrState={id:null,items:[],total:0}; _win={};
+  narrState={id:null,items:[],total:0}; _win={}; _clearReveal();
   clearDetailSearch(); dSid=null; const c=$("dsearchcard"); if(c)c.style.display="none";
   const n=$("noteinput"); if(n)n.value="";
   const scope=$("note-scope"), expiry=$("note-expiry");
@@ -2324,22 +2346,6 @@ function copyModal(bodyId,btn){
   if(navigator.clipboard&&navigator.clipboard.writeText){
     navigator.clipboard.writeText(text).then(done).catch(()=>fallbackCopy(el,done));
   }else{fallbackCopy(el,done);}
-}
-function fallbackCopy(el,done){
-  let ok=false;
-  if(el.tagName==="TEXTAREA"){   // hidden readonly draft source: copy a FRESH non-readonly off-screen textarea (copyNote's technique) -- iOS can't select() a readonly one
-    const t=document.createElement("textarea"); t.value=el.value;
-    t.style.cssText="position:fixed;left:-9999px;top:0;opacity:0";
-    document.body.appendChild(t); t.select(); try{t.setSelectionRange(0,t.value.length);}catch(e){}
-    try{ok=document.execCommand("copy");}catch(e){}
-    document.body.removeChild(t);
-  }else{
-    const r=document.createRange();r.selectNodeContents(el);
-    const s=getSelection();s.removeAllRanges();s.addRange(r);
-    try{ok=document.execCommand("copy");}catch(e){}
-    s.removeAllRanges();
-  }
-  if(ok)done();   // "Copied" only when the copy really happened
 }
 // per-code-block copy button (like docs sites) — copies just that block's raw text
 function copyCode(btn){
@@ -2724,12 +2730,125 @@ function _winAdvance(elId){
   const n=_win[elId]||30;
   if(n<el._items.length){ _win[elId]=n+30; winList(elId, el._items, el._render, el._empty, el._opts); }
   else if(el._opts && el._opts.more && !el._loading){   // window exhausted: fetch older from the server
-    el._loading=true;
-    el._opts.more().then(res=>{ el._loading=false;
-      if(res){ _win[elId]=(_win[elId]||30)+30; el._opts.total=res.total; winList(elId, res.items, el._render, el._empty, el._opts); }
-    }, ()=>{ el._loading=false; });
+    const sid=cur;
+    const load=el._loading=el._opts.more();
+    load.then(res=>{
+      if(res&&sid===cur){ _win[elId]=(_win[elId]||30)+30; el._opts.total=res.total; winList(elId, res.items, el._render, el._empty, el._opts); }
+    },()=>{}).finally(()=>{ if(el._loading===load)el._loading=null; });
   }
 }
+// ---- Go to message (part 2 C) — Classic's reveal -------------------------------------------
+// Scrolls the matching list (prompts/narration, commands or decisions) to the record the popup
+// carries, raising the 30-row window when the target is older. Matching is by record id first,
+// never by text (a repeated text has 38 duplicates in the sample), time and position only when
+// the record id is absent (a remote page).
+let _revealTarget=null;
+function _clearReveal(){
+  const target=_revealTarget;
+  if(!target)return;
+  _revealTarget=null;
+  if(target.row)target.row.classList.remove('reveal-hit');
+  clearTimeout(target.flashTimer);
+  clearTimeout(target.expireTimer);
+}
+function _revealIndex(items,key,t,closest){
+  if(key)return items.findIndex(x=>x&&x.id!=null&&String(x.id)===String(key));
+  const time=typeof t==='number'?t:(t?Date.parse(t):NaN);
+  if(!Number.isFinite(time))return -1;
+  return items.findIndex(x=>{
+    const xt=typeof x.t==='number'?x.t:Date.parse(x.t);
+    return closest?xt<=time:xt===time;
+  });
+}
+function _revealItems(panel){
+  if(panel==='reqs')return curReqs;
+  if(panel==='cmds')return curCmds;
+  if(panel==='dec')return (lastData&&lastData.decisions)||[];
+  return narrState.items;
+}
+function _revealRow(target,items,i){
+  const el=$(target.panel); if(!el||i<0)return false;
+  const card=el.parentElement;
+  if(card&&card.classList.contains('collapsed')) {
+    const header=card.querySelector('h2');
+    if(header)toggleCard(header);
+  }
+  if(typeof el._render==='function'&&((_win[target.panel]||30)<=i||el.children.length<=i)){
+    _win[target.panel]=i+1;
+    winList(target.panel,items,el._render,el._empty,el._opts);
+  }
+  const row=el.children[i]; if(!row)return false;
+  const main=document.querySelector('main');
+  const focus=!target.row||document.activeElement===target.row||document.activeElement===document.body;
+  if(target.row&&target.row!==row)target.row.classList.remove('reveal-hit');
+  target.row=row;
+  row.scrollIntoView({block:'center'});
+  if(focus){ row.setAttribute('tabindex','-1'); row.focus({preventScroll:true}); }
+  if(Date.now()<target.flashUntil)row.classList.add('reveal-hit');
+  target.scrolls=[[el,el.scrollTop],[main,main&&main.scrollTop]];
+  return true;
+}
+function _restoreReveal(){
+  const target=_revealTarget;
+  if(!target||!target.row)return;
+  if(target.sid!==cur||UI.view.current()!=='classic'){ _clearReveal(); return; }
+  const items=_revealItems(target.panel), i=_revealIndex(items,target.key,target.t,false);
+  if(i<0||!_revealRow(target,items,i))_clearReveal();
+}
+document.addEventListener('scroll',e=>{
+  const target=_revealTarget;
+  if(target&&target.scrolls&&target.scrolls.some(([el,top])=>el===e.target&&Math.abs(el.scrollTop-top)>1))_clearReveal();
+},true);
+async function _findReveal(target){
+  const {panel,key,t,closest}=target;
+  let items, i;
+  try{
+    for(;;){
+      items=_revealItems(panel);
+      i=_revealIndex(items,key,t,closest);
+      if(i>=0||panel!=='narr'||items.length>=narrState.total)break;
+      const opts=$(panel)?._opts;
+      if(!opts?.more||!await opts.more())throw new Error('could not page narration');
+      if(_revealTarget!==target||target.sid!==cur)return;
+    }
+  }catch(e){
+    if(_revealTarget===target){ _clearReveal(); toast("Couldn't load that message.",""); }
+    return;
+  }
+  if(_revealTarget!==target||target.sid!==cur)return;
+  // Freeze an initially time-only match at its exact time/id so polls don't switch rows.
+  if(i>=0){ target.key=items[i].id||key; target.t=items[i].t||t; }
+  target.flashUntil=Date.now()+2000;
+  if(!_revealRow(target,items,i)){
+    _clearReveal();
+    toast("That message is no longer in this session's log.","");
+    return;
+  }
+  if(closest)toast("This isn't a timeline row. Showing the message just before it.","");
+  target.flashTimer=setTimeout(()=>target.row.classList.remove('reveal-hit'),2000);
+  // Allow three regular 2s polls to settle while the reveal is anchored.
+  target.expireTimer=setTimeout(()=>{if(_revealTarget===target)_clearReveal();},8000);
+}
+function revealMessage(goto){
+  if(!goto||!cur)return false;
+  _clearReveal();
+  const kind=goto.kind;
+  const panel=kind==='prompt'?'reqs':kind==='command'||kind==='output'?'cmds':
+    ['decision','question','permission','ask'].includes(kind)?'dec':'narr';
+  const closest=panel==='narr'&&kind!=='narration';
+  const key=closest?'':(goto.key||goto.id||'');
+  _findReveal(_revealTarget={sid:cur,panel,key,t:goto.t,closest});
+  return true;
+}
+if(window.UI&&UI.nav&&typeof UI.nav.on==='function'){
+  // The standalone build ships app.js and no ext_* file, so this is its only handler.
+  // Control Room registers its own later and replaces this one (part 2, E7).
+  UI.nav.on('session:message',a=>{
+    if(!a||a.sid!==cur)return false;
+    return !!revealMessage(a.goto);
+  });
+}
+
 function winList(elId, items, render, empty, opts){
   opts=opts||{};
   const el=$(elId); if(!el)return;

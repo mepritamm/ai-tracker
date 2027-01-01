@@ -8,6 +8,10 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
+
+from bob.providers import claude
+from tests import _remote_fixture as fixture
 
 from bob.providers.claude import parse_session, file_diffs
 
@@ -65,6 +69,60 @@ class TestAgentFiles(unittest.TestCase):
         ops = file_diffs(self.main, "/x/.worktrees/wt/auth.py")
         self.assertTrue(ops, "agent edit must be reconstructable from the agent transcript")
         self.assertIn("deny_by_default", ops[0]["diff"])
+
+
+class TestAgentFull(unittest.TestCase):
+    def setUp(self):
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        built = fixture.build(root)
+        self.main = built["path"]
+        self.agent = os.path.join(os.path.splitext(self.main)[0], "subagents", "agent-abc.jsonl")
+
+    def test_p27_plain_caps_while_full_returns_messages_and_steps(self):
+        plain = claude.agent_detail(self.main, "abc")
+        self.assertEqual(len(plain["messages"]), 50)
+        full = claude.agent_detail(self.main, "abc", full=True)
+        self.assertEqual({k: full[k] for k in plain}, plain)
+        self.assertEqual([s["text"] for s in full["steps"] if s["kind"] == "text"],
+                         [f"agent message {i:02d}" for i in range(60)])
+        self.assertEqual(full["steps"][-1]["id"], "toolu-agent-read")
+
+    def test_p28_full_call_finds_nested_agent_only(self):
+        legacy = claude.command_output(self.main, "toolu-agent-read")
+        self.assertEqual(legacy, {"cmd": "", "out": "", "ok": True})
+        local = claude.command_output(self.main, "toolu-agent-read", full=True)
+        self.assertEqual((local["tool"], local["done"], local["out"]),
+                         ("Read", True, fixture.SECRETS["subagent_output"]))
+        bash = claude.command_output(self.main, fixture._CMD_ID, full=True)
+        self.assertEqual(bash["input"], {"command": "echo alpha-one", "description": "Alpha one"})
+
+    def test_full_call_caps_non_shell_tool_input(self):
+        marker = "z" * 66000 + " beyondcap"
+        _write(self.main, [fixture._tool_use(1, "m", "Grep", {"pattern": marker}),
+                           fixture._tool_result(2, "m", "found")])
+        full = claude.command_output(self.main, "m", full=True)
+        rendered = json.dumps(full["input"], indent=2, ensure_ascii=False)
+        self.assertLessEqual(len(rendered), 65536)
+        self.assertGreater(full["cmd_len"], len(rendered))
+        self.assertNotIn("beyondcap", rendered)
+        self.assertEqual(full["out"], "found")
+
+    def test_p32_agent_page_respects_byte_budget_and_finds_target_step(self):
+        rows = [dict(fixture._assistant_text(2, ("語" * 39999) + "x"), uuid=f"step-{i}") for i in range(25)]
+        _write(self.agent, rows)
+        with mock.patch.object(claude, "AGENT_FULL_BYTES", 1100000):
+            seen = []
+            start = 0
+            while start is not None:
+                page = claude.agent_detail(self.main, "abc", full=True, start=start)
+                self.assertLess(len(json.dumps(page)), claude.AGENT_FULL_BYTES)
+                self.assertEqual((page["from"], page["steps_total"]), (start, len(rows)))
+                seen.extend(s["id"] for s in page["steps"])
+                start = page["next"]
+            self.assertEqual(seen, [r["uuid"] for r in rows])
+            targeted = claude.agent_detail(self.main, "abc", full=True, at="step-7")
+            self.assertIn("step-7", [s["id"] for s in targeted["steps"]])
+            self.assertGreater(targeted["from"], 0)
 
 
 if __name__ == "__main__":

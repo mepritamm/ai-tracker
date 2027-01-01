@@ -781,25 +781,90 @@ def now_phrase(s, maxc=60):
     return s
 
 
-def permission_decision(t, call=None, n=0):
-    """Transient open decision; the terminal alone knows the prompt's reason."""
-    if call:
-        q = "Allow **%s**" % call.get("tool", "")
-        if call.get("cmd"):
-            q += ": `%s`" % call["cmd"]
-        elif call.get("file"):
-            q += " `%s`" % call["file"]
-        if call.get("desc"):
-            q += "\n\n" + call["desc"]
-        if call.get("agent"):
-            q += "\n\n_in subagent: %s_" % call["agent"]
-    else:
+PENDING_CMD_MAX = 65536
+PENDING_UNSURE = " Bob can't tell which of these is waiting. Some may already be running."
+
+
+class _PermissionDecision(dict):
+    # This sidecar is consumed only by the remote projection. JSON serializes
+    # the public mapping, not the legacy inventory stored on the object.
+    __slots__ = ("remote",)
+
+
+def _permission_text(call, n, pending=None):
+    if not call:
         q = "Claude Code is waiting on a permission prompt. The tool and reason are shown only in the session's own terminal."
         if n > 1:
             q += " %d calls are pending." % n
-    return {"kind": "permission", "open": True, "t": t, "answer": "",
-            "tool": call.get("tool", "") if call else "", "agent": call.get("agent", "") if call else "",
-            "questions": [{"q": q, "header": "Permission", "options": []}]}
+        if n and pending is not None:
+            q += PENDING_UNSURE
+        return q
+    q = "Allow **%s**" % call.get("tool", "")
+    if pending is None and call.get("cmd"):
+        q += ": `%s`" % call["cmd"]
+    elif pending and call.get("tool") == "Bash" and pending[0]["cmd"]:
+        lines = pending[0]["lines"]
+        q += " to run this %d-line script?" % lines if lines > 1 else " to run this command?"
+    elif call.get("file"):
+        q += " `%s`" % call["file"]
+    if call.get("desc"):
+        q += "\n\n" + call["desc"]
+    if call.get("agent"):
+        q += "\n\n_in subagent: %s_" % call["agent"]
+    return q
+
+
+def permission_decision(t, call=None, n=0, calls=(), legacy=None):
+    """Transient open decision; the terminal alone knows the prompt's reason."""
+    pending = []
+    more = 0
+    for item in calls or ((call,) if call else ()):
+        if item.get("tool") != "Bash":
+            continue
+        if len(pending) == 8:
+            more += 1
+            continue
+        cmd = item.get("cmd", "")
+        pending.append({"id": item.get("id", ""), "cmd": cmd[:PENDING_CMD_MAX],
+                        "len": item.get("cmd_len", len(cmd)),
+                        "lines": item.get("cmd_lines", len(cmd.splitlines())),
+                        "desc": item.get("desc", "")[:200], "agent": item.get("agent") or ""})
+    dec = _PermissionDecision(kind="permission", open=True, t=t, answer="",
+                              tool=call.get("tool", "") if call else "", agent=call.get("agent", "") if call else "",
+                              questions=[{"q": _permission_text(call, n, pending), "header": "Permission", "options": []}],
+                              pending_commands=pending, pending_more=more)
+    old, count = legacy if legacy is not None else (None, 0)
+    q = _permission_text(old, count)
+    if call and call.get("tool") == "Bash" and len(pending) == 1 and pending[0]["cmd"]:
+        script = md_fence(pending[0]["cmd"])
+        if pending[0]["len"] > len(pending[0]["cmd"]):
+            script += "\n\nScript cut at %d characters." % len(pending[0]["cmd"])
+        if old and (old["tool"], old["id"]) == ("Bash", call.get("id")) and old.get("cmd"):
+            prefix = "Allow **Bash**: `%s`" % old["cmd"]
+            q = "Allow **Bash**:\n\n" + script + q[len(prefix):]
+        elif not old and count == 0:
+            q += "\n\n" + script
+    dec.remote = (old.get("tool", "") if old else "", old.get("agent", "") if old else "", q)
+    return dec
+
+
+def md_fence(text):
+    fence = "`" * max(3, 1 + max((len(run.group()) for run in re.finditer(r"`+", text)), default=0))
+    return fence + "\n" + text + "\n" + fence
+
+
+def permission_question_remote(dec):
+    """Read the compatibility question computed by the permission producer."""
+    return getattr(dec, "remote", ("", "", _permission_text(None, 0)))[2]
+
+
+THINKING_REF_RE = re.compile(r"[^:/]*:[0-9]{1,20}:[0-9]{1,3}")
+
+
+def text_has(text, terms):
+    """Session search's case-insensitive AND over already normalized terms."""
+    lowered = text.lower()
+    return all(term in lowered for term in terms)
 
 
 def todo_times_approximate(provider_type):

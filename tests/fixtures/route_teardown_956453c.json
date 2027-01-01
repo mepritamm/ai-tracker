@@ -1,0 +1,112 @@
+{
+  "commit": "956453c",
+  "note": "Config teardown stack/URL/visible-layer baseline measured on base (step 0). M3c/M3d compare against this exactly.",
+  "sequences": {
+    "M3c": {
+      "config_after_first_escape": {
+        "dialogs": 1,
+        "front": true,
+        "scrims": 1,
+        "showme": 0,
+        "tag": "config-after-1-escape",
+        "top": "config",
+        "url": "/config/Board?show=cfg%3ANOTIFY_CMD",
+        "wraps": 1
+      },
+      "config_after_teardown": {
+        "dialogs": 0,
+        "front": false,
+        "scrims": 0,
+        "showme": 0,
+        "tag": "config-after-teardown",
+        "top": null,
+        "url": "/",
+        "wraps": 0
+      },
+      "config_events": [
+        "dialog:opened:config",
+        "dialog:closed:config"
+      ],
+      "config_showme": {
+        "dialogs": 1,
+        "front": true,
+        "scrims": 1,
+        "showme": 0,
+        "tag": "config-showme",
+        "top": "config",
+        "url": "/config/Board?show=cfg%3ANOTIFY_CMD",
+        "wraps": 1
+      },
+      "map_after_first_escape": {
+        "dialogs": 1,
+        "front": true,
+        "scrims": 1,
+        "showme": 0,
+        "tag": "after-1-escape",
+        "top": "agent-map",
+        "url": "/",
+        "wraps": 1
+      },
+      "map_after_second_escape": {
+        "dialogs": 0,
+        "front": false,
+        "scrims": 0,
+        "showme": 0,
+        "tag": "after-2-escapes",
+        "top": null,
+        "url": "/",
+        "wraps": 0
+      },
+      "map_events": [
+        "dialog:opened:agent-map",
+        "dialog:closed:agent-map"
+      ],
+      "map_pane_open": {
+        "dialogs": 1,
+        "front": true,
+        "scrims": 1,
+        "showme": 0,
+        "tag": "pane-open",
+        "top": "agent-map",
+        "url": "/",
+        "wraps": 1
+      }
+    },
+    "M3d": {
+      "after_back": {
+        "dialogs": 2,
+        "front": true,
+        "scrims": 2,
+        "showme": 0,
+        "tag": "after-back",
+        "top": "flags",
+        "url": "/",
+        "wraps": 2
+      },
+      "before_popup": {
+        "dialogs": 1,
+        "front": true,
+        "scrims": 1,
+        "showme": 0,
+        "tag": "config-routed",
+        "top": "config",
+        "url": "/config/Board?show=cfg%3ANOTIFY_CMD",
+        "wraps": 1
+      },
+      "events": [
+        "dialog:opened:config",
+        "dialog:opened:flags"
+      ],
+      "popup_open": {
+        "dialogs": 2,
+        "front": true,
+        "scrims": 2,
+        "showme": 0,
+        "tag": "route-less-popup",
+        "top": "flags",
+        "url": "/config/Board?show=cfg%3ANOTIFY_CMD",
+        "wraps": 2
+      }
+    }
+  }
+}

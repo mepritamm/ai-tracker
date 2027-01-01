@@ -360,7 +360,7 @@ EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
             "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE",
             "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
-            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW",
+            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "EXPLAIN_WRAPPER", "EXPLAIN_MODEL", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW",
             "MODEL_AUTO_APPLY")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
@@ -368,8 +368,9 @@ EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
 SECRET_EDITABLE = ("OPENROUTER_API_KEY",)
 # Settings that only this machine may change (POST /api/config), and that Setup and Help
 # treats as local-only. One shared list so the route and the help state cannot drift.
+EXPLAIN_KEYS = ("EXPLAIN_WRAPPER", "EXPLAIN_MODEL")
 LOCAL_ONLY_KEYS = frozenset({"NOTIFY_CMD", "NOTIFY_MIN_TURN", "BYPASS_PERMISSIONS",
-                             "EXTERNAL_TERMINAL"})
+                             "EXTERNAL_TERMINAL", *EXPLAIN_KEYS})
 _OR_KEY_RE = re.compile(r"[A-Za-z0-9_.\-]{16,256}")
 
 
@@ -464,6 +465,12 @@ def _v_str(max_len):
     return fn
 
 
+def _v_model_id(value):
+    if isinstance(value, str) and len(value) <= 200 and (not value or MIX_ID_RE.fullmatch(value)):
+        return True, value
+    return False, None
+
+
 def _v_notify_cmd(value):
     if not isinstance(value, list) or len(value) > 9:
         return False, None
@@ -506,6 +513,8 @@ VALIDATORS = {
     "MIX_WRAPPER":   _v_str(1024),      # default launcher in the picker; selects among scanned wrappers only
     "MIX_MODELS":    _v_str(4000),      # user-added model ids, one per line
     "MIX_ROLES":     _v_mix_roles,      # role defaults, `role=id` per line
+    "EXPLAIN_WRAPPER": _v_str(1024),    # selects among scanned wrappers only
+    "EXPLAIN_MODEL": _v_model_id,
     # Percent int, not a float: it fits the existing _v_int validator and the existing
     # integer slider control in the Config dialog with zero new machinery. 75..200% covers
     # "a bit smaller" to "twice as big" without letting a typo shrink icons to nothing or
@@ -822,6 +831,14 @@ def resolve_mix_roles(overrides):
     return _resolve_mix_str("MIX_ROLES", overrides)
 
 
+def resolve_explain_wrapper(overrides):
+    return _resolve_mix_str("EXPLAIN_WRAPPER", overrides).strip()
+
+
+def resolve_explain_model(overrides):
+    return _resolve_mix_str("EXPLAIN_MODEL", overrides)
+
+
 def resolve_openrouter_slots_file(overrides):
     """Path of the OpenRouter slot file (`OR_MODEL_HIGH/MID/LOW=` lines). config.json only;
     built-in default is EMPTY = no slot hints."""
@@ -898,6 +915,8 @@ _RESOLVERS = {
     "MIX_WRAPPER": resolve_mix_wrapper,
     "MIX_MODELS": resolve_mix_models,
     "MIX_ROLES": resolve_mix_roles,
+    "EXPLAIN_WRAPPER": resolve_explain_wrapper,
+    "EXPLAIN_MODEL": resolve_explain_model,
     "PENDING_INTERVAL": resolve_pending_interval,
     "PENDING_CLEAN": resolve_pending_clean,
     "UI_VIEW": resolve_ui_view,
@@ -911,7 +930,7 @@ _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
                     "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE",
                     "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
-                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL",
+                    "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", *EXPLAIN_KEYS, "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL",
                     "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW", "MODEL_AUTO_APPLY")
 
 # Seeded here from env/default ONLY (an explicit `{}`, never a file read) -- this module has
@@ -937,6 +956,8 @@ PENDING_CLEAN = resolve_pending_clean({})
 MIX_WRAPPER = resolve_mix_wrapper({})
 MIX_MODELS = resolve_mix_models({})
 MIX_ROLES = resolve_mix_roles({})
+EXPLAIN_WRAPPER = resolve_explain_wrapper({})
+EXPLAIN_MODEL = resolve_explain_model({})
 BYPASS_PERMISSIONS = resolve_bypass_permissions({})
 EXTERNAL_TERMINAL = resolve_external_terminal({})
 NOTIFY_CMD = resolve_notify_cmd({})

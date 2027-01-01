@@ -566,7 +566,7 @@
     entry.layer = layer;
     entry.rawClose = layer.close;
     layer.close = function () {
-      if (typeof entry.onEscape === 'function' && entry.onEscape() === true) return;
+      if (typeof entry.onEscape === 'function' && entry.onEscape({ silent: !!layer._silent }) === true) return;
       entry.rawClose();
     };
     // A scrim click is a plain dismiss (the old .cr-backdrop called close()
@@ -2369,7 +2369,7 @@
         srv.lastFail = null;
       }
       var restart = (meta && meta.restart) || false;
-      var ctl = ctlFn(value, function (newVal) {
+      var ctl = ctlFn(value, function (newVal, done) {
         postConfigValue(key, newVal, function (ok, resp) {
           if (ok) {
             if (srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
@@ -2404,6 +2404,9 @@
             }
             renderSection();   // snap every control in this section back to last-known-good
           }
+          // Optional completion hook, so a caller can chain a second save (and
+          // only then refresh) without guessing when the first was acknowledged.
+          if (typeof done === 'function') done(ok, resp);
         });
       });
       var row = cfgRow(label, _ENVCHIP[key] || null, sub, [ctl, status], restart);
@@ -2551,6 +2554,176 @@
         clearTimeout(mdlTimer);
         mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);
       }
+    }
+
+    // Config -> Agents: the Explain model (B4). Two serverRows, so each key keeps its own
+    // cfg: anchor and Saved badge; the line under them is the server's own verdict (never
+    // re-derived here), and the Explain buttons repaint through explainTargetRefresh().
+    function explainModelBlock() {
+      var EM = window.ExtModels;
+      var wrap = h('div', { class: 'cr-explain-block' });
+      var rows = h('div', {});
+      var note = h('p', { class: 'cr-help-note', 'aria-live': 'polite' });
+      var picked = { d: null, wrapper: 'claude', model: '' };
+      var pending = '', modelSel = null;
+      wrap.appendChild(h('h3', { class: 'cr-serif-h3 mixhead', text: 'Explain' }));
+      wrap.appendChild(rows);
+      wrap.appendChild(note);
+      note.textContent = 'Loading…';
+      if (!EM) { note.textContent = 'The model picker is not available in this build.'; return wrap; }
+
+      function onlyNotice() {
+        rows.innerHTML = '';
+        note.textContent = 'Choose the Explain model on the machine running Bob.';
+      }
+      function labelOf(path) {
+        var list = (picked.d && picked.d.wrappers) || [];
+        for (var i = 0; i < list.length; i++) {
+          if (list[i].path === path) return list[i].label || list[i].name || path;
+        }
+        return path;
+      }
+      function modelOptions(path) {
+        return EM.roleDefaultOptions ? (EM.roleDefaultOptions(picked.d, { id: 'main' }, path) || []) : [];
+      }
+      function idsFor(path) {
+        return modelOptions(path).map(function (x) { return x[0]; });
+      }
+      function showTarget(t) {
+        if (!t) { note.textContent = 'Couldn\u2019t read the Explain model.'; return; }
+        note.textContent = t.ok
+          ? 'Explain uses ' + t.label + '. Scripts go to ' + t.recipient + '.'
+          : (t.error || 'Bob couldn\u2019t verify the Explain model.');
+      }
+      function loadTarget() {
+        crCall('/api/session/explain/target').then(function (r) {
+          if (r.status === 403) { onlyNotice(); return; }            // the server is the guard; this is the text
+          if (r.status === 404) { note.textContent = 'Explain is not available in this build.'; return; }
+          showTarget(r.ok ? (r.body || {}) : null);
+        });
+      }
+      function afterSave() {
+        try { if (typeof window.explainTargetRefresh === 'function') window.explainTargetRefresh(); } catch (e) {}
+        setTimeout(loadTarget, 0);      // the POST is handled before this read; the retry covers a slow answer
+        setTimeout(loadTarget, 600);
+      }
+      function fillModels(path, model) {
+        picked.model = model || '';
+        if (!modelSel) return;
+        modelSel.innerHTML = '';
+        modelSel.appendChild(h('option', { value: '', text: path === 'claude' ? 'current Haiku (default)' : 'Choose a model' }));
+        var seen = false;
+        modelOptions(path).forEach(function (x) {
+          var o = h('option', { value: x[0], text: x[1] });
+          if (x[2]) o.disabled = true;
+          if (x[0] === picked.model) seen = true;
+          modelSel.appendChild(o);
+        });
+        if (picked.model && !seen) {
+          var gone = h('option', { value: picked.model, text: picked.model + ' (not available)' });
+          gone.disabled = true;
+          modelSel.appendChild(gone);
+        }
+        modelSel.value = picked.model;
+      }
+      function build() {
+        rows.innerHTML = '';
+        modelSel = null;
+        picked.wrapper = (srv.cfg && srv.cfg.EXPLAIN_WRAPPER && srv.cfg.EXPLAIN_WRAPPER.value) || 'claude';
+        if (picked.wrapper === '') picked.wrapper = 'claude';
+        if (picked.wrapper !== 'claude') {   // the setting may hold a wrapper's name; the row works in paths
+          var ws = (picked.d && picked.d.wrappers) || [];
+          for (var wi = 0; wi < ws.length; wi++) {
+            if (ws[wi].path === picked.wrapper || ws[wi].name === picked.wrapper) { picked.wrapper = ws[wi].path; break; }
+          }
+        }
+        picked.model = (srv.cfg && srv.cfg.EXPLAIN_MODEL && srv.cfg.EXPLAIN_MODEL.value) || '';
+        rows.appendChild(serverRow('Explain model', 'EXPLAIN_WRAPPER',
+          'Where Explain sends a waiting command\u2019s script: plain Claude, the OpenRouter launcher, or a LiteLLM wrapper whose proxy is running.',
+          function (value, onCommit) {
+            var cur = (value && value !== 'claude') ? value : 'claude';
+            var sel = h('select', { class: 'cr-textfield', 'aria-label': 'Explain model' });
+            sel.appendChild(h('option', { value: 'claude', text: 'plain claude (Anthropic, per-role models)' }));
+            var found = cur === 'claude';
+            ((picked.d && picked.d.wrappers) || []).forEach(function (w) {
+              if (!w || (w.kind !== 'mix' && w.kind !== 'or-lib') || w.missing) return;
+              if (!w.pickable || w.pickable.indexOf('main') < 0) return;   // a hard main role can't be picked
+              if (w.path === cur || w.name === cur) { found = true; cur = w.path; }
+              sel.appendChild(h('option', { value: w.path, text: w.label || w.name || w.path }));
+            });
+            if (!found) {
+              var stale = h('option', { value: cur, text: cur + ' (not found)' });
+              stale.disabled = true;
+              sel.appendChild(stale);
+            }
+            sel.value = cur;
+            sel.addEventListener('change', function () {
+              var w = sel.value, ids = idsFor(w);
+              pending = '';
+              if (w !== 'claude' && (!picked.model || ids.indexOf(picked.model) < 0)) {
+                pending = w;                 // ask for a model before saving the wrapper
+                fillModels(w, '');
+                note.textContent = 'Choose a model for ' + labelOf(w) + ' before saving — Explain will send scripts to it.';
+                return;
+              }
+              fillModels(w, picked.model);
+              picked.wrapper = w;
+              if (w === 'claude' && picked.model && ids.indexOf(picked.model) < 0) {
+                picked.model = '';           // plain serves Claude ids only; blank means the current Haiku
+                // Wrapper first, then the model, then the refresh — each only once the
+                // previous save is acknowledged (review C4).
+                onCommit('', function (ok) {
+                  if (!ok) return;
+                  postConfigValue('EXPLAIN_MODEL', '', function (ok2) {
+                    if (ok2 && srv.cfg && srv.cfg.EXPLAIN_MODEL) srv.cfg.EXPLAIN_MODEL.value = '';
+                    afterSave();
+                  });
+                });
+              } else onCommit(w === 'claude' ? '' : w, function (ok) { if (ok) afterSave(); });
+            });
+            return sel;
+          }));
+        rows.appendChild(serverRow('Explain model id', 'EXPLAIN_MODEL',
+          'The model that writes the summary. Only models the chosen subscription can serve are offered; an unroutable one is disabled.',
+          function (value, onCommit) {
+            modelSel = h('select', { class: 'cr-textfield', 'aria-label': 'Explain model id' });
+            fillModels(pending || picked.wrapper, pending ? '' : (value || ''));
+            modelSel.addEventListener('change', function () {
+              var id = modelSel.value;
+              if (!id && (pending || picked.wrapper !== 'claude')) {
+                note.textContent = 'Choose a model for this subscription — Explain needs one.';
+                return;
+              }
+              // A blank plain model is the current Haiku: persist it explicitly so the
+              // saved setting matches what this row says (review C4).
+              picked.model = id;
+              if (pending) {
+                var w = pending; pending = '';
+                postConfigValue('EXPLAIN_WRAPPER', w, function (ok, resp) {
+                  if (!ok) { note.textContent = (resp && resp.error) || 'Could not save the Explain model.'; return; }
+                  picked.wrapper = w;
+                  if (srv.cfg && srv.cfg.EXPLAIN_WRAPPER) srv.cfg.EXPLAIN_WRAPPER.value = w;
+                  onCommit(id, function (ok2) { if (ok2) afterSave(); });  // EXPLAIN_WRAPPER first, then EXPLAIN_MODEL
+                });
+                return;
+              }
+              note.textContent = id ? '' : (picked.wrapper === 'claude' ? 'Explain will use the current Haiku model.' : '');
+              onCommit(id, function (ok) { if (ok) afterSave(); });
+            });
+            return modelSel;
+          }));
+      }
+      crCall('/api/session/explain/target').then(function (r) {
+        if (r.status === 403) { onlyNotice(); return; }
+        if (r.status === 404) { note.textContent = 'Explain is not available in this build.'; return; }
+        showTarget(r.ok ? (r.body || {}) : null);
+        EM.load(function (d) {
+          picked.d = d || {};
+          if (picked.d.error) { note.textContent = picked.d.error; return; }
+          build();
+        });
+      });
+      return wrap;
     }
 
     function renderSection() {
@@ -2784,6 +2957,7 @@
         modelsSection();
       } else if (active === 'Agents') {
         var agEl = agentsBlock(); if (agEl) body.appendChild(agEl);
+        body.appendChild(explainModelBlock());
       } else if (active === 'Usage') {
         var usEl = usageBlock(); if (usEl) body.appendChild(usEl);
         else body.appendChild(h('p', { class: 'cr-help-note' }, ['Usage is shown on this machine only.']));
@@ -4449,9 +4623,9 @@
     var sid = payload.sessionId || '';
     var session = payload.session || null;
     var hideOverride = null;
-    var sel = null, paneOpen = false;
-    var cache = {}, inflight = {}, seqs = {};
-    var model = null, byAid = {}, paneKey = null;
+    var sel = null, here = null, paneOpen = false, closed = false;
+    var cache = {}, inflight = {}, seqs = {}, pages = {};
+    var model = null, byAid = {}, paneKey = null, hit = null, pendingFocus = null;
 
     var chrome = buildChrome('agent-map', 'Agent map', 'agent', '', true);
     chrome.panel.classList.add('cr-dialog-map');
@@ -4494,9 +4668,24 @@
       return sel ? [sel, c ? c.seq : 0, n ? n.ts : '', n ? n.state : '', n && n.doing ? n.doing.label : ''].join('|') : '';
     }
 
-    function selectNode(aid) {
-      sel = aid; paneOpen = true;
-      paintMap(); paintPane(); maybeFetch(); focusNode(aid, true);
+    function mapButton(label, act, click) {
+      var btn = window.UI && typeof window.UI.button === 'function'
+        ? window.UI.button(label, { kind: 'ghost', onClick: click })
+        : h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', onclick: click }, [label]);
+      btn.setAttribute('data-act', act);
+      return btn;
+    }
+
+    function selectNode(aid, at, key) {
+      sel = aid; here = null; paneOpen = true;
+      hit = at || key ? { at: at, key: key || '', scroll: !!(at && at.step) } : null;
+      paintMap(); paintPane();
+      if (at && at.step && hit.scroll) requestPage({ at: at.step });
+      else maybeFetch();
+      if (window.matchMedia && window.matchMedia('(max-width: 720px)').matches) {
+        var back = paneEl.querySelector('[data-act]');
+        if (back) back.focus();
+      } else focusNode(aid, true);
     }
 
     function nodeEl(n) {
@@ -4508,7 +4697,8 @@
       if (n.ctx_tok != null) meta.push(amapFmtK(n.ctx_tok) + ' tokens');
       if (wait && n.waiting_on && n.waiting_on.length) meta.push('waiting on shell' + (n.waiting_on.length > 1 ? 's ' : ' ') + n.waiting_on.join(', '));
       var btn = h('button', {
-        class: 'cr-amap-btn' + (sel === key ? ' is-sel' : ''), type: 'button', 'data-aid': key,
+        class: 'cr-amap-btn' + (sel === key ? ' is-sel' : '') + (here === key ? ' is-here' : ''),
+        type: 'button', 'data-aid': key, 'aria-current': here === key ? 'true' : null,
         onclick: function () { selectNode(key); },
       }, [
         h('span', { class: 'cr-amap-dot ' + (run ? 'is-running' : wait ? 'is-waiting' : 'is-done'), 'aria-hidden': 'true' }),
@@ -4525,7 +4715,7 @@
     }
 
     function paintMap() {
-      model = agentMapModel(session, { hideFinished: hideOverride, focus: payload.focus, selected: sel });
+      model = agentMapModel(session, { hideFinished: hideOverride, focus: here, selected: sel });
       byAid = {};
       (function idx(list) { list.forEach(function (n) { byAid[n.aid || n.key] = n; idx(n.children); }); })(model.nodes);
       var prevFocus = activeKeyIn(treeEl);
@@ -4596,18 +4786,36 @@
       paneEl.scrollTop = paneTop;
       Array.prototype.forEach.call(paneEl.querySelectorAll('.cr-amap-text'), function (t, i) { if (textTops[i] != null) t.scrollTop = textTops[i]; });
       focusByKey(paneEl, prevFocus);
+      var matched = hit && hit.scroll && paneEl.querySelector('.is-match');
+      if (matched && matched.scrollIntoView) {
+        hit.scroll = false;
+        matched.scrollIntoView({ block: 'nearest' });
+      }
     }
 
     function paintPaneBody(node) {
-      if (!paneOpen || !sel) { paneEl.setAttribute('hidden', 'hidden'); grid.classList.remove('has-pane'); return; }
+      if (!paneOpen || !sel) {
+        paneEl.setAttribute('hidden', 'hidden'); paneEl.removeAttribute('data-key');
+        grid.classList.remove('has-pane'); return;
+      }
       paneEl.removeAttribute('hidden'); grid.classList.add('has-pane');
+      if (hit && hit.key) paneEl.setAttribute('data-key', hit.key);
+      else paneEl.removeAttribute('data-key');
       if (!node) { paneEl.appendChild(emptyState({ title: 'Agent not shown', body: 'It is hidden by the current filter.' })); return; }
       var c = cache[sel];
-      var pm = agentPaneModel(node, c && c.detail);
+      var detail = c && c.detail;
+      var pm = agentPaneModel(node, detail);
       paneEl.appendChild(h('div', { class: 'cr-amap-panehead' }, [
         h('strong', {}, [pm.title]),
-        h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', 'aria-label': 'Close details', 'data-act': 'pane-close', onclick: closePane }, ['Close']),
+        mapButton('‹ Back to agents', 'pane-close', closePane),
       ]));
+      var goto = reportLocation();
+      if (goto && window.UI && window.UI.nav && window.UI.nav.has('session:message')) {
+        paneEl.appendChild(mapButton('Go to message', 'go-to-message', function () {
+          close();
+          window.UI.nav.open('session:message', { sid: sid, goto: goto });
+        }));
+      }
       paneEl.appendChild(h('dl', { class: 'cr-amap-facts' }, pm.facts.reduce(function (acc, kv) {
         acc.push(h('dt', {}, [kv[0]])); acc.push(h('dd', {}, [kv[1]])); return acc;
       }, [])));
@@ -4629,27 +4837,16 @@
         if (pm.report) {
           paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Final report']));
           paneEl.appendChild(markdown(pm.report, 'cr-amap-text'));
+          if (!goto && Array.isArray(detail.steps)) paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, [
+            'No location in the main conversation is known for this report.',
+          ]));
         }
-        if (pm.messages.length) {
-          paneEl.appendChild(h('div', { class: 'cr-amap-label' }, [pm.messages.length < pm.messagesTotal
-            ? 'Messages · showing last ' + pm.messages.length + ' of ' + pm.messagesTotal : 'Messages · ' + pm.messagesTotal]));
-          pm.messages.forEach(function (msg, i) {
-            if (i === pm.reportIndex) return;
-            var box = h('div', { class: 'cr-amap-msg' });
-            box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.kind === 'handback' ? 'report' : msg.kind === 'send' ? 'message' : 'text']));
-            if (msg.t) box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.t]));
-            box.appendChild(markdown(msg.text || '', 'cr-amap-text'));
-            paneEl.appendChild(box);
-          });
+        if (Array.isArray(detail.steps)) {
+          paintSteps(detail, markdown);
+        } else {
+          paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, ["Searching everything in a session works only on the machine running Bob."]));
+          paintPreview(pm, markdown);
         }
-        if (pm.activity.length) {
-          paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Recent activity']));
-          pm.activity.slice(-10).reverse().forEach(function (act) {
-            paneEl.appendChild(h('div', { class: 'cr-amap-act' }, [act.label || act.tool || '']));
-          });
-        }
-        if (!pm.report && !pm.messages.length && !pm.activity.length)
-          paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, [pm.emptyText]));
       }
       if (pm.prompt) {
         var prompt = h('details', {});
@@ -4657,43 +4854,149 @@
         prompt.appendChild(h('pre', { class: 'cr-outputtext cr-amap-text' }, [pm.prompt]));
         paneEl.appendChild(prompt);
       }
-      pm.actions.forEach(function (act) {
+      if (!detail || !Array.isArray(detail.steps)) pm.actions.forEach(function (act) {
         paneEl.appendChild(h('button', { class: 'cr-btn', type: 'button', 'data-act': act.id, onclick: function () {
           open('agent-transcript', { sessionId: sid, agentId: sel });
         } }, [act.label]));
       });
     }
 
+    function paintPreview(pm, markdown) {
+      if (pm.messages.length) {
+        paneEl.appendChild(h('div', { class: 'cr-amap-label' }, [pm.messages.length < pm.messagesTotal
+          ? 'Messages · showing last ' + pm.messages.length + ' of ' + pm.messagesTotal : 'Messages · ' + pm.messagesTotal]));
+        pm.messages.forEach(function (msg, i) {
+          if (i === pm.reportIndex) return;
+          var box = h('div', { class: 'cr-amap-msg' });
+          box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.kind === 'handback' ? 'report' : msg.kind === 'send' ? 'message' : 'text']));
+          if (msg.t) box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [msg.t]));
+          box.appendChild(markdown(msg.text || '', 'cr-amap-text'));
+          paneEl.appendChild(box);
+        });
+      }
+      if (pm.activity.length) {
+        paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Recent activity']));
+        pm.activity.slice(-10).reverse().forEach(function (act) {
+          paneEl.appendChild(h('div', { class: 'cr-amap-act' }, [act.label || act.tool || '']));
+        });
+      }
+      if (!pm.report && !pm.messages.length && !pm.activity.length)
+        paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, [pm.emptyText]));
+    }
+
+    function reportLocation() {
+      // The authoritative id decides it; never another message from the same agent. A
+      // report older than the loaded narration page is not locatable from here, so
+      // the pane says so instead of jumping to the wrong row (review C3 / B1).
+      var key = hit && hit.key;
+      var t = hit && hit.at && hit.at.t ? String(hit.at.t) : '';
+      var rows = session && session.narrative || [];
+      var timeMatch = null;
+      for (var i = rows.length - 1; i >= 0; i--) {
+        var row = rows[i];
+        if (!row.from_agent || row.from_agent.aid !== sel || !row.id) continue;
+        if (key && row.id === key) return { kind: 'narration', key: row.id, t: row.t };
+        // With no id, a time is used only when it names this agent's own delivered
+        // report (a hand-back time), never a mere neighbour in the list.
+        if (!key && t && row.t === t) { timeMatch = row; break; }
+      }
+      // A synthesized narration id can name a delivered report outside the loaded page.
+      if (key && key.indexOf('a:' + sel + ':') === 0) return { kind: 'narration', key: key };
+      return timeMatch ? { kind: 'narration', key: timeMatch.id, t: timeMatch.t } : null;
+    }
+
+    function paintSteps(detail, markdown) {
+      var steps = detail.steps, start = detail.from || 0, next = detail.next;
+      var total = detail.steps_total, position = hit && hit.at;
+      paneEl.appendChild(h('div', { class: 'cr-amap-label' }, ['Transcript']));
+      if (!steps.length) paneEl.appendChild(h('div', { class: 'cr-amap-hint' }, ['No transcript steps']));
+      if (start || next != null) {
+        var pager = h('div', { class: 'cr-amap-pager' }, [
+          h('span', { class: 'cr-amap-hint', role: 'status' }, ['Showing steps ' + (start + 1) + ' to ' + (start + steps.length) + ' of ' + total]),
+        ]);
+        if (start) pager.appendChild(mapButton('Load earlier', 'load-earlier', function () {
+          var known = pages[sel] && pages[sel][start];
+          requestPage({ from: known == null ? Math.max(0, start - Math.max(1, steps.length)) : known,
+            before: start, overlap: new Set(steps.map(function (step) { return step.id; })) });
+        }));
+        if (next != null) pager.appendChild(mapButton('Load later', 'load-later', function () { requestPage({ from: next }); }));
+        paneEl.appendChild(pager);
+      }
+      steps.forEach(function (step) {
+        var match = position && position.step != null && String(position.step) === String(step.id);
+        var box = h('div', { class: 'cr-amap-msg' + (match ? ' is-match' : ''), 'data-step': step.id });
+        if (step.kind === 'tool') {
+          box.appendChild(mapButton(step.label || step.tool || 'Tool call', 'step:' + step.id, function () {
+            openCall(step.id, { sid: sid, title: step.tool || 'Tool call', t: step.t, full: true, route: null });
+          }));
+          if (match && position.snippet) box.appendChild(h('div', { class: 'cr-amap-matchline' }, [
+            markedSnippet(position.snippet, position.marks),
+          ]));
+        } else {
+          box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [step.kind === 'prompt' ? 'Prompt' : 'Message']));
+          box.appendChild(markdown(step.text || '', 'cr-amap-text'));
+        }
+        if (step.t) box.appendChild(h('span', { class: 'cr-amap-msg-badge' }, [step.t]));
+        paneEl.appendChild(box);
+      });
+    }
+
     function closePane() {
-      var was = sel;
-      paneOpen = false; sel = null;
+      here = sel;
+      paneOpen = false; sel = null; hit = null;
+      if (here) hideOverride = false;
       paintMap(); paintPane();
-      if (was) focusNode(was, true);
+      if (here) focusNode(here, true);
+    }
+
+    function requestPage(page) {
+      var node = sel && byAid[sel];
+      if (!node || closed || !_ctx || typeof _ctx.emit !== 'function') return;
+      var seq = seqs[sel] = (seqs[sel] || 0) + 1;
+      inflight[sel] = { at: Date.now(), seq: seq, ts: node.ts, page: page };
+      var req = { kind: 'agent', sessionId: sid, arg: sel, reply: 'agent-map', seq: seq, full: true };
+      if (page.at != null) req.at = page.at;
+      if (page.from != null) req.from = page.from;
+      _ctx.emit('cr:drill-request', req);
     }
 
     function maybeFetch() {
-      var node = sel ? byAid[sel] : null;
-      var t = Date.now();
-      if (!node || !paneNeedsFetch(sel, node, cache, inflight, t)) return;
-      seqs[sel] = (seqs[sel] || 0) + 1;
-      inflight[sel] = { at: t, seq: seqs[sel], ts: node.ts };
-      if (_ctx && typeof _ctx.emit === 'function') {
-        _ctx.emit('cr:drill-request', { kind: 'agent', sessionId: sid, arg: sel, reply: 'agent-map', seq: seqs[sel] });
+      var node = sel && byAid[sel];
+      if (!paneNeedsFetch(sel, node, cache, inflight, Date.now())) return;
+      var c = cache[sel], f = inflight[sel];
+      requestPage(f ? f.page : c ? c.page : {});
+    }
+
+    function receivePage(aid, detail, page) {
+      if (!Array.isArray(detail.steps)) return detail;
+      if (page.before != null) {
+        var end = Math.min(detail.steps.length, page.before - detail.from);
+        var overlap = detail.steps.findIndex(function (step) { return page.overlap.has(step.id); });
+        if (overlap >= 0) end = Math.min(end, overlap);
+        if (end < detail.steps.length) detail = Object.assign({}, detail, {
+          steps: detail.steps.slice(0, Math.max(0, end)), next: detail.from + Math.max(0, end),
+        });
       }
+      if (detail.next != null && detail.next > detail.from) {
+        (pages[aid] || (pages[aid] = {}))[detail.next] = detail.from;
+      }
+      return detail;
     }
 
     function applySession(state) {
+      if (closed) return;
       state = state || {};
       if (state.kind === 'agent-detail') {
         if (state.sid !== sid) return;
         var aid = state.aid;
         var f = inflight[aid];
-        var reqTs = (f && f.seq === state.seq) ? f.ts : null;
+        if (!f || f.seq !== state.seq) return;
         delete inflight[aid];
-        var prev = cache[aid];
-        if (!prev || (state.seq || 0) > prev.seq) {
-          if (state.error) cache[aid] = { ts: reqTs, at: Date.now(), seq: state.seq || 0, detail: { error: String(state.error) } };
-          else if (state.detail) cache[aid] = { ts: reqTs, at: Date.now(), seq: state.seq || 0, detail: state.detail };
+        var detail = state.error ? { error: String(state.error) } : state.detail;
+        if (detail) {
+          detail = receivePage(aid, detail, f.page);
+          var page = Array.isArray(detail.steps) ? Object.assign({}, f.page, { from: detail.from, at: null }) : f.page;
+          cache[aid] = { ts: f.ts, at: Date.now(), seq: f.seq, detail: detail, page: page };
         }
         if (aid === sel) paintPane();
         return;
@@ -4702,25 +5005,30 @@
       var incomingSid = state.kind === 'session' ? state.sid : state.sessionId;
       if (incoming && incomingSid && incomingSid !== sid) { close(); return; }
       if (incoming) session = incoming;
-      paintMap();
       if (state.focus) {
-        var fa = state.focus;
-        payload.focus = fa;
-        setTimeout(function () { selectNode(fa); }, 0);
+        hideOverride = false;
+        pendingFocus = { aid: state.focus, at: state.at, key: state.key };
+      }
+      paintMap();
+      if (pendingFocus && session) {
+        var focus = pendingFocus;
+        pendingFocus = null;
+        setTimeout(function () { if (!closed) selectNode(focus.aid, focus.at, focus.key); }, 0);
         return;
       }
       if (paneKeyNow() !== paneKey) paintPane();
       maybeFetch();
     }
 
-    function onEscape() {
-      if (!paneOpen) return false;
+    function onEscape(ctx) {
+      if ((ctx && ctx.silent) || !paneOpen) return false;
       closePane();
       return true;
     }
 
-    applySession({ kind: 'session', sid: sid, session: session, focus: payload.focus });
-    return { backdrop: chrome.backdrop, panel: chrome.panel, update: applySession, wantsSession: true, onEscape: onEscape };
+    applySession({ kind: 'session', sid: sid, session: session, focus: payload.focus, at: payload.at, key: payload.key });
+    return { backdrop: chrome.backdrop, panel: chrome.panel, update: applySession, wantsSession: true,
+      onEscape: onEscape, onClose: function () { closed = true; } };
   }
 
   // ---------------------------------------------------------------------------

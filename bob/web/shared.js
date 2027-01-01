@@ -1186,6 +1186,7 @@ window.chooseView = chooseView;
 
 /* ---- diff (lifted verbatim from app.js, S4) ---- */
 
+let curDiffOperation="";
 const isMd=p=>/\.(md|markdown|mdx)$/i.test(p||"");
 function _diffError(code){
   curDiffOps=[]; curDiffText=null;
@@ -1200,7 +1201,8 @@ async function openDiff(i,opts){
   const f=curFiles[i]; if(!f||!cur)return;
   _setNav(openDiff,i,curFiles.length);
   curDiffFile=f; curDiffOps=[]; diffExpand=[]; curDiffText=null; diffAllExpanded=false;
-  diffMode=isMd(f.path)?"md":"diff";   // markdown files render by default
+  curDiffOperation=opts&&opts.operation||"";
+  diffMode=!curDiffOperation&&isMd(f.path)?"md":"diff";   // a routed edit shows the diff
   $("diffname").textContent=base(f.path);
   $("diffpath").textContent=f.path;
   updateMdToggle();
@@ -1218,7 +1220,11 @@ async function openDiff(i,opts){
   try{const r=await sessJSON(`/api/file?id=${encodeURIComponent(cur)}&ref=${encodeURIComponent(ref)}`);
       if(r===STALE)return;
       if(!r.error) curDiffText=r.content||"";}catch(e){}   // full file → GitHub-style context expansion
-  renderDiffView();
+  await renderDiffView();
+  if(curDiffOperation){
+    const match=$("diffbody").querySelector(".diffop.reveal-hit");
+    if(match)match.scrollIntoView({block:"nearest"});
+  }
 }
 function updateMdToggle(){
   const btn=$("diffmd");
@@ -1243,7 +1249,7 @@ async function renderDiffView(){
   const now=Date.now()/1000;
   const fileLines=curDiffText!=null?curDiffText.split("\n"):[];
   $("diffbody").innerHTML=curDiffOps.length?curDiffOps.map((op,idx)=>
-    `<div class=diffop><div class=diffhd><span class="kind ${op.kind==='created'?'new':''}">${op.kind}</span>`+
+    `<div class="diffop${curDiffOperation&&op.id===curDiffOperation?' reveal-hit':''}"${op.id?` data-op="${esc(op.id)}"`:''}><div class=diffhd><span class="kind ${op.kind==='created'?'new':''}">${op.kind}</span>`+
     `${op.ts?`<span>${ago(now-Date.parse(op.ts)/1000)}</span>`:""}</div>`+
     `<div class=diff>${renderOpDiff(op,idx,fileLines)}</div></div>`).join(""):
     "<div class=empty>no recorded edits for this file</div>";
@@ -1345,8 +1351,14 @@ function closeDiff(){_closeModal($("diffmodal"));}
 
 // Shared overlays open through the UI modal router so Escape, the stack and
 // focus come from one place; the markup ids stay for the classic/CR callers.
+// ---- popup ownership (B4): an async opener captures a token, and a late
+// response is dropped if a newer popup opened or this one closed since. ----
+var POPUP_SEQ=0;
+function popupToken(){ POPUP_SEQ++; return POPUP_SEQ; }
+function popupAlive(seq){ return !!seq&&seq===POPUP_SEQ; }
 function _openModal(root,size,opts){
   if(!root)return null;
+  popupToken();
   try{
     if(typeof window!=="undefined"&&window.UI&&window.UI.modals&&typeof window.UI.modals.open==="function"){
       const o={size:size||"md",adopt:root};
@@ -1360,6 +1372,8 @@ function _openModal(root,size,opts){
 }
 function _closeModal(root){
   if(!root)return;
+  if(root.id==="msgmodal") _popupGotoSet(null);   // a fresh overlay never inherits the last popup's target
+  popupToken();                                    // a late response must not write into the closed popup
   const layer=root._uiModalLayer;
   if(layer&&typeof layer.close==="function"){
     root._uiModalLayer=null;
@@ -1369,10 +1383,15 @@ function _closeModal(root){
 }
 // generic readable modal: title + optional time + markdown body
 function openText(title,when,text,opts){
+  _popupGotoSet(opts&&opts.goto);
   $("msgtitle").textContent=title;
   $("msgwhen").textContent=when||"";
   $("msgbody").className="msgbody mdmode";
-  $("msgbody").innerHTML=mdBlock(text)||"<span class=muted>(empty)</span>";
+  // opts.html is already-escaped literal markup (a script block + its Explain
+  // row) appended after the markdown, so the script never goes through md().
+  var mdHtmlBody=mdBlock(text)||"";
+  var extra=(opts&&opts.html)?String(opts.html):"";
+  $("msgbody").innerHTML=(mdHtmlBody+extra)||"<span class=muted>(empty)</span>";
   upgradeMermaidIn($("msgbody"));
   _openModal($("msgmodal"),"md",opts);
   $("msgmodal").style.display="flex";
@@ -1452,11 +1471,444 @@ function openCostModal(c,mix,opts){
 
 // The narration key is chronological (0 = oldest) in the FULL narration, so
 // new arrivals and older-page loads never move an existing link.
- function openMsg(i,opts){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); let key="n"+i; try{const total=(typeof lastData!=="undefined"&&lastData&&lastData.narrative_total!=null)?lastData.narrative_total:curNarr.length; key="n"+Math.max(0,total-1-i);}catch(e){} const ro=opts||{route:{name:"session.msg",sid:cur,value:key},parent:{name:"session",sid:cur}}; openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text,ro);}
+ function openMsg(i,opts){const n=curNarr[i]; if(!n)return; _setNav(openMsg,i,curNarr.length,{len:()=>curNarr.length,live:true}); let key="n"+i; try{const total=(typeof lastData!=="undefined"&&lastData&&lastData.narrative_total!=null)?lastData.narrative_total:curNarr.length; key="n"+Math.max(0,total-1-i);}catch(e){} const ro=opts||{route:{name:"session.msg",sid:cur,value:key},parent:{name:"session",sid:cur}}; if(!ro.goto)ro.goto={kind:"narration",key:n.id||"",t:n.t,sid:(typeof cur!=="undefined"&&cur!=null?String(cur):"")}; openText(n.from_agent?"Message from "+(n.from_agent.name||"agent"):"Narration",tago(n.t),n.text,ro);}
 
 /* ---- closeMsg (lifted verbatim from app.js, S4) ---- */
 
 function closeMsg(){_closeModal($("msgmodal"));}
+
+/* ---- pending permission scripts + Explain (part 1: full script, AI summary) ---- */
+
+// Everything this block draws goes through esc(): a script is data, never markdown.
+// The decisions panels and the ask modal both use cmdBlockHtml.
+function _num(n){
+  n=Number(n)||0; var s=String(n), out="", c=0;
+  for(var i=s.length-1;i>=0;i--){ out=s.charAt(i)+out; if(++c===3&&i>0){ out=","+out; c=0; } }
+  return out;
+}
+function cmdFence(text){
+  var s=String(text==null?"":text), best=0, run=0;
+  for(var i=0;i<s.length;i++){ if(s.charAt(i)==="`"){ run++; if(run>best)best=run; } else run=0; }
+  var f="", n=Math.max(3,best+1);
+  for(var j=0;j<n;j++) f+="`";
+  return f+"\n"+s+"\n"+f;
+}
+// The Copy control is a real UI.button in its own flow row, so it never sits on
+// top of the script (the old absolute .codecopy overlapped the first lines in
+// every palette and mode). Built with UI.button when the page has it, and the
+// exact string handler means it works the same before UI's listeners exist.
+function _copyBtnHtml(){
+  var fallback='<button type="button" class="ui-btn ui-button pcmd-copy" data-kind="ghost" data-size="sm" onclick="copyRaw(this)" aria-label="Copy this script">'+
+    (typeof ico==="function"?ico("copy"):"")+'<span class="ui-btn__label">Copy</span></button>';
+  try{
+    if(typeof UI!=="undefined"&&UI.button&&typeof document!=="undefined"&&document.createElement){
+      var el=UI.button("Copy",{kind:"ghost",size:"sm",icon:"copy",class:"pcmd-copy",onClick:"copyRaw(this)"});
+      if(el&&el.setAttribute) el.setAttribute("aria-label","Copy this script");
+      if(el&&el.outerHTML) return el.outerHTML;
+    }
+  }catch(e){}
+  return fallback;
+}
+function cmdBlockHtml(cmd){
+  cmd=String(cmd==null?"":cmd);
+  // data-raw carries the exact script; a literal CR would be normalised to LF by the
+  // HTML parser, so each one is written as &#13; and decoded back on read.
+  var raw=esc(cmd).replace(/\r/g,"&#13;");
+  return '<div class="cblock pcmd-cblock" data-raw="'+raw+'">'+
+    '<div class="pcmd-toolbar">'+_copyBtnHtml()+'</div>'+
+    '<pre class="mdpre pcmd-pre"><code>'+esc(cmd)+'</code></pre></div>';
+}
+function fallbackCopy(el,done){
+  let ok=false;
+  if(el.tagName==="TEXTAREA"){   // iOS needs a fresh non-readonly textarea, not the hidden readonly source.
+    const t=document.createElement("textarea"); t.value=el.value;
+    t.style.cssText="position:fixed;left:-9999px;top:0;opacity:0";
+    document.body.appendChild(t); t.select(); try{t.setSelectionRange(0,t.value.length);}catch(e){}
+    try{ok=document.execCommand("copy");}catch(e){}
+    document.body.removeChild(t);
+  }else{
+    const r=document.createRange();r.selectNodeContents(el);
+    const s=getSelection();s.removeAllRanges();s.addRange(r);
+    try{ok=document.execCommand("copy");}catch(e){}
+    s.removeAllRanges();
+  }
+  if(ok)done();   // "Copied" only when the copy really happened
+  return ok;
+}
+function copyRaw(btn){
+  if(!btn)return;
+  var block=null;
+  try{ if(btn.closest) block=btn.closest(".pcmd-cblock")||btn.closest(".cblock"); }catch(e){}
+  if(!block) block=btn.parentNode;
+  var text=block&&block.getAttribute?block.getAttribute("data-raw"):"";
+  if(text==null)text="";
+  var done=function(){
+    var old=btn.innerHTML; btn.classList.add("ok");
+    btn.innerHTML=(typeof ico==="function"?ico("check"):"")+'<span class="ui-btn__label">Copied</span>';
+    setTimeout(function(){ btn.innerHTML=old; btn.classList.remove("ok"); },1200);
+  };
+  // A textarea/`<code>` copy normalises CR to LF, so it cannot carry this script
+  // exactly. Say so rather than hand over a changed script; an LF-only script
+  // still copies fine through the existing fallback.
+  var fallback=function(){
+    var hasCR=text.indexOf("\r")>=0;
+    if(!hasCR){
+      try{ if(fallbackCopy({tagName:"TEXTAREA",value:text},done))return; }catch(e){}
+    }
+    if(typeof UI!=="undefined"&&typeof UI.toast==="function"){
+      UI.toast(hasCR?"Copy can\u2019t keep this script\u2019s line endings exactly. Copy it in the session\u2019s terminal.":"Copy failed. Select the script and copy it.");
+    }
+    btn.classList.add("bad");
+    var old=btn.innerHTML;
+    btn.innerHTML='<span class="ui-btn__label">Copy failed</span>';
+    setTimeout(function(){ btn.innerHTML=old; btn.classList.remove("bad"); },1600);
+  };
+  if(typeof navigator!=="undefined"&&navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  }else fallback();
+}
+// The first line made only of three or more backticks is the fence; the body runs to the
+// next line that is exactly that fence. The server's md_fence guarantees the fence is
+// longer than any backtick run in the script, so a CR and a trailing newline survive.
+function fencedCmdHtml(d,q,prose){
+  d=d||{};
+  if(d.kind!=="permission"||d.tool!=="Bash")return null;
+  var s=String(q==null?"":q), lines=s.split("\n"), off=0, at=-1, F="";
+  for(var i=0;i<lines.length;i++){
+    if(/^```+$/.test(lines[i])){ at=off; F=lines[i]; break; }
+    off+=lines[i].length+1;
+  }
+  if(at<0)return null;
+  var bodyStart=at+F.length;
+  if(s.charAt(bodyStart)!=="\n")return null;
+  var closeAt=s.indexOf("\n"+F,bodyStart);
+  if(closeAt<0)return null;
+  var after=closeAt+1+F.length;
+  if(after<s.length&&s.charAt(after)!=="\n")return null;
+  var body=s.slice(bodyStart+1,closeAt);
+  var before=s.slice(0,at).replace(/\n$/,"");
+  var tail=s.slice(after<s.length?after+1:after);
+  function draw(x){ return typeof prose==="function"?prose(x):esc(x); }
+  return draw(before)+cmdBlockHtml(body)+draw(tail);
+}
+function keepCmdView(root,paint){
+  var keep=[], focus=null;
+  try{
+    var nodes=root&&root.querySelectorAll?root.querySelectorAll("details.pcmd"):[];
+    for(var i=0;i<nodes.length;i++){
+      var n=nodes[i], pre=n.querySelector?n.querySelector(".pcmd-pre"):null;
+      keep.push({id:n.getAttribute?n.getAttribute("data-call"):null,open:!!n.open,top:pre?pre.scrollTop:0,left:pre?pre.scrollLeft:0});
+    }
+    // A poll repaint replaces every node, so a focused Copy or Explain button
+    // would lose focus mid-keyboard use. Remember which control in which block.
+    var act=null;
+    try{ act=(typeof document!=="undefined"&&document.activeElement)?document.activeElement:null; }catch(e){}
+    if(act&&root&&root.contains&&root.contains(act)&&act.closest){
+      var blk=act.closest(".pcmd");
+      if(blk&&blk.getAttribute){
+        var cid=blk.getAttribute("data-call")||"";
+        if(act.classList&&act.classList.contains&&act.classList.contains("pcmd-copy")) focus={id:cid,sel:".pcmd-copy"};
+        else if(act.getAttribute&&act.getAttribute("data-explain")!=null) focus={id:cid,sel:"[data-explain]"};
+      }
+    }
+  }catch(e){}
+  var out=paint();
+  try{
+    var again=root&&root.querySelectorAll?root.querySelectorAll("details.pcmd"):[];
+    for(var j=0;j<again.length;j++){
+      var m=again[j], k=null;
+      for(var q=0;q<keep.length;q++){ if(keep[q].id===m.getAttribute("data-call")){ k=keep[q]; break; } }
+      if(!k)continue;
+      m.open=k.open;
+      var pr=m.querySelector?m.querySelector(".pcmd-pre"):null;
+      if(pr){ pr.scrollTop=k.top; pr.scrollLeft=k.left; }
+    }
+    if(focus){
+      var fblk=null;
+      for(var r=0;r<again.length;r++){ if(again[r].getAttribute&&again[r].getAttribute("data-call")===focus.id){ fblk=again[r]; break; } }
+      var f=fblk&&fblk.querySelector?fblk.querySelector(focus.sel):null;
+      if(f&&typeof f.focus==="function") f.focus();
+    }
+  }catch(e){}
+  return out;
+}
+
+// One cached Explain target for the page; state per call id. A finished summary changes
+// the HTML string, so both views repaint and keepCmdView holds their scroll and open state.
+var ExplainCmd={target:null,missing:false,error:"",state:{},_target:null,at:0};
+function _explainSid(d){
+  if(d){ if(d.id)return String(d.id); if(d.meta&&d.meta.sessionId)return String(d.meta.sessionId); }
+  try{ if(typeof cur!=="undefined"&&cur)return String(cur); }catch(e){}
+  return "";
+}
+function explainTargetEnsure(force){
+  if(ExplainCmd._target)return ExplainCmd._target;   // one fetch in flight; every caller shares it
+  if(!force&&(ExplainCmd.target||ExplainCmd.missing))return null;
+  // A burst of forced refetches (every repaint of every surface on the same
+  // config change) coalesces onto the last result instead of one request each.
+  if(force&&ExplainCmd.target&&ExplainCmd.at&&Date.now()-ExplainCmd.at<60000)return null;
+  if(typeof fetch!=="function"){ ExplainCmd.error="Explain needs a page with network access."; return null; }
+  ExplainCmd._target=fetch("/api/session/explain/target",{credentials:"same-origin"}).then(function(r){
+    if(r&&r.status===404){ ExplainCmd.missing=true; return null; }
+    return r.json().catch(function(){ return {}; }).then(function(j){
+      if(!r||!r.ok||!j||typeof j!=="object"){ if(!ExplainCmd.target)ExplainCmd.error=(j&&j.error)||("Couldn't read the Explain model (HTTP "+(r?r.status:"?")+")."); return null; }
+      ExplainCmd.target=j; ExplainCmd.missing=false; ExplainCmd.error=""; ExplainCmd.at=Date.now(); return j;
+    });
+  }).catch(function(){ if(!ExplainCmd.target)ExplainCmd.error="Couldn't reach Bob to read the Explain model."; return null; })
+    .then(function(v){
+      ExplainCmd._target=null;
+      // An idle permission wait need not repaint either detail view. Replace
+      // only its loading line, leaving the script disclosure and scroll alone.
+      if(typeof document!=="undefined"&&document.querySelectorAll){
+        document.querySelectorAll("[data-explain-pending]").forEach(function(row){
+          var parent=row.parentNode;
+          if(!parent)return;
+          parent.insertAdjacentHTML("beforeend",_explainControls(row.getAttribute("data-explain-pending"),row.getAttribute("data-sid")));
+          parent.removeChild(row);
+        });
+      }
+      return v;
+    });
+  return ExplainCmd._target;
+}
+function explainTargetRefresh(){
+  ExplainCmd.at=0;
+  return explainTargetEnsure(true);
+}
+function explainChooseModel(e){
+  if(e&&e.preventDefault)e.preventDefault();
+  try{ if(window.UI&&UI.nav&&typeof UI.nav.open==="function") UI.nav.open("config",{section:"Agents",show:"cfg:EXPLAIN_MODEL"}); }catch(err){}
+}
+function explainStart(sid,callId){
+  var t=ExplainCmd.target;
+  if(!t||t.ok===false||ExplainCmd.missing)return;
+  var st=ExplainCmd.state[callId];
+  if(st&&st.phase==="loading")return;
+  ExplainCmd.state[callId]={phase:"loading"};
+  _explainPost(sid,callId,t.fp,false);
+}
+function _explainPost(sid,callId,fp,poll){
+  if(typeof fetch!=="function"){ ExplainCmd.state[callId]={phase:"error",error:"Explain needs a page with network access."}; return; }
+  var body={session:sid,call:callId,fp:fp}; if(poll)body.poll=true;
+  fetch("/api/session/explain",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return {r:r,j:j||{}}; }); })
+    .then(function(o){
+      var j=o.j, code=o.r?o.r.status:0;
+      if(code===409){ ExplainCmd.state[callId]={phase:"error",error:j.error||"The Explain model changed. Check the button and try again."}; return; }
+      if(code&&(code<200||code>=300)&&code!==202){ ExplainCmd.state[callId]={phase:"error",error:j.error||("Explain failed (HTTP "+code+").")}; return; }
+      if(j.state==="error"||j.error){ ExplainCmd.state[callId]={phase:"error",error:j.error||"Explain failed."}; return; }
+      if(j.state==="done"||j.text){ ExplainCmd.state[callId]={phase:"done",text:String(j.text||""),model:j.model||"",notice:j.notice||""}; return; }
+      ExplainCmd.state[callId]={phase:"loading"};
+      setTimeout(function(){ _explainPost(sid,callId,fp,true); },1500);
+    })
+    .catch(function(){ ExplainCmd.state[callId]={phase:"error",error:"Couldn't reach Bob to explain this script."}; });
+}
+function _explainControls(callId,sid){
+  var id=esc(callId), s=esc(sid||"");
+  var st=ExplainCmd.state[callId]||null, t=ExplainCmd.target;
+  var h="";
+  if(ExplainCmd.missing){
+    h+='<div class="pcmd-state muted">not available in this build</div>';
+  }else if(ExplainCmd.error){
+    h+='<div class="pcmd-state pcmd-err">'+esc(ExplainCmd.error)+'</div>';
+  }else if(t&&t.ok===false){
+    h+='<button type="button" class="ui-btn ui-button pcmd-explain" data-kind="ghost" data-size="sm" data-explain="'+id+'" data-sid="'+s+'" disabled aria-disabled="true">Explain with '+esc(t.label||"the Explain model")+'</button>';
+    h+='<div class="pcmd-state pcmd-err">'+esc(t.error||"The Explain model isn\u2019t usable.")+'</div>';
+    h+='<button type="button" class="pcmd-link" onclick="explainChooseModel(event)">Choose the Explain model</button>';
+  }else if(!t){
+    h+='<div class="pcmd-state muted" data-explain-pending="'+id+'" data-sid="'+s+'">Reading the Explain model\u2026</div>';
+  }else if(st&&st.phase==="loading"){
+    h+='<div class="pcmd-state">Asking '+esc(t.label||"the model")+'\u2026</div>';
+  }else if(st&&st.phase==="error"){
+    h+='<div class="pcmd-state pcmd-err">'+esc(st.error||"Explain failed.")+'</div>';
+    h+='<button type="button" class="ui-btn ui-button pcmd-explain" data-kind="ghost" data-size="sm" data-explain="'+id+'" data-sid="'+s+'">Try again</button>';
+  }else if(st&&st.phase==="done"){
+    h+='<div class="pcmd-ai">AI-generated by '+esc(st.model||t.label||"the model")+'. It can be wrong; read the script before you approve.</div>';
+    if(st.notice) h+='<div class="pcmd-state">'+esc(st.notice)+'</div>';
+    h+='<div class="pcmd-text">'+esc(st.text||"")+'</div>';
+  }else{
+    h+='<button type="button" class="ui-btn ui-button pcmd-explain" data-kind="ghost" data-size="sm" data-explain="'+id+'" data-sid="'+s+'">Explain with '+esc(t.label||"the model")+'</button>';
+    h+='<span class="pcmd-hint">Sends this script to '+esc(t.recipient||"the chosen model")+'.</span>';
+  }
+  return h;
+}
+function _explainRow(c,sid){
+  var note=c.desc?'<div class="pcmd-note">Agent\u2019s note: '+esc(c.desc)+'</div>':"";
+  return '<div class="pcmd-exp">'+note+_explainControls(c.id,sid)+'</div>';
+}
+function pendingCmdsHtml(d,open,sid){
+  d=d||{};
+  var calls=d.pending_commands||[];
+  if(!calls.length)return "";
+  if(!ExplainCmd.target&&!ExplainCmd.missing&&!ExplainCmd.error) explainTargetEnsure();
+  // The parent session id is passed in by each surface; the decision's own `id`
+  // is the tool-call id (providers/claude.py) and must never stand in for it.
+  sid=sid||(d.meta&&d.meta.sessionId)||_explainSid(null);
+  var html="";
+  for(var i=0;i<calls.length;i++){
+    var c=calls[i]; if(!c||!c.id)continue;
+    var n=Number(c.lines)||0;
+    var label=(n>1?n+"-line script":"script");
+    if(c.agent) label+=" \u00b7 in subagent: "+esc(c.agent);
+    html+='<details class="pcmd" data-call="'+esc(c.id)+'"'+(open?" open":"")+'>';
+    html+='<summary class="pcmd-sum">'+label+'</summary>';
+    // The agent's note and the Explain row sit ABOVE the script (plan B3), so
+    // the AI summary reads before the lines it describes.
+    html+=_explainRow(c,sid);
+    html+=cmdBlockHtml(c.cmd);
+    if(Number(c.len)>String(c.cmd==null?"":c.cmd).length){
+      html+='<div class="pcmd-cap">Showing the first '+_num(String(c.cmd||"").length)+' of '+_num(c.len)+' characters. Read the rest in the session\u2019s terminal before you approve.</div>';
+    }
+    html+='</details>';
+  }
+  if(Number(d.pending_more)>0){
+    html+='<div class="pcmd-more muted">'+_num(d.pending_more)+' more pending '+(Number(d.pending_more)===1?"call":"calls")+'.</div>';
+  }
+  return html;
+}
+(function(){
+  if(typeof document==="undefined"||!document.addEventListener)return;
+  document.addEventListener("click",function(e){
+    var t=e.target&&e.target.closest?e.target.closest("[data-explain]"):null;
+    if(!t)return;
+    if(e.preventDefault)e.preventDefault();
+    if(e.stopPropagation)e.stopPropagation();
+    if(t.getAttribute("aria-disabled")==="true"||t.disabled)return;
+    explainStart(t.getAttribute("data-sid")||"",t.getAttribute("data-explain"));
+  },false);
+})();
+
+/* ---- openCall (the fetch-and-render half of Classic's command opener, part 2) ---- */
+
+// A call's tool input is data, never markdown: it takes the same literal path a script does.
+// Bash shows its command (the full one, capped); every other tool its input as text.
+function _callInputText(d){
+  var inp=d&&d.input, tool=String((d&&d.tool)||"");
+  if(!inp||typeof inp!=="object")return "";
+  if(!Object.keys(inp).length)return "";
+  if(tool==="Bash"&&typeof inp.command==="string")return inp.command;
+  try{ return JSON.stringify(inp,null,2); }catch(e){ return ""; }
+}
+// A local caller's call can be longer than the popup carries; say how much was kept.
+function _capNotice(shown,total){
+  shown=Number(shown)||0; total=Number(total)||0;
+  if(!(total>shown))return "";
+  return '<div class="pcmd-cap">Showing the first '+_num(shown)+' of '+_num(total)+' characters.</div>';
+}
+
+async function openCall(id,opts){
+  opts=opts||{};
+  var sid=opts.sid||_explainSid(null);
+  if(!sid||!id)return false;
+  var row=opts.row||null;
+  var ok=(typeof opts.ok==="boolean")?opts.ok:((row&&typeof row.ok==="boolean")?row.ok:true);
+  var mark=ok?(typeof ico==="function"?ico("check"):"ok"):(typeof ico==="function"?ico("x"):"x");
+  $("msgtitle").textContent=opts.title||"Command";
+  $("msgwhen").textContent=opts.when||(typeof tago==="function"?tago(opts.t!=null?opts.t:(row&&row.t)):"");
+  $("msgbody").className="msgbody cmdmode";
+  $("msgbody").innerHTML='<div class=cmdcode><span class="'+(ok?"ok":"bad")+'">'+mark+'</span> '+esc(opts.cmd||(row&&row.cmd)||"")+'</div><div class=empty>loading output\u2026</div>';
+  // Call details above the Agent map share its history entry, not their own.
+  var ro=opts.route===null?null:(opts.route
+    ? {route:opts.route,parent:opts.parent||{name:"session",sid:sid}}
+    : {route:{name:"session.cmd",sid:sid,value:String(id)},parent:{name:"session",sid:sid}});
+  _popupGotoSet(opts.goto);
+  _openModal($("msgmodal"),"md",ro);
+  $("msgmodal").style.display="flex";
+  var token=POPUP_SEQ;   // this popup's generation; a late answer must not land in another
+  var d={};
+  try{ d=await sessJSON("/api/output?id="+encodeURIComponent(sid)+"&cmd="+encodeURIComponent(id)+(opts.full?"&full=1":"")); }
+  catch(e){ d={}; }
+  if(!popupAlive(token))return true;   // closed or replaced while the answer loaded
+  if(typeof STALE!=="undefined"&&d===STALE)return true;
+  var cmd=(d&&d.cmd)||opts.cmd||(row&&row.cmd)||"";
+  var good=(d&&typeof d.ok==="boolean")?d.ok:ok;
+  var m2=good?(typeof ico==="function"?ico("check"):"ok"):(typeof ico==="function"?ico("x"):"x");
+  var out=(d&&d.out)||"";
+  var empty=(d&&d.done===false)?"No output yet":"no output captured";
+  var outHtml=(out?'<pre class=cmdout>'+esc(out)+'</pre>':'<div class=empty>'+empty+'</div>');
+  var inputText=_callInputText(d);
+  if(inputText){
+    // A local caller's full call: the tool (or its full command), then the output.
+    var label=esc(String((d&&d.tool)||"Call"));
+    $("msgbody").innerHTML='<div class=cmdcode><span class="'+(good?"ok":"bad")+'">'+m2+'</span> '+label+'</div>'+
+      cmdBlockHtml(inputText)+_capNotice(inputText.length,(d&&d.cmd_len))+
+      outHtml+_capNotice(out.length,(d&&d.out_len));
+  }else{
+    // No input (a remote caller, or an answer without one): exactly today's popup.
+    $("msgbody").innerHTML='<div class=cmdcode><span class="'+(good?"ok":"bad")+'">'+m2+'</span> '+esc(cmd)+'</div>'+outHtml;
+  }
+  return true;
+}
+
+/* ---- decisionMd + qAnswer (the question text of the popup, part 2) ---- */
+
+// The single fallback rule: a question's own answer, else (single-question + closed) the decision's text.
+function qAnswer(d,q,n){ return q.answer || (n <= 1 && !d.open ? (d.answer || "") : ""); }
+function decisionMd(d, plainQuestion){
+  d=d||{};
+  var q0=(d.questions&&d.questions[0])||{q:"",options:[]};
+  var lines=[], nq=(d.questions||[]).length;
+  if(nq>1){
+    (d.questions||[]).forEach(function(q,i){
+      lines.push((i?"\n":"")+"**"+(i+1)+"/"+nq+(q.header?" \u00b7 "+q.header:"")+"** \u2014 "+q.q);
+      if(d.open)(q.options||[]).forEach(function(o){ lines.push("- "+o); });
+      var a=qAnswer(d,q,nq);
+      if(a)lines.push("\u2192 "+a);
+    });
+    if(!d.open&&d.answer&&!(d.questions||[]).some(function(q){ return q.answer; }))lines.push("\n\u2192 "+d.answer);
+  }else{
+    if(q0.q)lines.push(plainQuestion?q0.q:"**"+q0.q+"**");
+    (q0.options||[]).forEach(function(o){ lines.push("- "+o); });
+    var a1=qAnswer(d,q0,1);
+    if(!d.open&&a1)lines.push("\n\u2192 "+a1);
+  }
+  if(d.open)lines.push("\n_View-only \u2014 answer in the session itself; Bob never writes to it._");
+  return lines.join("\n");
+}
+
+/* ---- Go to message (part 2 C) ---- */
+
+var POPUP_GOTO=null;
+function _navHas(target){
+  try{ return !!(window.UI&&UI.nav&&typeof UI.nav.has==="function"&&UI.nav.has(target)); }catch(e){ return false; }
+}
+function _gotoTarget(goto){
+  if(!goto)return null;
+  var sid=goto.sid||_explainSid(null);
+  if(goto.kind==="agent"||goto.agent){
+    if(!_navHas("session:item"))return null;
+    var focus=goto.focus||goto.agent||"";
+    var at=goto.at||(goto.step!=null?{step:goto.step}:null);
+    return {target:"session:item",args:{route:{name:"session.agents",sid:sid,value:""},focus:focus,at:at,key:goto.key||""}};
+  }
+  if(!_navHas("session:message"))return null;
+  if(!(goto.key||goto.t))return null;
+  return {target:"session:message",args:{sid:sid,goto:goto}};
+}
+function _popupGotoSet(goto){
+  var t=_gotoTarget(goto);
+  POPUP_GOTO=t?goto:null;
+  try{
+    var b=document&&document.getElementById?document.getElementById("msggoto"):null;
+    if(b)b.style.display=t?"":"none";
+  }catch(e){}
+}
+function goToMessage(){
+  var t=_gotoTarget(POPUP_GOTO);
+  try{ closeMsg(); }catch(e){ _closeModal($("msgmodal")); }
+  if(!t)return;
+  var r;
+  try{ r=window.UI.nav.open(t.target,t.args); }catch(err){ r=false; }
+  if(r===false){ try{ if(window.UI&&typeof UI.toast==="function")UI.toast("Open the session to go to this message."); }catch(e){} return; }
+  try{
+    if(t.args&&t.args.goto&&t.args.goto.fallback&&window.UI&&typeof UI.toast==="function"){
+      UI.toast("No reply followed this thinking. Showing the prompt from that turn.");
+    }
+  }catch(e){}
+  // A thinking block whose turn had no reply lands on the prompt instead; say
+  // so, so the jump does not look like it missed the message.
+
+}
 
 /* ---- promptComplete (lifted verbatim from app.js, S4) ---- */
 

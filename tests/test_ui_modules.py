@@ -55,6 +55,8 @@ MANIFEST = {
     "ext_compose.css": "shared",
     "ext_compose.js": "shared",
     "index.html": "host",
+    "session_search.css": "shared",
+    "session_search.js": "shared",
     "tokens.css": "shared",
     "ui.css": "shared",
     "ui.js": "shared",
@@ -86,14 +88,16 @@ REGION_MAP = {
 RUNTIME_BRIDGE = frozenset(
     ("cur EXT poll lastData cachedJSON sessions flags uiState trackerReadOnly LIVE $ "
      "curNarr _setNav curFiles ico loadSide tago sessJSON STALE contextSeriesSetOpen "
-     "copyCode copyText "
+     "copyCode copyText fallbackCopy "
      "md mdSafe mdBlock mermaidSvg renderMermaid upgradeMermaidIn termSplit termSplitSet "
      "termSplitOn termSplitClose termSplitSnapshot termSplitRestore scheduleSeen "
      "markSessionUnread modelChipHtml renderImageGallery openDiff closeDiff openText "
      "contextSeriesHtml contextPeakHtml openCostModal openImageLightbox _openModal "
      "openMoved openTodo openPendingItem errorState esc "
      "_afterLines _anchorIdx _ctxWindow _hunkHeader _mermaidSvgFlow _mmdEncodeSrc "
-     "diffExpBarHTML reconstructAfter renderMdView renderOpDiff").split()
+     "diffExpBarHTML reconstructAfter renderMdView renderOpDiff "
+     "revealMessage cmdFence decisionMd explainTargetRefresh fencedCmdHtml "
+     "keepCmdView markedSnippet pendingCmdsHtml qAnswer").split()
 )
 
 # (metric, file) -> measured ceiling. Metrics: colour literals, var(--x,#hex)
@@ -993,10 +997,19 @@ class LoadOrderTests(unittest.TestCase):
         bundle = _load_bundle_module()
         self.assertEqual(tuple(css_tuple), tuple(bundle.SHARED_CSS))
         self.assertEqual(tuple(js_tuple), tuple(bundle.SHARED_JS))
+        self.assertIn("session_search.js", js_tuple)
+        self.assertIn("session_search.css", css_tuple)
         css = _websrc.page_css()
         js = _websrc.page_js()
         self.assertTrue(css.startswith(_first_nonempty_line(_text("tokens.css"))))
         self.assertTrue(js.startswith(_first_nonempty_line(_text("ui.js"))))
+
+    def test_standalone_has_the_shared_search_before_classic_mounts(self):
+        html = _load_bundle_module().inlined_page()
+        definition = html.index("window.SessionSearch = {")
+        self.assertLess(definition, html.index("SessionSearch.mount(host,"))
+        self.assertNotIn("function openHit", html)
+        self.assertNotIn("runDetailSearch", html)
 
     def test_ui_js_is_one_side_effect_free_iife(self):
         if not os.path.exists(os.path.join(WEB, "ui.js")):

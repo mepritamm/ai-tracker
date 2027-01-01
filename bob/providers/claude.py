@@ -6,7 +6,7 @@ from ..config import EDIT_TOOLS, NARRATION_CAP
 from .. import config
 from .. import plans
 from ..util import file_pass, _dur, _names, _short_title, _first_line, _window, _iso_epoch, _ts_epoch, _git_branch, cmd_kind, TEST_RE, COMMIT_MSG_RE, collect_prs, ART_TOOL_RE, collect_artifacts, artifact_entries, _art_put, artifacts_sorted, note_pr_states, prs_sorted, pr_worked, pr_summary, push_when, PR_CREATE_RE, unified as _unified, safe_path_component, path_ref, context_window, todo_summary, todo_times_approximate, now_phrase, Fold, fold_full, file_fold, fold_last_event, complete_lines, usage_identifier, usage_number, real_model, api_error_class, model_label, cost_add, cost_summary, _cost_merge, _acc_usd, is_bob_line, strip_line_prefix
-from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, permission_decision
+from ..util import usage_mix_new, usage_mix_add, usage_mix_merge, usage_mix_result, context_series, image_metadata, image_decode, image_safe_path, IMAGE_RECORD_LIMIT, PENDING_CMD_MAX, permission_decision, text_has, THINKING_REF_RE
 from ..overview import build_overview, build_heartbeat
 from ..store import load_titles, load_tasks, load_notes, _TSTATUS, load_ledger
 from .base import Provider
@@ -1355,6 +1355,8 @@ def _pidfile(path, fields=_PIDFILE_FIELDS):
 
 _WAIT_FIELDS = ("pid", "procStart", "sessionId", "status", "waitingFor", "statusUpdatedAt")
 _NOT_PERMISSION = {"AskUserQuestion", "Agent", "Task"}
+PENDING_AGENT_FILES = 32
+_PENDING_TAIL_MAX = 4 << 20
 
 
 def live_waits():
@@ -1383,21 +1385,28 @@ def live_waits():
     return out
 
 
-def _open_calls_raw(path, nbytes):
-    """Open calls and last real prompt timestamp in one bounded transcript tail."""
-    calls, prompt = {}, None
+def _open_calls_raw(path, nbytes, legacy=False):
+    """Open calls and proof of coverage in one bounded transcript tail."""
+    calls, prompt, said = {}, None, ""
     with open(path, "rb") as fh:
         size = fh.seek(0, 2)
         fh.seek(max(0, size - nbytes))
-        raw = fh.read()
-    lines = raw.splitlines()
-    if size > nbytes and lines:
+        raw = fh.read(nbytes)
+    lines = raw.splitlines(keepends=not legacy)
+    covered = size <= nbytes
+    if not covered and lines:
         lines = lines[1:]
     for line in lines:
+        if not legacy and not line.endswith(b"\n"):
+            covered = False
+            continue
         try:
             row = json.loads(line)
         except (ValueError, UnicodeError):
+            covered = False
             continue
+        if not legacy and not isinstance(row, dict):
+            covered = False
         if not isinstance(row, dict) or row.get("type") not in ("user", "assistant"):
             continue
         msg = row.get("message")
@@ -1405,11 +1414,15 @@ def _open_calls_raw(path, nbytes):
             continue
         content = msg.get("content")
         blocks = content if isinstance(content, list) else []
+        stamp = row.get("timestamp")
+        stamp = stamp if isinstance(stamp, str) else ""
         if row["type"] == "user":
             results = [b for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"]
             if results:
                 for b in results:
-                    calls.pop(b.get("tool_use_id"), None)
+                    tid = b.get("tool_use_id")
+                    if isinstance(tid, str):
+                        calls.pop(tid, None)
             elif not row.get("isMeta"):
                 text = content if isinstance(content, str) else "\n".join(
                     b.get("text", "") for b in blocks if isinstance(b, dict)
@@ -1417,10 +1430,15 @@ def _open_calls_raw(path, nbytes):
                 text = text.strip()
                 if text and (not text.startswith("<") or _slash_prompt(text)):
                     calls.clear()
-                    prompt = _ts_epoch(row.get("timestamp")) or None
+                    prompt = _ts_epoch(stamp) or None
+                    covered, said = True, ""
             continue
         for b in blocks:
-            if not isinstance(b, dict) or b.get("type") != "tool_use":
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "text" and isinstance(b.get("text"), str):
+                said = b["text"][:600]
+            if b.get("type") != "tool_use":
                 continue
             tid, tool = b.get("id"), b.get("name")
             if not isinstance(tid, str) or not tid or not isinstance(tool, str) or not tool:
@@ -1428,57 +1446,154 @@ def _open_calls_raw(path, nbytes):
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
             desc = inp.get("description")
             cmd = inp.get("command") if tool == "Bash" else None
+            cmd = cmd if isinstance(cmd, str) else ""
             file = inp.get("file_path") if tool in ("Read", "Edit", "Write", "NotebookEdit", "MultiEdit") else None
-            calls[tid] = {"id": tid, "tool": tool, "t": row.get("timestamp") if isinstance(row.get("timestamp"), str) else "",
+            calls[tid] = {"id": tid, "tool": tool, "t": stamp,
                           "desc": desc[:200] if isinstance(desc, str) else "",
-                          "cmd": cmd[:300] if isinstance(cmd, str) else "",
+                          "cmd": cmd[:300 if legacy else PENDING_CMD_MAX], "cmd_len": len(cmd), "cmd_lines": len(cmd.splitlines()),
+                          "said": said if tool == "Bash" else "",
                           "file": file[:300] if isinstance(file, str) else ""}
-    return {"calls": list(calls.values()), "prompt": prompt}
+    return {"calls": list(calls.values()), "prompt": prompt, "covered": covered, "whole": size <= nbytes}
 
 
-def _open_calls(path, nbytes=96000):
+def _open_calls(path, nbytes=96000, legacy=False):
+    if legacy:
+        try:
+            return file_pass("claude.opencalls.legacy", path, lambda p: _open_calls_raw(p, nbytes, True))
+        except (OSError, ValueError, TypeError):
+            return {"calls": [], "prompt": None}
+
+    def read_windows(p):
+        window = nbytes
+        while True:
+            result = _open_calls_raw(p, window)
+            if result["covered"] or result["whole"] or window >= _PENDING_TAIL_MAX:
+                return result
+            window = min(window * 4, _PENDING_TAIL_MAX)
+
+    return file_pass("claude.opencalls.%d" % nbytes, path, read_windows)
+
+
+def _pending_agent_files(path):
+    """Pending-only traversal: unlike glob, an unreadable subtree is not empty."""
+    base = path[:-6] if path.endswith(".jsonl") else path
     try:
-        return file_pass("claude.opencalls.%d" % nbytes, path, lambda p: _open_calls_raw(p, nbytes))
-    except (OSError, ValueError, TypeError):
-        return {"calls": [], "prompt": None}
+        if not stat.S_ISDIR(os.lstat(base).st_mode):
+            return [], False
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return [], False
+    boundary = os.path.realpath(base) + os.sep
+    dirs, files, covered = [base], [], True
+    while dirs:
+        directory = dirs.pop()
+        try:
+            if not (os.path.realpath(directory) + os.sep).startswith(boundary):
+                covered = False
+                continue
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        dirs.append(entry.path)
+                    elif entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
+                        if entry.is_file(follow_symlinks=False):
+                            files.append(entry.path)
+                        else:
+                            covered = False
+        except OSError:
+            covered = False
+    return files, covered
 
 
-def pending_permission(sid, path, wait):
-    """Attribute only one eligible call across main and unfinished subagents."""
+def _permission_meta(path):
+    try:
+        with open(path[:-6] + ".meta.json", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        return meta if isinstance(meta, dict) else {}
+    except (OSError, ValueError, UnicodeError):
+        return {}
+
+
+def _eligible_calls(candidates, prompt, wait, covered, legacy=False):
+    eligible = []
+    for call, label, sub in candidates:
+        if call["tool"] in _NOT_PERMISSION:
+            continue
+        stamp = _ts_epoch(call["t"])
+        if stamp and wait.get("since") and stamp > wait["since"] + 2:
+            continue
+        if sub and prompt and stamp and stamp < prompt:
+            continue
+        # Only the legacy view allowed an undated subagent call without a main prompt.
+        if sub and not stamp and (prompt or not legacy):
+            label = None
+        eligible.append(dict(call, agent=label, sure=covered and label is not None))
+    return eligible
+
+
+def pending_calls(sid, path, wait):
+    """Eligible permission calls, and whether coverage extends to the whole session."""
     try:
         main = _open_calls(path)
+    except (OSError, ValueError, TypeError):
+        main = {"calls": [], "prompt": None, "covered": False}
+    prompt, covered = main["prompt"], main["covered"]
+    candidates = [(c, "", False) for c in main["calls"]]
+    files, enumerated = _pending_agent_files(path)
+    covered = covered and enumerated
+    recent = []
+    for af in files:
+        try:
+            mtime = os.stat(af).st_mtime
+        except OSError:
+            mtime = None
+            covered = False  # A failed stat isn't proof the file is old.
+        if prompt and mtime is not None and mtime < prompt - 2:
+            continue
+        recent.append((mtime or 0, af))
+    reads = 0
+    for _, af in sorted(recent, key=lambda item: item[0], reverse=True):
+        meta = _permission_meta(af)
+        if meta.get("finished") is True:
+            continue
+        if reads == PENDING_AGENT_FILES:
+            covered = False
+            break
+        reads += 1
+        try:
+            agent = _open_calls(af)
+        except (OSError, ValueError, TypeError):
+            covered = False
+            continue
+        covered = covered and agent["covered"]
+        label = meta.get("description")
+        label = label[:80] if isinstance(label, str) else ""
+        candidates.extend((c, label, True) for c in agent["calls"])
+    return _eligible_calls(candidates, prompt, wait, covered), covered
+
+
+def _named_permission(calls):
+    return (calls[0] if len(calls) == 1 and calls[0]["sure"] else None), len(calls)
+
+
+def pending_permission(sid, path, wait, legacy=False):
+    """Attribute one eligible call; the list and remote projection keep the old inventory."""
+    if not legacy:
+        calls, _ = pending_calls(sid, path, wait)
+        return _named_permission(calls)
+    try:
+        main = _open_calls(path, legacy=True)
         candidates = [(c, "", False) for c in main["calls"]]
-        agent_dir = os.path.join(os.path.dirname(path), sid, "subagents")
-        files = sorted(glob.glob(os.path.join(agent_dir, "agent-*.jsonl")), key=_mtime0, reverse=True)[:32]
-        for af in files:
-            try:
-                with open(af[:-6] + ".meta.json", encoding="utf-8") as fh:
-                    meta = json.load(fh)
-                meta = meta if isinstance(meta, dict) else {}
-            except (OSError, ValueError, UnicodeError):
-                meta = {}
+        subagents = os.path.join(os.path.dirname(path), sid, "subagents", "agent-*.jsonl")
+        for af in sorted(glob.glob(subagents), key=_mtime0, reverse=True)[:32]:
+            meta = _permission_meta(af)
             if meta.get("finished") is True:
                 continue
             label = meta.get("description")
             label = label[:80] if isinstance(label, str) else ""
-            candidates.extend((c, label, True) for c in _open_calls(af)["calls"])
-        eligible = []
-        for call, label, sub in candidates:
-            if call["tool"] in _NOT_PERMISSION:
-                continue
-            stamp = _ts_epoch(call["t"])
-            if stamp and wait.get("since") and stamp > wait["since"] + 2:
-                continue
-            if sub and main["prompt"] and stamp and stamp < main["prompt"]:
-                continue
-            # Missing time cannot prove a subagent call followed the main prompt.
-            if sub and main["prompt"] and not stamp:
-                label = None
-            eligible.append((call, label))
-        if len(eligible) == 1 and eligible[0][1] is not None:
-            call, label = eligible[0]
-            return dict(call, agent=label), 1
-        return None, len(eligible)
+            candidates.extend((c, label, True) for c in _open_calls(af, legacy=True)["calls"])
+        return _named_permission(_eligible_calls(candidates, main["prompt"], wait, True, legacy=True))
     except Exception:
         return None, 0
 
@@ -1987,8 +2102,8 @@ def list_sessions(limit=DEFAULT_LIST_LIMIT, skip=0, only=None):
         wait = waits.get(sid)
         needs = ""
         if wait and wait["for"] == "permission prompt":
-            call, _ = pending_permission(sid, f, wait)
-            needs = "permission: " + now_phrase(call["desc"] or call["cmd"] or call["tool"]) if call else "permission prompt"
+            call, _ = pending_permission(sid, f, wait, True)
+            needs = "permission: " + now_phrase(call["desc"] or call["cmd"][:300] or call["tool"]) if call else "permission prompt"
             now_line = "⧖ " + needs
         if job_waiting:     # blocked job's question takes precedence
             needs = now_phrase(blocked[sid])
@@ -2930,7 +3045,7 @@ def parse_agents(path, hb=None, cost=None, hs=None, open_by=None, arts=None, rep
     return out, newest, agent_files, agent_prs, agent_pr_states
 
 
-def file_diffs(path, target):
+def file_diffs(path, target, full=False):
     """Reconstruct every Write/Edit to `target`, in order — from the main transcript
     AND the session's background-agent transcripts (so agent edits are diffable too).
     The tool inputs ARE the diff: Write=full content, Edit=old/new strings."""
@@ -2969,6 +3084,8 @@ def file_diffs(path, target):
                         ops.append({"ts": ts, "kind": "edited", "diff": "\n".join(p for p in parts if p)})
                     elif name == "NotebookEdit":
                         ops.append({"ts": ts, "kind": "edited", "diff": _unified("", inp.get("new_source", ""))})
+                    if full and (name == "Write" or name in EDIT_TOOLS) and ops:
+                        ops[-1]["id"] = b.get("id") or ""
     ops.sort(key=lambda o: o.get("ts") or "")       # interleave main + agent edits chronologically
     return ops
 
@@ -2988,8 +3105,10 @@ def _result_text(c):
     return ""
 
 
-def command_output(path, cmd_id):
+def command_output(path, cmd_id, full=False):
     """Fetched on click: the full command for `cmd_id` and its captured output."""
+    if full:
+        return _full_call(path, cmd_id)
     cmd, out, ok = "", "", True
     try:
         fh = open(path, encoding="utf-8")
@@ -3014,6 +3133,72 @@ def command_output(path, cmd_id):
                     out = _result_text(b.get("content"))
                     ok = not b.get("is_error")
     return {"cmd": cmd[:4000], "out": out[:20000], "ok": ok}
+
+
+
+def _full_call_input(inp, tool):
+    cmd = inp.get("command")
+    cmd = cmd if isinstance(cmd, str) else ""
+    if tool == "Bash" and cmd:
+        # Keep ordinary input intact; when it will not fit, preserve Bash's
+        # literal script ahead of ancillary flags the script viewer never reads.
+        script = cmd[:PENDING_CMD_MAX]
+        if len(cmd) <= PENDING_CMD_MAX and len(json.dumps(inp, ensure_ascii=False)) <= PENDING_CMD_MAX:
+            return inp, script, len(cmd)
+        return {"command": script}, script, len(cmd)
+    encoded = json.dumps(inp, indent=2, ensure_ascii=False)
+    if len(encoded) <= PENDING_CMD_MAX:
+        return inp, cmd, len(encoded)
+    # Keep a JSON object for the shared popup; choose the longest prefix whose
+    # serialized preview, including escaping and its wrapper, fits the same cap.
+    lo, hi = 0, PENDING_CMD_MAX
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(json.dumps({"preview": encoded[:mid]}, indent=2, ensure_ascii=False)) <= PENDING_CMD_MAX:
+            lo = mid
+        else:
+            hi = mid - 1
+    return {"preview": encoded[:lo]}, cmd[:PENDING_CMD_MAX], len(encoded)
+
+
+def _full_call(path, cmd_id):
+    empty = {"cmd": "", "out": "", "ok": True, "tool": "", "input": {},
+             "done": False, "cmd_len": 0, "out_len": 0}
+    fallback = empty
+    for src in [path, *_search_agent_paths(path).values()]:
+        result = dict(empty)
+        try:
+            with open(src, encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    for o, block in _search_blocks(_scan_json(raw)):
+                        if block.get("type") == "tool_use" and block.get("id") == cmd_id:
+                            inp = block.get("input") or {}
+                            if not isinstance(inp, dict):
+                                inp = {}
+                            tool = block.get("name") or ""
+                            bounded, cmd, length = _full_call_input(inp, tool)
+                            result.update(tool=tool, input=bounded, cmd=cmd, cmd_len=length)
+                        elif block.get("type") == "tool_result" and block.get("tool_use_id") == cmd_id:
+                            out = _result_text(block.get("content"))
+                            result.update(out=out[:200000], out_len=len(out), done=True,
+                                          ok=not block.get("is_error"))
+                            if result["tool"]:
+                                break
+                    if result["tool"] and result["done"]:
+                        break
+        except OSError:
+            continue
+        if result["tool"]:
+            return result
+        if result["done"] and not fallback["done"]:
+            fallback = result
+    return fallback
+
+
+# Bundle flattens both providers into one namespace; capture Claude's bindings
+# before Auggie's same-named public helpers are defined there.
+_claude_command_output = command_output
+_claude_file_diffs = file_diffs
 
 
 SHELL_RE = re.compile(r"running in background with ID:\s*(\S+?)\.\s*"
@@ -3231,22 +3416,552 @@ def shell_output(path, shell_id):
     return {"cmd": sh["cmd"], "out": out, "running": sh["running"]}
 
 
-def agent_detail(path, aid):
+SCAN_LINE_MAX = 8 << 20
+SCAN_CHUNK = 1 << 20
+SCAN_HITS = 200
+AGENT_FULL_BYTES = 4 << 20
+AGENT_FULL_STEPS = 3000
+AGENT_STEP_CHARS = 40000
+THINKING_CHARS = 120000
+_THINKING_READ_AHEAD = 4 << 20
+_SEARCH_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+
+
+def _scan_json(raw):
+    try:
+        row = json.loads(raw)
+        return row if isinstance(row, dict) else {}
+    except (ValueError, RecursionError):
+        return {}
+
+
+def _search_blocks(row):
+    if row.get("type") not in ("assistant", "user") or row.get("isMeta"):
+        return
+    msg = row.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, list):
+        for block in content:
+            if isinstance(block, dict):
+                yield row, block
+
+
+def _search_prompt(row):
+    if row.get("type") == "attachment" and not row.get("isMeta"):
+        queued = _queued_prompt(row)
+        return _scan_text(queued) if is_bob_line(queued) or _prompt_kept(queued) else ""
+    if row.get("type") != "user" or row.get("isMeta"):
+        return ""
+    msg = row.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return ""
+        content = _result_text(content)
+    if not isinstance(content, str):
+        return ""
+    text = content.strip()
+    if text.startswith("<") and "<command-name>" in text:
+        text = _slash_prompt(text)
+    return _SEARCH_REMINDER.sub("\n", text) if _prompt_kept(text) else ""
+
+
+def _scan_text(value):
+    if not isinstance(value, str) or value.lstrip().startswith("Base directory for this skill:"):
+        return ""
+    return _SEARCH_REMINDER.sub("\n", value).strip()
+
+
+def _search_record_key(row, offset):
+    return row.get("uuid") or f"record:{offset}"
+
+
+def _reply_text(block):
+    text = block.get("text") if isinstance(block, dict) and block.get("type") == "text" else None
+    return text.strip() if isinstance(text, str) and not text.lstrip().startswith("<") else ""
+
+
+def _reply_key(key, index, first_text):
+    return key if first_text else f"{key}:text:{index}"
+
+
+def _step_id(row, block, offset):
+    return (block.get("id") if block.get("type") == "tool_use" else None) or _search_record_key(row, offset)
+
+
+def _agent_steps(row, offset, after=-1):
+    t = row.get("timestamp")
+    prompt = _search_prompt(row)
+    if prompt and after < 0:
+        yield {"id": _step_id(row, {}, offset), "t": t, "kind": "prompt", "tool": "",
+               "text": prompt[:AGENT_STEP_CHARS]}
+    if row.get("type") != "assistant":
+        return
+    msg = row.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    first_text = True
+    for index, block in enumerate(content if isinstance(content, list) else []):
+        if not isinstance(block, dict):
+            continue
+        step_id = _step_id(row, block, offset)
+        if (reply := _reply_text(block)):
+            if index > after and (text := _scan_text(reply)):
+                yield {"id": _reply_key(step_id, index, first_text), "t": t, "kind": "text", "tool": "",
+                       "text": text[:AGENT_STEP_CHARS]}
+            first_text = False
+        elif block.get("type") == "tool_use" and index > after:
+            tool = block.get("name") or ""
+            yield {"id": step_id, "t": t, "kind": "tool", "tool": tool,
+                   "label": _tool_label(tool, block.get("input"))}
+
+
+def _byte_lines(fh):
+    while True:
+        offset = fh.tell()
+        line = fh.readline()
+        if not line:
+            return
+        yield offset, line
+
+
+def _agent_page(steps, start, at, overhead=0):
+    try:
+        start = min(len(steps), max(0, int(start)))
+    except (ValueError, TypeError):
+        start = 0
+    target = next((i for i, step in enumerate(steps) if at and step["id"] == at), None)
+    budget = max(0, AGENT_FULL_BYTES - overhead - 256)
+    # Size the wire representation, including escape expansion and array separators.
+    def page_end(first):
+        used = 0
+        for i in range(first, min(len(steps), first + AGENT_FULL_STEPS)):
+            used += len(json.dumps(steps[i])) + 2
+            if used > budget and i > first:
+                return i
+        return min(len(steps), first + AGENT_FULL_STEPS)
+    if target is not None:
+        start = 0
+        while (end := page_end(start)) <= target:
+            start = end
+    end = page_end(start)
+    return {"steps": steps[start:end], "from": start, "next": end if end < len(steps) else None,
+            "steps_total": len(steps)}
+
+
+def _search_inputs(value):
+    if isinstance(value, str):
+        yield _scan_text(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _search_inputs(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _search_inputs(v)
+    elif value is not None:
+        yield str(value)
+
+
+def _scan_line(o, aid, offset=0, sid=""):
+    """Return searchable fields only, and a count of unreadable thinking blocks."""
+    kind = o.get("type")
+    if o.get("isMeta") or kind not in ("assistant", "user", "attachment"):
+        return [], 0
+    out, hidden = [], 0
+    t, key = o.get("timestamp"), _search_record_key(o, offset)
+
+    def add(item_kind, text, ident=None, source_agent=aid, record_key=key, **extra):
+        if text:
+            out.append(dict(kind=item_kind, text=text, t=t, key=record_key, agent=source_agent,
+                            id=ident or (f"{aid}:{record_key}" if aid else record_key), **extra))
+
+    if kind == "attachment":
+        # Use the same admitted envelopes as the detail producer, not arbitrary attachment text.
+        queued = _queued_prompt(o)
+        if queued:
+            if aid or len(queued) > 8000:
+                add("prompt", _search_prompt(o), keep_text=True, step=key if aid else "")
+        elif not aid and (delivery := _agent_report(o)):
+            agent, _, _, text, via, t, _ = delivery
+            if via == "handback" and isinstance(text, str) and not _HANDBACK_POINTER_RE.search(text):
+                text = _scan_text(text)
+                if len(text) > NARRATION_CAP:
+                    add("narration", text, ident=key, source_agent=agent if isinstance(agent, str) else "",
+                        keep_text=True)
+        return out, hidden
+
+    prompt = _search_prompt(o)
+    if prompt and (aid or len(prompt) > 8000):
+        add("prompt", prompt, keep_text=True, step=key if aid else "")
+    msg = o.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    first_text = True
+    for i, b in enumerate(content if isinstance(content, list) else []):
+        if not isinstance(b, dict):
+            continue
+        bt = b.get("type")
+        if kind == "assistant" and bt in ("thinking", "redacted_thinking"):
+            text = b.get("thinking") if bt == "thinking" else None
+            if isinstance(text, str) and text.strip():
+                add("thinking", text, ident=f"{aid}:{key}:{i}", ref=f"{aid}:{offset}:{i}")
+            else:
+                hidden += 1
+        elif kind == "assistant" and bt == "text":
+            raw = _reply_text(b)
+            if not raw:
+                continue
+            reply = _reply_key(key, i, first_text)
+            first_text = False
+            text = _scan_text(raw)
+            if aid or len(raw) > NARRATION_CAP:
+                add("narration", text, record_key=reply, keep_text=True, step=reply if aid else "")
+        elif kind == "assistant" and bt == "tool_use":
+            name, inp = b.get("name") or "", b.get("input") or {}
+            if not isinstance(inp, dict):
+                continue
+            call = b.get("id") or ""
+            ident = call or f"{aid}:{key}:{i}"
+            step = _step_id(o, b, offset) if aid else ""
+            if name == "Bash":
+                add("command", _scan_text(inp.get("command")), ident=ident, step=step)
+            elif name in EDIT_TOOLS or name == "Write":
+                target = inp.get("file_path") or inp.get("notebook_path")
+                route = ({"name": "session.diff", "value": path_ref(sid, "file", target), "sid": sid}
+                         if sid and isinstance(target, str) else None)
+                add("edit" if route else "tool", "\n".join(_search_inputs(inp)),
+                    ident=ident, step=step, route=route)
+            else:
+                add("read" if name == "Read" else "tool", "\n".join([name, *_search_inputs(inp)]),
+                    ident=ident, step=step)
+        elif kind == "user" and bt == "tool_result":
+            add("output", _scan_text(_result_text(b.get("content"))),
+                ident=f"{aid}:{key}:{i}", step=b.get("tool_use_id") or "")
+    return out, hidden
+
+
+def _search_agent_paths(path):
+    base = os.path.realpath(path[:-6]) + os.sep
+    paths = {}
+    for af in sorted(_agent_files(path), key=lambda p: (os.path.basename(p), p)):
+        aid = os.path.basename(af)[6:-6]
+        if ":" not in aid and os.path.realpath(af).startswith(base):
+            paths.setdefault(aid, af)
+    return paths
+
+
+def _shell_search_tail(path):
+    if not path:
+        return ""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return ""
+            f.seek(max(0, st.st_size - 4 * 40000))
+            return f.read(4 * 40000).decode("utf-8", "ignore")[-40000:]
+    except OSError:
+        return ""
+
+
+_SEARCH_SHELLS = {}  # bounded, in-process inventory; no transcript contents kept beyond shell selectors
+_SEARCH_SHELLS_LOCK = threading.Lock()
+
+
+def _search_shell_inventory(path, sources, end, parsed=None, stamp=None):
+    """Reuse pass 1's inventory, or build it a slice at a time for a cold deep request."""
+    with _SEARCH_SHELLS_LOCK:
+        if parsed is not None:
+            entry = {"rows": parsed, "stamp": stamp}
+            _SEARCH_SHELLS.pop(path, None)
+            _SEARCH_SHELLS[path] = entry
+            if len(_SEARCH_SHELLS) > 32:
+                _SEARCH_SHELLS.pop(next(iter(_SEARCH_SHELLS)))
+            return parsed
+        entry = _SEARCH_SHELLS.get(path)
+        if entry is None or (stamp is not None and entry.get("stamp") != stamp):
+            entry = {"lock": threading.Lock(), "stamp": stamp, "row_index": 0, "pos": 0, "skip": False,
+                     "sources": tuple(sources.items()), "acc": _bg_acc(), "out": []}
+            _SEARCH_SHELLS[path] = entry
+            if len(_SEARCH_SHELLS) > 32:
+                _SEARCH_SHELLS.pop(next(iter(_SEARCH_SHELLS)))
+        if "rows" in entry:
+            return entry["rows"]
+    lock = entry["lock"]
+    if not lock.acquire(blocking=False):
+        return None
+    try:
+        if "rows" in entry:
+            return entry["rows"]
+        while entry["row_index"] < len(entry["sources"]):
+            aid, src = entry["sources"][entry["row_index"]]
+            try:
+                with open(src, "rb") as fh:
+                    fh.seek(entry["pos"])
+                    while True:
+                        if time.monotonic() >= end:
+                            return None
+                        skip = entry["skip"]
+                        raw = fh.readline(SCAN_CHUNK if skip else SCAN_LINE_MAX + 1)
+                        entry["pos"] = fh.tell()
+                        if not raw:
+                            break
+                        if skip or len(raw) > SCAN_LINE_MAX:
+                            entry["skip"] = not raw.endswith(b"\n")
+                            continue
+                        if not raw.endswith(b"\n"):
+                            break
+                        # _bg_line handles only shell launch/result evidence. A complete
+                        # row is passed through the same reducer the existing Shells panel uses.
+                        line = raw.decode("utf-8", "replace")
+                        _bg_line(entry["acc"], line, _scan_json(line))
+            except OSError:
+                pass
+            entry["out"].extend(dict(info, agent=aid) for info in entry["acc"]["shells"].values())
+            entry.update(pos=0, skip=False, row_index=entry["row_index"] + 1, acc=_bg_acc())
+        entry["rows"] = sorted(entry.pop("out"), key=lambda sh: sh.get("ts") or "")
+        entry.pop("acc", None)
+        return entry["rows"]
+    finally:
+        lock.release()
+
+
+# Continuations keep only file metadata, never transcript bodies. A new token
+# per slice preserves the prior snapshot if the browser retries a request.
+_SCAN_PROGRESS = {}
+_SCAN_PROGRESS_LOCK = threading.Lock()
+
+
+def _scan_items(path, sid, terms, cursor="", deadline=None):
+    items = []
+    result = {"items": items, "cursor": "", "share": 1.0, "skipped": 0, "missed": 0,
+              "thinking_hidden": 0}
+    if not path:
+        return result
+    end = deadline if deadline is not None else time.monotonic() + 0.8
+    aid, raw_offset, count, *tokens = cursor.split(":") if cursor else ("", "0", "0")
+    raw_pos, _, raw_hits = raw_offset.partition("h")
+    offset = int(raw_pos.rstrip("s"))
+    skipping = raw_pos.endswith("s")
+    hit_offset = int(raw_hits or 0)
+    finished = int(count)
+    scope = (path, tuple(terms))
+    with _SCAN_PROGRESS_LOCK:
+        saved = _SCAN_PROGRESS.get(tokens[0]) if tokens else None
+        known = saved and saved[0] == scope
+        completed, changed, active = (dict(saved[1]), set(saved[2]), saved[3]) if known else ({}, set(), None)
+    lost = bool(tokens and not known)
+    sources = {"": path, **_search_agent_paths(path)}
+    stats = {name: st for name, src in sources.items() if (st := _scan_stat(src)) is not None}
+    sizes = {name: st[0] for name, st in stats.items()}
+    stamp = tuple(stats.items())
+    active_changed = active and (aid not in stats or sources[aid] != active[0] or
+                                stats[aid][2] != active[1][2] or sizes[aid] < offset or
+                                (sizes[aid] == active[1][0] and stats[aid] != active[1]))
+    if active_changed:
+        changed.add(aid)
+    if not cursor:
+        with _SEARCH_SHELLS_LOCK:
+            if path in _SEARCH_SHELLS and _SEARCH_SHELLS[path].get("stamp") != stamp:
+                _SEARCH_SHELLS.pop(path)
+    total = sum(sizes.values()) or 1
+    ascii_terms = [term.encode("ascii") for term in terms] if all(t.isascii() for t in terms) else []
+
+    def paused(name, pos, skip=False, hits_done=0):
+        done = sum(size for n, size in sizes.items() if n < name) + (pos if name != "~shells" else 0)
+        token = os.urandom(8).hex()
+        current = (sources[name], stats[name]) if name in stats else None
+        with _SCAN_PROGRESS_LOCK:
+            _SCAN_PROGRESS[token] = (scope, completed, changed | ({None} if lost else set()), current)
+            if len(_SCAN_PROGRESS) > 64:
+                _SCAN_PROGRESS.pop(next(iter(_SCAN_PROGRESS)))
+        suffix = "s" if skip else f"h{hits_done}" if hits_done else ""
+        result.update(cursor=f"{name}:{pos}{suffix}:{finished}:{token}", share=min(0.99, done / total))
+        return result
+
+    # Files newly visible before the cursor cannot be visited by this pass.
+    if known:
+        changed.update(name for name in sources if name < aid and name not in completed)
+    for name, source in sources.items():
+        if aid == "~shells" or name < aid or (name == aid and active_changed):
+            continue
+        pos, skip, hits_done = (offset, skipping, hit_offset) if name == aid else (0, False, 0)
+        try:
+            with open(source, "rb") as f:
+                f.seek(min(pos, sizes.get(name, pos)))
+                while True:
+                    pos = f.tell()
+                    if time.monotonic() >= end or len(items) >= SCAN_HITS:
+                        return paused(name, pos, skip, hits_done)
+                    raw = f.readline(SCAN_CHUNK if skip else SCAN_LINE_MAX + 1)
+                    if not raw:
+                        break
+                    eol = raw.endswith(b"\n")
+                    if skip or len(raw) > SCAN_LINE_MAX:
+                        if not skip:
+                            result["skipped"] += 1
+                        skip = not eol
+                        continue
+                    if not eol:
+                        break  # a partially written last record belongs to the next search
+                    if (ascii_terms and raw.isascii() and b"\\" not in raw and
+                            b'"thinking"' not in raw and b'"redacted_thinking"' not in raw):
+                        low = raw.lower()
+                        if any(term not in low for term in ascii_terms):
+                            hits_done = 0
+                            continue
+                    rows, hidden = _scan_line(_scan_json(raw), name, pos, sid)
+                    hits = [row for row in rows if text_has(row["text"], terms)]
+                    stop = hits_done + SCAN_HITS - len(items)
+                    if not hits_done:
+                        result["thinking_hidden"] += hidden
+                    items.extend(hits[hits_done:stop])
+                    if stop < len(hits):
+                        return paused(name, pos, hits_done=stop)
+                    hits_done = 0
+                st = os.fstat(f.fileno())
+                if st.st_size != f.tell():
+                    changed.add(name)
+                completed[name] = (source, (st.st_size, st.st_mtime_ns, st.st_ino))
+            if name:
+                finished += 1
+        except OSError:
+            changed.add(name)
+    shell_offset = offset if aid == "~shells" else 0
+    if time.monotonic() >= end or len(items) >= SCAN_HITS:
+        return paused("~shells", shell_offset)
+    shells = _search_shell_inventory(path, sources, end, stamp=stamp if aid != "~shells" else None)
+    if shells is None:
+        return paused("~shells", shell_offset)
+    for i in range(shell_offset, len(shells)):
+        sh = shells[i]
+        if time.monotonic() >= end or len(items) >= SCAN_HITS:
+            return paused("~shells", i)
+        text = _shell_search_tail(sh.get("out"))
+        if text and text_has(text, terms):
+            items.append({"kind": "shell", "text": text, "t": sh.get("ts"), "id": sh["id"],
+                          "route": {"name": "session.shell", "value": sh["id"], "sid": sid}})
+    latest = {"": path, **_search_agent_paths(path)}
+    changed.update(name for name, record in completed.items()
+                   if name not in latest or (latest[name], _scan_stat(latest[name])) != record)
+    if not cursor or known:
+        changed.update(latest.keys() - completed.keys())
+    else:  # Old bookmark/expired cursor cannot prove what it has passed.
+        result["missed"] = max(int(lost), len(latest) - 1 - finished)
+    result["missed"] += len(changed)
+    return result
+
+
+def _scan_stat(path):
+    try:
+        st = os.stat(path)
+        return st.st_size, st.st_mtime_ns, st.st_ino
+    except OSError:
+        return None
+
+
+def _thinking_reply(row, offset, aid, after=-1):
+    if aid:
+        steps = _agent_steps(row, offset, after)
+        step = next((s for s in steps if after < 0 or s["kind"] == "text"), None)
+        if step:
+            return {"agent": aid, "step": step["id"], "t": step["t"]}
+    elif row.get("type") == "assistant":
+        msg = row.get("message")
+        blocks = msg.get("content") if isinstance(msg, dict) else None
+        first_text = True
+        for i, block in enumerate(blocks if isinstance(blocks, list) else []):
+            if _reply_text(block):
+                if i > after:
+                    return {"kind": "narration", "key": _reply_key(_search_record_key(row, offset), i, first_text),
+                            "t": row.get("timestamp")}
+                first_text = False
+    return None
+
+
+def thinking_block(path, ref, key):
+    if not key or not isinstance(ref, str) or len(ref) > 256 or not THINKING_REF_RE.fullmatch(ref):
+        return None
+    aid, raw_offset, block_index = ref.split(":")
+    index = int(block_index)
+    src = _search_agent_paths(path).get(aid) if aid else path
+    if not src:
+        return None
+    end = time.monotonic() + 0.8
+    try:
+        with open(src, "rb") as fh:
+            offset = int(raw_offset)
+            fh.seek(offset)
+            row = _scan_json(fh.readline(SCAN_LINE_MAX + 1))
+            if _search_record_key(row, offset) != key:
+                fh.seek(0)
+                while time.monotonic() < end:
+                    offset = fh.tell()
+                    raw = fh.readline(SCAN_LINE_MAX + 1)
+                    if not raw:
+                        return None
+                    row = _scan_json(raw)
+                    if row.get("uuid") == key:
+                        break
+                else:
+                    return None
+            msg = row.get("message")
+            blocks = msg.get("content") if isinstance(msg, dict) else None
+            if row.get("type") != "assistant" or not isinstance(blocks, list) or index >= len(blocks):
+                return None
+            block = blocks[index]
+            text = block.get("thinking") if isinstance(block, dict) and block.get("type") == "thinking" else None
+            if not isinstance(text, str) or not text.strip():
+                return None
+            t = row.get("timestamp")
+            goto = _thinking_reply(row, offset, aid, after=index)
+            remaining = _THINKING_READ_AHEAD
+            while not goto and remaining > 0 and time.monotonic() < end:
+                pos = fh.tell()
+                raw = fh.readline(remaining)
+                remaining -= len(raw)
+                if not raw or not raw.endswith(b"\n"):
+                    break
+                later = _scan_json(raw)
+                if not aid and _search_prompt(later):
+                    break
+                goto = _thinking_reply(later, pos, aid)
+            if not goto and not aid:
+                goto = {"kind": "prompt", "t": t}
+            label = aid
+            if aid:
+                try:
+                    fd = os.open(src[:-6] + ".meta.json", os.O_RDONLY | os.O_NONBLOCK |
+                                 getattr(os, "O_NOFOLLOW", 0))
+                    with os.fdopen(fd, "rb") as meta:
+                        if stat.S_ISREG(os.fstat(meta.fileno()).st_mode):
+                            desc = _scan_json(meta.read(65536)).get("description")
+                            if isinstance(desc, str) and desc:
+                                label = desc[:80]
+                except OSError:
+                    pass
+            return {"text": text[:THINKING_CHARS], "t": t, "agent": aid,
+                    "agent_name": label, "len": len(text), "goto": goto}
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def agent_detail(path, aid, full=False, start=0, at=""):
     """Fetched on click: a background agent's full narration, tool count, state."""
     for af in _agent_files(path):
         if os.path.basename(af)[6:-6] != aid:  # strip "agent-"/".jsonl"
             continue
         task, texts, tools, messages, activity, report, last_text = "", [], 0, [], [], "", ""
         report_pos = last_text_pos = -1
+        steps = []
         try:
-            with open(af, encoding="utf-8") as fh:
-                for line in fh:
-                    try:
-                        o = json.loads(line)
-                    except ValueError:
-                        continue
+            with (open(af, "rb") if full else open(af, encoding="utf-8")) as fh:
+                for offset, line in (_byte_lines(fh) if full else ((0, line) for line in fh)):
+                    o = _scan_json(line)
                     if not isinstance(o, dict) or o.get("type") in _BLOB_TYPES:
                         continue
+                    if full:
+                        steps.extend(_agent_steps(o, offset))
                     m = o.get("message")
                     if not isinstance(m, dict):
                         continue
@@ -3285,6 +4000,14 @@ def agent_detail(path, aid):
                   "report": final_report, "activity": activity[-30:]}
         if len(messages) > 50:
             result["messages_total"] = len(messages)
+        if full:
+            overhead = len(json.dumps(result))
+            # Full panes render steps, not the legacy messages. Keep the old fields on
+            # ordinary pages, but leave room for a step even with a huge legacy tail.
+            if overhead > AGENT_FULL_BYTES // 2:
+                result.update(messages=[], report_index=-1)
+                overhead = len(json.dumps(result))
+            result.update(_agent_page(steps, start, at, overhead=overhead))
         return result
     return {"task": "", "narration": "", "tail": "", "tools": 0, "running": False,
             "messages": [], "report": "", "report_index": -1, "activity": []}
@@ -3373,7 +4096,7 @@ def _tp_init():
     return locals()
 
 
-def _tp_add_agent_report(st, ts, text, aid, name, desc, via):
+def _tp_add_agent_report(st, ts, text, aid, name, desc, via, record_id=""):
     narrative, report_seen = st["narrative"], st["report_seen"]
     if not isinstance(text, str) or not text.strip() or _HANDBACK_POINTER_RE.search(text):
         return
@@ -3383,7 +4106,7 @@ def _tp_add_agent_report(st, ts, text, aid, name, desc, via):
     if key in report_seen:
         return
     report_seen.add(key)
-    narrative.append({"t": ts, "text": text[:NARRATION_CAP],
+    narrative.append({"t": ts, "text": text[:NARRATION_CAP], "id": record_id or f"a:{aid}:{ts}",
                       "from_agent": {"aid": aid, "name": name if isinstance(name, str) else "",
                                      "desc": desc if isinstance(desc, str) else "", "via": via}})
 
@@ -3397,7 +4120,7 @@ def _tp_step(state, raw, line_no):
     state["image_offset"] += len(raw) + 1
     agent_desc, agents, art_ids, arts, asks, bash_cmd_text, cmds, commits, cost_last, cost_state, ctx_current, ctx_points, errors_by_id, fail_cmd, files, hb_calls, hb_desc, hb_iv, hb_turns, mcp_seen, meta, mix, n_search, narrative, parse_error, parse_ok_count, pr_create_ids, pr_states, prs, reads, report_seen, requests, seen_mid, t_first, t_last, task_creates, task_defs, task_order, task_status, task_times, text_last, todos, tok_in, tok_out, use_t = (state[k] for k in _TP_STATE_KEYS)
     def add_agent_report(ts, text, aid, name, desc, via):
-        _tp_add_agent_report(state, ts, text, aid, name, desc, via)
+        _tp_add_agent_report(state, ts, text, aid, name, desc, via, record_id)
     try:
         try:
             line = raw.decode('utf-8')
@@ -3419,6 +4142,7 @@ def _tp_step(state, raw, line_no):
             state["images"].extend(_image_refs(o, image_offset))
         _mcp_evidence(o, mcp_seen)
         ts = o.get("timestamp")
+        record_id = _search_record_key(o, image_offset)
         if ts:
             t_first = t_first or ts
             t_last = ts
@@ -3441,9 +4165,9 @@ def _tp_step(state, raw, line_no):
         q = _queued_prompt(o)
         if q:
             if is_bob_line(q):
-                requests.append({"t": ts, "text": q[:8000], "from_tracker": True})
+                requests.append({"t": ts, "id": record_id, "text": q[:8000], "from_tracker": True})
             elif _prompt_kept(q):
-                requests.append({"t": ts, "text": q[:8000]})
+                requests.append({"t": ts, "id": record_id, "text": q[:8000]})
                 collect_prs(prs, q, ts)
             return
         delivered = _agent_report(o)
@@ -3506,14 +4230,15 @@ def _tp_step(state, raw, line_no):
                 if s.startswith("<") and "<command-name>" in s:   # slash command -> the "/foo args" typed
                     s = _slash_prompt(s)
                 if is_bob_line(s):
-                    requests.append({"t": ts, "text": s[:8000], "from_tracker": True})
+                    requests.append({"t": ts, "id": record_id, "text": s[:8000], "from_tracker": True})
                 elif _prompt_kept(s):
-                    requests.append({"t": ts, "text": s[:8000]})  # full prompt; list clamps preview
+                    requests.append({"t": ts, "id": record_id, "text": s[:8000]})  # full prompt; list clamps preview
                     collect_prs(prs, s, ts)                        # a PR pasted into a prompt counts
                 return
         if not isinstance(content, list):
             return
-        for b in content:
+        first_text = True
+        for index, b in enumerate(content):
             if not isinstance(b, dict):
                 continue
             bt = b.get("type")
@@ -3524,7 +4249,9 @@ def _tp_step(state, raw, line_no):
                 txt = b["text"].strip()
                 if not txt.startswith("<"):  # skip command/system echoes
                     text_last = txt
-                    narrative.append({"t": ts, "text": txt[:NARRATION_CAP]})  # modal shows full; list clamps preview
+                    narrative.append({"t": ts, "id": _reply_key(record_id, index, first_text),
+                                      "text": txt[:NARRATION_CAP]})
+                    first_text = False
                     collect_prs(prs, txt, ts, narr=True)      # PR links Claude prints in its narration
             elif bt == "tool_result":
                 rid = b.get("tool_use_id")
@@ -3702,7 +4429,7 @@ def _tp_step(state, raw, line_no):
                            "options": [(o.get("label") or "")[:120] for o in (q.get("options") or [])
                                        if isinstance(o, dict)]}
                           for q in (inp.get("questions") or []) if isinstance(q, dict)]
-                    asks[bid] = {"t": ts, "open": True, "answer": "", "questions": qs}
+                    asks[bid] = {"id": bid, "t": ts, "open": True, "answer": "", "questions": qs}
     finally:
         current = locals()
         state.update({k: current[k] for k in _TP_STATE_KEYS})
@@ -3834,7 +4561,7 @@ def parse_session(path):
         if key in seen:
             continue
         seen.add(key)
-        entry = {"t": ts, "text": text.strip()[:NARRATION_CAP],
+        entry = {"t": ts, "text": text.strip()[:NARRATION_CAP], "id": f"a:{aid}:{ts}",
                  "from_agent": {"aid": aid, "name": name or "", "desc": desc or "", "via": via}}
         ep = _ts_epoch(ts) if ts else 0
         pos = next((i for i, n in enumerate(narrative) if ep and n.get("t") and _ts_epoch(n["t"]) > ep), len(narrative))
@@ -3891,8 +4618,11 @@ def parse_session(path):
             t = datetime.fromtimestamp(wait["since"], timezone.utc).isoformat() if wait["since"] else ""
         except (OverflowError, OSError, ValueError):
             t = ""
-        call, n = pending_permission(sid, path, wait)
-        decisions.append(permission_decision(t, call, n))
+        calls, _ = pending_calls(sid, path, wait)
+        call, n = _named_permission(calls)
+        dec = permission_decision(t, call, n, calls, legacy=pending_permission(sid, path, wait, True))
+        dec["id"] = call["id"] if call else ""
+        decisions.append(dec)
     result = {
         "meta": meta,
         "todos": todos,
@@ -4198,6 +4928,7 @@ def _image_at(path, ref):
 
 class ClaudeProvider(Provider):
     prefix = ""
+    deep_search = True
     agent_cli = {"id": "claude", "label": "Claude Code", "bin": "claude",
                  "version": ["--version"], "doctor": ["doctor"], "update": ["update"],
                  "update_timeout": 600, "restarts_sessions": True}
@@ -4223,6 +4954,16 @@ class ClaudeProvider(Provider):
     def parse(self, sid):
         path = find_session(sid)
         return parse_session(path) if path else None
+
+    def pending_call(self, sid, call_id):
+        wait = live_waits().get(sid)
+        if not wait or wait["for"] != "permission prompt":
+            return None
+        path = find_session(sid)
+        if not path:
+            return None
+        calls, _ = pending_calls(sid, path, wait)
+        return next((c for c in calls if c["id"] == call_id), None)
 
     def plan_events(self, sid):
         # plan §3.2: the cached main-transcript pass plus the subagent transcripts.
@@ -4297,18 +5038,33 @@ class ClaudeProvider(Provider):
         return find_session(sid) is not None
 
     # drill-downs — same lookup as parse(), reached through registry.drill()
-    def output(self, sid, cmd_id):
+    def output(self, sid, cmd_id, full=False):
         path = find_session(sid)
-        return command_output(path, cmd_id) if path else None
+        return _claude_command_output(path, cmd_id, full=full) if path else None
 
-    def diff(self, sid, target):
+    def diff(self, sid, target, full=False):
         path = find_session(sid)
-        return file_diffs(path, target) if path else None
+        return _claude_file_diffs(path, target, full=full) if path else None
 
     def shell(self, sid, shell_id):
         path = find_session(sid)
         return shell_output(path, shell_id) if path else None
 
-    def agent(self, sid, aid):
+    def agent(self, sid, aid, full=False, start=0, at=""):
         path = find_session(sid)
-        return agent_detail(path, aid) if path else None
+        return agent_detail(path, aid, full=full, start=start, at=at) if path else None
+
+    def remember_search_shells(self, sid, detail):
+        path = find_session(sid)
+        if path:
+            sources = {"": path, **_search_agent_paths(path)}
+            stamp = tuple((name, st) for name, src in sources.items() if (st := _scan_stat(src)) is not None)
+            rows = sorted(detail.get("shells") or [], key=lambda sh: sh.get("ts") or "")
+            _search_shell_inventory(path, sources, None, stamp=stamp, parsed=rows)
+
+    def scan_items(self, sid, terms, cursor="", deadline=None):
+        return _scan_items(find_session(sid), sid, terms, cursor, deadline)
+
+    def thinking_block(self, sid, ref, key):
+        path = find_session(sid)
+        return thinking_block(path, ref, key) if path else None

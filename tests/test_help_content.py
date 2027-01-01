@@ -75,6 +75,20 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("320px", body)
         self.assertIn("40/60", body)
 
+    def test_session_detail_help_covers_script_search_and_goto(self):
+        """H1: the detail help names the full script, Explain and its model, the search
+        coverage, Claude's thinking, Go to message and Back to agents. Reverting the help
+        text turns this red."""
+        body = next(t["body"] for t in help_content.TOPICS if t["id"] == "view:detail")
+        for phrase in ("shows its script in full up to 65,536 characters", "Explain", "Explain model",
+                       "the first 65,536 characters and says how much was cut",
+                       "for the machine's owner only", "Explain is refused",
+                       "Search covers everything in the session", "Claude's thinking",
+                       "only on the machine running Bob",
+                       "For Auggie sessions, search covers what the session view shows",
+                       "Go to message", "Back to agents"):
+            self.assertIn(phrase, body, "view:detail help is missing %r" % phrase)
+
     def test_every_config_section_has_topic(self):
         """Every Config section in ext_cr_dialogs.js has a config:<slug> topic."""
         src = _read("bob", "web", "ext_cr_dialogs.js")

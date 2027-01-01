@@ -55,8 +55,7 @@ def _clean_env(**extra):
     """os.environ without Bob's own BOB_*/TRACKER_* mode vars or git's hook vars,
     plus `extra`. A rehearsal subprocess must not inherit a test runner's identity."""
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("BOB_", "TRACKER_"))
-           and k not in ("PYTEST_CURRENT_TEST", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+           if not k.startswith(("BOB_", "TRACKER_", "GIT_")) and k != "PYTEST_CURRENT_TEST"}
     env.update(extra)
     return env
 
@@ -119,10 +118,21 @@ class AliasTests(unittest.TestCase):
 
 
 class GitignoreTests(unittest.TestCase):
+    def test_test_package_discards_inherited_git_environment(self):
+        env = _clean_env(GIT_DIR="/unused-git-dir", GIT_INDEX_FILE="/unused-index",
+                         GIT_WORK_TREE="/unused-tree", GIT_COMMON_DIR="/unused-common",
+                         GIT_CONFIG_COUNT="0")
+        code = ("import os; import tests; "
+                "assert not any(key.startswith('GIT_') for key in os.environ)")
+        r = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_only_the_alias_files_are_tracked(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        subprocess.run(["git", "-C", tmp.name, "init", "-q"], check=True)
+        env = _clean_env()
+        subprocess.run(["git", "-C", tmp.name, "init", "-q"], check=True, env=env)
         with open(os.path.join(REPO, ".gitignore")) as fh:
             ignore = fh.read()
         with open(os.path.join(tmp.name, ".gitignore"), "w") as fh:
@@ -132,10 +142,10 @@ class GitignoreTests(unittest.TestCase):
                     "aitracker/__main__.py"):
             _write(os.path.join(tmp.name, rel), "")
         for rel in ("aitracker/config.json", "aitracker/.bob-migrated", "aitracker/gateway-settings"):
-            r = subprocess.run(["git", "-C", tmp.name, "check-ignore", "-q", "--no-index", rel])
+            r = subprocess.run(["git", "-C", tmp.name, "check-ignore", "-q", "--no-index", rel], env=env)
             self.assertEqual(r.returncode, 0, rel + " should be ignored")
         for rel in ("aitracker/__init__.py", "aitracker/__main__.py"):
-            r = subprocess.run(["git", "-C", tmp.name, "check-ignore", "-q", "--no-index", rel])
+            r = subprocess.run(["git", "-C", tmp.name, "check-ignore", "-q", "--no-index", rel], env=env)
             self.assertEqual(r.returncode, 1, rel + " must be tracked")
 
 

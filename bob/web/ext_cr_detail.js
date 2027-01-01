@@ -895,7 +895,7 @@
     var out = [];
     (session.requests || []).forEach(function (r, i) {
       var t = parseT(r.t);
-      out.push({ kind: "prompt", t: t == null ? 0 : t, text: r.text, from_tracker: !!r.from_tracker, at: r.at, key: "p" + i });
+      out.push({ kind: "prompt", t: t == null ? 0 : t, text: r.text, from_tracker: !!r.from_tracker, at: r.at, id: r.id, key: "p" + i });
     });
     var narrTotal = session.narrative_total != null ? session.narrative_total : (session.narrative || []).length;
     (session.narrative || []).forEach(function (n, i) { // newest-first in the dict; order fixed by sort below
@@ -903,15 +903,15 @@
       // Chronological key in the full narration (0 = oldest), stable as new
       // entries prepend and older pages append.
       out.push({ kind: "narration", t: t == null ? 0 : t, text: n.text, from: n.from_agent || null,
-        key: "n" + Math.max(0, narrTotal - 1 - i) });
+        id: n.id, key: "n" + Math.max(0, narrTotal - 1 - i) });
     });
     (session.decisions || []).forEach(function (d, i) {
       var t = parseT(d.t);
-      out.push({ kind: "ask", t: t == null ? 0 : t, decision: d, key: "a" + i });
+      out.push({ kind: "ask", t: t == null ? 0 : t, decision: d, id: d.id, key: "a" + i });
     });
     (session.commands || []).forEach(function (c, i) {
       var t = parseT(c.t);
-      out.push({ kind: c.ok ? "command" : "command-fail", t: t == null ? 0 : t, cmd: c, key: "c" + i });
+      out.push({ kind: c.ok ? "command" : "command-fail", t: t == null ? 0 : t, cmd: c, id: c.id, key: "c" + i });
     });
     (session.files || []).forEach(function (f, i) {
       var t = parseT(f.last);
@@ -1332,11 +1332,12 @@
         (open.length > 1 ? '<span class="crd-phone-awaiting-more mono"> +' + (open.length - 1) + " more</span>" : "") +
       "</div>" +
       (nq > 1 ? questionPagerHtml(d, null, ui, "crd-phone-awaiting-opt", true)
-        : '<div class="crd-phone-awaiting-q">' + mdHtml(null, q0.q) + "</div>" + opts) +
+        : '<div class="crd-phone-awaiting-q">' + questionBody(d, q0.q, null, false) + "</div>" + opts) +
+      pendingCmdsHtml(d, false, ui.sid) +
       '<div class="crd-phone-awaiting-foot">View-only — answer in the session itself.</div>';
     if (card._qHtml !== html) {
       var fq = focusedQKey(card);
-      card.innerHTML = html;
+      keepCmdView(card, function () { card.innerHTML = html; });
       card._qHtml = html;
       refocusQ(card, fq);
     }
@@ -1814,7 +1815,7 @@
       sid: null,
       panels: {}, // key -> wrap element
       timelineSeen: 0,
-      timelineOpenAsks: -1,
+      timelineAskHtml: "",
       qPage: {},
       // FIX (defect 1): the timeline is now newest-first (mergeTimeline sorts
       // descending), matching curNarr/app.js's "index 0 = newest" convention
@@ -1942,7 +1943,17 @@
     ui.panels.timeline = timelineWrap;
 
     var scrollEl = qs(timelineWrap, ".crd-timeline-scroll");
+    function releaseTimelineTarget() {
+      var target = ui.timelineTarget;
+      if (target && target.row) target.row.classList.remove("crd-entry-revealed");
+      ui.timelineTarget = null;
+    }
+    scrollEl.addEventListener("wheel", releaseTimelineTarget, { passive: true });
+    scrollEl.addEventListener("touchmove", releaseTimelineTarget, { passive: true });
     scrollEl.addEventListener("scroll", function () {
+      if (ui.timelineTarget && ui.timelineTarget.entry && scrollEl.scrollTop !== ui.timelineTarget.scrollTop) {
+        releaseTimelineTarget();
+      }
       // FIX (defect 1): newest-first now means the newest entry sits at the TOP of
       // the scroll box, so "stuck to the latest entry" is pinned at scrollTop≈0 —
       // the inverse of the old oldest-first "stuck to the bottom" check.
@@ -1952,7 +1963,7 @@
       // the loaded window (oldest = smallest t = sorted last), so paging it in
       // fires near the bottom of the scroll box, not the top.
       var nearBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 60;
-      if (nearBottom) loadOlderNarration(ctx, ui, node);
+      if (nearBottom && !ui.timelineTarget) loadOlderNarration(ctx, ui, node);
     });
 
     // ---- spine drag-to-scroll ----
@@ -2053,9 +2064,10 @@
         ui.sid = null; ui._boundSid = null;
         ui.lastSession = null; ui.lastState = null; ui.lastTitle = ""; ui.lastGoal = "";
         ui.spineSession = null; ui.spineNowMs = null;
-        ui.narrAcc = null; ui.timelineEntries = null;
+        ui.narrAcc = null; ui.timelineEntries = null; ui.timelineTarget = null;
+        if (ui.searchMounted) SessionSearch.reset();
         ui.diagramEntries = []; ui.timelineSeen = 0; ui.timelineStuckLatest = true;
-        ui.qPage = {}; ui.timelineOpenAsks = -1;
+        ui.qPage = {}; ui.timelineAskHtml = "";
         ui.flagOpen = ui.noteOpen = ui.searchOpen = false;
         termSplitClose();
         [".crd-flagcard", ".crd-notecard", ".crd-searchcard"].forEach(function (c) {
@@ -2075,7 +2087,7 @@
 
     // ---- single delegated click handler ----
     node.addEventListener("click", function (ev) {
-      if (ev.target.closest(".codecopy")) return;   // Copy inside a timeline entry copies; it must not also open the entry
+      if (ev.target.closest(".codecopy, .pcmd")) return;   // Copy inside a timeline entry copies; it must not also open the entry
       var pg = ev.target.closest && ev.target.closest(".crd-qpager");
       if (pg && !pg.contains(document.activeElement)) pg.focus({ preventScroll: true });   // Safari doesn't focus buttons on click
       if (pg && ev.target.closest(".crd-qpager-head") && !ev.target.closest('[data-act^="qpage-"]')) return;   // counter/gap in the pager head: not an entry-open click
@@ -2457,8 +2469,30 @@
       }
     });
 
+    function runSessionSearch(query) {
+      if (!window.SessionSearch || !ui.sid) return;
+      if (!ui.searchMounted) {
+        SessionSearch.mount(qs(node, ".crd-search-results"), {
+          detail: function () { return ui.lastSession; },
+          openFile: function (row) {
+            UI.nav.open("session:item", { route: { name: "session.diff", sid: ui.sid, value: row.ref } });
+          },
+          openCommand: function (row) {
+            openCall(row.id, { sid: ui.sid, row: row, goto: { sid: ui.sid, kind: "command", id: row.id, t: row.t } });
+          }
+        });
+        ui.searchMounted = true;
+      }
+      SessionSearch.run(ui.sid, query);
+    }
+    if (ctx && typeof ctx.on === "function") ctx.on("ui:modeChanged", function (event) {
+      if (event.mode === "classic") {
+        if (ui.searchMounted) SessionSearch.reset();
+        ui.searchMounted = false;
+      } else if (ui.searchOpen) runSessionSearch(qs(node, ".crd-search-input").value);
+    });
     qs(node, ".crd-search-input").addEventListener("input", function (ev) {
-      renderSearchResults(node, ui, ev.target.value);
+      runSessionSearch(ev.target.value);
     });
     function searchEverywhere() {
       var q = qs(node, ".crd-search-input").value.trim();
@@ -2592,6 +2626,12 @@
       pendingReveal = sid && panel ? { sid: sid, panel: panel } : null;
       var root = this._root, d = root && root._crDetail;
       if (d && d.ui && d.ui.sid === sid) revealPending(sid, d.ui);
+    },
+    revealEntry: function (sid, goto) {
+      var d = this._root && this._root._crDetail;
+      if (!d || d.ui.sid !== sid || !d.ui.lastSession || !goto) return false;
+      revealTimelineEntry(d.node, d.ui, this._ctx, goto);
+      return true;
     },
     // The router reads panel validity from the view that owns the panels.
     panelNames: STATE_PANELS.concat(EVIDENCE_PANELS).map(function (p) { return p[0]; })
@@ -3488,8 +3528,8 @@
       }).join("");
       var answer = isOpen ? "" : answerHtml(null, qAnswer(d, q0, 1));
       return '<div class="crd-decision' + (isOpen ? " is-open" : "") + '">' +
-        '<div class="crd-decision-q">' + mdHtml(null, q0.q) + "</div>" +
-        (isOpen ? opts : "") + answer + "</div>";
+        '<div class="crd-decision-q">' + questionBody(d, q0.q, null, true) + "</div>" +
+        (isOpen ? opts + pendingCmdsHtml(d, true, ui.sid) : "") + answer + "</div>";
     }
 
     var html = "";
@@ -3505,7 +3545,7 @@
     if (!open.length && !closed.length) html = emptyHtml("No decisions recorded yet", "This session hasn't raised any questions. It will fill in as it works.");
     if (wrap._qHtml !== html) {            // identical markup: leave the DOM (and its focus) alone
       var fq = focusedQKey(wrap);
-      setPanelBody(wrap, html);
+      keepCmdView(wrap, function () { setPanelBody(wrap, html); });
       wrap._qHtml = html;
       refocusQ(wrap, fq);
     }
@@ -4139,8 +4179,21 @@
   // ---- question pager + answer line (one implementation for card, panel, phone, modal, spine) ----
   function qKey(d) { return String(d.t || "") + "#" + (d.questions || []).length; }
   function qPageStep(i, dir, n) { return Math.max(0, Math.min(n - 1, i + dir)); }
-  // The single fallback rule: a question's own answer, else (single-question + closed) the decision's text.
-  function qAnswer(d, q, n) { return q.answer || (n <= 1 && !d.open ? (d.answer || "") : ""); }
+  function fencedQuestionBody(d, text, renderProse, open) {
+    var first = true;
+    // The literal builder calls prose on either side of the script. Keep those
+    // lines visible while only the script, not the question, is collapsible.
+    return fencedCmdHtml(d, text, function (part) {
+      var prose = renderProse(part);
+      if (!first) return "</details>" + prose;
+      first = false;
+      return prose + '<details class="pcmd" data-call="' + esc(qKey(d)) + '"' +
+        (open ? " open" : "") + '><summary class="pcmd-sum">Script</summary>';
+    });
+  }
+  function questionBody(d, text, ctx, open) {
+    return fencedQuestionBody(d, text, function (part) { return mdHtml(ctx, part); }, open) || mdHtml(ctx, text);
+  }
   // The ONLY place answer HTML is built (typography comes from Config's .cr-cfg-row-sub).
   function answerHtml(ctx, text) {
     return text ? '<div class="crd-answer cr-cfg-row-sub"><span class="crd-answer-arrow" aria-hidden="true">\u2192</span> ' + mdHtml(ctx, text) + "</div>" : "";
@@ -4297,8 +4350,9 @@
       return '<div class="crd-entry crd-entry-ask"' + entryOpenAttrs(e) + '><span class="crd-entry-ts mono crd-ts-ask">' + fmtClock(e.t) + "</span>" +
         '<div class="crd-bubble crd-bubble-ask">' + miniHead +
         (nq > 1 ? questionPagerHtml(d, ctx, ui, "crd-ask-pill", true) + (!d.open && !anyOwn ? answerHtml(ctx, d.answer) : "")
-          : '<div class="crd-ask-q">' + mdHtml(ctx, q0.q) + "</div>" +
+          : '<div class="crd-ask-q">' + questionBody(d, q0.q, ctx, false) + "</div>" +
             '<div class="crd-ask-opts">' + opts + "</div>" + (d.open ? "" : answerHtml(ctx, qAnswer(d, q0, 1)))) +
+        pendingCmdsHtml(d, false, ui.sid) +
         (d.open ? '<div class="crd-ask-note">View-only — answer in the session. Bob never writes to it.</div>' : "") + "</div></div>";
     }
     if (e.kind === "command" || e.kind === "command-fail") {
@@ -4356,7 +4410,7 @@
   }
 
   // FIX 4a: real paging — fetches the EXISTING `/api/narration?id=&offset=&limit=`
-  // route (server.py:313-333) for the next 60 older entries, exactly the route+shape
+  // route (server.py:313-333) for the next older page, exactly the route+shape
   // classic app.js's own narrState.more() already calls (app.js:1264-1271, read not
   // edited). This is the only network call this module makes (see the file-header
   // note) — everything else stays derived from the /api/session payload the
@@ -4372,20 +4426,20 @@
     acc.exhausted = acc.items.length >= acc.total || !(j.items && j.items.length);
   }
 
-  function loadOlderNarration(ctx, ui, node) {
+  function loadOlderNarration(ctx, ui, node, limit) {
     var acc = ui.narrAcc;
-    if (!acc || acc.loading || acc.exhausted) return;
+    if (!acc || acc.exhausted) return Promise.resolve(false);
+    if (acc.loading) return acc.loading;
     var sid = ui.sid;
     var scrollEl = qs(node, ".crd-timeline-scroll");
-    acc.loading = true;
     acc.error = null;
-    renderOlderStatus(node, acc);
-    fetch("/api/narration?id=" + encodeURIComponent(sid) + "&offset=" + acc.items.length + "&limit=60")
+    var request = fetch("/api/narration?id=" + encodeURIComponent(sid) + "&offset=" + acc.items.length + "&limit=" + (limit || 60))
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
         if (ui.sid !== sid || ui.narrAcc !== acc) return; // navigated away mid-fetch
         acc.loading = false;
-        if (!j) { acc.error = "Couldn't load older turns — try scrolling again."; renderOlderStatus(node, acc); return; }
+        if (!j) { acc.error = "Couldn't load older turns — try scrolling again."; renderOlderStatus(node, acc); return false; }
+        var before = acc.items.length;
         mergeOlderPage(acc, j);
         renderOlderStatus(node, acc);
         // FIX (defect 1): older entries now sort to the BOTTOM of the newest-first
@@ -4400,13 +4454,18 @@
         safeRender("timeline", function () {
           renderTimelineEntries(scrollEl, ui, ui.lastSession, true, ctx, { noTopGrowth: true });
         }, qs(node, ".crd-timeline-panel"));
+        return acc.items.length > before;
       })
       .catch(function () {
         if (ui.sid !== sid || ui.narrAcc !== acc) return;
         acc.loading = false;
         acc.error = "Couldn't load older turns — try scrolling again.";
         renderOlderStatus(node, acc);
+        return false;
       });
+    acc.loading = request;
+    renderOlderStatus(node, acc);
+    return request;
   }
 
   // FIX 6: a genuinely-detectable failure (the /api/narration fetch above failing)
@@ -4529,18 +4588,24 @@
     // filtered, newest-first list, so index 0 is "the newest visible entry".
     ui.timelineEntries = filtered;
 
-    var openAsks = filtered.filter(function (e) { return e.kind === "ask" && e.decision && e.decision.open; }).length;
-    if (force || filtered.length !== ui.timelineSeen || openAsks !== ui.timelineOpenAsks || !scrollEl.childNodes.length) {
+    var asks = new Map();
+    filtered.forEach(function (e) { if (e.kind === "ask") asks.set(e.key, entryHtml(e, ctx, null, ui)); });
+    var askHtml = Array.from(asks.values()).join("");
+    var target = ui.timelineTarget;
+    var holding = target && target.entry && Date.now() < target.until;
+    if (force || holding || filtered.length !== ui.timelineSeen || askHtml !== ui.timelineAskHtml || !scrollEl.childNodes.length) {
+      var keepFocus = holding && document.activeElement === target.row;
       var fq = focusedQKey(scrollEl);
       var wasStuck = ui.timelineStuckLatest;
       var prevScrollTop = scrollEl.scrollTop;
       var heightBefore = scrollEl.scrollHeight;
       var olderEl = scrollEl.querySelector(".crd-timeline-older"); // preserved across the repaint below
-      scrollEl.innerHTML = filtered.length ?
-        filtered.map(function (e) { return entryHtml(e, ctx, diagramByKey[e.key], ui); }).join("") :
-        "";
-      if (!filtered.length) scrollEl.innerHTML = timelineEmptyMessage(ui);
-      if (olderEl) scrollEl.appendChild(olderEl); // FIX (defect 1): older status lives at the bottom now
+      keepCmdView(scrollEl, function () {
+        scrollEl.innerHTML = filtered.length ? filtered.map(function (e) {
+          return asks.get(e.key) || entryHtml(e, ctx, diagramByKey[e.key], ui);
+        }).join("") : timelineEmptyMessage(ui);
+        if (olderEl) scrollEl.appendChild(olderEl); // older status lives at the bottom now
+      });
       // FIX (drift: toolrow overflow) — the CSS fix above lets the row shrink and
       // ellipsize a long command/path, but the untruncated text must stay
       // recoverable. `.crd-tool-name`'s own textContent is already the exact
@@ -4560,46 +4625,121 @@
       if (typeof upgradeMermaidIn === "function") upgradeMermaidIn(scrollEl);
       refocusQ(scrollEl, fq);
       ui.timelineSeen = filtered.length;
-      ui.timelineOpenAsks = openAsks;
+      ui.timelineAskHtml = askHtml;
       // FIX (defect 1): newest-first means fresh entries are prepended at the TOP
       // now, not appended at the bottom — so a reader who isn't stuck-to-latest
       // needs the opposite compensation the old oldest-first code never needed.
       // Callers that instead grew the BOTTOM (paging older history in) pass
       // {noTopGrowth:true} so this doesn't double-compensate — see loadOlderNarration.
-      if (wasStuck) scrollEl.scrollTop = 0;
+      if (opts && opts.noTopGrowth && target) scrollEl.scrollTop = prevScrollTop;
+      else if (wasStuck) scrollEl.scrollTop = 0;
       else if (opts && opts.noTopGrowth) scrollEl.scrollTop = prevScrollTop;
       else scrollEl.scrollTop = prevScrollTop + (scrollEl.scrollHeight - heightBefore);
+      if (holding) {
+        var current = locateTimelineEntry(filtered, target.entry).entry;
+        if (current) showTimelineEntry(scrollEl, ui, target, current, keepFocus);
+      }
     }
+  }
+
+  function locateTimelineEntry(entries, goto) {
+    var kind = goto.kind === "decision" ? "ask" : (goto.kind === "command-fail" ? "command" : goto.kind);
+    var time = typeof goto.t === "number" ? goto.t : parseT(goto.t);
+    var candidates = entries.filter(function (e) {
+      return e.kind === kind || (kind === "command" && e.kind === "command-fail");
+    });
+    var ids = [goto.id, goto.key].filter(Boolean).map(String);
+    var entry = candidates.find(function (e) { return e.id && ids.indexOf(String(e.id)) >= 0; });
+    if (!entry) {
+      entry = candidates.find(function (e) {
+        return ids.indexOf(e.key) >= 0 && (!time || time === e.t);
+      });
+    }
+    if (!entry && !ids.length && time) entry = candidates.find(function (e) { return e.t === time; });
+    // Prompt, reply and decision ids are authoritative. A command can have
+    // aged out of the panel; other tool records aren't timeline messages.
+    var isMessage = kind === "prompt" || kind === "narration" || kind === "ask";
+    if (entry || isMessage || !time) return { entry: entry, fallback: false };
+    return { entry: entries.find(function (e) {
+      return e.t && e.t <= time && (e.kind === "prompt" || e.kind === "narration" || e.kind === "ask");
+    }), fallback: true };
+  }
+
+  function showTimelineEntry(scrollEl, ui, target, entry, focus) {
+    var row = qsa(scrollEl, ".crd-entry[data-key]").find(function (e) {
+      return e.getAttribute("data-key") === entry.key;
+    });
+    if (!row) return;
+    if (target.row && target.row !== row) target.row.classList.remove("crd-entry-revealed");
+    target.row = row;
+    ui.timelineStuckLatest = false;
+    row.scrollIntoView({ block: "center" });
+    target.scrollTop = scrollEl.scrollTop;
+    if (Date.now() < target.flashUntil) row.classList.add("crd-entry-revealed");
+    if (focus) {
+      row.setAttribute("tabindex", "-1");
+      row.focus({ preventScroll: true });
+    }
+  }
+
+  async function revealTimelineEntry(node, ui, ctx, goto) {
+    var wrap = ui.panels.timeline;
+    var scrollEl = qs(wrap, ".crd-timeline-scroll");
+    if (ui.timelineTarget && ui.timelineTarget.row) ui.timelineTarget.row.classList.remove("crd-entry-revealed");
+    var target = ui.timelineTarget = {};
+    var found;
+    for (;;) {
+      var acc = ensureNarrAccumulator(ui, ui.lastSession);
+      var entries = mergeTimeline(Object.assign({}, ui.lastSession, { narrative: acc.items }));
+      found = locateTimelineEntry(entries, goto);
+      // An older narration page can contain a closer message than a loaded prompt.
+      var oldest = acc.items.length ? parseT(acc.items[acc.items.length - 1].t) : null;
+      if (acc.exhausted || (found.entry && (!found.fallback || (oldest && oldest <= found.entry.t)))) break;
+      var grew = await loadOlderNarration(ctx, ui, node, 200);
+      if (ui.timelineTarget !== target) return;
+      if (!grew) break;
+    }
+    if (ui.narrAcc.error || !found.entry) {
+      ui.timelineTarget = null;
+      if (!ui.narrAcc.error) UI.toast("That message is no longer in this session's log.");
+      return;
+    }
+    var entry = found.entry;
+    if (!timelineEntryVisible(entry, ui)) {
+      ui.timelineFilter = "all";
+      ui.timelineKindsOn = {};
+      updateTimelineFilterButtons(wrap, ui);
+      UI.toast("Showing All because the timeline filter hid that message.");
+    }
+    if (found.fallback) UI.toast("This isn't a timeline row. Showing the message just before it.");
+    if (wrap.classList.contains("is-collapsed")) setPanelCollapsed(ctx, wrap, ui.sid, false);
+    renderTimelineEntries(scrollEl, ui, ui.lastSession, true, ctx, { noTopGrowth: true });
+    target.entry = entry;
+    target.until = Date.now() + 4000;
+    target.flashUntil = Date.now() + 2000;
+    showTimelineEntry(scrollEl, ui, target, entry, true);
+    setTimeout(function () { if (target.row) target.row.classList.remove("crd-entry-revealed"); }, 2000);
+    setTimeout(function () { if (ui.timelineTarget === target) ui.timelineTarget = null; }, 4000);
   }
 
   // FIX (defect 3): "the timeline doesn't pop out like it is used to pop out for
   // the narration." Builds the {title, when, text} the classic modal expects from
   // whatever kind of merged-timeline entry was clicked; no new markdown renderer —
   // openText() below still does mdBlock() itself, same as openMsg()/openReq().
-  function timelineEntryModalPayload(e) {
+  function timelineEntryModalPayload(e, sid) {
     var when = (typeof ago === "function" && e.t) ? ago(Math.max(0, (Date.now() - e.t) / 1000)) : fmtClock(e.t);
     if (e.kind === "prompt") return { title: "Prompt", when: when, text: e.text || "" };
     if (e.kind === "narration") return { title: e.from ? "Message from " + (e.from.name || "agent") : "Narration", when: when, text: e.text || "" };
     if (e.kind === "ask") {
       var d = e.decision || {};
-      var q0 = (d.questions && d.questions[0]) || { q: "", options: [] };
-      var lines = [];
-      var nq = (d.questions || []).length;
-      if (nq > 1) {
-        d.questions.forEach(function (q, i) {
-          lines.push((i ? "\n" : "") + "**" + (i + 1) + "/" + nq + (q.header ? " \u00b7 " + q.header : "") + "** \u2014 " + q.q);
-          if (d.open) (q.options || []).forEach(function (o) { lines.push("- " + o); });
-          var a = qAnswer(d, q, nq);
-          if (a) lines.push("\u2192 " + a);
-        });
-        if (!d.open && d.answer && !d.questions.some(function (q) { return q.answer; })) lines.push("\n\u2192 " + d.answer);
-      } else {
-        if (q0.q) lines.push("**" + q0.q + "**");
-        (q0.options || []).forEach(function (o) { lines.push("- " + o); });
-        if (!d.open && qAnswer(d, q0, 1)) lines.push("\n\u2192 " + qAnswer(d, q0, 1));
+      // Remote permissions carry the script only in the question's fence.
+      // Leave the fence line unwrapped so the same literal block handles exact Copy.
+      if (d.open && d.kind === "permission" && d.tool === "Bash" && !(d.pending_commands || []).length) {
+        var fenced = fencedQuestionBody(d, decisionMd(d, true), mdBlock, true);
+        if (fenced) return { title: "Decision", when: when, text: "", html: fenced };
       }
-      if (d.open) lines.push("\n_View-only — answer in the session itself; Bob never writes to it._");
-      return { title: "Decision", when: when, text: lines.join("\n") };
+      return { title: "Decision", when: when, text: decisionMd(d),
+               html: d.open ? pendingCmdsHtml(d, true, sid) : "" };
     }
     if (e.kind === "command" || e.kind === "command-fail") {
       var c = e.cmd || {};
@@ -4625,7 +4765,7 @@
     var e = list[idx];
     if (!e) return;
     var navOpts = { len: function () { return (ui.timelineEntries || []).length; }, live: true };
-    var payload = timelineEntryModalPayload(e);
+    var payload = timelineEntryModalPayload(e, ui.sid);
     var parent = { name: "session", sid: ui.sid };
     var route = null;
     if (e.kind === "narration") route = { name: "session.msg", sid: ui.sid, value: e.key };
@@ -4649,8 +4789,8 @@
       navOpts.routeIndex = pidx;
     }
     _setNav(function (i) { openTimelineEntry(ui, i); }, idx, list.length, navOpts);
-    openText(payload.title, payload.when, payload.text,
-      route ? { route: route, parent: parent } : null);
+    var goto = { sid: ui.sid, kind: e.kind, id: e.id, t: e.t, key: e.id || e.key };
+    openText(payload.title, payload.when, payload.text, { route: route, parent: parent, goto: goto, html: payload.html || "" });
   }
 
   function openTimelineEntryByKey(ui, key) {
@@ -4742,31 +4882,6 @@
   }
   function ui_findLiveEl(node) { return qs(node, ".crd-now"); }
 
-  function renderSearchResults(node, ui, query) {
-    var box = qs(node, ".crd-search-results");
-    var q = (query || "").trim().toLowerCase();
-    if (!q) { box.innerHTML = ""; return; }
-    var session = ui.lastSession || {};
-    var terms = q.split(/\s+/);
-    function matches(s) { return terms.every(function (t) { return s.toLowerCase().indexOf(t) >= 0; }); }
-    var hits = [];
-    (session.narrative || []).forEach(function (n) { if (n.text && matches(n.text)) hits.push({ kind: "narration", text: n.text, t: n.t }); });
-    (session.requests || []).forEach(function (r) { if (r.text && matches(r.text)) hits.push({ kind: "prompt", text: r.text, t: r.t }); });
-    (session.files || []).forEach(function (f) { if (f.path && matches(f.path)) hits.push({ kind: "file", text: f.path, t: f.last }); });
-    (session.commands || []).forEach(function (c) { if (c.cmd && matches(c.cmd)) hits.push({ kind: "command", text: c.cmd, t: c.t }); });
-    (session.todos || []).forEach(function (t) { if (t.content && matches(t.content)) hits.push({ kind: "todo", text: t.content }); });
-    // NOTE: this is client-side only (no fetch, per contract) and therefore limited to
-    // the currently-loaded page of narration (server caps /api/session's narrative to
-    // NARR_PAGE=60 entries — bob/config.py:66, server.py:308-310). Full-history
-    // search would need ctx to expose a search call or /api/narration paging — flagged
-    // as a REQUIRED ADDITION in the module report.
-    if (!hits.length) { box.innerHTML = '<div class="crd-empty">No matches in the loaded window.</div>'; return; }
-    box.innerHTML = hits.slice(0, 40).map(function (h) {
-      return '<div class="crd-search-hit"><span class="crd-search-kind">' + esc(h.kind) + "</span>" +
-        '<span class="crd-search-text">' + esc(h.text.slice(0, 160)) + "</span></div>";
-    }).join("");
-  }
-
   // Expose pure functions for testability / reuse by a future self-check.
   window.CR.detail._internal = {
     ensureNarrAccumulator: ensureNarrAccumulator,
@@ -4806,6 +4921,7 @@
     agentPlanStatusChip: agentPlanStatusChip,
     renderDecisions: renderDecisions,
     renderPhoneAwaiting: renderPhoneAwaiting,
+    renderTimelineEntries: renderTimelineEntries,
     entryHtml: entryHtml,
     buildMarkers: buildMarkers,
     qKey: qKey, qPageStep: qPageStep, qAnswer: qAnswer, answerHtml: answerHtml,

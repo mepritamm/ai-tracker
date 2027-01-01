@@ -214,7 +214,14 @@ class DraftCopyTests(unittest.TestCase):
         self.assertEqual(self.n("nested_md", "cblock dq"), 2)
 
 
-FLOAT_PRE = 'var H = {}; document.addEventListener = function (t, f, c) { H[t + (c ? "!" : "")] = f; };\n'
+FLOAT_PRE = r"""
+var H = {};
+document.addEventListener = function (type, callback, capture) {
+  var key = type + (capture ? "!" : "");
+  var previous = H[key];
+  H[key] = previous ? function (event) { previous(event); callback(event); } : callback;
+};
+"""
 FLOAT_DRIVER = r"""
 var OUT = {};
 var TIMERS = [];
@@ -277,7 +284,7 @@ _flBtn = null; _flEl = null;
 _flShow({ el: fk("code", { text: "A" }, row), text: "A", kind: "code" });
 _flShow({ el: fk("code", { text: "B" }, row), text: "B", kind: "code" });
 _flBtn.onclick(); OUT["click_copies_latest"] = copied[copied.length - 1];
-_flBtn.hidden = false; H["scroll!"](); OUT["scroll_hidden"] = _flBtn.hidden;
+_flBtn.hidden = false; H["scroll!"]({ target: row }); OUT["scroll_hidden"] = _flBtn.hidden;
 _flBtn = null; _flEl = null;
 _flShow({ el: shown, text: "A", kind: "code" });
 _flBtn.classList = { contains: function (c) { return c === "ok"; }, add() {}, remove() {} };
@@ -419,8 +426,9 @@ class WiringTests(unittest.TestCase):
     def test_copy_click_does_not_open_the_timeline_entry(self):
         from bob.page import build_page
         body = build_page().split('node.addEventListener("click", function (ev) {', 1)[1][:600]
-        self.assertIn('closest(".codecopy")', body)
-        self.assertLess(body.index('closest(".codecopy")'), body.index('closest("[data-act]")'))
+        guard = 'if (ev.target.closest(".codecopy, .pcmd")) return;'
+        self.assertIn(guard, body)
+        self.assertLess(body.index(guard), body.index('closest("[data-act]")'))
 
 
 if __name__ == "__main__":

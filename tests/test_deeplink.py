@@ -342,7 +342,7 @@ class DeeplinkServerTests(_ServerCase):
             st, raw, _h = _get(self.port, "/api/diff?id=s1&ref=" + "b" * 16)
             self.assertEqual(st, 200)
             self.assertEqual(json.loads(raw)["file"], "/x/f.py")
-            dr.assert_called_once_with("s1", "diff", "/x/f.py")
+            dr.assert_called_once_with("s1", "diff", "/x/f.py", full=True)
         with mock.patch.object(_server, "drill", return_value=[]) as dr:
             st, raw, _h = _get(self.port, "/api/diff?id=s1&file=/x/old.py")
             self.assertEqual(st, 400)

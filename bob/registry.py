@@ -1,5 +1,6 @@
 import os
 import glob
+import bisect
 import collections
 import functools
 import itertools
@@ -12,6 +13,7 @@ import time
 
 from .providers.claude import ClaudeProvider, job_short, job_settings_path, _live_workers, find_session, _continued_in, _job_fields, _session_meta, _mtime0, list_sessions, list_mtimes, last_fs_count, DEFAULT_LIST_LIMIT
 from .providers.auggie import AuggieProvider
+from .providers.base import Provider
 from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 # NOTE: one line, no parenthesised continuation — scripts/bundle.py strips imports
 # line-by-line (`^(import |from )`), so a wrapped import leaves its tail behind and
@@ -19,7 +21,7 @@ from .providers.augment_ext import AugmentVscodeProvider, AugmentCursorProvider
 from .store import paused_sids, notes_for, load_prompts
 from .store import load_hidden, load_pins, load_notes, load_flags, load_forks, resolve_fork_child, fork_parent_of, load_model_keep, load_titles, load_title_sync, load_seen
 from .gateway import add_session_flags, gateway_of, model_meta, or_launcher, wrap_launcher
-from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component, path_ref
+from .util import annotate_liveness, model_version, model_label, cost_summary, now_phrase, safe_path_component, path_ref, permission_question_remote, text_has, THINKING_REF_RE
 from .overview import empty_heartbeat, headline, list_headline
 from . import plans
 
@@ -772,17 +774,26 @@ def _attached_pty(sid):
         return None
 
 
-DRILLS = ("output", "diff", "shell", "agent", "image")
+DRILLS = ("output", "diff", "shell", "agent", "image", "thinking")
+_SCAN_SLOTS = threading.BoundedSemaphore(2)
+SCAN_SECONDS = 0.8
 
 
-def drill(sid, kind, arg):
+class SearchQueryError(ValueError):
+    """Deliberate validation failure, not an exception from reading a provider."""
+
+
+SCAN_CURSOR_RE = re.compile(r"[^:/]*:[0-9]{1,20}(?:s|h[0-9]{1,10})?:[0-9]{1,10}(?::[0-9a-f]{16})?")
+
+
+def drill(sid, kind, arg, full=False, **page):
     """One drill-down view (output/diff/shell/agent) on ONE session, routed to the
     owning provider. This is the seam the /api/output|diff|shell|agent routes call —
     they must never reach into a single provider's session lookup, or every
     namespaced id 404s. None => the session doesn't exist (checked via exists()
     BEFORE calling the drill method, so a bogus id can't reach a provider's empty
     default and read back as 200)."""
-    if kind not in DRILLS:
+    if kind not in DRILLS or (kind == "thinking" and not full):
         return None
     p = provider_for(sid)
     if not p:
@@ -790,7 +801,17 @@ def drill(sid, kind, arg):
     try:
         if not p.exists(sid):
             return None
-        return getattr(p, kind)(sid, arg)
+        if kind == "thinking":
+            if not _SCAN_SLOTS.acquire(blocking=False):
+                return {"busy": True}
+            try:
+                return p.thinking_block(sid, *arg)
+            finally:
+                _SCAN_SLOTS.release()
+        method = getattr(p, kind)
+        if full and kind in ("output", "agent", "diff") and getattr(type(p), kind) is not getattr(Provider, kind):
+            return method(sid, arg, full=True, **page)
+        return method(sid, arg)
     except Exception:
         return None   # one broken session must not close the socket mid-poll
 
@@ -895,36 +916,40 @@ _SEARCH_KINDS = (   # (result kind, detail-dict key, field holding the searchabl
 )
 
 
-def _snip(s, terms, width=160):
+def _snip(s, terms, width=160, source_offsets=False):
     """A ~one-line window around the first matched term, newlines flattened."""
     low = s.lower()
     hits = [low.find(t) for t in terms if low.find(t) >= 0]
     pos = min(hits) if hits else 0
+    if source_offsets and len(low) != len(s):
+        # Only owner snippets opt in; preserve remote and cross-session snippets.
+        for original, ch in enumerate(s):
+            pos -= len(ch.lower())
+            if pos < 0:
+                pos = original
+                break
     start = max(0, pos - 30)
     out = " ".join(s[start:start + width].split())
     return ("…" if start else "") + out + ("…" if start + width < len(s) else "")
 
 
-def _marks(snippet, terms):
-    """[start, end] offsets of every term inside `snippet`, sorted and merged.
-
-    The server computes these so no view re-derives matching (and so a <mark>
-    never lands on a different occurrence than the one the snippet was built
-    around). Offsets index the snippet string itself, including any leading
-    ellipsis _snip added.
-
-    Offsets are Unicode CODE POINTS: matching runs on the original string
-    (re.IGNORECASE, no lower() copy), so a term after a character whose
-    lowercase mapping changes length (İ, ẞ) still slices correctly in Python.
-    The client converts to code points too (ext_search.js markedSnippet).
-    """
+def _marks(snippet, terms, source_offsets=False):
+    """Sorted, merged [start, end) Unicode code-point offsets in a snippet."""
     text = snippet or ""
     spans = []
-    for t in terms:
-        if not t:
-            continue
-        for m in re.finditer(re.escape(t), text, re.IGNORECASE):
-            spans.append([m.start(), m.end()])
+    if source_offsets:
+        low = text.lower()
+        boundaries = (list(itertools.accumulate((len(c.lower()) for c in text), initial=0))
+                      if len(low) != len(text) else None)
+        for term in filter(None, terms):
+            end = 0
+            while (start := low.find(term, end)) >= 0:
+                end = start + len(term)
+                spans.append([bisect.bisect_right(boundaries, start) - 1,
+                              bisect.bisect_left(boundaries, end)] if boundaries else [start, end])
+    else:
+        for term in filter(None, terms):
+            spans.extend([m.start(), m.end()] for m in re.finditer(re.escape(term), text, re.IGNORECASE))
     spans.sort()
     merged = []
     for start, end in spans:
@@ -935,7 +960,7 @@ def _marks(snippet, terms):
     return merged
 
 
-def search_detail(d, q):
+def search_detail_legacy(d, q):
     """Filter a parsed detail dict `d` for q (keyword AND, case-insensitive) across
     its narration, prompts, files, commands and todos. Pure — the testable seam."""
     ql = (q or "").strip().lower()
@@ -951,11 +976,140 @@ def search_detail(d, q):
     return {"q": q or "", "total": len(hits), "hits": hits}
 
 
-def search_session(sid, q):
-    """In-session search over the owning provider's parsed detail (shared shape)."""
-    if not (q or "").strip():
-        return {"q": q or "", "total": 0, "hits": []}
-    return search_detail(parse_any(sid) or {}, q)
+_REMOTE_STRIP = {"narrative": {"id"}, "requests": {"id"},
+                 "decisions": {"id", "pending_commands", "pending_more"}}
+
+
+def remote_detail(d):
+    """Preserve the old remote shapes without mutating the shared parse result."""
+    detail = dict(d)
+    auggie = (d.get("meta") or {}).get("source") == "auggie"
+    fields = dict(_REMOTE_STRIP, agents={"id", "result"}) if auggie else _REMOTE_STRIP
+    for field, strip in fields.items():
+        if field not in d:
+            continue
+        detail[field] = []
+        for row in d[field] or []:
+            public = {k: v for k, v in row.items() if k not in strip}
+            if field == "decisions" and row.get("kind") == "permission" and row.get("questions"):
+                public["questions"] = [dict(q) for q in row["questions"]]
+                public["tool"], public["agent"] = getattr(row, "remote", ("", "", ""))[:2]
+                public["questions"][0]["q"] = permission_question_remote(row)
+            detail[field].append(public)
+    return detail
+
+
+def _search_text(*parts):
+    return "\n".join(str(part) for part in parts if part is not None and part != "")
+
+
+def _detail_items(d):
+    for kind, field, key in _SEARCH_KINDS:
+        rows = d.get(field) or []
+        for i, row in enumerate(rows):
+            rec = {"kind": kind, "t": row.get("t"), "text": row.get(key) or "",
+                   "id": row.get("id") or row.get("ref") or f"@{field}:{i}",
+                   "idx": len(rows) - i - 1 if kind == "narration" else i}
+            if kind in ("narration", "prompt"):
+                rec["key"] = row.get("id") or ""
+                agent = row.get("from_agent") or {}
+                if agent.get("aid"):
+                    rec["agent"] = agent["aid"]
+            if kind == "todo":
+                rec["text"] = _search_text(rec["text"], row.get("desc") or row.get("description"))
+            if kind == "file" and row.get("ref"):
+                rec["route"] = {"name": "session.diff", "value": row["ref"], "sid": d.get("id")}
+            yield rec
+    for i, row in enumerate(d.get("decisions") or []):
+        text = []
+        for question in row.get("questions") or []:
+            text.extend((question.get("header"), question.get("q"), *(question.get("options") or [])))
+        text.extend(cmd.get("cmd") for cmd in row.get("pending_commands") or [])
+        yield {"kind": "decision", "text": _search_text(*text, row.get("answer")),
+               "t": row.get("t"), "id": row.get("id") or f"@decisions:{i}", "decision": row}
+    for field, kind, keys in (
+        ("agents", "agent", ("desc", "prompt")), ("agents_bg", "agent", ("desc", "task")),
+        ("shells", "shell", ("cmd", "desc", "last")), ("artifacts", "artifact", ("title", "url")),
+        ("notes", "note", ("text",)), ("images", "image", ("media", "bytes", "from")),
+    ):
+        for i, row in enumerate(d.get(field) or []):
+            if not isinstance(row, dict):
+                if kind != "note" or not isinstance(row, str):
+                    continue
+                row = {"text": row}
+            rec = {"kind": kind, "text": _search_text(*(row.get(k) for k in keys)),
+                   "t": row.get("t") or row.get("ts"),
+                   "id": (f"@{field}:{row['id']}" if kind == "agent" and row.get("id") else
+                          row.get("id") or row.get("ref") or row.get("slug") or f"@{field}:{i}")}
+            if kind == "agent" and row.get("aid"):
+                rec["agent"] = row["aid"]
+            if kind in ("shell", "image", "artifact"):
+                value = {"shell": row.get("id"), "image": row.get("ref"), "artifact": row.get("slug")}[kind]
+                if value:
+                    rec["route"] = {"name": "session.artifacts" if kind == "artifact" else "session." + kind, "value": value, "sid": d.get("id")}
+            yield rec
+    plan = d.get("plan") or {}
+    if plan.get("body"):
+        yield {"kind": "plan", "text": plan["body"], "t": plan.get("t"), "id": plan.get("ref") or "@plan",
+               "route": {"name": "session.plan", "sid": d.get("id"), "value": plan.get("ref")}}
+
+
+def _session_hit(item, terms, keep_text):
+    text = item["text"]
+    snip = _snip(text, terms, width=158, source_offsets=True)  # leave room for both ellipses
+    hit = {k: v for k, v in item.items() if k != "text"}
+    hit.update(label=item["kind"], snippet=snip, marks=_marks(snip, terms, source_offsets=True),
+               dup=f"{item['kind']}:{item['id']}")
+    if keep_text:
+        hit["text"] = text
+    return hit
+
+
+def search_detail(d, q):
+    terms = (q or "").lower().split()
+    hits = [_session_hit(item, terms, True) for item in _detail_items(d)
+            if item["text"] and text_has(item["text"], terms)] if terms else []
+    return {"q": q or "", "total": len(hits), "hits": hits}
+
+
+def search_session(sid, q, local=False):
+    d = (parse_any(sid) or {}) if (q or "").strip() else {}
+    if not local:
+        return search_detail_legacy(remote_detail(d), q)
+    p = provider_for(sid)
+    warm = getattr(p, "remember_search_shells", None)
+    if warm and d:
+        warm(sid, d)
+    result = search_detail(d, q)
+    result["deep"] = bool(p and p.deep_search)
+    if p and not p.deep_search:
+        label = {"auggie:": "Auggie", "augment-vscode:": "Augment VS Code",
+                 "augment-cursor:": "Cursor"}.get(p.prefix, "this provider's")
+        result["notice"] = (f"For {label} sessions, search covers what the session view shows. "
+                            "Command output and tool calls aren't searched.")
+    return result
+
+
+def scan_session(sid, q, cursor=""):
+    """One nonblocking process-wide slot for one provider slice."""
+    p = provider_for(sid)
+    if not p or not p.deep_search:
+        raise SearchQueryError("Full search is not available for this provider")
+    if cursor and (len(cursor) > 256 or not SCAN_CURSOR_RE.fullmatch(cursor)):
+        raise SearchQueryError("Invalid search cursor")
+    terms = (q or "").lower().split()
+    if not terms:
+        return {"items": [], "cursor": "", "share": 1.0, "skipped": 0, "missed": 0, "thinking_hidden": 0}
+    if not _SCAN_SLOTS.acquire(blocking=False):
+        return {"busy": True}
+    try:
+        result = p.scan_items(sid, terms, cursor, time.monotonic() + SCAN_SECONDS)
+        result["items"] = [_session_hit(item, terms, item.get("keep_text", False)) for item in result["items"]]
+        for hit in result["items"]:
+            hit.pop("keep_text", None)
+        return result
+    finally:
+        _SCAN_SLOTS.release()
 
 
 SEARCH_TYPES = ("session", "plan", "artifact", "prompt")

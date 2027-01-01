@@ -255,9 +255,13 @@ class TestMarkdownRoutingBySource(unittest.TestCase):
 
     def test_ask_question_and_options_use_mdhtml(self):
         src = self.entry_html_src
-        self.assertIn("mdHtml(ctx, q0.q)", src)
+        self.assertIn("questionBody(d, q0.q, ctx, false)", src)
         self.assertIn("mdHtml(ctx, o)", src)
         self.assertNotIn("esc(q0.q)", src)
+        body = _extract_function(self.bundle, "questionBody")
+        self.assertIn("mdHtml(ctx, text)", body)
+        self.assertIn("return mdHtml(ctx, part);", body)
+        self.assertNotIn("esc(text)", body)
 
     def test_shell_commands_and_file_paths_are_not_converted(self):
         """THE THINGS THAT MUST NOT CHANGE: `*`, `_`, backticks are shell

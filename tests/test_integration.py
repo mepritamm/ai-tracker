@@ -178,7 +178,8 @@ class TestBuildPage(unittest.TestCase):
         self.assertIn("id=dq", p)                       # the in-session search input
         self.assertIn("id=dresults", p)                 # its results container
         self.assertIn("session_search", p)              # client calls the endpoint
-        self.assertIn("function openHit", p)            # a hit opens the existing modal
+        self.assertIn("SessionSearch.mount", p)         # hits render in the shared widget
+        self.assertIn("_detailSearchMount", p)          # …mounted on Classic's results box
         # it's revealed by a 🔍 toggle next to the active badge (hidden until clicked, like the flag panel)
         self.assertIn("id=dsearchbtn", p)
         self.assertIn("toggleDetailSearch", p)
@@ -1670,7 +1671,7 @@ class TestNarrationBareUrlsAreLinks(unittest.TestCase):
         self.assertIn(self.PR, claude); self.assertIn(self.PR, auggie)
         tail = r"""
 var C = %s, A = %s, I = window.CR.detail._internal, wrap = makeEl();
-I.renderDecisions(wrap, {decisions: [{open: true, questions: [{q: "merge " + %s + "?", options: [%s]}]}]});
+I.renderDecisions(wrap, {decisions: [{open: true, questions: [{q: "merge " + %s + "?", options: [%s]}]}]}, {sid: "surl", qPage: {}});
 console.log("===URL_JSON_START===" + JSON.stringify({classic_claude: mdBlock(C), classic_auggie: mdBlock(A),
   cr_claude: I.mdHtml(null, C), cr_auggie: I.mdHtml(null, A), decision: wrap.innerHTML}));
 """ % (json.dumps(claude), json.dumps(auggie), json.dumps(self.PR), json.dumps(self.PR))

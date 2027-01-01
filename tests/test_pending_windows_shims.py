@@ -26,9 +26,11 @@ class WindowsShims(unittest.TestCase):
     def test_loader_skips_term_modules_on_nt(self):
         from bob import server
         with mock.patch.object(server.os, "name", "nt"):
-            self.assertEqual(server._term_modules(), ("events",))
+            # Explain imports no PTY module and registers its unavailable-platform response.
+            self.assertEqual(server._term_modules(), ("events", "explain"))
         with mock.patch.object(server.os, "name", "posix"):
-            self.assertEqual(server._term_modules(), ("term_launch", "term_run", "term_vt", "term_notes", "events", "notify"))
+            self.assertEqual(server._term_modules(),
+                             ("term_launch", "term_run", "term_vt", "term_notes", "events", "notify", "explain"))
 
 
 if __name__ == "__main__":

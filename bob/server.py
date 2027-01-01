@@ -13,7 +13,7 @@ from .util import is_loopback_host, origin_matches_host, TRACKER_LINE_PREFIX, ma
 from .page import build_page
 from .gateway import openrouter_configured, openrouter_enabled, claude_auth_status
 from .accounts import claude_usage, openrouter_usage, openrouter_models, openrouter_peek, auggie_auth_status, auggie_usage, usage_invalidate
-from .registry import all_sessions, parse_any, search_shared, search_session, drill, resolve_ref, _attached_pty, provider_for, lineage, plan_events, list_page, search_everything, _search_everything
+from .registry import all_sessions, parse_any, search_shared, search_session, drill, resolve_ref, _attached_pty, provider_for, lineage, plan_events, list_page, search_everything, _search_everything, remote_detail, scan_session, SearchQueryError, THINKING_REF_RE
 # CODES is imported UNALIASED on purpose: scripts/bundle.py flattens modules into one
 # namespace and drops import lines, so an `as` alias would not exist in dist/bob.py.
 from .deeplink import CODES, SHELL_ROOTS, is_shell_path, error_page, record_error, list_errors, clear_errors
@@ -255,6 +255,22 @@ def _local_caller(handler):
     if not config.AUTH and not is_loopback_host(handler.headers.get("Host", "")):
         return False, "refused: Host is not loopback%s" % _NOT_LOCAL
     return True, ""
+
+
+def _owner_caller(handler):
+    """Local caller plus a loopback Host, even when a login is configured."""
+    ok, err = _local_caller(handler)
+    if not ok:
+        return ok, err
+    if not is_loopback_host(handler.headers.get("Host", "")):
+        return False, "refused: Host is not loopback%s" % _NOT_LOCAL
+    return True, ""
+
+
+def _mask_explain_config(handler, snap):
+    if not _owner_caller(handler)[0]:
+        for key in config.EXPLAIN_KEYS:
+            snap[key].update(value="", overridden=False)
 
 
 _USAGE_GET = ("/api/usage/claude", "/api/usage/openrouter", "/api/models/openrouter", "/api/models/sources",
@@ -711,6 +727,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authok():
             # HTML routes -> styled login page; API -> 401 (the SPA's polls carry the cookie once in)
             return self._json({"error": "auth required"}, 401) if p.path.startswith("/api") else self._serve_login()
+        if p.path == "/api/thinking":
+            ok, err = _owner_caller(self)
+            if not ok:
+                return self._json({"error": err}, 403)
         ro = self._readonly()
         shell = is_shell_path(self.path)
         # Page-shaped non-API paths fall through to the same DL-ROUTE 404 page
@@ -810,7 +830,9 @@ class Handler(BaseHTTPRequestHandler):
             help_state = _help_state_module()
             if help_state is None:
                 return self._json({"error": "Setup and Help is unavailable in this build"}, 404)
-            self._json(help_state.state(_local_caller(self)[0], self._readonly()))
+            state = help_state.state(_local_caller(self)[0], ro)
+            _mask_explain_config(self, state["cfg"])
+            self._json(state)
         elif p.path == "/api/flags":
             self._json(load_flags(), etag=True)
         elif p.path in ("/api/pending", "/api/pending/item"):
@@ -908,6 +930,7 @@ class Handler(BaseHTTPRequestHandler):
             snap = config.snapshot(overrides)
             if self._readonly() or not _local_caller(self)[0]:
                 snap["NOTIFY_CMD"]["value"] = []
+            _mask_explain_config(self, snap)
             # AUTH_SET: the Server tab's "Auth" row (readonlyField in ext_cr_dialogs.js)
             # reads this to show honestly whether BOB_AUTH is currently configured --
             # never the value itself, same "set"/"not set" contract that row has always had.
@@ -1024,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
             fp, err = resolve_ref(sid, "file", ref)
             if err:
                 return self._deeplink_api_error(err, sid, "diff")
-            ops = drill(sid, "diff", fp)          # provider seam, not one source's lookup
+            ops = drill(sid, "diff", fp, full=_owner_caller(self)[0])          # provider seam, not one source's lookup
             if ops is None:
                 self._json({"error": "session not found", "id": sid}, 404)
                 return
@@ -1056,7 +1079,7 @@ class Handler(BaseHTTPRequestHandler):
         elif p.path == "/api/output":
             qs = parse_qs(p.query)
             sid, cid = qs.get("id", [""])[0], qs.get("cmd", [""])[0]
-            d = drill(sid, "output", cid)
+            d = drill(sid, "output", cid, full=_owner_caller(self)[0])
             if d is None:
                 self._json({"error": "session not found", "id": sid}, 404)
                 return
@@ -1072,7 +1095,9 @@ class Handler(BaseHTTPRequestHandler):
         elif p.path == "/api/agent":
             qs = parse_qs(p.query)
             sid, aid = qs.get("id", [""])[0], qs.get("agent", [""])[0]
-            d = drill(sid, "agent", aid)
+            full = _owner_caller(self)[0] and qs.get("full", [""])[0] == "1"
+            d = drill(sid, "agent", aid, full=full, start=qs.get("from", ["0"])[0],
+                      at=qs.get("at", [""])[0])
             if d is None:
                 self._json({"error": "session not found", "id": sid}, 404)
                 return
@@ -1126,6 +1151,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": str(e)}, 500)
                 return
             if data:
+                data = dict(data) if _owner_caller(self)[0] else remote_detail(data)
                 # narration is unbounded; ship only the newest page here (the 2s
                 # poll's payload) — older entries come from /api/narration on scroll.
                 full = data.get("narrative") or []
@@ -1152,16 +1178,33 @@ class Handler(BaseHTTPRequestHandler):
             if not data:
                 self._json({"error": "session not found", "id": sid}, 404)
                 return
+            if not _owner_caller(self)[0]:
+                data = remote_detail(data)
             full = data.get("narrative") or []
             self._json({"items": full[off:off + lim], "total": len(full), "offset": off})
         elif p.path == "/api/session_search":
-            # search WITHIN one opened session (narration/prompts/files/commands/todos).
             qs = parse_qs(p.query)
+            sid, q = qs.get("id", [""])[0], qs.get("q", [""])[0]
+            local = _owner_caller(self)[0]
             try:
-                self._json(search_session(qs.get("id", [""])[0], qs.get("q", [""])[0]))
+                if local and qs.get("deep", [""])[0] == "1":
+                    self._json(scan_session(sid, q, qs.get("cursor", [""])[0]))
+                else:
+                    self._json(search_session(sid, q, local=local))
+            except SearchQueryError as e:
+                self._json({"error": str(e)}, 400 if local else 500)
             except Exception as e:
                 traceback.print_exc()
-                self._json({"error": str(e)}, 500)
+                self._json({"error": "Couldn't search this session" if local else str(e)}, 500)
+        elif p.path == "/api/thinking":
+            qs = parse_qs(p.query)
+            sid, ref, key = (qs.get(k, [""])[0] for k in ("id", "ref", "key"))
+            if len(ref) > 256 or not THINKING_REF_RE.fullmatch(ref) or not key:
+                return self._json({"error": "Invalid thinking reference"}, 400)
+            result = drill(sid, "thinking", (ref, key), full=True)
+            if result is None:
+                return self._json({"error": "That thinking block is no longer in this session's log."}, 404)
+            self._json(result)
         elif p.path == "/api/deeplink-errors":
             # Local only, and never in _RO_GET_ALLOW: a tunnel/read-only or
             # proxied caller must not read the engineer's link-failure log.
@@ -1393,6 +1436,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(key, str) or key not in config.EDITABLE:
                 self._json({"error": "unknown config key", "key": key}, 400)
                 return
+            if key in config.EXPLAIN_KEYS and not _owner_caller(self)[0]:
+                return self._json({"error": "The Explain model can only be changed from this machine"}, 403)
             if key in config.LOCAL_ONLY_KEYS and not _local_caller(self)[0]:
                 if key in config.LOCAL_ONLY_KEYS - {"BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL"}:
                     msg = "notify settings can only be changed from this machine"
@@ -2065,7 +2110,8 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
 # Ceiling: only a genuinely-absent module is swallowed; a real ImportError inside one still raises.
 def _term_modules():
     # the term modules import `pty` at top level, which Windows lacks (re-raised below otherwise)
-    return ("events",) if os.name == "nt" else ("term_launch", "term_run", "term_vt", "term_notes", "events", "notify")
+    return ("events", "explain") if os.name == "nt" else (
+        "term_launch", "term_run", "term_vt", "term_notes", "events", "notify", "explain")
 
 
 for _m in _term_modules():

@@ -85,7 +85,7 @@ assert(I.groupBarHtml('files',Object.keys(fm),'folder').includes('aria-pressed="
         # Bind the actual delegated listener inside the same production closure.
         bundle = _extract_script_content(_read_page())
         start = bundle.index('    node.addEventListener("click", function (ev) {')
-        end = bundle.index('\n\n    qs(node, ".crd-search-input")', start)
+        end = bundle.index('\n\n    function runSessionSearch(query)', start)
         listener = bundle[start:end]
         marker = '  window.CR.detail._internal = {'
         bundle = bundle.replace(marker, '  window.__bindDetailClick = function(node, ui, ctx) {\n' + listener + '\n  };\n' + marker, 1)

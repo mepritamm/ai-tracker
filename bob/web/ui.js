@@ -831,6 +831,12 @@
     var modals = {
       open: openModal,
       front: function(){ return modalTop(); },
+      topRouted: function(){
+        for (var i = modalStack.length - 1; i >= 0; i--) {
+          if (modalStack[i].route) return modalStack[i];
+        }
+        return null;
+      },
       closeAll: function(opts){
         modalStack.slice().forEach(function(layer){
           if (opts && opts.silent) layer._silent = true;
@@ -1159,6 +1165,7 @@
           if (navHandlers[target] === fn) delete navHandlers[target];
         };
       },
+      has: function(target){ return Object.prototype.hasOwnProperty.call(navHandlers, target); },
       open: function(target, args){
         var fn = navHandlers[target];
         if (typeof fn === "function") return fn(args);
@@ -1517,6 +1524,13 @@
         return r;
       }
       function replace(r){ return go(r, { replace: true }); }
+      // A temporary cross-view opener can make Back restore this entry's view
+      // without changing the saved preference or creating an extra entry.
+      function rememberView(){
+        if (!started || standalone) return;
+        writeHistory(true, currentUrl() + (window.location.hash || ""),
+          Object.assign({}, historyState(), { returnView: view.current() }));
+      }
       function sync(r, opts){
         if (!r || suppressed || !started || standalone) return;
         var url = format(r);
@@ -1564,8 +1578,12 @@
         try {
           window.addEventListener("popstate", function(){
             if (standalone) return;
-            var loc2 = window.location || {};
-            dispatch(parse(loc2.pathname, loc2.search), { initial: false, pop: true });
+            var loc2 = window.location || {}, hs = historyState();
+            var r2 = parse(loc2.pathname, loc2.search);
+            suppress(function(){
+              if (hs && (hs.returnView === "classic" || hs.returnView === "cr")) view.set(hs.returnView);
+              dispatch(r2, { initial: false, pop: true });
+            });
           });
         } catch (e) {}
         var migrated = migrateHash();
@@ -1658,6 +1676,7 @@
         replace: replace,
         sync: sync,
         back: back,
+        rememberView: rememberView,
         suppress: suppress,
         start: start,
         migrateHash: migrateHash,

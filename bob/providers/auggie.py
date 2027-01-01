@@ -624,8 +624,11 @@ def parse_auggie(session_id):
     except OSError:
         image_file_ok = False
     requests, narrative, files, cmds, reads, commits = [], [], {}, [], {}, []
-    agents = []       # sub-agent-* dispatches (~ Claude's Task) — {t, type, desc}
+    agents = []       # sub-agent-* dispatches (~ Claude's Task) — {id, t, type, desc, result}
     errors_by_id = {} # tool_use_id -> True, from tool_result_node.is_error (~ Claude's map)
+    results_text = {} # tool_use_id -> verbatim tool_result content. Used to give a sub-agent dispatch
+                        # row the result its own click-through popup shows: Auggie keeps no separate
+                        # transcript for a sub-agent (D4b), so the tool_result is all there is.
     bash_cmd_text = {} # tool_use_id -> command text[:60], launch-process calls seen so far -- the
                         # SAME id->text tracking _auggie_fail_cmd keeps, kept here over the whole
                         # session (this function already walks it in full) so the detail dict's
@@ -670,6 +673,9 @@ def parse_auggie(session_id):
             if trn.get("is_error"):                           # Auggie DOES store exit status
                 errors_by_id[trn.get("tool_use_id")] = True
             _tid = trn.get("tool_use_id")
+            if _tid:                                          # the raw result, for a sub-agent's row
+                _c = trn.get("content")
+                results_text[_tid] = _c if isinstance(_c, str) else (json.dumps(_c) if _c else "")
             if _tid in bash_cmd_text:                         # latest REAL launch-process result wins
                 if trn.get("is_error"):
                     _c = trn.get("content")
@@ -752,17 +758,19 @@ def parse_auggie(session_id):
                         if isinstance(p, str) and p:
                             _touch(files, _abs(p, ide_cwd), ts)
                 elif name and name.startswith("sub-agent-"):   # ~ Claude's Task
-                    agents.append({"t": ts, "type": (name[len("sub-agent-"):] or "agent"),
+                    agents.append({"id": call.get("tool_use_id"), "t": ts,
+                                   "type": (name[len("sub-agent-"):] or "agent"),
                                    "desc": (inp.get("name") or inp.get("instruction") or "")[:80],
                                    # a dispatch record only -- no separate transcript to read a
                                    # model off, and its own input carries no model key either
                                    # (confirmed against real sessions) -- honestly "".
-                                   "model": ""})
+                                   "model": "", "result": ""})
                 elif name == "view" and inp.get("path") and inp.get("type") != "directory":
                     reads[_abs(inp["path"], ide_cwd)] = ts   # ~ Claude's Read, anchored like `files`
                 elif name == "ask-user":              # Auggie's user-question tool (~ Claude's AskUserQuestion)
                     opts = [o[:120] for o in (inp.get("suggested_responses") or []) if isinstance(o, str)]
-                    asks[call.get("tool_use_id")] = {"t": ts, "open": True, "answer": "",
+                    asks[call.get("tool_use_id")] = {"id": call.get("tool_use_id"), "t": ts,
+                                                     "open": True, "answer": "",
                                                      "questions": [{"q": (inp.get("question") or "")[:500],
                                                                     "header": "", "options": opts}]}
                 elif name == "update_tasks":           # ~ Claude's TaskUpdate -- state transitions, by chat-side id
@@ -778,14 +786,27 @@ def parse_auggie(session_id):
                             tt["started"] = ts             # first activation only
                         elif stnorm == "completed":
                             tt["ended"] = ts                # latest completion wins
+        # The exchange's own id, +":p" (prompt) / ":r" (reply). This is the record's key,
+        # not its position: the list is paged and new replies shift positions (A2). A log
+        # with no request_id (none on this machine, 345/345 had one) gets "" rather than
+        # a fake id, so the client falls back to the index.
+        rid = ex.get("request_id")
+        rid = rid if isinstance(rid, str) else ""
         r = ex.get("request_message")
         if isinstance(r, str) and r.strip() and not r.lstrip().startswith("<"):
-            requests.append({"t": ts, "text": " ".join(r.split())[:300]})
+            requests.append({"t": ts, "text": " ".join(r.split())[:300],
+                             "id": (rid + ":p") if rid else ""})
             _cprs(r)
         resp = ex.get("response_text")
         if isinstance(resp, str) and resp.strip():
-            narrative.append({"t": ts, "text": resp.strip()[:NARRATION_CAP]})
+            narrative.append({"t": ts, "text": resp.strip()[:NARRATION_CAP],
+                              "id": (rid + ":r") if rid else ""})
             _cprs(resp, narr=True)                        # PR the assistant narrates about (shown if same-repo)
+    # give each sub-agent dispatch row the tool_result it produced. It lives in a later
+    # exchange, so it is attached after the walk; the row's popup shows this because
+    # Auggie keeps no per-sub-agent transcript (D4b: pass 1 only).
+    for a in agents:
+        a["result"] = (results_text.get(a.get("id") or "") or "")[:20000]
     # annotate commands with pass/fail from the error map — same join as Claude's
     for c in cmds:
         c["ok"] = not errors_by_id.get(c["id"], False)
@@ -1010,10 +1031,15 @@ def search_auggie(q, limit=500):
     return out
 
 
-def command_output(session_id, cmd_id):
+def command_output(session_id, cmd_id, full=False):
     """Fetched on click: the full command for `cmd_id` and its captured output.
     Auggie keeps the command on the tool_use and the verbatim result text on the
-    matching tool_result_node — the same join that gives a command its ok flag."""
+    matching tool_result_node — the same join that gives a command its ok flag.
+
+    `full=True` is the caller-local click-through path (D4b): the same call, under
+    the wider limits a local caller may open (input ≤ 65,536, output ≤ 200,000)
+    rather than today's display caps (4,000 / 20,000). Auggie has no scanner, so
+    this is the only way a local caller sees a long call whole."""
     d, _ = _load_auggie(session_id)
     if d is None:
         return None
@@ -1024,14 +1050,20 @@ def command_output(session_id, cmd_id):
             if isinstance(call, dict) and call.get("tool_use_id") == cmd_id:
                 cmd = _tool_input(call).get("command") or ""
     trn = _auggie_results(d).get(cmd_id) or {}
-    return {"cmd": cmd[:4000], "out": (trn.get("content") or "")[:20000],
+    in_cap, out_cap = (65536, 200000) if full else (4000, 20000)
+    return {"cmd": cmd[:in_cap], "out": (trn.get("content") or "")[:out_cap],
             "ok": not trn.get("is_error")}
 
 
-def file_diffs(session_id, target):
+def file_diffs(session_id, target, full=False):
     """Reconstruct every edit to `target`, oldest-first. The tool inputs ARE the
     diff, exactly as for Claude: save-file = full content written (a creation),
-    str-replace-editor = the old/new string pairs it swapped."""
+    str-replace-editor = the old/new string pairs it swapped.
+
+    `full=True` is the caller-local click-through path: each operation then carries
+    its tool-call `id` (A2, local callers only). `full=False` keeps today's shape —
+    {ts, kind, diff} and no id — so a remote/legacy caller is answered exactly as
+    before."""
     d, _ = _load_auggie(session_id)
     if d is None:
         return None
@@ -1045,12 +1077,16 @@ def file_diffs(session_id, target):
                 continue
             name, inp = call.get("tool_name"), _tool_input(call)
             if name == "save-file" and _abs(inp.get("path") or "", cwd) == target:
-                ops.append({"ts": ts, "kind": "created",
-                            "diff": unified("", inp.get("file_content") or "")})
+                op = {"ts": ts, "kind": "created", "diff": unified("", inp.get("file_content") or "")}
+                if full:
+                    op["id"] = call.get("tool_use_id")
+                ops.append(op)
             elif name == "str-replace-editor" and _abs(inp.get("path") or "", cwd) == target:
                 parts = [unified(o, n) for o, n in _edit_pairs(inp)]
-                ops.append({"ts": ts, "kind": "edited",
-                            "diff": "\n".join(p for p in parts if p)})
+                op = {"ts": ts, "kind": "edited", "diff": "\n".join(p for p in parts if p)}
+                if full:
+                    op["id"] = call.get("tool_use_id")
+                ops.append(op)
     return ops
 
 
@@ -1162,6 +1198,11 @@ def _auggie_image(sid, ref):
 class AuggieProvider(Provider):
     prefix = "auggie:"
     usage_rewrites = True
+    # Pass 1 only (D4b): Auggie keeps ONE JSON document per session, so a bounded,
+    # resumable byte scanner would be a second design for a single provider. It keeps
+    # base.scan_items (no override) and answers the deep route with this False, so the
+    # page shows its pass-1 answer plus the provider notice instead of a scanner.
+    deep_search = False
     agent_cli = {"id": "auggie", "label": "Auggie", "bin": "auggie",
                  "version": ["--version"], "doctor": None, "update": ["upgrade", "--skip-confirmation"],
                  "update_timeout": 300, "restarts_sessions": False}
@@ -1230,8 +1271,8 @@ class AuggieProvider(Provider):
             os.path.join(config.AUGGIE_SESSIONS, session_id + ".json"))
 
     # drill-downs — reached through registry.drill(), like Claude's
-    def output(self, sid, cmd_id):
-        return command_output(sid[len(self.prefix):], cmd_id)
+    def output(self, sid, cmd_id, full=False):
+        return command_output(sid[len(self.prefix):], cmd_id, full=full)
 
-    def diff(self, sid, target):
-        return file_diffs(sid[len(self.prefix):], target)
+    def diff(self, sid, target, full=False):
+        return file_diffs(sid[len(self.prefix):], target, full=full)
