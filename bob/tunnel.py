@@ -27,7 +27,7 @@ import threading
 import time
 
 from . import config
-from .store import _load_json, _save_json
+from .store import _load_json, _update_json, secure_config_file
 
 # Module attr (not a local const) so tests can repoint it at a fake executable -- shutil.which()
 # resolves an absolute path directly (no PATH lookup needed) so this doubles as the "is
@@ -51,16 +51,44 @@ _autostarted = False  # True iff the CURRENT run was started by autostart(), not
 _lock = threading.RLock()
 
 
-def _save_cfg(overrides):
-    """Write config.json and lock it to owner-only. config.json can hold TUNNEL_USER/
-    TUNNEL_PASS, so every write through this module gets the same chmod-0600 idiom
-    server.py's POST /api/tunnel already applies -- best-effort, a chmod failure must never
-    lose the write itself."""
-    _save_json(config.CONFIG_FILE, overrides)
+def _private_config():
+    """config.json is owner-only BEFORE it receives a credential: create it 0600 when absent, tighten it otherwise.
+    `_save_json` keeps an existing file's mode, so the write that follows is never wider."""
     try:
-        os.chmod(config.CONFIG_FILE, 0o600)
-    except OSError:
+        fd = os.open(config.CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
         pass
+    else:
+        os.write(fd, b"{}")
+        os.close(fd)
+    secure_config_file()
+
+
+def update_config(mutate, private=False, apply=False, blocking=True):
+    """THE writer of config.json: one locked, strict read-modify-write, so two writers can't drop each other's change
+    and an unreadable file is never written back empty (ValueError). mutate(dict) returns False to save nothing.
+    private: for a file that holds credentials. apply: the live config globals follow the file, inside the lock.
+    Returns the dict as read and mutated. The lock is not re-entrant: never call this from mutate."""
+    seen, dirty = {}, []
+
+    def locked(data):
+        out = mutate(data)
+        if out is not False:
+            dirty.append(True)
+            if private:
+                _private_config()
+        if apply:
+            config.apply_overrides(data)
+        seen.update(data)
+        return out
+
+    try:
+        _update_json(config.CONFIG_FILE, locked, strict=True, blocking=blocking)
+    except (OSError, ValueError):
+        if apply and dirty:                       # applied but not saved: go back to what the file says
+            update_config(lambda _d: False, apply=True)
+        raise
+    return seen
 
 
 def via_tunnel(headers):
@@ -90,32 +118,32 @@ def ensure_creds():
     minted, so the caller (server.py's ctl handler) can hand it back to the browser once;
     it can never be read back again after that (see config.py's tunnel_reveal for the sole
     deliberate exception to that rule). Never overwrites an already-staged pair."""
-    with _lock:
-        overrides = _load_json(config.CONFIG_FILE, {})
+    out = []
+
+    def mint(overrides):
         user = config.resolve_tunnel_user(overrides)
         pw = config.resolve_tunnel_pass(overrides)
         if user and pw:
-            return user, pw, False
-        user = "ai-" + secrets.token_hex(3)
-        pw = secrets.token_urlsafe(12)
-        overrides["TUNNEL_USER"] = user
-        overrides["TUNNEL_PASS"] = pw
-        _save_cfg(overrides)
-        return user, pw, True
+            out.extend((user, pw, False))
+            return False
+        overrides["TUNNEL_USER"] = "ai-" + secrets.token_hex(3)
+        overrides["TUNNEL_PASS"] = secrets.token_urlsafe(12)
+        out.extend((overrides["TUNNEL_USER"], overrides["TUNNEL_PASS"], True))
+
+    with _lock:
+        update_config(mint, private=True)
+    return tuple(out)
 
 
 def rotate_creds():
     """The Config dialog's explicit "Rotate credentials" action -- unlike ensure_creds,
     always mints a fresh pair even when one is already staged (any previously-shared link
     stops working immediately)."""
+    user = "ai-" + secrets.token_hex(3)
+    pw = secrets.token_urlsafe(12)
     with _lock:
-        overrides = _load_json(config.CONFIG_FILE, {})
-        user = "ai-" + secrets.token_hex(3)
-        pw = secrets.token_urlsafe(12)
-        overrides["TUNNEL_USER"] = user
-        overrides["TUNNEL_PASS"] = pw
-        _save_cfg(overrides)
-        return user, pw
+        update_config(lambda o: o.update(TUNNEL_USER=user, TUNNEL_PASS=pw), private=True)
+    return user, pw
 
 
 def _reader(proc):
@@ -147,9 +175,10 @@ def _reader(proc):
                     # a later/earlier writer already settled.
                     with _lock:
                         if proc is _proc:
-                            overrides = _load_json(config.CONFIG_FILE, {})
-                            overrides["TUNNEL_URL"] = m.group(0)
-                            _save_cfg(overrides)
+                            try:
+                                update_config(lambda o: o.update(TUNNEL_URL=m.group(0)), private=True)
+                            except (OSError, ValueError) as e:
+                                _error = "config write failed: %s" % e
     finally:
         try:
             proc.stderr.close()
@@ -173,9 +202,10 @@ def _reader(proc):
                     if _timer is not None:
                         _timer.cancel()
                         _timer = None
-                    overrides = _load_json(config.CONFIG_FILE, {})
-                    overrides["TUNNEL_URL"] = ""
-                    _save_cfg(overrides)
+                    try:
+                        update_config(lambda o: o.update(TUNNEL_URL=""), private=True)
+                    except (OSError, ValueError) as e:
+                        _error = "config write failed: %s" % e
 
 
 def start(port, host=None, _autostarted_flag=False):
@@ -222,13 +252,15 @@ def start(port, host=None, _autostarted_flag=False):
         _timer = threading.Timer(TUNNEL_TTL, stop)
         _timer.daemon = True
         _timer.start()
-    try:
-        overrides = _load_json(config.CONFIG_FILE, {})
-        overrides["TUNNEL_URL"] = ""
-        overrides["TUNNEL_ON"] = True
-        _save_cfg(overrides)
-    except Exception as e:
-        _error = "config write failed: %s" % e
+        # still under _lock: the reader can't publish the URL before this clears it, and no other thread can sit on
+        # _lock waiting for a config lock this thread holds (the SIGTERM handler's stop() needs _lock).
+        failed = False
+        try:
+            update_config(lambda o: o.update(TUNNEL_URL="", TUNNEL_ON=True), private=True)
+        except Exception as e:
+            _error = "config write failed: %s" % e
+            failed = True
+    if failed:
         stop()  # kill the child we just spawned -- config.json never recorded it as on
 
 
@@ -272,15 +304,25 @@ def stop(keep_on=False):
                 proc.wait(timeout=3)
         except (ProcessLookupError, subprocess.TimeoutExpired):
             pass
-    if proc is not None:
-        try:
-            overrides = _load_json(config.CONFIG_FILE, {})
-            overrides["TUNNEL_URL"] = ""
-            if not keep_on:
-                overrides["TUNNEL_ON"] = False
-            _save_cfg(overrides)
-        except Exception as e:
-            _error = "config write failed: %s" % e
+    if proc is None:
+        return
+    off = {"TUNNEL_URL": ""} if keep_on else {"TUNNEL_URL": "", "TUNNEL_ON": False}
+    # Never block on the config lock: this runs in the SIGTERM handler, possibly on top of the very frame that
+    # holds it. Retry for at most 1 s, then give up; the child is already dead.
+    with _lock:
+        for attempt in range(20):
+            try:
+                update_config(lambda o: o.update(off), private=True, blocking=False)
+                if attempt:
+                    _error = ""
+                return
+            except (BlockingIOError, PermissionError) as e:     # held elsewhere (flock; msvcrt)
+                _error = "config write failed: %s" % e
+                if attempt < 19:
+                    time.sleep(0.05)
+            except Exception as e:
+                _error = "config write failed: %s" % e
+                return
 
 
 def rotate(port, host=None):
@@ -299,10 +341,15 @@ def autostart(port, host=None):
     URL and the SAME staged credential, flagged autostarted=True so the SPA can show a
     one-time notice instead of silently reintroducing public exposure. No-op otherwise.
     `host` -- see start()'s docstring."""
+    global _error
     overrides = _load_json(config.CONFIG_FILE, {})
     if not overrides.get("TUNNEL_ON"):
         return
-    ensure_creds()
+    try:
+        ensure_creds()
+    except (OSError, ValueError) as e:      # no credential saved: no tunnel, and the server still starts
+        _error = "config write failed: %s" % e
+        return
     start(port, host=host, _autostarted_flag=True)
 
 

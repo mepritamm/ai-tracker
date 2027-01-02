@@ -1643,7 +1643,7 @@ def live_identities(extra_pids=()):
                 continue
             entries.append({"pid": pid, "pgid": proc[0], "tty": proc[1], "sid": sid,
                             "kind": d["kind"] if isinstance(d["kind"], str) else "",
-                            "parked": bool(d["parkedJobId"])})
+                            "parked": bool(d["parkedJobId"]), "proc_start": proc[2]})
         return entries, {pid: procs[pid][1] for pid in extras if pid in procs}
     except Exception:
         return [], {}

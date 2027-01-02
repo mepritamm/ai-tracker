@@ -1000,6 +1000,7 @@ window.CR = window.CR || {};
     if (p === null) return;
     var extra = typeof p === 'string' ? { resume_wrapper: p } : (p || {});
     postTermOpen(id, resumable ? 'resume' : 'cwd', extra).then(function (res) {
+      if (res.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(res.j, id);
       if (res.status === 403) termExtDeny();
       if (res.status === 409 && res.j && res.j.recreate && window.ExtVT && window.ExtVT.confirmRecreate) {   // E1 (lazy: ext_vt.js loads last)
         window.ExtVT.confirmRecreate(res.j, function (x) {

@@ -134,7 +134,7 @@ def cfg_version():
 
 
 def bump_models():
-    """Move the `models` counter (a model source, an auto-applied role, a Test probe or a live proxy check
+    """Move the `models` counter (a model source, a Test probe or a live proxy check
     result changed). Deliberately never touches `_version`, so a models change never moves `list`."""
     global _models_version
     with _lock:

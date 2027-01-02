@@ -23,6 +23,20 @@
     return el('span', 'mixchip', text);
   }
 
+  function button(text, onClick, kind) {
+    var b;
+    if (typeof window !== 'undefined' && window.UI && typeof window.UI.button === 'function') b = window.UI.button(text, {kind: kind || 'outline', size: 'sm'});
+    else { b = el('button', 'mini', text); b.type = 'button'; }
+    if (onClick) b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function picker(name) {                 // a select on the shared field style; `name` when no <label> wraps it
+    var s = el('select', 'ui-input');
+    if (name) s.setAttribute('aria-label', name);
+    return s;
+  }
+
   var cache = null, cacheAt = 0, saving = false;
   // The backend-push seam (P0): the Control Room's one /api/events listener tells us when a model source changed.
   // It reaches this shared module through a document CustomEvent (the same seam ext_plans.js uses), never a direct
@@ -154,12 +168,13 @@
   }
 
   // ---- role rows shared by the new-session picker and the resume dialog. `preset` pre-selects ids that are in
-  // that role's offered list; the server owns every label/id (nothing is hard-coded here).
-  function roleRows(rows, data, w, preset) {
+  // that role's offered list; the server owns every label/id (nothing is hard-coded here). `saved` = {roles, say(id, why)}:
+  // a saved pick this wrapper can't offer is never dropped silently, its row says so while nothing else is picked.
+  function roleRows(rows, data, w, preset, saved) {
     var rsel = {};
     rows.textContent = "";
     (data.roles || []).forEach(function (r) {
-      var row = el("label", "mixrow"), s = el("select");
+      var row = el("label", "mixrow"), s = picker();
       var label = el("span", "mixrole", r.label || r.id); label.appendChild(hint(r.hint)); row.appendChild(label);
       var offKey = w && (w.default_blocked || {})[r.id];      // server label: blank here would launch an off-key model
       s.appendChild(opt("", offKey ? "wrapper default \u2014 " + offKey : "wrapper default"));
@@ -181,10 +196,19 @@
       (can ? (w.blocked_by_role || {})[r.id] || [] : []).forEach(function (b) { var o = opt(b.id, b.id + " \u2014 blocked: " + b.reason); o.disabled = true; s.appendChild(o); });
       if (can && preset && preset[r.id] && ids.indexOf(preset[r.id]) >= 0) s.value = preset[r.id];
       s.disabled = !can;
+      s.mixOffered = ids;
       rsel[r.id] = s;
       row.appendChild(s);
       if (w && !can) row.appendChild(el("span", "mixnote", state === "hard" ? "set by the wrapper" : "fixed"));
       rows.appendChild(row);
+      var was = can && saved && (saved.roles || {})[r.id];
+      if (was && ids.indexOf(was) < 0) {
+        var bad = ((w.blocked_by_role || {})[r.id] || []).filter(function (b) { return b.id === was; })[0];
+        var lost = el("div", "mixnote", saved.say(was, bad ? bad.reason : "not offered on this wrapper", offKey));
+        lost.hidden = !!s.value;
+        s.addEventListener("change", function () { lost.hidden = !!s.value; });
+        rows.appendChild(lost);
+      }
     });
     return rsel;
   }
@@ -202,7 +226,8 @@
     function fillRoles(prefill, keep) {
       var defs = (data.defaults && data.defaults.roles) || {};
       var preset = prefill ? defs : {};
-      rsel = roleRows(inner.querySelector(".mixroles"), data, byPath(data, wsel.value), keep ? keepPicks(rsel, preset) : preset);
+      rsel = roleRows(inner.querySelector(".mixroles"), data, byPath(data, wsel.value), keep ? keepPicks(rsel, preset) : preset,
+                      { roles: preset, say: function (id, why, offKey) { return "Saved pick " + id + " is not used here: " + why + ". " + (offKey ? "Instead, " + offKey + "." : "This launch uses the wrapper default."); } });
     }
 
     function build(d) {
@@ -212,7 +237,7 @@
       watchScan(d, function () { return det.open && det.isConnected !== false; }, function () { load(build, true); });
       var row = el("label", "mixrow");
       row.appendChild(el("span", "mixrole", "Wrapper"));
-      wsel = el("select");
+      wsel = picker();
       wsel.appendChild(opt("", "plain claude (no wrapper)"));
       (d.wrappers || []).filter(function (w) { return !w.missing; }).forEach(function (w) { wsel.appendChild(opt(w.path, w.label || w.name)); });
       wsel.value = (d.defaults && d.defaults.picker_wrapper) || "";     // server-provided: plain claude
@@ -289,7 +314,7 @@
       });
     }
     function line(label, btnText, onClick, disabled) {
-      var row = el("div", "mixrow"), b = el("button", "mini", btnText), s = el("span", "mixnote");
+      var row = el("div", "mixrow"), b = button(btnText), s = el("span", "mixnote");
       if (label != null) row.appendChild(el("span", "mixrole", label));
       row.appendChild(b); row.appendChild(s);
       b.disabled = !!disabled;
@@ -333,7 +358,7 @@
     });
     var est = t.estimate;
     if (t.state === "done" && t.phase === "checks" && est && (est.rows || []).length) {
-      var n = est.rows.length, b = el("button", "mini", "Run real test on " + n + " model" + (n === 1 ? "" : "s") + " \u2014 est. " + fmtUsd(est.total_usd)), s = el("span", "mixnote");
+      var n = est.rows.length, b = button("Run real test on " + n + " model" + (n === 1 ? "" : "s") + " \u2014 est. " + fmtUsd(est.total_usd)), s = el("span", "mixnote");
       b.addEventListener("click", function () { sub.run(b, s, { action: "test", path: w.path, real: true }, function () { return "running\u2026"; }); });
       box.appendChild(b); box.appendChild(s);
       if ((est.unpriced || []).length) box.appendChild(el("div", "mixnote", "price unknown for " + est.unpriced.join(", ")));
@@ -436,7 +461,8 @@
       var px = w.proxy;
       if (px && px.stale_key) card.appendChild(el("div", "mixnote", "This proxy started before the key changed, so it still has the old key. Restart proxy loads the new one."));
       if (px && px.aliases_pending) card.appendChild(el("div", "mixnote", "Its aliases changed after the proxy started. Restart proxy loads them."));
-      if (px && px.restart && px.restart.state) card.appendChild(el("div", "mixnote", "proxy restart: " + px.restart.state + (px.restart.detail ? " \u2014 " + px.restart.detail : "")));
+      var job = (px && px.restart) || {}, moving = job.state === "restarting";
+      if (job.state) card.appendChild(el("div", "mixnote", (job.start && moving ? "starting proxy\u2026" : (job.start ? "proxy start: " : "proxy restart: ") + job.state) + (job.detail ? " \u2014 " + job.detail : "")));
       if (w.auto_sync && w.auto_sync.state === "error") card.appendChild(el("div", "mixnote", "automatic alias sync did not run: " + (w.auto_sync.error || "")));
       if (w.upgradable) {
         sub.line(null, "Upgrade", function (b, s) { sub.run(b, s, { action: "upgrade", path: w.path }, function (j) { return "upgraded" + (j.sync && j.sync.error ? " (alias sync: " + j.sync.error + ")" : ""); }); });
@@ -452,6 +478,9 @@
           }
           sub.run(b, s, { action: "restart_proxy", path: w.path, confirm: true }, function () { return "restarting\u2026"; });
         });
+      }
+      if (px && !px.running) {
+        sub.line(null, "Start proxy", function (b, s) { sub.run(b, s, { action: "start_proxy", path: w.path }, function () { return "starting\u2026"; }); }, moving);
       }
       if (w.kind === "mix" || w.kind === "or-lib") {
         sub.line(null, "Test", function (b, s) { sub.run(b, s, { action: "test", path: w.path }, function () { return "running checks\u2026"; }); });
@@ -473,15 +502,15 @@
       }
       if (w.missing) sub.line(null, "Recreate", function (b, s) { confirmRecreate({ recreate: w.path, error: w.name + " is missing." }, repaint); });
     });
-    var crow = el("div", "mixrow"), inp = el("input"), cb = el("button", "mini", "Create wrapper"), cs = el("span", "mixnote");
-    inp.placeholder = "name, e.g. claude-mine"; inp.autocomplete = "off";
+    var crow = el("div", "mixrow"), inp = el("input", "ui-input"), cb = button("Create wrapper"), cs = el("span", "mixnote");
+    inp.placeholder = "name, e.g. claude-mine"; inp.autocomplete = "off"; inp.setAttribute("aria-label", "New wrapper name");
     crow.appendChild(el("span", "mixrole", "New wrapper")); crow.appendChild(inp); crow.appendChild(cb); crow.appendChild(cs);
     cb.disabled = d.create_ready === false;
     cb.addEventListener("click", function () { r.run(cb, cs, { action: "create", name: inp.value.trim() }); });
     wrap.appendChild(crow);
     if (d.create_ready === false) note("Create needs your OpenRouter key saved in Config \u2192 Server: a created wrapper reads it from there.");
     pollBusy(wrap, d, repaint);
-    var rrow = el("div", "mixrow"), rb = el("button", "mini", "Rescan"), rs = el("span", "mixnote");
+    var rrow = el("div", "mixrow"), rb = button("Rescan"), rs = el("span", "mixnote");
     rrow.appendChild(rb); rrow.appendChild(rs);
     rb.addEventListener("click", function () { rb.disabled = true; rs.textContent = "scanning…"; rescan(); });
     wrap.appendChild(rrow);
@@ -491,44 +520,18 @@
   // 3b. read-only catalog: per wrapper, the ids the server says it can serve.
   function catalog(d, onChanged) {
     var box = el("div", "mixactions");
-    // auto-apply banner (P3): while upgrades.seq > upgrades.seen, list every applied heal/upgrade with its Revert.
-    // Rendering reads d.upgrades (the server's mix.json state) and d.model_auto_apply (the server's switch); the
-    // revert/dismiss posts go to POST /api/models/upgrades (this machine, local), never /api/config.
-    var up = d.upgrades || {};
-    var seen = typeof up.seen === "number" ? up.seen : 0;
-    var seq = typeof up.seq === "number" ? up.seq : 0;
-    if (!d.model_auto_apply) {
-      box.appendChild(el("div", "mixnote", "Auto-apply is off: Bob only offers."));
-    } else if (seq > seen) {
-      var items = (up.items || []).filter(function (i) { return i.state === "applied"; });
-      if (items.length) {
-        var banner = el("div", "mixactions mixupgrades");
-        banner.appendChild(el("div", "mixnote", "Bob applied these model changes within each role's own source:"));
-        items.forEach(function (i) {
-          var row = el("div", "mixrow");
-          var verb = i.kind === "heal" ? "replaced" : "upgraded";
-          var when = i.at ? " on " + new Date(i.at * 1000).toLocaleDateString() : "";
-          row.appendChild(el("span", "mixrole", (i.role || "") + " \u00b7 " + (i.source || "")));
-          row.appendChild(el("span", "mixnote", verb + " from " + (i.from_label || i.from) + " to " + (i.to_label || i.to) + when));
-          var rev = el("button", "mini", "Revert"), st = el("span", "mixnote");
-          rev.addEventListener("click", function () {
-            rev.disabled = true; st.textContent = "reverting\u2026";
-            postUpgrade({ action: "revert", id: i.id }, function (ok, j) {
-              if (ok) { if (onChanged) onChanged(); }
-              else { rev.disabled = false; st.textContent = (j && j.error) || "failed"; }
-            });
-          });
-          row.appendChild(rev); row.appendChild(st);
-          banner.appendChild(row);
-        });
-        var dis = el("button", "mini", "Dismiss");
-        dis.addEventListener("click", function () {
-          dis.disabled = true;
-          postUpgrade({ action: "dismiss" }, function (ok) { if (ok && onChanged) onChanged(); });
-        });
-        banner.appendChild(dis);
-        box.appendChild(banner);
-      }
+    // What an older version changed by itself (server text). Read-only: the one button only forgets the list.
+    var past = d.legacy_changes || [];
+    if (past.length) {
+      var banner = el("div", "mixactions mixupgrades");
+      banner.appendChild(el("div", "mixnote", "Model changes an earlier version of Bob made by itself:"));
+      past.forEach(function (i) { banner.appendChild(el("div", "mixnote", i.text)); });
+      var dis = button("Dismiss all", function () {
+        dis.disabled = true;
+        postUpgrade({ action: "dismiss" }, function (ok) { if (ok && onChanged) onChanged(); else dis.disabled = false; });
+      });
+      banner.appendChild(dis);
+      box.appendChild(banner);
     }
     var wrap = el("details", "mixactions mixcatalog");
     wrap.appendChild(el("summary", null, "Show catalog"));
@@ -558,7 +561,7 @@
   }
 
   // 5. OpenRouter model listing (GET /api/models/openrouter). Tiers, labels, prices, sort and `id_ok` are the server's;
-  // this only renders them. ctx = {catalog, roles, roleDefaults, modelsText(), setModels(text, cb), setRoles(text, cb),
+  // this only renders them. ctx = {catalog, roles, roleDefaults, modelsText(), setModels(text, cb), setRole(role, id, cb),
   // isOpen(), repaint()}. Add/Remove/Set role save through ctx (the existing POST /api/config path).
   function fmtN(n) { return n == null ? "?" : n >= 1e6 ? +(n / 1e6).toFixed(2) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "K" : String(n); }
   function fmtP(x) { return x == null ? "?" : "$" + x.toFixed(2); }
@@ -634,8 +637,8 @@
         sel.value = held || (tier && tier.role) || sel.value;
         var sb = el("button", "mini", "Set role");
         sb.addEventListener("click", function () {
-          var cur = Object.assign({}, ctx.roleDefaults || {}); cur[sel.value] = m.id;
-          save(sb, st, function (cb) { ctx.setRoles(Object.keys(cur).filter(function (k) { return cur[k]; }).map(function (k) { return k + "=" + cur[k]; }).join("\n"), function (ok, r) { if (ok) ctx.roleDefaults = cur; cb(ok, r); }); }, m.id);
+          var role = sel.value;
+          save(sb, st, function (cb) { ctx.setRole(role, m.id, cb); }, m.id);
         });
         act.appendChild(sel); act.appendChild(sb); act.appendChild(st);
         var picked = userIds().indexOf(m.id) >= 0 || Object.keys(ctx.roleDefaults || {}).some(function (k) { return ctx.roleDefaults[k] === m.id; });
@@ -735,7 +738,7 @@
     return wrap;
   }
 
-  // ---- auto-apply revert/dismiss posts (P3): POST /api/models/upgrades (this machine, local), never /api/config.
+  // ---- Dismiss all for the past-changes list: POST /api/models/upgrades (this machine, local), never /api/config.
   function postUpgrade(body, cb) {
     fetch("/api/models/upgrades", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body) })
@@ -745,46 +748,162 @@
 
   // ---- default-wrapper replacement flow. conf = the server's role_conflicts[path]: [{role, id, reason, choices}].
   // Nothing is replaced silently: the user picks (or leaves a role on the wrapper's own default), Cancel posts nothing.
+  // What the server says happens to a saved default: with a fallback a launch still runs, on that model, for that run.
+  function conflictText(c) {
+    var id = c.id_label || c.id;
+    if (!c.fallback) return "can't run " + id + " (" + c.reason + ")";
+    return id + " is " + (c.state === "removed" ? "removed from your key" : c.reason) + "; launches use " + c.fallback + " for that run";
+  }
   function askReplacements(conf, wname, cb) {
-    var ov = el("div", "mixdlg"), box = el("div", "mixdlgbox"), sels = {};
-    box.appendChild(el("div", "mixnote", wname + " can't run these defaults. Pick a replacement for each:"));
+    var box = el("div"), sels = {}, picks = null, layer = null, ov = null;
+    box.appendChild(el("div", "mixnote", conf.some(function (c) { return c.fallback; }) ?
+      "Replace these saved defaults for " + wname + "? Cancel keeps them." : wname + " can't run these defaults. Pick a replacement for each:"));
     conf.forEach(function (c) {
-      var row = el("label", "mixrow"), sl = el("select");
-      row.appendChild(el("span", "mixrole", (c.label || c.role) + " = " + (c.id_label || c.id) + " \u2014 " + c.reason));
+      var row = el("label", "mixrow"), sl = picker();
+      row.appendChild(el("span", "mixrole", (c.label || c.role) + ": " + conflictText(c)));
       sl.appendChild(opt("", "leave on the wrapper's own default"));
       (c.choices || []).forEach(function (m, idx) { sl.appendChild(opt(m, (c.choices_labels || [])[idx] || m)); });
       sels[c.role] = sl; row.appendChild(sl); box.appendChild(row);
     });
-    var sv = el("button", "mini", "Save"), cn = el("button", "mini", "Cancel");
-    function close(v) { if (ov.parentNode) ov.parentNode.removeChild(ov); cb(v); }
-    sv.addEventListener("click", function () { var p = {}; Object.keys(sels).forEach(function (k) { p[k] = sels[k].value; }); close(p); });
-    cn.addEventListener("click", function () { close(null); });
+    function close() { if (layer) { layer.close(); return; } if (ov.parentNode) ov.parentNode.removeChild(ov); cb(picks); }
+    var sv = button("Save", function () { picks = {}; Object.keys(sels).forEach(function (k) { picks[k] = sels[k].value; }); close(); }, "solid");
+    var cn = button("Cancel", function () { close(); }, "ghost");
+    if (window.UI && window.UI.modals) {          // the shared stack: Escape, a click outside and Cancel all answer null
+      layer = window.UI.modals.open({ title: "Replace saved defaults", body: box, actions: [cn, sv], onClose: function () { cb(picks); } });
+      if (layer.el.setAttribute) layer.el.setAttribute("aria-label", "Replace saved defaults");
+      if (conf.length) sels[conf[0].role].focus();
+      return layer.el;
+    }
+    ov = el("div", "mixdlg"); box.className = "mixdlgbox";
     box.appendChild(sv); box.appendChild(cn); ov.appendChild(box);
     document.body.appendChild(ov);
     return ov;
   }
-  function mergedRoles(d, picks) {
-    var cur = Object.assign({}, (d.defaults && d.defaults.roles) || {});
-    Object.keys(picks || {}).forEach(function (k) { cur[k] = picks[k]; });
-    return Object.keys(cur).filter(function (k) { return cur[k]; }).sort().map(function (k) { return k + "=" + cur[k]; }).join("\n");
+  // ---- role saves. MIX_ROLES is one text holding every role, so a save edits only the named lines of the text the
+  // page was served (blank roles and ids this page can't show stay) and sends that text as `expect`.
+  function patchRoles(raw, changes) {
+    var done = {}, out = [];
+    function line(k) { if (changes[k] && !done[k]) out.push(k + "=" + changes[k]); done[k] = 1; }
+    String(raw || "").split("\n").forEach(function (l) {
+      var k = l.split("=")[0].trim();
+      if (Object.prototype.hasOwnProperty.call(changes, k)) line(k); else out.push(l);
+    });
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    Object.keys(changes).forEach(function (k) { if (!done[k]) line(k); });
+    return out.join("\n");
   }
-  // MIX_WRAPPER first, then MIX_ROLES with the picks merged in; post(key, value, cb(ok, resp)) is the config write.
+  function parseRoles(text) {
+    var out = {};
+    String(text || "").split("\n").forEach(function (l) {
+      var i = l.indexOf("="), k = l.slice(0, i).trim(), v = l.slice(i + 1).trim();
+      if (i > 0 && v) out[k] = v;
+    });
+    return out;
+  }
+  var ROLES_CHANGED = "These roles changed in another tab. Check and save again.";
+  var heldRoles = null;                 // the change a conflict refused: kept selected until a save succeeds
+  function pendingRoles() { return heldRoles; }
+  function saveRoles(d, changes, post, done) {
+    var def = d.defaults || (d.defaults = {}), raw = def.roles_raw || "", next = patchRoles(raw, changes);
+    post("MIX_ROLES", next, function (ok, resp) {
+      if (ok) {
+        heldRoles = null;
+        def.roles_raw = resp && typeof resp.value === "string" ? resp.value : next;
+        def.roles = parseRoles(def.roles_raw);
+      } else if (resp && resp.error === "changed") {
+        heldRoles = Object.assign({}, changes);
+        if (typeof resp.current === "string") { def.roles_raw = resp.current; def.roles = parseRoles(resp.current); }
+        resp = { error: ROLES_CHANGED, conflict: true };
+      }
+      done(ok, resp);
+    }, raw);
+  }
+  // MIX_WRAPPER first, then the picked roles; post(key, value, cb(ok, resp), expect) is the config write.
   function saveWrapperAndRoles(d, path, picks, post, done) {
     post("MIX_WRAPPER", path, function (ok, resp) {
       if (!ok) { done(false, resp); return; }
-      post("MIX_ROLES", mergedRoles(d, picks), done);
+      saveRoles(d, picks || {}, post, done);
     });
   }
+  // ---- one-run fallback notices. The server picks the fallback and the reason; this only shows them. Nothing saved
+  // changes unless "Use this from now on" is pressed, which saves where the pick lives (`saved_in`).
+  function postExpect(key, value, cb, expect) {
+    fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: key, value: value, expect: expect }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { cb(r.ok, j); }); })
+      .catch(function () { cb(false, { error: "couldn't reach the server" }); });
+  }
+  var PICK_MOVED = "That pick has changed since. Start again to check it.";
+  function useFromNowOn(n, sid, done) {
+    if (n.saved_in === "bob") {                     // Bob's saved picks: that one role, compare-and-set
+      load(function (d) {
+        if (!d || d.error) { done((d && d.error) || "failed"); return; }
+        if (parseRoles((d.defaults || {}).roles_raw)[n.role] !== n.picked) { done(PICK_MOVED); return; }
+        var ch = {}; ch[n.role] = n.used;
+        saveRoles(d, ch, postExpect, function (ok, r) { done(ok ? "Saved." : (r && r.error) || "failed", ok); });
+      }, true);
+      return;
+    }
+    fetch("/api/session/wrapper?id=" + encodeURIComponent(sid)).then(function (r) { return r.json(); }).then(function (data) {
+      var rec = data && data.record;
+      if (!rec || rec.wrapper !== n.wrapper || (rec.roles || {})[n.role] !== n.picked) { done(PICK_MOVED); return; }
+      var roles = Object.assign({}, rec.roles); roles[n.role] = n.used;
+      return fetch("/api/session/models", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: sid, wrapper: n.wrapper, roles: roles }) }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (j) { done(r.ok ? "Saved." : (j.error || "failed"), r.ok); });
+        });
+    }).catch(function () { done("couldn't reach the server"); });
+  }
+  // One grouped block for a launch or a job: a line per distinct fallback. `onEmpty` (launch notices) gives every line
+  // its own Dismiss and is called once the last line is gone.
+  function noticeBlock(list, sid, onEmpty) {
+    var box = el("div", "mixnotices"), seen = {};
+    (list || []).forEach(function (n) {
+      var s = n.sid || sid || "", key = [n.wrapper, n.role, n.picked, n.used, n.saved_in, n.saved_in === "session" ? s : ""].join("|");
+      if (seen[key]) return;
+      seen[key] = 1;
+      var text = n.label + ": " + n.picked + " \u2014 " + n.reason + "." + (n.used ? " Using " + n.used + " for this run only." : "");
+      var status = el("span", "mixnote"), acts = [];
+      if (n.used && (n.saved_in === "bob" || (n.saved_in === "session" && s))) {
+        var b = button("Use this from now on", function () {
+          b.disabled = true;
+          useFromNowOn(n, s, function (msg, ok) { status.textContent = msg; if (!ok) b.disabled = false; });
+        });
+        acts = [b, status];
+      } else if (n.used && n.saved_in === "wrapper") {
+        acts = [el("span", "mixnote", "Saved in the wrapper\u2019s own file: " + n.picked + ".")];
+      }
+      var line;
+      if (onEmpty) acts.push(button("Dismiss", function () { box.removeChild(line); if (!box.children.length) onEmpty(); }));
+      if (window.UI && typeof window.UI.banner === "function") line = window.UI.banner({ kind: "warn", class: "mixnotice", text: text, actions: acts });
+      else { line = el("div", "mixrow"); line.appendChild(el("span", "mixnote", text)); acts.forEach(function (a) { line.appendChild(a); }); }
+      box.appendChild(line);
+    });
+    return box;
+  }
+  var shownNotices = null;        // the block on screen: the same answer handled twice shows once
+  function launchNotices(body, sid) {
+    var list = body && body.notices;
+    if (!list || !list.length) return null;
+    var key = JSON.stringify([body.tty || "", body.session || sid || "", list]);
+    if (shownNotices && shownNotices.key === key) return shownNotices.box;
+    var box = noticeBlock(list, body.session || sid, function () { shownNotices = null; if (box.parentNode) box.parentNode.removeChild(box); });
+    box.setAttribute("role", "status");
+    ((document.getElementById && document.getElementById("toasts")) || document.body).appendChild(box);
+    shownNotices = { key: key, box: box };
+    return box;
+  }
+
   // A notice with a Fix button when the CURRENT default wrapper holds a role it can't serve; null when it is fine.
   function fixNotice(d, post, done) {
     var cur = d.defaults && d.defaults.wrapper, conf = cur && d.role_conflicts && d.role_conflicts[cur];
     if (!conf || !conf.length) return null;
-    var row = el("div", "mixrow"), b = el("button", "mini", "Fix");
-    row.appendChild(el("span", "mixnote", "The default wrapper can't run: " + conf.map(function (c) { return (c.label || c.role) + " = " + (c.id_label || c.id) + " (" + c.reason + ")"; }).join("; ")));
+    var row = el("div", "mixrow"), b = button("Fix");
+    row.appendChild(el("span", "mixnote", "Default wrapper, saved roles: " + conf.map(function (c) { return (c.label || c.role) + ": " + conflictText(c) + "."; }).join(" ")));
     row.appendChild(b);
     b.addEventListener("click", function () {
       askReplacements(conf, byPath(d, cur) ? byPath(d, cur).name : "the default wrapper", function (picks) {
-        if (picks) post("MIX_ROLES", mergedRoles(d, picks), done);
+        if (picks) saveRoles(d, picks, post, done);
       });
     });
     return row;
@@ -794,8 +913,9 @@
   // ids, blocked ids (disabled, with the server's reason), and a current default no wrapper serves yet. Every option
   // carries its tier label and, from the rollup, its state — unroutable or removed ids are offered disabled.
   function roleDefaultOptions(d, role, wPath) {
-    var all = {}, mapped = {}, mark = (d.labels || {}).mapped, health = d.health || {};
+    var all = {}, mapped = {}, mark = (d.labels || {}).mapped;
     var w = wPath ? byPath(d, wPath) : null;
+    var health = (w && w.health) || {};                 // that wrapper's own verdicts, never another's
     (d.wrappers || []).forEach(function (x) {
       if (w && x.path !== w.path) return;
       ((x.servable_by_role || {})[role.id] || []).forEach(function (m) { all[m] = 1; });
@@ -831,6 +951,29 @@
     return null;
   }
 
+  // Resuming an exact wrapper whose own model is off the key: ask first, name the stand-in the server picked for this
+  // run. Resolves "resume", "models" (open the resume dialog on its Models section) or null (Escape, close: start nothing).
+  function confirmStandIn(data) {
+    return new Promise(function (resolve) {
+      var answer = null, fb = data.default_fallbacks || {}, lines = {}, none = false, body = el('div');
+      Object.keys(Object.assign({}, data.default_blocked, fb)).forEach(function (role) {
+        var f = fb[role], t, off = !f || !f.from ? "" : f.why ? "Your saved model " + f.from + " can't run now (" + f.why + ")" : f.from + " is not on your OpenRouter key";
+        if (!f || !f.from) t = "A model this wrapper uses by default is not on your OpenRouter key. Bob uses a stand-in for this run if it has one.";
+        else if (!f.to) { none = true; t = off + ", and Bob has no stand-in for it."; }
+        else t = off + ". " + f.to + " will be used for this run" + (f.tier_unknown ? " (its tier is unknown)." : ".");
+        if (!lines[t]) { lines[t] = 1; body.appendChild(el('p', 'mixconfirm', t)); }
+      });
+      if (!none) body.appendChild(el('p', 'mixnote', 'Your saved models stay as they are.'));
+      function pick(v) { return function () { answer = v; layer.close(); }; }
+      var models = button('Select models', pick('models')), go = none ? null : button('Just resume', pick('resume'), 'solid');
+      var title = none ? 'This session needs another model' : 'Resume with another model?';
+      var layer = window.UI.modals.open({ title: title, size: 'sm', body: body, actions: [button('Cancel', pick(null), 'ghost'), models, go],
+                                          onClose: function () { resolve(answer); } });
+      if (layer.el && layer.el.setAttribute) layer.el.setAttribute('aria-label', title);
+      (go || models).focus();
+    });
+  }
+
   function resumeChoice(sid, force, rechecked) {
     var ctl = rechecked ? null : resumeControl();   // captured before the first await: the control the user activated
     return fetch('/api/session/wrapper?id=' + encodeURIComponent(sid)).then(function (r) {
@@ -859,14 +1002,19 @@
         }
         return w.path;
       }
-      return new Promise(function (resolve) {
+      if (!force && w.confidence === 'exact' && !w.error && window.UI && window.UI.modals) {     // only `blocked` is left
+        return confirmStandIn(data).then(function (a) { return a === 'resume' ? w.path : a === 'models' ? resumeDialog(true) : null; });
+      }
+      return resumeDialog(blocked && !!data.models_kind);
+
+      function resumeDialog(modelsFirst) { return new Promise(function (resolve) {
         var previous = document.activeElement, backdrop = el('div', 'mixresume-backdrop');
         var dialog = el('div', 'mixresume'); dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true');
         dialog.setAttribute('aria-label', 'Resume on which wrapper?');
         dialog.appendChild(el('h3', null, 'Resume on which wrapper?'));
         dialog.appendChild(el('p', 'mixnote', w.note || ''));
         if (w.error) dialog.appendChild(el('p', 'mixresume-error', w.error));
-        var select = el('select'); select.id = 'mixresumewrap';
+        var select = picker('Wrapper'); select.id = 'mixresumewrap';
         var placeholder = opt('', '— pick a wrapper —'); placeholder.disabled = true; select.appendChild(placeholder);
         (data.choices || []).forEach(function (c) {
           var suffix = c.path === w.path && w.confidence !== 'exact' ? ' — ' + w.confidence : '';
@@ -901,7 +1049,8 @@
           }
           var rec = data.record;
           var preset = rec && rec.wrapper === select.value ? rec.roles : {};
-          rsel = roleRows(mrows, mdata, byPath(mdata, select.value), keepPicks(prev, preset));
+          rsel = roleRows(mrows, mdata, byPath(mdata, select.value), keepPicks(prev, preset),
+            { roles: preset, say: function (id, why) { return "Saved pick " + id + " can't run now: " + why + ". It stays saved unless you pick another; Bob uses a stand-in for this run if it has one."; } });
           // roleRows repaints its rows; re-append the server listing label after them (the warm already started above)
           listingNote(mrows, mdata, wst, modelsOpen, reloadModels);
           rowShown = !!byPath(mdata, select.value);
@@ -912,15 +1061,15 @@
           load(function (d) { mdata = d; paintModels(); });
         }
         sec.addEventListener('toggle', openModels);
-        if (blocked && data.models_kind) { sec.open = true; openModels(); }
+        if (modelsFirst) { sec.open = true; openModels(); }
         var buttons = el('div', 'mixresume-actions');
         if (data.recreate) {
-          var recreate = el('button', null, 'Recreate ' + (w.name || 'wrapper')); recreate.type = 'button';
+          var recreate = button('Recreate ' + (w.name || 'wrapper'));
           recreate.onclick = function () { confirmRecreate({recreate: data.recreate, error: w.error}, function () { close(); resumeChoice(sid, true).then(resolve); }); };
           buttons.appendChild(recreate);
         }
-        var cancel = el('button', null, 'Cancel'), ok = el('button', null, 'Resume');
-        cancel.type = ok.type = 'button'; ok.disabled = !select.value;
+        var cancel = button('Cancel', null, 'ghost'), ok = button('Resume', null, 'solid');
+        ok.disabled = !select.value;
         select.onchange = function () { ok.disabled = saving || !select.value; if (sec.open && mdata) paintModels(); };
         function close() { backdrop.remove(); document.removeEventListener('keydown', key, true); if (previous && previous.focus) previous.focus(); }
         function finish(value) { close(); resolve(value); }
@@ -937,6 +1086,17 @@
           if (!sec.open || !rowShown) { finish(wrapper); return; }
           var roles = {};
           Object.keys(rsel).forEach(function (k) { if (rsel[k].value) roles[k] = rsel[k].value; });
+          // A recorded pick this dialog can't offer stays recorded, and an unchanged dialog writes nothing. A role this
+          // wrapper no longer lets anyone pick is left out of both: the server refuses it.
+          var rec = data.record, same = !!rec && rec.wrapper === wrapper, kept = {};
+          Object.keys((same && rec.roles) || {}).forEach(function (k) {
+            var s = rsel[k], id = rec.roles[k];
+            if (!s || s.disabled || !id) return;
+            kept[k] = id;
+            if (!s.value && s.mixOffered.indexOf(id) < 0) roles[k] = id;
+          });
+          var unchanged = Object.keys(roles).length === Object.keys(kept).length && Object.keys(kept).every(function (k) { return roles[k] === kept[k]; });
+          if (unchanged && (same || (!rec && wrapper === w.path))) { finish(wrapper); return; }
           saving = true;
           ok.disabled = true;
           fetch('/api/session/models', {method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -970,9 +1130,9 @@
         }
         cancel.onclick = function () { finish(null); }; ok.onclick = saveThenFinish;
         document.addEventListener('keydown', key, true); buttons.appendChild(cancel); buttons.appendChild(ok); dialog.appendChild(buttons); backdrop.appendChild(dialog); document.body.appendChild(backdrop); select.focus();
-      });
+      }); }
     });
   }
 
-  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, streamOpen: streamOpen };
+  window.ExtModels = { hint: hint, resumeChoice: resumeChoice, roleDefaultOptions: roleDefaultOptions, askReplacements: askReplacements, roleSaves: { save: saveRoles, held: pendingRoles }, fallbacks: { block: noticeBlock, show: launchNotices }, saveWrapperAndRoles: saveWrapperAndRoles, fixNotice: fixNotice, load: load, act: act, mount: mount, watchScan: watchScan, confirmRecreate: confirmRecreate, wrappers: wrappers, catalog: catalog, litellm: litellm, orListing: orListing, sourceListing: sourceListing, streamOpen: streamOpen };
 })();

@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from unittest import mock
 
-from bob import config, gateway, models, registry, term_gate
+from bob import accounts, config, gateway, models, registry, term_gate
 from bob.providers import claude
 from tests.test_models import _Resume, SID, MIX_TEXT, OR_TEXT, YAML_TEXT
 
@@ -143,10 +143,10 @@ class TestWrapperResolver(_Resume):
         with mock.patch.object(models, "_live_pick", return_value=next(w for w in models.discover() if w["path"] == other)):
             self.assertEqual(resume_segment(models.resume_plan(SID)[0]), [self.mix_path, "--resume", SID])
 
-    def test_resume_choice_refuses_blocked_defaults(self):
+    def test_resume_choice_refuses_a_dead_default_with_no_fallback(self):
         self.route(SID)
-        with mock.patch.object(models, "blocked_defaults", return_value={"reviewer": "blocked"}):
-            with self.assertRaisesRegex(models.ModelError, "Fable-tier: blocked.*Resume on"):
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True, True)):   # or-high's target left the key
+            with self.assertRaisesRegex(models.ModelError, "Sonnet-tier = or-high is removed.*Resume on"):
                 models.resume_plan(SID, choice=self.mix_path)
             with self.assertRaises(models.ModelError):
                 models.validate(self.mix_path, {})
@@ -488,7 +488,7 @@ class TestWrapperResolver(_Resume):
         running = [{"id": SID, "pid": 1234, "host": "tui", "procStart": "start"}]
         provider = mock.Mock()
         provider.running_sessions.return_value = running
-        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True)), \
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True, True)), \
              mock.patch.dict(term_vt.PTYS, {"fake": pt}, clear=True), \
              mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_provider", return_value=provider), \
              mock.patch.object(term_vt, "_foreground_is_claude", return_value=True), \
@@ -501,7 +501,7 @@ class TestWrapperResolver(_Resume):
              mock.patch.object(claude, "_ps_lstart", return_value="start"):
             row = term_vt.upgrade_candidates()[0]
         self.assertIs(row["stoppable"], False)
-        self.assertIn("wrapper default is not on your OpenRouter key", row["reason"])
+        self.assertIn("or-high is removed from your key; no healthy", row["reason"])
         self.assertEqual(row["command"], [])
 
     def test_every_resume_seam_uses_the_resolver(self):
@@ -808,7 +808,7 @@ class TestResumeChoiceTerminal(_Launch):
             self.assertEqual(models.wrapper_for(SID)["confidence"], "inferred")
             (body, code), _ = self.resume()
         self.assertEqual(code, 200, body)
-        gate.assert_called_once_with(self.mix_path)
+        gate.assert_called_once_with(self.mix_path, reservation=None)
 
 
 class TestWrapperRoute(_ServerCase):
@@ -889,17 +889,22 @@ class TestWrapperRoute(_ServerCase):
     def test_session_wrapper_carries_blocked_defaults_and_pending(self):
         from bob import accounts
         self._mix_session()
-        with mock.patch.object(accounts, "openrouter_listed", return_value=([], False)):
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], False, False)):
             status, cold = self._get_json("/api/session/wrapper?id=" + SID)
         self.assertEqual(status, 200)
         self.assertEqual(cold["default_blocked"], {})
         self.assertIs(cold["defaults_pending"], True)
-        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True)):
+        with mock.patch.object(accounts, "openrouter_listed", return_value=([], True, True)):
             status, warm = self._get_json("/api/session/wrapper?id=" + SID)
         self.assertEqual(status, 200)
         self.assertEqual(set(warm["default_blocked"]), {"implementer"})
         self.assertIn("wrapper default is not on your OpenRouter key", warm["default_blocked"]["implementer"])
         self.assertIs(warm["defaults_pending"], False)
+        self.assertEqual(cold["default_fallbacks"], {})
+        self.assertEqual(warm["default_fallbacks"], {"implementer": {"from": "or-high", "to": None, "tier_unknown": False}})
+        with mock.patch.object(claude, "resume_target", return_value={"action": "attach", "sid": SID, "short": "ab12", "why": "x"}):
+            attach = self._get_json("/api/session/wrapper?id=" + SID)[1]
+        self.assertEqual((attach["default_blocked"], attach["default_fallbacks"]), ({}, {}))
 
     def test_gateway_guess_signals_no_picker(self):
         import tempfile
@@ -998,3 +1003,13 @@ class TestWrapperRoute(_ServerCase):
         self.assertLess(compare, source.index("if (!force && w.confidence === 'exact'", compare))
         self.assertIn("chip.dataset.sessionId === sid", source)
         self.assertIn(".wrapchip[hidden]{display:none!important}", page)
+
+
+class TestShownCommandStartsNothing(_Resume):
+    def test_detail_resume_cmd_starts_no_proxy_check(self):
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {"implementer": "or-high"})
+        with mock.patch.object(models, "_check_start_locked", return_value=None) as started:
+            self.assertIn(self.mix_path, registry.resume_cmd(SID, None))
+            self.assertIn(self.mix_path, registry.resume_cmd(SID, None, info=models.wrapper_for(SID)))
+        started.assert_not_called()

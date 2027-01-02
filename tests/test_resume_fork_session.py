@@ -515,5 +515,50 @@ class TestForkRetryKeepsResumePick(unittest.TestCase):
         self.assertNotIn("continue testing", argv)
 
 
+
+class TestForkRetryGate(unittest.TestCase):
+    """CP2: the --fork-session retry is a launch, so it takes the wrapper's gate."""
+
+    def setUp(self):
+        from tests import gate_fixture
+        from bob import models
+        self.models, self.sid = models, "aaaaaaaa-1111-2222-3333-444444444444"
+        self.fx = gate_fixture.launch(self)
+        gate_fixture.resumable(self.fx, self.sid)
+
+    def _resume(self):
+        with mock.patch.object(term_gate, "place", return_value={"shell": self.fx._tmpdir}), \
+             mock.patch.object(term_vt, "_background_target", return_value=""):
+            (body, code), _ = self.fx._open({"session": self.sid, "mode": "resume",
+                                             "resume_wrapper": self.fx.mix_path})
+        self.assertEqual(code, 200, body)
+        self.models._GATES.pop(self.models._gate_key(self.fx.mix_path), None)
+        return term_vt.PTYS["fo1"]
+
+    def _retry(self, pt):
+        with mock.patch.object(term_vt, "_folder_retype", return_value=True) as retry, \
+             mock.patch.object(term_vt, "_feed_note") as note, \
+             mock.patch.object(term_vt.store, "capture_fork_snapshot", return_value={}), \
+             mock.patch.object(term_vt.store, "record_fork"):
+            term_vt._retry_with_fork(pt, self.sid, 80, 24)
+        return retry, note
+
+    def test_fork_retry_refused_during_foreign_cycle(self):
+        pt = self._resume()
+        pt.starting = True
+        self.models.reserve(self.fx.mix_path)
+        retry, note = self._retry(pt)
+        retry.assert_not_called()
+        self.assertFalse(pt.starting)
+        self.assertIn("restarting", note.call_args.args[1])
+
+    def test_fork_retry_of_owner_resume_proceeds(self):
+        import functools
+        token = self.models.reserve(self.fx.mix_path)
+        with mock.patch.object(term_vt, "open_pty", functools.partial(term_vt.open_pty, reservation=token)):
+            pt = self._resume()
+        retry, _note = self._retry(pt)
+        retry.assert_called_once()
+
 if __name__ == "__main__":
     unittest.main()

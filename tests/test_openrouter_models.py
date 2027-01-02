@@ -319,6 +319,12 @@ class ListingTests(_ListingBase):
         self.assertEqual(self.produce()[0]["state"], "not_set")
         self.assertEqual(o.reqs, [])
 
+    def test_short_page_below_total_is_truncated(self):
+        self.opener({"data": [raw_model("v/m%d" % i, None, 1.0) for i in range(300)], "total_count": 700})
+        b = self.get()
+        self.assertEqual((len(b["models"]), b["truncated"]), (300, True))
+        self.assertEqual(accounts.openrouter_listed()[1:], (True, False))      # known, not complete: nothing is "removed"
+
     def test_sorted_server_side(self):
         self.opener({"data": raw_fixture() + [raw_model("a/zz", None, 9.0), raw_model("a/aa", None, 9.0),
                                               raw_model("x/nt", 40, 1.0, tools=False)], "total_count": 99})

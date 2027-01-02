@@ -728,7 +728,7 @@ def resume_options(rt, requested_sid, body):
     return opts
 
 
-def resume_argv(sid, choice=None, gateway_path=None):
+def resume_argv(sid, choice=None, gateway_path=None, preview=False):
     """The argv for `claude --resume <sid>`. Deliberately does NOT append
     `--fork-session` proactively any more -- both terminal tiers (term_vt.open_pty uses
     the list directly; term_launch.open_terminal passes it into build_script) call this
@@ -776,12 +776,13 @@ def resume_argv(sid, choice=None, gateway_path=None):
 
     The shared model resolver chooses the route-derived wrapper or the user's validated one-shot
     choice. An unavailable wrapper raises GatewayError instead of falling back to plain Claude."""
-    return resume_plan(sid, choice=choice, gateway_path=gateway_path)[0]
+    return resume_plan(sid, choice=choice, gateway_path=gateway_path, preview=preview)[0]
 
 
-def resume_plan(sid, model=None, choice=None, gateway_path=None):
+def resume_plan(sid, model=None, choice=None, gateway_path=None, preview=False):
+    """`preview`: a plan or a shown command, which never starts a proxy check."""
     from . import models
-    return models.resume_plan(sid, model=model, choice=choice, gateway_path=gateway_path)
+    return models.resume_plan(sid, model=model, choice=choice, gateway_path=gateway_path, preview=preview)
 
 
 def session_model(sid):

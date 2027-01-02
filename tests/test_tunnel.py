@@ -16,6 +16,7 @@ tests/test_integration.py's TestBasicAuth already use, so this suite is unaffect
 whatever the dev shell happens to export."""
 import base64
 import http.client
+import io
 import json
 import os
 import random
@@ -30,6 +31,7 @@ from unittest import mock
 import bob.config as config
 import bob.tunnel as tunnel
 from bob import server as _server
+from bob import store as _store
 from bob.store import _load_json, _save_json
 
 
@@ -487,12 +489,12 @@ class TestConfigWriteFailure(_TunnelCase):
     silently-half-started tunnel."""
 
     def _break_save_cfg(self):
-        real = tunnel._save_cfg
+        real = tunnel._update_json
 
-        def _boom(overrides):
+        def _boom(*_a, **_k):
             raise OSError("disk full")
-        tunnel._save_cfg = _boom
-        self.addCleanup(lambda: setattr(tunnel, "_save_cfg", real))
+        tunnel._update_json = _boom
+        self.addCleanup(lambda: setattr(tunnel, "_update_json", real))
 
     def test_start_write_failure_kills_child_and_sets_error(self):
         tunnel.CLOUDFLARED = self._fake(ok=True)
@@ -505,13 +507,67 @@ class TestConfigWriteFailure(_TunnelCase):
 
     def test_stop_write_failure_still_kills_child(self):
         tunnel.CLOUDFLARED = self._fake(ok=True)
-        tunnel.start(9999)          # succeeds normally -- _save_cfg not yet broken
+        tunnel.start(9999)          # succeeds normally -- the writer not yet broken
         _poll(lambda: tunnel.status()["url"])
         proc = tunnel._proc
         self._break_save_cfg()
         tunnel.stop()
         self.assertIsNotNone(proc.poll(), "the cloudflared child must actually be dead")
         self.assertIsNone(tunnel._proc)
+        self.assertIn("config write failed", tunnel.status()["error"])
+
+
+class TestSharedConfigWriter(_TunnelCase):
+    """CP5: the tunnel's writes share the lock with every other config.json writer."""
+
+    def test_url_publish_keeps_concurrent_config_save(self):
+        _save_json(config.CONFIG_FILE, {})
+        real_load, tried, writers = _store._load_json, threading.Event(), []
+
+        def server_save():
+            put = lambda o: o.update(MIX_ROLES="main=claude-opus-5-5")
+            try:
+                _store._update_json(config.CONFIG_FILE, put, blocking=False)
+                tried.set()
+            except BlockingIOError:                  # the publish holds the lock: save after it
+                tried.set()
+                _store._update_json(config.CONFIG_FILE, put)
+
+        def load(path, default):
+            data = real_load(path, default)
+            if path == config.CONFIG_FILE and not writers:      # between the publish's read and its save
+                writers.append(threading.Thread(target=server_save, daemon=True))
+                writers[0].start()
+                tried.wait(5)
+            return data
+
+        proc = mock.Mock(stderr=io.BytesIO(b"|  https://a-b-c.trycloudflare.com  |\n"))
+        old = tunnel._proc
+        tunnel._proc = proc
+        self.addCleanup(setattr, tunnel, "_proc", old)
+        with mock.patch.object(_store, "_load_json", load), mock.patch.object(tunnel, "_load_json", load):
+            tunnel._reader(proc)
+            writers[0].join(5)
+        self.assertEqual(_load_json(config.CONFIG_FILE, {}).get("MIX_ROLES"), "main=claude-opus-5-5")
+
+    def test_stop_in_signal_handler_does_not_deadlock(self):
+        tunnel.CLOUDFLARED = self._fake(ok=True)
+        tunnel.start(9999)
+        self.assertTrue(_poll(lambda: tunnel.status()["url"]))
+        proc = tunnel._proc
+        lock = open(config.CONFIG_FILE + ".lock", "a")
+        self.addCleanup(lock.close)
+        _store._lock_fh(lock, True)                  # the interrupted frame holds the config lock
+        t = threading.Thread(target=tunnel.stop, daemon=True)
+        try:
+            t.start()
+            t.join(10)
+            stuck = t.is_alive()
+        finally:
+            _store._lock_fh(lock, False)
+            t.join(10)
+        self.assertFalse(stuck, "stop() blocked on the config lock")
+        self.assertIsNotNone(proc.poll())
         self.assertIn("config write failed", tunnel.status()["error"])
 
 

@@ -739,7 +739,7 @@ class TestNoteWriter(unittest.TestCase):
                         attr_writes.add(name)
                 if isinstance(node.func.value, ast.Attribute) and node.func.value.attr == 'fd_parked':
                     park_sites.add(name)
-        self.assertEqual(close_sites, {'finish', '_install_child', '_retry_with_fork', '_retry_with_attach', '_unpin_fd'})
+        self.assertEqual(close_sites, {'finish', '_install_child', '_fork_retry', '_retry_with_attach', '_unpin_fd'})
         self.assertEqual(attr_writes, {'_reader'})
         self.assertEqual(park_sites, {'finish', '_install_child', '_unpin_fd'})
         for name in ('type_note', '_user_write', '_inject_guard'):

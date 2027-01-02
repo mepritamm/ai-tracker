@@ -1,10 +1,21 @@
 """Model picker (bob/models.py): the env prefix, catalog, launch record, wrapper scan, resume seam and launch.
 Everything runs against temp dirs repointed through the late-bound config.NAME paths; wrappers are stub scripts.
 No real claude / wrapper / LiteLLM is ever started, and no key value appears anywhere."""
-import json, os, shlex, shutil, tempfile, unittest
+import inspect, json, os, shlex, shutil, subprocess, sys, tempfile, time, unittest
 from unittest import mock
 
-from bob import config, models
+from bob import config, models, server, store
+
+
+def record_argv(sid):
+    """The resume argv built from `sid`'s launch record alone (no transcript route), through the one resume builder."""
+    rec = models.mix_record(sid)
+    if rec is None:
+        return None
+    info = {"path": rec["wrapper"], "source": "route"}
+    if rec["wrapper"] != models.PLAIN and not os.path.exists(rec["wrapper"]):
+        info = models.wrapper_for(sid)                  # the missing-wrapper refusal and its recreate hint
+    return models._resume_from_info(sid, info, rec)
 
 
 class _Base(unittest.TestCase):
@@ -35,6 +46,66 @@ class _Base(unittest.TestCase):
                   mock.patch.object(models, "KEY_LISTING_REQUIRED", False)):
             p.start()
             self.addCleanup(p.stop)
+
+
+class TestNoBackgroundRewrite(_Base):
+    def test_import_starts_no_model_sources_thread(self):
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = (
+            "import os, sys, threading\n"
+            "sys.path.insert(0, sys.argv[1]); tmp = sys.argv[2]\n"
+            "from bob import config\n"
+            "for name in ('MIX_FILE', 'CONFIG_FILE', 'INDEX_DB', 'PROJECTS', 'MODEL_CATALOG_DIR',\n"
+            "             'WRAPPER_BIN_DIR', 'WRAPPER_CONFIG_ROOT', 'GATEWAY_SETTINGS_DIR'):\n"
+            "    setattr(config, name, os.path.join(tmp, name.lower()))\n"
+            "from bob import models\n"
+            "print('IMPORTED', [t.name for t in threading.enumerate() if t.name == 'model-sources'],\n"
+            "      models._SOURCES_WAKE.is_set())\n"
+            "models.start_background()\n"
+            "print('STARTED', [t.name for t in threading.enumerate() if t.name == 'model-sources'])\n")
+        env = {"HOME": self.tmp, "PATH": "/usr/bin:/bin"}
+        r = subprocess.run([sys.executable, "-I", "-c", code, repo, self.tmp], env=env, cwd=self.tmp,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("IMPORTED [] False", r.stdout)
+        self.assertIn("STARTED ['model-sources']", r.stdout)
+
+    def test_server_starts_model_sources_after_the_bind(self):
+        src = inspect.getsource(server.run)
+        self.assertIn(".start_background()", src)
+        self.assertLess(src.index("srv = bind("), src.index(".start_background()"))
+
+    def test_legacy_changes_listed_then_dismissed(self):
+        at = time.mktime((2026, 12, 30, 12, 0, 0, 0, 0, -1))
+
+        def seed(d):
+            d["sessions"] = {"s1": {"wrapper": "/x", "roles": {}}}
+            d["auto_roles"] = {"/x": {"main": "claude-opus-5-6"}}
+            d["upgrades"] = {"seq": 2, "seen": 0, "items": [
+                {"id": "1-0", "kind": "upgrade", "scope": "/x", "role": "main", "source": "claude",
+                 "from": "claude-opus-5-5", "to": "claude-opus-5-6", "at": at, "state": "applied"},
+                {"id": "1-1", "kind": "heal", "scope": "/x", "role": "cheap", "source": "openrouter",
+                 "from": "v/a", "to": "v/b", "at": at, "state": "reverted"}]}
+            return True
+        store._update_json(config.MIX_FILE, seed)
+        with open(config.MIX_FILE, "rb") as f:
+            before = f.read()
+        rows = models.legacy_changes()
+        label = models.role_label
+        show = lambda mid, src: models.display_label(mid, src)
+        self.assertEqual([r["text"] for r in rows], [
+            "%s: %s \u2192 %s, 30 Dec" % (label("main"), show("claude-opus-5-5", "claude"),
+                                          show("claude-opus-5-6", "claude")),
+            "%s: %s \u2192 %s, 30 Dec (later undone)" % (label("cheap"), show("v/a", "openrouter"),
+                                                         show("v/b", "openrouter"))])
+        self.assertEqual(models.api_upgrade_action({"action": "revert", "id": "1-0"})[0], 400)
+        with open(config.MIX_FILE, "rb") as f:
+            self.assertEqual(f.read(), before)                  # listing (and a refused revert) write nothing
+        self.assertEqual(models.api_upgrade_action({"action": "dismiss"}), (200, {"ok": True}))
+        d = store._load_json(config.MIX_FILE, {})
+        self.assertEqual(sorted(d), ["sessions"])
+        self.assertEqual(models.legacy_changes(), [])
+        self.assertEqual(config.MIX_ROLES, "")
 
 
 class TestCore(_Base):
@@ -107,13 +178,6 @@ class TestCore(_Base):
             self.assertIn(k, config.EDITABLE)
         config.MIX_ROLES = "implementer=or-high\nreviewer=\nboss=x\ncheap=a b\nmain=claude-opus-5-5"
         self.assertEqual(models.role_defaults(), {"implementer": "or-high", "reviewer": "", "main": "claude-opus-5-5"})
-
-    def test_unpicked_blocked_defaults_non_mix_never_builds_catalog(self):
-        # A-F1: plain claude / or-lib resumes must not pay a full catalog() just to be told they have no defaults.
-        with mock.patch.object(models, "catalog") as cat:
-            self.assertEqual(models.unpicked_blocked_defaults(models.plain_entry(), {}), {})
-            self.assertEqual(models.unpicked_blocked_defaults(models.plain_entry(), {"main": "claude-opus-5-5"}), {})
-        cat.assert_not_called()
 
     def test_launch_record_roundtrip_keeps_everything_and_first_write_wins(self):
         models.record_session("s1", "/w/claude-mix", {"implementer": "or-high", "boss": "x", "cheap": ""}, "/repo")
@@ -368,11 +432,11 @@ class TestResume(_Resume):
     def test_no_sidecar_unchanged(self):
         self.session(SID, "claude-opus-5-5")
         self.assertEqual(term_gate.resume_argv(SID), ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
-        self.assertIsNone(models.resume_argv_for(SID))
+        self.assertIsNone(record_argv(SID))
 
     def test_plain_record_resumes_on_claude_and_unsets_routing(self):
         models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
-        argv = models.resume_argv_for(SID)
+        argv = record_argv(SID)
         self.assertEqual(argv[-4:], ["claude", "--resume", SID, gateway.ALLOW_BYPASS])
         self.assertIn("ANTHROPIC_MODEL=claude-sonnet-5-5", argv)
         self.assertIn("ANTHROPIC_BASE_URL", argv)                  # PLAIN never inherits a proxy's routing
@@ -391,7 +455,7 @@ class TestResume(_Resume):
         with open(self.mix_path, "w") as f:
             f.write("#!/bin/sh\necho swapped\n")                  # same path, no longer a claude wrapper (L13)
         with self.assertRaises(models.ModelError) as cm:
-            models.resume_argv_for(SID)
+            record_argv(SID)
         self.assertIn("no longer", str(cm.exception))
 
     def test_corrupt_record_is_refused(self):
@@ -402,11 +466,11 @@ class TestResume(_Resume):
         with open(config.MIX_FILE, "w") as fh:
             json.dump(d, fh)
         with self.assertRaises(models.ModelError):
-            models.resume_argv_for(SID)
+            record_argv(SID)
 
     def test_resume_reapplies_recorded_ids_even_if_catalog_dropped_them(self):
         models.record_session(SID, self.mix_path, {"implementer": "gone/model"}, "/tmp")    # in no catalog, no alias
-        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=gone/model", models.resume_argv_for(SID))     # decision 7
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=gone/model", record_argv(SID))     # decision 7
 
     def test_resume_cmd_text_and_tier3_script_use_the_seam(self):
         self.session(SID, "claude-opus-5-5")
@@ -645,7 +709,7 @@ class TestLaunch(_Launch):
         self.assertEqual(code, 400)
 
     def test_gate_released_at_once_when_launch_refused(self):
-        lock = models._GATES.setdefault(self.mix_path, threading.Lock())
+        lock = models._GATES.setdefault(models._gate_key(self.mix_path), threading.Lock())
         with mock.patch.object(models, "_port_ready", return_value=False), mock.patch.object(models, "GATE_CAP", 3.0), \
              mock.patch.object(term_vt, "_folder_pty", return_value=None), mock.patch.object(config, "MAX_TERMS", 0):
             (obj, code), _ = self.new(self.mix_path, {"implementer": "or-high"})
@@ -770,7 +834,7 @@ class TestSessionFlags(_Resume):
         argv, sid = self._mix_argv()
         self.assertEqual(argv[argv.index(self.mix_path) + 1:], ["--session-id", sid, "--settings", gateway.auto_mode_settings()])
         models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
-        self.assertEqual(models.resume_argv_for(SID)[-3:], ["claude", "--resume", SID])
+        self.assertEqual(record_argv(SID)[-3:], ["claude", "--resume", SID])
 
     def test_launch_argv_plain_appends_allow_after_sid(self):
         argv, sid, _m = models.launch_argv({"wrapper": "claude", "roles": {"main": "claude-sonnet-5-5"}})
@@ -795,10 +859,10 @@ class TestSessionFlags(_Resume):
 
     def test_resume_argv_for_carries_session_flags(self):
         models.record_session(SID, "claude", {"main": "claude-sonnet-5-5"}, "/tmp")
-        self.assertEqual(models.resume_argv_for(SID)[-3:], ["--resume", SID, gateway.ALLOW_BYPASS])
+        self.assertEqual(record_argv(SID)[-3:], ["--resume", SID, gateway.ALLOW_BYPASS])
         self.yaml("claude-mix", HAIKU_YAML)
         models.record_session(SID2, self.mix_path, {"implementer": "or-high"}, "/tmp")
-        a = models.resume_argv_for(SID2)
+        a = record_argv(SID2)
         self.assertEqual(a[a.index(self.mix_path) + 1:], ["--resume", SID2, gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
         self.assertIn("CLAUDE_CODE_AUTO_MODE_MODEL=claude-haiku-5-5", a)
 
@@ -1108,6 +1172,22 @@ litellm_settings:
         # A model with no source (an unreadable-yaml route_source) must not render a dangling " - ".
         self.assertEqual(models.display_label("claude-opus-5-6", None), "claude opus 5.6")
         self.assertEqual(models.display_label("amazon/ergo-1.0", None), "amazon/ergo-1.0")
+
+
+class TestIncompleteListing(_Base):
+    def test_stale_or_truncated_listing_never_marks_removed(self):
+        from bob import accounts
+        config.MIX_MODELS = "vendor/b"
+        body = {"state": "ok", "models": [{"id": "vendor/a"}]}
+        seen = {}
+        for name, extra in (("stale", {"stale": True}), ("truncated", {"truncated": True}), ("complete", {})):
+            with mock.patch.object(accounts._ORM, "body", dict(body, **extra)), \
+                 mock.patch.object(accounts._ORM, "good", True):
+                row = next(c for c in models.catalog([]) if c["id"] == "vendor/b")
+                alias = models._alias_state({"name": "x", "upstream": "vendor/gone", "provider": "openrouter"}, {})
+            seen[name] = (row["blocked"], alias)
+        self.assertEqual(seen, {"stale": (False, "ok"), "truncated": (False, "ok"), "complete": (True, "blocked")})
+
 
 if __name__ == "__main__":
     unittest.main()

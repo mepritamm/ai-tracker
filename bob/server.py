@@ -24,7 +24,7 @@ from .schedule import sched_install, sched_uninstall, sched_status, autoinstall_
 from .schedule import svc_install, svc_uninstall, svc_status, svc_baked, svc_spawn_deferred, SVC_WAIT, SVC_GRACE
 from .update import update_status, update_fetch, update_apply, start_restart, _APPLY
 from .agent_cli import agent_job_header, agent_status, agent_plan_upgrade, agent_start, agent_job_running, agent_plan_resume_all, agent_start_resume_all, mcp_reload_start
-from .store import set_hidden, load_flags, save_flags, load_titles, load_pins, load_notes, save_notes, save_model_keep, load_title_sync, save_title_sync, _load_json, _save_json, _update_json, load_last_login, secure_config_file
+from .store import set_hidden, load_flags, save_flags, load_titles, load_pins, load_notes, save_notes, save_model_keep, load_title_sync, save_title_sync, _load_json, _save_json, load_last_login, secure_config_file
 # TITLES_FILE/PINS_FILE (below) are referenced live as config.TITLES_FILE/config.PINS_FILE at
 # their write sites, never imported by name -- a copied name freezes the value at import
 # time, so a caller that repoints config.TITLES_FILE (e.g. a test's temp-dir override) would
@@ -48,6 +48,7 @@ LAST_LIST_POLL = 0.0  # latest dashboard list poll, including read-only visitors
 # (BOB_AUTH), exactly as before. Both compared in constant time; _sign/_make_token/_token_ok take
 # the key explicitly (not a hardcoded config.AUTH) so either credential can sign/verify a cookie. ---
 _COOKIE_TTL = 43200  # 12h
+_CFG_UNREADABLE = {"error": "config.json can't be read; nothing was changed"}
 
 def _sign(msg, key):
     return hmac.new(key.encode(), msg.encode(), hashlib.sha256).hexdigest()
@@ -925,8 +926,10 @@ class Handler(BaseHTTPRequestHandler):
             # imported for flags/titles/pins/notes, then applies it (so the plain
             # LIVE_WINDOW/TERM_RENDERER/MAX_TERMS/TERMINAL globals reflect a hand-edited
             # config.json too, not just a browser-made change) before reporting it.
-            overrides = _load_json(config.CONFIG_FILE, {})
-            config.apply_overrides(overrides)
+            try:      # read and apply under the writers' lock, so an older value is never published over a newer one
+                overrides = tunnel.update_config(lambda _d: False, apply=True)
+            except ValueError:
+                return self._json(_CFG_UNREADABLE, 500)
             snap = config.snapshot(overrides)
             if self._readonly() or not _local_caller(self)[0]:
                 snap["NOTIFY_CMD"]["value"] = []
@@ -1124,7 +1127,7 @@ class Handler(BaseHTTPRequestHandler):
                             "record": models.session_mix(target),
                             "models_kind": mk, "models_note": mn,
                             **(models.resume_defaults(w, target) if rt.get("action") != "attach"
-                               else {"default_blocked": {}, "defaults_pending": False}),
+                               else {"default_blocked": {}, "defaults_pending": False, "default_fallbacks": {}}),
                             "choices": [{k: e.get(k, "") for k in ("path", "name", "kind", "label")} for e in choices]})
             except Exception as e:
                 traceback.print_exc()
@@ -1370,8 +1373,8 @@ class Handler(BaseHTTPRequestHandler):
             code, out = models.api_wrapper_action(body)
             return self._json(out, code)
         if p.path == "/api/models/upgrades":
-            # Config -> Models' auto-apply banner: revert one applied heal/upgrade or dismiss the banner.
-            # This machine only, never a poll/page load; the body names only an action and an upgrade id.
+            # Config -> Models' past-changes list: Dismiss all. It changes no model.
+            # This machine only, never a poll/page load; the body names only an action.
             ok, err = _local_caller(self)
             if not ok:
                 return self._json({"error": err}, 403)
@@ -1411,16 +1414,10 @@ class Handler(BaseHTTPRequestHandler):
                 ok, v = config.SECRET_VALIDATORS[key](body.get("value"))
                 if not ok:
                     return self._json({"error": "invalid value for %s" % key}, 400)   # never echoes the value
-                overrides = _load_json(config.CONFIG_FILE, {})
-                if v:
-                    overrides[key] = v
-                else:
-                    overrides.pop(key, None)
-                _save_json(config.CONFIG_FILE, overrides, mode=0o600)
                 try:
-                    os.chmod(config.CONFIG_FILE, 0o600)
-                except OSError:
-                    pass
+                    tunnel.update_config(lambda o: o.update({key: v}) if v else o.pop(key, None) and None, private=True)
+                except ValueError:
+                    return self._json(_CFG_UNREADABLE, 500)
                 usage_invalidate("openrouter")
                 restarting, restart_error = [], ""
                 models = sys.modules.get("bob.models")       # absent from the bundle
@@ -1453,59 +1450,54 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._json({"error": "invalid value for %s" % key}, 400)
                 return
+            expected = None
+            if "expect" in body:
+                # Compare-and-set: the caller sends the value it was shown, so a save from a stale tab cannot
+                # overwrite a change made in another one. Compare and write share one flock.
+                if key == "MIX_ROLES":    # only compared: a saved text that no longer validates stays replaceable
+                    expected = body.get("expect")
+                    ok_exp = isinstance(expected, str)
+                else:
+                    ok_exp, expected = validator(body.get("expect"))
+                if not ok_exp:
+                    return self._json({"error": "invalid expected value for %s" % key}, 400)
+            elif key == "MIX_ROLES":      # one text holds every role: an unconditional save resets the others
+                return self._json({"error": "Reload the page"}, 400)
             if key == "MIX_ROLES":                      # server owns policy: a blocked, removed or unroutable id is refused
                 m = sys.modules.get("bob.models")
-                bad = m.role_save_refusals(coerced) if m is not None else []
+                bad = m.role_save_refusals(coerced, base=expected) if m is not None else []
                 if bad:
                     self._json({"error": "%s = %s: %s" % (m.role_label(bad[0][0]), bad[0][1], bad[0][2])}, 400)
                     return
-            # config.py holds no filesystem access of its own (see its module comment) --
-            # read-modify-write config.json right here, the SAME shape as every other
-            # app-owned write in this handler (load, mutate, _save_json), then apply the
-            # new value immediately so it's live in this process before the response goes
-            # out (config.apply_overrides repoints the plain LIVE_WINDOW/TERM_RENDERER/
-            # MAX_TERMS/TERMINAL globals and refreshes the TERM_APP/TERM_ALLOW os.environ
-            # mirror -- see that function's docstring).
             if key == "PENDING_CLEAN" and coerced == "safe":
                 ok, err = _local_caller(self)
                 if not ok:
                     return self._json({"error": "safe delete can only be enabled from this machine"}, 403)
-            if "expect" in body:
-                # Compare-and-set: Setup and Help sends the value it previewed, so an
-                # Undo in one tab cannot overwrite a change made in another tab. The
-                # compare and the write share one flock (store._update_json), so two
-                # concurrent tabs cannot both pass the compare.
-                ok_exp, expected = validator(body.get("expect"))
-                if not ok_exp:
-                    return self._json({"error": "invalid expected value for %s" % key}, 400)
-                outcome = {}
+            # The new value is live in this process before the response goes out (config.apply_overrides repoints
+            # the plain LIVE_WINDOW/TERM_RENDERER/MAX_TERMS/TERMINAL globals and the TERM_APP/TERM_ALLOW mirror).
+            outcome = {}
 
-                def _cas(overrides):
+            def _set(overrides):
+                if "expect" in body:
                     config.apply_overrides(overrides)
                     current = config.get(key, overrides)
                     if current != expected:
                         outcome["current"] = current
                         return False
-                    overrides[key] = coerced
-                    outcome["overrides"] = overrides
-                    return True
+                overrides[key] = coerced
+                config.apply_overrides(overrides)
+                outcome["value"] = config.get(key, overrides)
 
-                _update_json(config.CONFIG_FILE, _cas)
-                if "overrides" not in outcome:
-                    current = outcome.get("current")
-                    if key == "NOTIFY_CMD" and (self._readonly() or not _local_caller(self)[0]):
-                        current = []
-                    return self._json({"error": "changed", "key": key, "current": current}, 409)
-                config.apply_overrides(outcome["overrides"])
-                self._json({"ok": True, "key": key,
-                            "value": config.get(key, outcome["overrides"]),
-                            "restart": key in config.RESTART_REQUIRED})
-                return
-            overrides = _load_json(config.CONFIG_FILE, {})
-            overrides[key] = coerced
-            _save_json(config.CONFIG_FILE, overrides)
-            config.apply_overrides(overrides)
-            self._json({"ok": True, "key": key, "value": config.get(key, overrides),
+            try:
+                tunnel.update_config(_set, apply=True)
+            except ValueError:
+                return self._json(_CFG_UNREADABLE, 500)
+            if "value" not in outcome:
+                current = outcome.get("current")
+                if key == "NOTIFY_CMD" and (self._readonly() or not _local_caller(self)[0]):
+                    current = []
+                return self._json({"error": "changed", "key": key, "current": current}, 409)
+            self._json({"ok": True, "key": key, "value": outcome["value"],
                         "restart": key in config.RESTART_REQUIRED})
             return
         if p.path == "/api/tunnel":
@@ -1525,19 +1517,10 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._json({"error": "invalid value for %s" % key}, 400)
                 return
-            overrides = _load_json(config.CONFIG_FILE, {})
-            overrides[key] = coerced
-            _save_json(config.CONFIG_FILE, overrides)
-            # config.json can now hold a credential (TUNNEL_USER/TUNNEL_PASS) -- lock it to
-            # owner-only read/write the moment that becomes true. Applied unconditionally on
-            # every write through this route, not just USER/PASS ones, so a URL-only edit
-            # re-asserts the same tight mode instead of silently leaving it at whatever a
-            # PREVIOUS credential write set (a mode can only be tightened here, never loosened
-            # by this route). Best-effort: a chmod failure must not lose the write itself.
             try:
-                os.chmod(config.CONFIG_FILE, 0o600)
-            except OSError:
-                pass
+                overrides = tunnel.update_config(lambda o: o.update({key: coerced}), private=True)
+            except ValueError:
+                return self._json(_CFG_UNREADABLE, 500)
             # Never echo the credential back in the response -- only TUNNEL_URL (not
             # sensitive) is safe to confirm this way; USER/PASS get "ok": true and nothing
             # else (the client already knows what it just sent).
@@ -1567,6 +1550,11 @@ class Handler(BaseHTTPRequestHandler):
             port = self.server.server_address[1]   # the port THIS server actually bound
             generated = False
             gen_user = gen_pass = None
+            if action != "stop":
+                try:
+                    tunnel.update_config(lambda _d: False)      # creds are about to be saved: refuse a file Bob can't read
+                except ValueError:
+                    return self._json(_CFG_UNREADABLE, 500)
             if action == "start":
                 gen_user, gen_pass, generated = tunnel.ensure_creds()
                 tunnel.start(port, config.BIND_HOST)
@@ -2045,6 +2033,9 @@ def run(host="127.0.0.1", port=8790, open_browser=True, service=False):
     srv = bind(host, port, strict=service, wait=SVC_WAIT, grace=SVC_GRACE)
     actual = srv.server_address[1]
     publish_endpoint(actual)
+    mm = sys.modules.get("bob.models")      # absent from the bundle; importing it starts no thread
+    if mm is not None:
+        mm.start_background()
     start_worker()
     sweep_sending(time.time())
     tn = sys.modules.get("bob.term_notes")

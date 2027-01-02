@@ -1120,7 +1120,7 @@ class ApiErrorRollupTests(unittest.TestCase):
         # a 429 is never counted, and no message text outlives the classification
         self.assertFalse(any(r['status'] == 429 for r in out))
         for r in out:
-            self.assertEqual({'t', 'model', 'status', 'cls'}, set(r))
+            self.assertEqual({'t', 'model', 'status', 'cls', 'sid'}, set(r))
 
     def test_later_success_clears_prior_error(self):
         projects, _ = self._sweep_ready()

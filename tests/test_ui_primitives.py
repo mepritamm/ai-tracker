@@ -857,6 +857,18 @@ class UiCssTests(unittest.TestCase):
                         missing.append(".ui-%s[data-%s=%s]" % (name, key, value))
         self.assertEqual(missing, [])
 
+    def test_a_disabled_button_has_its_own_look(self):                                      # screens 2, N4
+        css = _strip_comments(self.css)
+        rule = re.search(r"([^{}]*\.ui-btn:disabled[^{}]*)\{([^}]*)\}", css)
+        self.assertIsNotNone(rule, "ui.css has no :disabled rule for the button")
+        for sel in (".ui-btn:disabled", ".ui-button:disabled", ".ui-btn[data-kind]:disabled", ".ui-button[data-kind]:disabled"):
+            self.assertIn(sel, [s.strip() for s in rule.group(1).split(",")])
+        for prop in ("background", "border", "color", "cursor"):
+            self.assertRegex(rule.group(2), r"(?m)^\s*%s\s*:" % prop)
+        # equal specificity: it must come after every kind, hover and pressed rule
+        self.assertGreater(rule.start(), max(m.start() for m in re.finditer(r"\.ui-btn(\[[^\]]*\])?(:hover)?\s*[,{]", css)
+                                             if "svg" not in css[m.start():m.end()]))
+
     def test_every_ui_class_has_a_builder(self):
         # Structural/internal classes named by the design (S3 modal/toast/tooltip
         # hosts) are parts of a builder, not builders of their own.

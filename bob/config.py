@@ -196,13 +196,6 @@ def model_health():
     return env("MODEL_HEALTH", "") != "0"
 
 
-def model_auto_apply():
-    """Auto-apply (heal + upgrade of role models within their own source, with Revert) is ON by
-    default. config.json > BOB_MODEL_AUTO_APPLY > on; the switch is read at call time (every
-    model-sources wake) and is config.json-overridable, unlike MODEL_CATALOG_DIR/MODEL_HEALTH."""
-    return MODEL_AUTO_APPLY
-
-
 def model_proxy_autocycle():
     """Automatic proxy restart (P4) is ON by default: when the api-error rollup shows ≥2 no_healthy
     errors within 10 minutes for an explicit model_name while a mix wrapper's proxy is stale or down,
@@ -360,8 +353,7 @@ EDITABLE = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
             "TERM_APP", "TERM_ALLOW", "PORT", "HOST", "ICON_STYLE", "ICON_SCALE",
             "TERM_IDLE_TTL_MIN", "SNAPSHOT_TTL_MIN", "BOARD_INITIAL", "BOARD_PAGE",
             "GATEWAY", "OPENROUTER_LAUNCHER", "OPENROUTER_SLOTS_FILE", "HEADER_LINE",
-            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "EXPLAIN_WRAPPER", "EXPLAIN_MODEL", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW",
-            "MODEL_AUTO_APPLY")
+            "PENDING_INTERVAL", "PENDING_CLEAN", "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", "EXPLAIN_WRAPPER", "EXPLAIN_MODEL", "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL", "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW")
 
 # Typed-in secrets: written by POST /api/config's separate branch (local callers only), NEVER published by
 # GET /api/config and never in EDITABLE (see the exception beside AUTH).
@@ -522,7 +514,6 @@ VALIDATORS = {
     "ICON_SCALE":    _v_int(75, 200),
     "PENDING_INTERVAL": _v_interval,        # "90d" / "2w" / "3m" (m = month) / "off"; read per tick
     "PENDING_CLEAN": _v_enum(("off", "dry-run", "safe")),
-    "MODEL_AUTO_APPLY": _v_bool,  # heal/upgrade role picks within their own source, with Revert; read per wake
     "UI_VIEW":       _v_enum(("cr", "classic")),  # which view the page opens in; baked into the page at build
 }
 
@@ -739,15 +730,6 @@ def resolve_ui_view(overrides):
     return v if v in ("cr", "classic") else "cr"
 
 
-def resolve_model_auto_apply(overrides):
-    """Auto-apply role-model heal/upgrade (within each role's own source, with Revert) is ON by
-    default. config.json > env BOB_MODEL_AUTO_APPLY > True; a non-bool is ignored."""
-    v = overrides.get("MODEL_AUTO_APPLY")
-    if isinstance(v, bool):
-        return v
-    return env("MODEL_AUTO_APPLY", "") != "0"
-
-
 def resolve_pending_interval(overrides):
     """config.json > env BOB_PENDING_INTERVAL (through _v_interval) > "90d"."""
     for raw in (overrides.get("PENDING_INTERVAL"), env("PENDING_INTERVAL")):
@@ -920,7 +902,6 @@ _RESOLVERS = {
     "PENDING_INTERVAL": resolve_pending_interval,
     "PENDING_CLEAN": resolve_pending_clean,
     "UI_VIEW": resolve_ui_view,
-    "MODEL_AUTO_APPLY": resolve_model_auto_apply,
 }
 
 # The seven keys that ALSO exist as a plain, freely-reassignable module attribute (see the
@@ -931,7 +912,7 @@ _PLAIN_ATTR_KEYS = ("LIVE_WINDOW", "TERM_RENDERER", "MAX_TERMS", "TERMINAL",
                     "GATEWAY", "OPENROUTER_LAUNCHER",
                     "OPENROUTER_SLOTS_FILE", "HEADER_LINE", "PENDING_INTERVAL", "PENDING_CLEAN",
                     "TERM_THEME", "MIX_WRAPPER", "MIX_MODELS", "MIX_ROLES", *EXPLAIN_KEYS, "BYPASS_PERMISSIONS", "EXTERNAL_TERMINAL",
-                    "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW", "MODEL_AUTO_APPLY")
+                    "NOTIFY_CMD", "NOTIFY_MIN_TURN", "UI_VIEW")
 
 # Seeded here from env/default ONLY (an explicit `{}`, never a file read) -- this module has
 # no filesystem access of its own (see the big comment above), so at its own import time
@@ -963,7 +944,6 @@ EXTERNAL_TERMINAL = resolve_external_terminal({})
 NOTIFY_CMD = resolve_notify_cmd({})
 NOTIFY_MIN_TURN = resolve_notify_min_turn({})
 UI_VIEW = resolve_ui_view({})
-MODEL_AUTO_APPLY = resolve_model_auto_apply({})
 
 
 def apply_overrides(overrides):

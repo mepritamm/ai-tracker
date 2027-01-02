@@ -189,17 +189,22 @@ class TestForegroundParity(unittest.TestCase):
             rows = term_vt.upgrade_candidates(light=True)
         self.assertEqual((rows[0]['session'], rows[0]['version'], rows[0]['pid']), ('actual', 'v1', 500))
 
+    @staticmethod
+    def _identity():
+        return mock.patch.object(term_vt, '_identity_read', return_value=[
+            {'pid': 501, 'pgid': 500, 'tty': 't', 'sid': 'A', 'proc_start': 'start'}])
+
     def test_stop_for_upgrade_sweeps_wrapper_child_tools(self):
         pt = term_vt.Pty(tid='pane', pid=500, fd=7, screen=term_vt.Screen())
         def killpg(pg, sig):
             pt.done = True
         with mock.patch.object(term_vt, 'PTYS', {'pane': pt}), \
              mock.patch.object(term_vt, '_reap'), mock.patch.object(term_vt, '_refresh_fg'), \
-             mock.patch.object(term_vt, '_claude_in_pgid', return_value=501), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=500), self._identity(), \
              mock.patch.object(term_vt, '_agent_kids', return_value=[(600, 'start')]) as kids, \
              mock.patch.object(term_vt, '_agent_sweep') as sweep, \
              mock.patch.object(term_vt.os, 'killpg', side_effect=killpg) as kill:
-            term_vt.stop_for_upgrade('pane', 'A', 500)
+            term_vt.stop_for_upgrade('pane', 'A', 500, 501, 'start')
         kids.assert_called_once_with(501)
         kill.assert_called_once_with(500, term_vt.signal.SIGTERM)
         sweep.assert_called_once_with([(600, 'start')], 500)
@@ -211,12 +216,11 @@ class TestForegroundParity(unittest.TestCase):
             pt.done = True
         with mock.patch.object(term_vt, 'PTYS', {'pane': pt}), \
              mock.patch.object(term_vt, '_reap'), mock.patch.object(term_vt, '_refresh_fg'), \
-             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=500), \
-             mock.patch.object(term_vt.subprocess, 'run', side_effect=[result('bash'), result('501')]), \
+             mock.patch.object(term_vt.os, 'tcgetpgrp', return_value=500), self._identity(), \
              mock.patch.object(term_vt, '_agent_kids', return_value=[]) as kids, \
              mock.patch.object(term_vt, '_agent_sweep', return_value=0), \
              mock.patch.object(term_vt.os, 'killpg', side_effect=killpg):
-            term_vt.stop_for_upgrade('pane', 'A', 500)
+            term_vt.stop_for_upgrade('pane', 'A', 500, 501, 'start')
         kids.assert_called_once_with(501)
 
     def test_kill_probe_serialised_with_close(self):

@@ -6,6 +6,7 @@ Trust model (conventions rule 6): the request names a wrapper (matched exactly a
 goes INSIDE argv as `env [-u VAR]... [VAR=id]... <wrapper> ...`, so one argv shape works for a command typed into a
 folder shell, a dedicated pty and an external-terminal script. Catalog membership is a UI constraint, not an allowlist:
 ID_RE is the argv safety and the OpenRouter workspace guardrail is the org policy."""
+import contextlib
 import collections, hashlib, hmac, http.client, json, os, re, shlex, shutil, signal, socket, stat, sys, threading, time, uuid
 
 from . import accounts, config, gateway, store, update, util
@@ -46,7 +47,7 @@ TIER_UNCLASSIFIED_IN_EVERY_TIER = False
 # removed-model refusal. Tests of the older fail-open behaviour set it False.
 KEY_LISTING_REQUIRED = True
 REMOVED = "removed from your OpenRouter key"
-DEFAULT_OFF_KEY = "wrapper default is not on your OpenRouter key \u2014 pick a model"
+DEFAULT_OFF_KEY = "wrapper default is not on your OpenRouter key"
 RESUME_PICK_HINT = " \u2014 choose one in Resume on… \u2192 Models"
 LOADING = "your OpenRouter key's model list isn't loaded yet"
 
@@ -73,6 +74,21 @@ def tier_of(mid, or_tiers=None):
     if or_tiers is None:
         or_tiers = accounts.openrouter_tiers()
     return or_tiers.get(mid)
+
+
+def _alias_of(entry, mid):
+    """The wrapper's own alias record named `mid`, or None."""
+    return next((a for a in (entry or {}).get("aliases") or () if a.get("name") == mid), None)
+
+
+def _route_id(entry, mid):
+    """The real model behind `mid` on `entry`: an alias's upstream, else `mid` itself."""
+    return (_alias_of(entry, mid) or {}).get("upstream") or mid
+
+
+def tier_on(entry, mid, or_tiers=None):
+    """`tier_of` what `mid` really routes to on `entry` -- an alias's own name says nothing about its tier."""
+    return tier_of(_route_id(entry, mid), or_tiers)
 
 
 def friendly_name(mid):
@@ -184,10 +200,11 @@ def user_models():
     return out
 
 
-def role_defaults():
-    """{role: id} from config.MIX_ROLES; an unknown role or a bad id is dropped, `role=` (blank) means the wrapper's own."""
+def role_defaults(text=None):
+    """{role: id} from config.MIX_ROLES (or a MIX_ROLES `text`); an unknown role or a bad id is dropped, `role=` (blank)
+    means the wrapper's own."""
     out = {}
-    for l in _lines(config.MIX_ROLES):
+    for l in _lines(config.MIX_ROLES if text is None else text):
         role, _eq, mid = l.partition("=")
         role, mid = role.strip(), mid.strip()
         if role in ROLE_IDS and (not mid or ID_RE.match(mid)):
@@ -195,10 +212,10 @@ def role_defaults():
     return out
 
 
-def blocked_new_roles(text):
+def blocked_new_roles(text, base=None):
     """[(role, id, reason)] for ids in a MIX_ROLES save `text` that are blocked now AND differ from the saved value for that
     role (a default that became blocked after it was saved stays editable around). Grammar is config._v_mix_roles's job."""
-    saved = role_defaults()
+    saved = role_defaults(base)
     cat = {c["id"]: c for c in catalog(_cached())}
     out = []
     for l in _lines(text):                       # a save IS the user mapping a model: never refused for its tier
@@ -210,20 +227,23 @@ def blocked_new_roles(text):
     return out
 
 
-def role_save_refusals(text):
+def role_save_refusals(text, base=None):
     """[(role, id, reason)] a MIX_ROLES save must refuse (server.py returns 400): the blocked/pending ids
     `blocked_new_roles` finds, plus an id the health rollup marks removed or unroutable. A wrong-tier or off-wrapper
-    mapping still saves — decision 8 heals it with a banner + Revert — only a model that is gone or provably
-    unroutable is refused at the save."""
-    out = list(blocked_new_roles(text))
+    mapping still saves — a launch takes a fallback for it — only a model that is gone or provably
+    unroutable is refused at the save. `base` is the MIX_ROLES text a save was made from: only the roles whose id
+    differs from it are judged, so one bad saved role doesn't block the others. Without it every role is judged."""
+    out = list(blocked_new_roles(text, base))
+    kept = {} if base is None else role_defaults(base)
     seen = {(r, m) for r, m, _ in out}
-    flat = _id_health_map({c["id"]: c for c in catalog(_cached())})
+    dw = default_wrapper(_cached())          # judged on the default wrapper, which is what these roles launch
+    health = model_health({c["id"]: c for c in catalog(_cached())})
     for l in _lines(text):
         role, _eq, mid = l.partition("=")
         role, mid = role.strip(), mid.strip()
-        if role not in ROLE_IDS or not mid or (role, mid) in seen:
+        if role not in ROLE_IDS or not mid or (role, mid) in seen or kept.get(role) == mid:
             continue
-        h = flat.get(mid) or {}
+        h = health.get((dw, mid)) or {}
         if h.get("state") == "removed":
             out.append((role, mid, "removed from your key"))
         elif h.get("state") == "unroutable":
@@ -266,7 +286,7 @@ def catalog(wrappers=None):
                 add(up, "wrapper:" + (w.get("name") or ""))
     for m in user_models():
         add(m, "user")
-    listed, known = _listing()
+    listed, known, complete = _listing()
     for m in sorted(listed):
         add(m, "key")
     with _BLOCKED_LOCK:
@@ -277,7 +297,7 @@ def catalog(wrappers=None):
         e["blocked"], e["blocked_reason"], e["pending"] = False, "", False
         if e["provider"] != gateway.OPENROUTER:
             continue                                 # Anthropic ids are never blocked
-        if known and mid not in listed:
+        if complete and mid not in listed:
             e["blocked"], e["blocked_reason"] = True, REMOVED + " (not in its model list)"
         elif mid in seen_blocked:
             e["blocked"] = True
@@ -291,13 +311,14 @@ _BLOCKED_SEEN, _BLOCKED_LOCK = {}, threading.Lock()   # id -> epoch of a guardra
 
 
 def _listing():
-    """(set of ids the key lists, known). Unknown (cold, no key, failed) means NOTHING is judged blocked."""
+    """(set of ids the key lists, known, complete). Unknown (cold, no key, failed) means NOTHING is judged blocked, and
+    only a complete listing (fresh, not truncated) judges an unlisted id removed."""
     try:
         from . import accounts
-        ids, known = accounts.openrouter_listed()
+        ids, known, complete = accounts.openrouter_listed()
     except Exception:
-        return set(), False
-    return set(ids), known
+        return set(), False, False
+    return set(ids), known, complete
 
 
 def _alias_state(a, cmap):
@@ -309,9 +330,10 @@ def _alias_state(a, cmap):
     up = a.get("upstream") or ""
     c = cmap.get(up) if up else None
     if not c:
-        if _listing()[1]:
+        _ids, known, complete = _listing()
+        if complete:
             return "blocked"
-        return "pending" if KEY_LISTING_REQUIRED else "ok"
+        return "pending" if KEY_LISTING_REQUIRED and not known else "ok"
     if c.get("blocked"):
         return "blocked"
     return "pending" if c.get("pending") else "ok"
@@ -334,6 +356,8 @@ def route_source(entry, mid):
         a = next((x for x in entry.get("aliases") or () if x.get("name") == mid), None)
         if a is not None:
             return a.get("route")
+        if "/" in mid and not mid.startswith("anthropic/"):
+            return "openrouter"
     ca = entry.get("catch_all")
     return ca.get("route") if ca else None
 
@@ -351,12 +375,16 @@ _MODEL_HEALTH_MEMO = [None, None]                            # (key, {(wrapper, 
 
 
 class Resolved(object):
-    """What `resolve_roles` decided: effective ids per role, one row per role, whether a saved
-    unroutable pick still blocks, and the launch notices for healed/broken roles."""
-    __slots__ = ("roles", "rows", "blocking", "notices")
+    """What `resolve_roles` decided: effective ids per role, one row per role, and whether one has no healthy model."""
+    __slots__ = ("roles", "rows", "blocking")
 
-    def __init__(self, roles, rows, blocking, notices):
-        self.roles, self.rows, self.blocking, self.notices = roles, rows, blocking, notices
+    def __init__(self, roles, rows, blocking):
+        self.roles, self.rows, self.blocking = roles, rows, blocking
+
+
+class Argv(list):
+    """A resume argv carrying its one-run fallback notices to whoever starts it."""
+    notices = ()
 
 
 def _apierr_rollup():
@@ -366,12 +394,26 @@ def _apierr_rollup():
         rows, max_t = usage_acc.api_errors(int(time.time()) - 24 * 3600)
     except Exception:
         return {}, 0.0
-    out = {}
+    out, seen = {}, {}
     for r in rows or ():
         m = r.get("model")
-        if isinstance(m, str) and m:
-            out.setdefault(m, []).append(r)
+        if not (isinstance(m, str) and m):
+            continue
+        key = (m, r.get("cls"), r.get("status"), r.get("t"))
+        kept = seen.get(key)
+        if kept is None:                    # the same line copied into another transcript is one error
+            kept = seen[key] = dict(r, sids=[])
+            out.setdefault(m, []).append(kept)
+        if r.get("sid"):
+            kept["sids"].append(r["sid"])
     return out, max_t
+
+
+def _row_wrapper(row, sessions):
+    """The one wrapper an error row belongs to: the launch record of the session that hit it (the earliest-recorded
+    one when copies of the line sit in several transcripts); "" without a record, so it counts for none."""
+    recs = [sessions[s] for s in row.get("sids") or () if isinstance(sessions.get(s), dict)]
+    return (min(recs, key=lambda r: r.get("at") or 0).get("wrapper") or "") if recs else ""
 
 
 def _mix_mtime():
@@ -385,70 +427,81 @@ def _health_key(cmap):
     fp = "|".join("%s:%s:%s" % (mid, c.get("blocked"), c.get("pending")) for mid, c in sorted(cmap.items()))
     with _SCAN_LOCK:
         sig = _SCAN.get("sig")
-    return (sig, fp, _mix_mtime())
+    return (sig, fp, _mix_mtime(), _listing()[1:])      # known/complete decide "removed" for an id outside the catalog
 
 
 def model_health(cmap=None):
     """{(wrapper, id): {state, cls, at, via, bad}} for every wrapper x id the seam may be asked about. States: ok |
-    removed | unroutable | proxy_stale | suspect | pending. Inputs: the catalog (removed / listing-pending), mix.json
-    Test `probes`, the `usage_acc` 24 h error rollup, and `_BLOCKED_SEEN` (already folded into `cmap`'s blocked). `bad`
-    counts recent not_found/guardrail/permission + no_healthy/not_aliased/conn_refused signals so a fallback can skip
-    a candidate with even one. Memoised on the scan signature, the catalog fingerprint and mix.json's mtime (apierr
-    changes wake the model-sources thread and move max_t, which the rollup read reflects each call)."""
+    removed | unroutable | proxy_stale | suspect | pending. Inputs: the catalog (removed / listing-pending, judged on
+    what an alias routes to), mix.json Test `probes`, the `usage_acc` 24 h error rollup (each row counted only for the
+    wrapper its session was launched on), each mix proxy's status and fresh live check, and `_BLOCKED_SEEN` (folded
+    into `cmap`'s blocked). `bad` counts model errors (not_found/guardrail/permission + failed probes) only: a
+    proxy-side error is never one. The memo is keyed on everything above."""
     if not config.model_health():
         return {}
     if cmap is None:
         cmap = {c["id"]: c for c in catalog(_cached())}
     rollup, _max_t = _apierr_rollup()
-    key = (_health_key(cmap), _max_t)
+    wrappers = [plain_entry()] + _cached()
+    proxies = {w["path"]: proxy_status(w) or {} for w in wrappers if w.get("kind") == "mix"}
+    checks = {w["path"]: _peek_check(w, proxies[w["path"]]) or {} for w in wrappers if w["path"] in proxies}
+    now = time.time()
+    rows = tuple(sorted((m, str(r.get("cls")), str(r.get("status")), r.get("t") or 0, tuple(sorted(r.get("sids") or ())))
+                        for m, rs in rollup.items() for r in rs))
+    live = tuple((path, ps.get("running"), ps.get("started_at"), ps.get("aliases_pending"), checks[path].get("state"),
+                  tuple(sorted(checks[path].get("ids") or ()))) for path, ps in sorted(proxies.items()))
+    # `suspect` expires by the clock alone, so the minute counts only while a no_healthy row can still decide it
+    aging = any(c == "no_healthy" and now - t < 600 for _m, c, _s, t, _i in rows)
+    key = (_health_key(cmap), rows, live, int(now // 60) if aging else None)
     if _MODEL_HEALTH_MEMO[0] == key:
         return _MODEL_HEALTH_MEMO[1]
     d = store._load_json(config.MIX_FILE, {}) or {}
     probes = d.get("probes") if isinstance(d.get("probes"), dict) else {}
-    now = time.time()
+    sessions = _sessions()
     out = {}
-    for w in [plain_entry()] + _cached():
+    for w in wrappers:
         path = w["path"]
         ids = set(a["name"] for a in w.get("aliases") or ())
         ids |= set(v for v in (w.get("role_defaults") or {}).values() if v)
         ids |= set(v for v in role_defaults().values() if v)
         ids |= set(rollup.keys())
         for mid in ids:
-            out[(path, mid)] = _health_state(path, mid, w, cmap, probes, rollup, now)
+            mine = [r for r in rollup.get(mid) or () if _row_wrapper(r, sessions) == path]
+            out[(path, mid)] = _health_state(path, mid, w, cmap, probes, mine, now,
+                                             proxies.get(path) or {}, checks.get(path) or {})
     _MODEL_HEALTH_MEMO[0] = key
     _MODEL_HEALTH_MEMO[1] = out
     return out
 
 
-def _health_state(path, mid, w, cmap, probes, rollup, now):
-    c = cmap.get(mid)
-    if c and c.get("pending"):
+def _health_state(path, mid, w, cmap, probes, rows, now, ps, check):
+    """One wrapper x id verdict from that wrapper's own error `rows`, proxy status `ps` and fresh live `check`."""
+    alias = _alias_of(w, mid)
+    routed = _alias_state(alias, cmap) if alias else "ok"
+    c = cmap.get(_route_id(w, mid))
+    if routed == "pending" or (c and c.get("pending")):
         return {"state": "pending", "cls": None, "at": 0, "via": "listing", "bad": 0}
-    if c and c.get("blocked"):
+    unlisted = c is None and alias is None and "/" in mid and _listing()[2]      # not on the key, from any source
+    if routed == "blocked" or (c and c.get("blocked")) or unlisted:
         return {"state": "removed", "cls": None, "at": 0, "via": "catalog", "bad": 0}
-    rows = [r for r in (rollup.get(mid) or ()) if isinstance(r, dict)]
     wp = probes.get(path) if isinstance(probes.get(path), dict) else {}
     probe_bad = 1 if isinstance(wp.get(mid), dict) and wp.get(mid).get("cls") in _HR_BAD else 0
-    bad_rows = [r for r in rows if r.get("cls") in (_HR_BAD + _HR_NEUTRAL)]
-    bad = len(bad_rows) + probe_bad
-    cls = at = None
-    via = None
+    model_rows = [r for r in rows if r.get("cls") in _HR_BAD]          # proxy-side errors are not the model's
+    bad = len(model_rows) + probe_bad
+    cls = at = via = None
     if probe_bad:
         cls, at, via = wp[mid].get("cls"), wp[mid].get("at") or 0, "probe"
-    for r in rows:
-        if r.get("cls") in _HR_BAD:
-            cls, at, via = r.get("cls"), r.get("t") or 0, "apierr"
-    if not bad:
-        return {"state": "ok", "cls": None, "at": 0, "via": None, "bad": 0}
-    n_bad = len([r for r in rows if r.get("cls") in _HR_BAD]) + probe_bad
-    if n_bad >= 2:
+    for r in model_rows:
+        cls, at, via = r.get("cls"), r.get("t") or 0, "apierr"
+    if bad >= 2:
         return {"state": "unroutable", "cls": cls or "not_found", "at": at or 0, "via": via or "apierr", "bad": bad}
-    n_nh = len([r for r in rows if r.get("cls") == "no_healthy" and (now - (r.get("t") or 0)) < 600])
-    ps = proxy_status(w) or {}
-    if n_nh >= 2 and ps.get("running") and not ps.get("aliases_pending"):
-        return {"state": "suspect", "cls": "no_healthy", "at": at or 0, "via": "apierr", "bad": bad}
-    if any(r.get("cls") in _HR_NEUTRAL for r in rows) and (not ps.get("running") or ps.get("aliases_pending")):
-        return {"state": "proxy_stale", "cls": cls or "no_healthy", "at": at or 0, "via": "apierr", "bad": bad}
+    # a stale proxy is what a FRESH live listing of this proxy start shows, never what an old error said
+    if (check.get("state") == "ok" and not ps.get("aliases_pending") and alias is not None
+            and mid not in (check.get("ids") or ())):
+        return {"state": "proxy_stale", "cls": None, "at": check.get("at") or 0, "via": "proxy", "bad": bad}
+    nh = [r for r in rows if r.get("cls") == "no_healthy" and (now - (r.get("t") or 0)) < 600]
+    if len(nh) >= 2 and ps.get("running") and not ps.get("aliases_pending"):
+        return {"state": "suspect", "cls": "no_healthy", "at": nh[-1].get("t") or 0, "via": "apierr", "bad": bad}
     return {"state": "ok", "cls": cls, "at": at or 0, "via": via, "bad": bad}
 
 
@@ -457,41 +510,61 @@ def _is_healthy(h):
     return (not h) or (h.get("state") not in ("removed", "unroutable", "proxy_stale", "suspect") and h.get("bad", 0) == 0)
 
 
-_H_SEVERITY = {"ok": 0, "pending": 1, "suspect": 2, "proxy_stale": 3, "unroutable": 4, "removed": 5}
+_FAILING = ("removed", "unroutable", "proxy_stale")          # a pick in one of these states gets a one-run fallback
 
 
-def _id_health_map(cmap):
-    """{id: {state, via, cls}} folded from model_health's (wrapper, id) map, worst state wins — the flat verdict the
-    SPA annotates catalog rows and role options with, free of any wrapper context."""
-    out = {}
-    for (_w, mid), h in model_health(cmap).items():
-        cur = out.get(mid)
-        if cur is None or _H_SEVERITY.get(h.get("state"), 0) > _H_SEVERITY.get(cur.get("state"), 0):
-            out[mid] = {"state": h.get("state") or "ok", "via": h.get("via"), "cls": h.get("cls"), "at": h.get("at") or 0}
-    return out
+def _explicit_name(entry, mid):
+    return mid in {a["name"] for a in entry.get("aliases") or ()}
 
 
-def fallback_for(entry, role, bad_id, cmap, health=None):
-    """The same-tier, same-source replacement for `bad_id` on `entry`, or None. Same tier means the role's tier (for the
-    Supervisor, whose tier is unset, the current id's tier), never the bad id's tier re-read. Candidates, in order: the
-    user's other mapping for the role, the wrapper's own healthy default, then the cheapest healthy servable id of that
-    source (OpenRouter: in-price, score breaking ties; Claude: the catalog `latest[tier]`)."""
+def _state_on(entry, mid, cmap, health):
+    """`mid`'s health on `entry`: the rollup's verdict, else (an id it wasn't asked about, or the rollup is off) what the
+    catalog and aliases alone say."""
+    h = health.get((entry["path"], mid))
+    if h:
+        return h
+    ps = proxy_status(entry) or {} if entry.get("kind") == "mix" else {}
+    return _health_state(entry["path"], mid, entry, cmap, {}, [], time.time(), ps, {})
+
+
+def _missing_live(entry, mid, live):
+    """True when a fresh live list of `entry`'s proxy lacks the explicit model_name `mid` (no aliases pending)."""
+    if not (entry.get("kind") == "mix" and live and live.get("state") == "ok" and _explicit_name(entry, mid)
+            and mid not in (live.get("ids") or ())):
+        return False
+    ps = proxy_status(entry)
+    return bool(ps) and not ps.get("aliases_pending")
+
+
+def fallback_for(entry, role, bad_id, cmap, health=None, live=None):
+    """The same-tier, same-source replacement for `bad_id` on `entry`, or None -- always None when its source is unknown.
+    Same tier means the role's tier (for the Supervisor, whose tier is unset, the current id's tier), never the bad id's
+    tier re-read. D10: an OpenRouter model of no known tier may be replaced by another of no known tier, only when no
+    candidate of the wanted tier exists; any other failing model needs a known tier. Candidates, in order: the
+    user's other mapping for the role, the wrapper's own value, then for Claude the catalog's gateway id of the tier, its
+    other ids of the tier and the latest one; for OpenRouter the cheapest (in-price) servable id of the tier. Each must be
+    servable, healthy, and present in a fresh live list when it is an explicit model_name."""
     if health is None:
         health = model_health(cmap)
     src = route_source(entry, bad_id)
-    want_tier = ROLE_TIER.get(role) if ROLE_TIER.get(role) is not None else tier_of(bad_id)
+    if src is None:                              # the recipient can't be shown to stay the same
+        return None
+    bad_tier = tier_on(entry, bad_id)
+    want_tier = ROLE_TIER.get(role) or bad_tier
+    tiers = ([want_tier] if want_tier else []) + ([None] if src == "openrouter" and bad_tier is None else [])
+    return next((c for c in (_fallback_in(entry, role, bad_id, src, t, cmap, health, live) for t in tiers) if c), None)
+
+
+def _fallback_in(entry, role, bad_id, src, want_tier, cmap, health, live):
+    """`fallback_for`'s candidates whose tier is exactly `want_tier` (None: no known tier)."""
+    served = set(_servable(entry, cmap))
 
     def ok(cand):
-        if not cand or not ID_RE.match(cand) or cand == bad_id:
+        if not cand or not ID_RE.match(cand) or cand == bad_id or cand not in served:
             return False
-        if route_source(entry, cand) != src:
+        if route_source(entry, cand) != src or tier_on(entry, cand) != want_tier:
             return False
-        ct = tier_of(cand)
-        if want_tier and ct is not None and ct != want_tier:
-            return False
-        if not _is_healthy(health.get((entry["path"], cand))):
-            return False
-        return True
+        return _is_healthy(_state_on(entry, cand, cmap, health)) and not _missing_live(entry, cand, live)
 
     for cand in current_mapping().get(role, ()):
         if ok(cand):
@@ -501,14 +574,9 @@ def fallback_for(entry, role, bad_id, cmap, health=None):
         return own
     if src == "claude":
         cat = cli_catalog() or {}
-        latest = cat.get("latest") or {}
-        if want_tier and ok(latest.get(want_tier)):
-            return latest[want_tier]
-        for t in TIERS:
-            cand = latest.get(t)
-            if cand and ok(cand):
-                return cand
-        return None
+        gw, latest = cat.get("gateway") or {}, cat.get("latest") or {}
+        order = [gw.get(want_tier)] + [r.get("id") for r in cat.get("rows") or ()] + [latest.get(want_tier)]
+        return next((cand for cand in order if ok(cand)), None)
     try:
         from . import accounts
         prices = accounts.openrouter_prices()
@@ -525,77 +593,122 @@ def fallback_for(entry, role, bad_id, cmap, health=None):
     return best[1] if best else None
 
 
-def _explicit_name(entry, mid):
-    return mid in {a["name"] for a in entry.get("aliases") or ()}
+_CLS_WORDS = {"not_found": "404", "permission": "403", "guardrail": "guardrail block"}
 
 
-def resolve_roles(entry, roles, *, saved=False, cmap=None, live=None):
-    """Resolve `roles` (a pick may be blank = the wrapper's own default) to effective ids, one row per role, and the
-    launch notices for healed roles. `saved` (a session record) still blocks on unroutable; a broken role without a
-    same-source fallback refuses. `live` is a proxy `_check` result (ok ids) — an explicit model_name missing from a
-    fresh ok set is proxy_stale and takes its fallback with a notice, never a block. Returns Resolved."""
+def _why(entry, mid, h, cmap):
+    """The one sentence for a model's state, used by cards, options and notices."""
+    state = h.get("state")
+    if state == "removed":
+        c = cmap.get(_route_id(entry, mid)) or {}
+        return c["blocked_reason"] if "guardrail" in (c.get("blocked_reason") or "") else "removed from your key"
+    if state == "unroutable":
+        last = " (last %s)" % time.strftime("%H:%M", time.localtime(h["at"])) if h.get("at") else ""
+        return "unroutable \u2014 %d\u00d7 %s in the last 24 h on %s%s" % (
+            h.get("bad") or 0, _CLS_WORDS.get(h.get("cls"), h.get("cls") or "error"), entry.get("name") or "claude", last)
+    if state == "proxy_stale":
+        return "missing from %s's proxy" % (entry.get("name") or "the wrapper")
+    if state == "suspect":
+        return "suspect \u2014 repeated no-healthy-deployment errors"
+    return ""
+
+
+def role_verdict(entry, role, mid, cmap, health, live=None):
+    """THE verdict on `mid` in `role` on `entry`: {state, cls, at, via, tier, tier_ok, pinned, reason, fallback, offer}.
+    `fallback` (shown as `offer`) is set only for a failing state. A wrong tier is never failing: a saved cross-tier pick
+    stands (D1); an unsaved one is refused by resolve_pick."""
+    h = _state_on(entry, mid, cmap, health)
+    if _missing_live(entry, mid, live):
+        h = dict(h, state="proxy_stale", cls=None, at=live.get("at") or 0, via="proxy")
+    tier = tier_on(entry, mid)
+    fallback = fallback_for(entry, role, mid, cmap, health, live) if h["state"] in _FAILING else None
+    return {"state": h["state"], "cls": h.get("cls"), "at": h.get("at") or 0, "via": h.get("via"), "tier": tier,
+            "tier_ok": tier is None or ROLE_TIER.get(role) in (None, tier), "pinned": _pinned(role, mid),
+            "reason": _why(entry, mid, h, cmap), "fallback": fallback, "offer": fallback}
+
+
+def resolve_roles(entry, roles, *, cmap=None, live=None):
+    """Resolve `roles` (a pick may be blank = the wrapper's own value) to effective ids, one row per role. A failing one
+    takes `role_verdict`'s fallback for this run; with none, `blocking` is set and that row's `reason` says why. Nothing
+    is saved. `live` is a proxy `_check` result. Returns Resolved."""
     if cmap is None:
         cmap = {c["id"]: c for c in catalog(_cached())}
     health = model_health(cmap)
-    ps = proxy_status(entry) if entry.get("kind") == "mix" else None
-    out, rows, notices = {}, [], []
+    out, rows = {}, []
     blocking = False
     for role in (roles or {}):
         if role not in entry.get("pickable", ()):
             continue
         picked = (roles or {}).get(role)
         picked = picked if isinstance(picked, str) else ""
-        own = (entry.get("role_defaults") or {}).get(role)
-        if not picked:                                          # blank role: the auto-applied id is the new default
-            auto = _auto_roles().get(entry.get("path") or "", {}).get(role)
-            if auto and ID_RE.match(auto):
-                own = auto
-        target = picked or own or ""
+        target = picked or (entry.get("role_defaults") or {}).get(role) or ""
         if not target:
-            rows.append({"picked": "", "effective": "", "source": route_source(entry, ""), "tier": None,
-                         "tier_ok": True, "state": None, "reason": "", "fallback": None, "heal": None, "choices": []})
+            rows.append({"role": role, "target": "", "picked": "", "effective": "", "source": route_source(entry, ""),
+                         "tier": None, "tier_ok": True, "state": None, "reason": "", "why": "", "fallback": None,
+                         "heal": None, "heal_tier_unknown": False, "choices": []})
             continue
-        h = health.get((entry["path"], target)) or {"state": "ok", "cls": None, "at": 0, "via": None, "bad": 0}
-        state, cls, at, via = h["state"], h.get("cls"), h.get("at") or 0, h.get("via")
+        v = role_verdict(entry, role, target, cmap, health, live)
         src = route_source(entry, target)
-        tier = tier_of(target)
-        tier_ok = tier is None or ROLE_TIER.get(role) in (None, tier)
-        # live proxy verdict: only an explicit model_name missing from a fresh ok set, while the aliases aren't pending.
-        if (entry.get("kind") == "mix" and live and live.get("state") == "ok" and ps
-                and not ps.get("aliases_pending") and _explicit_name(entry, target)
-                and target not in (live.get("ids") or ())):
-            state, cls, at, via = "proxy_stale", None, live.get("at") or 0, "proxy"
-        fallback = None
-        effective = target
-        reason = ""
-        if state in ("unroutable", "proxy_stale", "removed"):
-            fallback = fallback_for(entry, role, target, cmap, health)
+        fallback, reason, effective = v["fallback"], "", target
+        if v["state"] in _FAILING:
             if fallback:
-                if saved:
-                    blocking = True
-                    reason = "%s = %s is %s" % (role_label(role), target,
-                                                "removed from your key" if state == "removed" else state)
-                else:
-                    effective, reason = fallback, ""
-                    notices.append("%s: %s is %s; using %s." % (role_label(role), target, state, fallback))
+                effective = fallback
             else:
-                if saved:
-                    blocking = True
-                    reason = "%s = %s is %s and no same-source fallback exists" % (role_label(role), target, state)
-                else:
-                    blocking = True
-                    reason = "%s = %s is %s; no healthy %s fallback on this wrapper" % (
-                        role_label(role), target, state, src or "same-source")
-        elif not tier_ok and tier is not None:
-            fallback = fallback_for(entry, role, target, cmap, health)
-            if fallback and not saved:
-                effective, notices = fallback, notices + ["%s: %s is a %s model; using %s." % (
-                    role_label(role), target, TIER_LABEL[tier], fallback)]
+                blocking = True
+                reason = "%s = %s is %s; no healthy %s fallback on this wrapper" % (
+                    role_label(role), target, v["reason"], src or "same-source")
         out[role] = effective
-        rows.append({"picked": picked, "effective": effective, "source": src, "tier": tier, "tier_ok": tier_ok,
-                     "state": state, "cls": cls, "at": at, "via": via, "reason": reason, "fallback": fallback,
-                     "heal": fallback if effective != target else None, "choices": []})
-    return Resolved(out, rows, blocking, notices)
+        rows.append({"role": role, "target": target, "picked": picked, "effective": effective, "source": src,
+                     "tier": v["tier"], "tier_ok": v["tier_ok"], "state": v["state"], "cls": v["cls"], "at": v["at"],
+                     "via": v["via"], "reason": reason, "why": v["reason"], "fallback": fallback,
+                     "heal": fallback if effective != target else None,
+                     "heal_tier_unknown": effective != target and tier_on(entry, effective) is None, "choices": []})
+    return Resolved(out, rows, blocking)
+
+
+class Pick(object):
+    """One launch or resume: `intended` is what the user picked (what a record keeps), `effective` the env overrides this
+    run passes, `notices` one dict per role that runs on a fallback."""
+    __slots__ = ("entry", "intended", "effective", "notices")
+
+    def __init__(self, entry, intended, effective, notices):
+        self.entry, self.intended, self.effective, self.notices = entry, intended, effective, notices
+
+
+def _notice(entry, role, picked, used, reason, saved_in):
+    return {"wrapper": entry["path"], "role": role, "label": role_label(role), "picked": picked, "used": used,
+            "reason": reason, "saved_in": saved_in}
+
+
+def _resolve_run(entry, intended, *, cmap=None, live=None, blanks=True):
+    """`resolve_roles` for one run: `intended` plus, with `blanks`, every other pickable role on the wrapper's own value."""
+    ask = {r: "" for r in entry.get("pickable") or ()} if blanks else {}
+    ask.update(intended)
+    return resolve_roles(entry, ask, cmap=cmap, live=live)
+
+
+TIER_UNKNOWN = "; the tier of both models is unknown"
+
+
+def _pick_for(entry, intended, *, cmap=None, live=None, resume=False, blanks=True):
+    """The one-run resolver behind every launch and resume. With `blanks`, a role left blank is judged on the wrapper's
+    own value and gets an override only when a fallback differs from it. Raises ModelError when a role has no healthy
+    model: then nothing is started."""
+    own = entry.get("role_defaults") or {}
+    res = _resolve_run(entry, intended, cmap=cmap, live=live, blanks=blanks)
+    if res.blocking:
+        first = next(r for r in res.rows if r["reason"])
+        raise ModelError(first["reason"] + (RESUME_PICK_HINT if resume else ""))
+    effective = {r: m for r, m in res.roles.items() if m and (intended.get(r) or m != own.get(r))}
+    saved = role_defaults()
+    notices = []
+    for row in res.rows:
+        role, picked = row["role"], row["picked"]
+        if row["heal"]:
+            where = ("wrapper" if not picked else "session" if resume else "bob" if saved.get(role) == picked else None)
+            why = row["why"] + (TIER_UNKNOWN if row["heal_tier_unknown"] else "")
+            notices.append(_notice(entry, role, row["target"], row["heal"], why, where))
+    return Pick(entry, dict(intended), effective, notices)
 
 
 # ---------------------------------------------------------------- live proxy check (P2; decision 9, E5)
@@ -675,7 +788,7 @@ def proxy_check_start(entry):
     return rec is not None and rec.get("state") == "running"
 
 
-def _peek_check(entry):
+def _peek_check(entry, ps=None):
     """The cached check result without starting one (read-only): valid only when fresher than 60 s and the same proxy
     start. Used by `api_models()` and `respawn_cmd`, which must never kick off a loopback call."""
     if entry is None or entry.get("kind") != "mix":
@@ -684,7 +797,7 @@ def _peek_check(entry):
         rec = _PROXY_CHECK.get(entry["path"])
     if not rec or rec.get("state") == "running":
         return None
-    ps = proxy_status(entry) or {}
+    ps = (proxy_status(entry) if ps is None else ps) or {}
     if rec.get("started_at") == ps.get("started_at") and (time.time() - rec.get("at", 0)) < 60:
         return _proxy_public(rec)
     return None
@@ -810,8 +923,10 @@ def record_session(sid, wrapper, roles, cwd="", parent=""):
 def save_session_roles(sid, wrapper, roles):
     """Replace `sid`'s record with the user's resume-time picks (wrapper + roles), keeping its `cwd`/`parent`/`at`
     and stamping `repicked`. Unlike `record_session` (first-write-wins, which `_propagate_mix` relies on), this is the
-    deliberate re-pick: the one write a resume makes to an existing record. Validates exactly like a launch pick."""
-    entry, clean = validate(wrapper, roles, resume=True)
+    deliberate re-pick: the one write a resume makes to an existing record. Validates exactly like a launch pick and
+    stores the pick itself, never a fallback."""
+    pick = resolve_pick(wrapper, roles, resume=True)
+    entry, clean = pick.entry, pick.intended
     now = int(time.time())
 
     def mut(d):
@@ -889,58 +1004,24 @@ def _resume_roles(entry, rec):
     return _rec_roles(rec) if rec and rec.get("wrapper") == entry["path"] else {}
 
 
-def _resume_argv(sid, entry, rec):
-    roles = _resume_roles(entry, rec)
-    bad = unpicked_blocked_defaults(entry, roles)
-    if bad:
-        role, label = next(iter(bad.items()))
-        raise ModelError("%s: %s%s" % (role_label(role), label, RESUME_PICK_HINT))
-    live = proxy_check_result(entry, wait=2.0) if entry["kind"] == "mix" else None
-    res = resolve_roles(entry, roles, saved=True, live=live)
-    if res.blocking:
-        row = next((r for r in res.rows if r.get("reason")), None)
-        if row and row.get("fallback"):
-            raise ModelError("%s — use %s instead%s" % (row["reason"], row["fallback"], RESUME_PICK_HINT))
-        raise ModelError("%s%s" % ((row["reason"] if row else "no healthy model for this session"), RESUME_PICK_HINT))
-    roles = res.roles
+def _resume_argv(sid, entry, rec, preview=False):
+    """The resume argv for `sid` on `entry` (an Argv: `.notices`). `preview` (a shown command or a plan) reads only the
+    cached proxy check, so it starts none."""
+    live = proxy_check_result(entry, wait=0.0 if preview else 2.0) if entry["kind"] == "mix" else None
+    pick = _pick_for(entry, _resume_roles(entry, rec), live=live, resume=True)
+    roles = pick.effective
     path, kind = entry["path"], entry["kind"]
     if kind == "plain":
-        argv = (env_prefix(roles, "plain", plain=True) if roles else []) + [PLAIN, "--resume", sid]
+        recorded = bool(rec) and rec.get("wrapper") == PLAIN      # the launch unset the routing vars: so does the resume
+        argv = (env_prefix(roles, "plain", plain=True) if roles or recorded else []) + [PLAIN, "--resume", sid]
     elif kind == "or-lib" and path == gateway.or_launcher()[0] and not roles:
         argv = gateway.wrap_launcher(path) + ["--resume", sid]
     else:
         argv = env_prefix(roles, kind, auto_model=_auto_model(entry)) + [path, "--resume", sid]
     own, settings = _settings_args(entry)
-    return gateway.add_session_flags(argv, kind != "plain", own, settings=settings)
-
-
-def resume_argv_for(sid):
-    """Resume a picker record with its saved roles, preserving the legacy direct-call contract."""
-    rec = mix_record(sid)
-    if rec is None:
-        return None
-    clean = _rec_roles(rec)
-    wrapper = rec["wrapper"]
-    if wrapper != PLAIN and _read_wrapper(wrapper) is None and not os.path.exists(wrapper):
-        raise ModelError("wrapper %s is missing; Recreate it in Config → Models" % wrapper, recreate=wrapper)
-    entry = wrapper_entry(wrapper)
-    if entry is None:
-        raise ModelError("%s is no longer a recognised Claude wrapper" % wrapper)
-    bad = unpicked_blocked_defaults(entry, clean)
-    if bad:
-        role, label = next(iter(bad.items()))
-        raise ModelError("%s: %s%s" % (role_label(role), label, RESUME_PICK_HINT))
-    live = proxy_check_result(entry, wait=2.0) if entry["kind"] == "mix" else None
-    res = resolve_roles(entry, clean, saved=True, live=live)
-    if res.blocking:
-        row = next((r for r in res.rows if r.get("reason")), None)
-        if row and row.get("fallback"):
-            raise ModelError("%s — use %s instead%s" % (row["reason"], row["fallback"], RESUME_PICK_HINT))
-        raise ModelError("%s%s" % ((row["reason"] if row else "no healthy model for this session"), RESUME_PICK_HINT))
-    clean = res.roles
-    argv = env_prefix(clean, entry["kind"], plain=wrapper == PLAIN, auto_model=_auto_model(entry)) + [wrapper, "--resume", sid]
-    own, settings = _settings_args(entry)
-    return gateway.add_session_flags(argv, entry["kind"] != "plain", own, settings=settings)
+    out = Argv(gateway.add_session_flags(argv, kind != "plain", own, settings=settings))
+    out.notices = pick.notices
+    return out
 
 
 # ---------------------------------------------------------------- wrappers: scan and classify
@@ -1252,7 +1333,7 @@ def _servable(entry, cmap):
 
 
 def _default_states(entry, cmap):
-    """{role: (state, label)} for every pickable role of a mix wrapper with its own default, state in
+    """{role: (state, route)} for every pickable role of a mix wrapper with its own default, state in
     {"ok", "blocked", "pending"}: a blank role launches on that default. Non-mix -> {}."""
     out = {}
     if entry.get("kind") != "mix":
@@ -1265,39 +1346,33 @@ def _default_states(entry, cmap):
         a, c = aliases.get(own), cmap.get(own)
         if a is not None:
             state = _alias_state(a, cmap)
-            up = a.get("upstream") or "an unknown model"
-            label = "%s (%s \u2192 %s)" % (DEFAULT_OFF_KEY, own, up)
+            route = "%s \u2192 %s" % (own, a.get("upstream") or "an unknown model")
         else:
             state = "blocked" if c and c.get("blocked") else "pending" if c and c.get("pending") else "ok"
-            label = "%s (%s)" % (DEFAULT_OFF_KEY, own)
-        out[role] = (state, label)
+            route = own
+        out[role] = (state, route)
     return out
+
+
+def _off_key_label(route, to):
+    """What a blank role whose own default is off the key does: runs on `to`, or can't run (`to` None). The
+    outcome comes first: a narrow select cuts the end off."""
+    return "%s \u2014 the %s (%s)" % ("%s is used for this run" % to if to else "pick a model", DEFAULT_OFF_KEY, route)
 
 
 def blocked_defaults(entry, cmap):
     """{role: label} of a mix wrapper's pickable roles whose OWN default (used when the role is left blank) routes to an
     OpenRouter model the key no longer lists. A pending (listing not loaded) default is the current mapping: allowed."""
-    return {r: label for r, (state, label) in _default_states(entry, cmap).items() if state == "blocked"}
-
-
-def unpicked_blocked_defaults(entry, roles, cmap=None):
-    """THE effective-defaults check (launch, re-pick save, every resume): {role: label} of `entry`'s roles left blank in
-    `roles` whose own wrapper default routes to a model the key no longer lists. Pending (listing cold) is allowed."""
-    if entry.get("kind") != "mix":
+    off = {r: route for r, (state, route) in _default_states(entry, cmap).items() if state == "blocked"}
+    if not off:
         return {}
-    if cmap is None:
-        cmap = {c["id"]: c for c in catalog(_cached())}
-    return {r: label for r, label in blocked_defaults(entry, cmap).items() if not (roles or {}).get(r)}
+    rows = _resolve_run(entry, {}, cmap=cmap, live=proxy_check_result(entry, wait=0.0)).rows
+    heal = {r["role"]: r["heal"] for r in rows}
+    return {r: _off_key_label(route, heal.get(r)) for r, route in off.items()}
 
 
 def _servable_tiers(entry, cmap, or_tiers):
-    aliases = {a["name"]: a for a in entry.get("aliases", ())}
-    out = {}
-    for mid in _servable(entry, cmap):
-        alias = aliases.get(mid)
-        out[mid] = (tier_of(mid, or_tiers) if not alias or mid.startswith("claude-")
-                    else tier_of(alias.get("upstream", ""), or_tiers))
-    return out
+    return {mid: tier_on(entry, mid, or_tiers) for mid in _servable(entry, cmap)}
 
 
 def _servable_by_role(entry, servable, tiers, pinned=None):
@@ -1317,7 +1392,15 @@ def _servable_by_role(entry, servable, tiers, pinned=None):
 
 
 def validate(wrapper, roles, check_defaults=True, *, resume=False, live=None):
-    """Validate a scanned wrapper and roles; resume skips only the new-launch saved-key requirement."""
+    """`resolve_pick` for callers that only need (entry, the ids this run passes)."""
+    pick = resolve_pick(wrapper, roles, check_defaults=check_defaults, resume=resume, live=live)
+    return pick.entry, pick.effective
+
+
+def resolve_pick(wrapper, roles, *, resume=False, live=None, check_defaults=True):
+    """Check a scanned wrapper and role picks, then resolve this run's models (`Pick`). A pick that is removed,
+    unroutable or missing from the live proxy falls back for this run; resume skips only the new-launch saved-key
+    requirement; `check_defaults` also judges the roles left blank."""
     if not isinstance(wrapper, str):
         raise ModelError("a wrapper is required")
     if roles is None:
@@ -1348,12 +1431,11 @@ def validate(wrapper, roles, check_defaults=True, *, resume=False, live=None):
         if role not in entry["pickable"]:
             raise ModelError("%s cannot pick the %s role" % (entry["name"], role_label(role)))
         c = cat.get(mid)
-        if c and c.get("blocked"):
-            raise ModelError("%s is blocked: %s" % (mid, c["blocked_reason"]))
         alias = next((a for a in entry["aliases"] if a["name"] == mid), None)
         st = _alias_state(alias, cat) if alias and entry["kind"] == "mix" else "ok"
-        if st == "blocked":
-            raise ModelError("%s routes to %s, which was %s" % (mid, alias.get("upstream") or "an unknown model", REMOVED))
+        if (c and c.get("blocked")) or st == "blocked":
+            clean[role] = mid                      # failing, not wrong: resolved to a one-run fallback below
+            continue
         if (c and c.get("pending")) or st == "pending":
             if mapping is None:
                 mapping = current_mapping(_cached() + [entry])
@@ -1366,24 +1448,14 @@ def validate(wrapper, roles, check_defaults=True, *, resume=False, live=None):
             raise ModelError("%s is not in %s's proxy — Sync models in Config → Models" % (mid, entry["name"]))
         if not ok:
             raise ModelError("%s is not available on %s" % (mid, entry["name"]))
-        classified = mid if not alias or mid.startswith("claude-") else alias.get("upstream", "")
-        reason = _tier_mismatch(role, tier_of(classified))
+        reason = _tier_mismatch(role, tier_on(entry, mid))
         if reason:
             if mapping is None:                  # only computed on a mismatch: the common launch stays one read
                 mapping = current_mapping(_cached() + [entry])
             if not _pinned(role, mid, mapping):  # the user's existing mapping always stands
                 raise ModelError("%s is %s" % (mid, reason))
         clean[role] = mid
-    if check_defaults:
-        for role, label in unpicked_blocked_defaults(entry, clean, cat).items():
-            raise ModelError("%s: %s" % (role_label(role), label))
-    if clean:
-        res = resolve_roles(entry, clean, saved=False, cmap=cat, live=live)
-        if res.blocking:
-            first = next((r for r in res.rows if r.get("reason")), None)
-            raise ModelError(first["reason"] if first else "no healthy model for this pick")
-        clean = res.roles
-    return entry, clean
+    return _pick_for(entry, clean, cmap=cat, live=live, resume=resume, blanks=check_defaults)
 
 
 _LIVE_PORT_LOCK = threading.Lock()
@@ -1662,7 +1734,7 @@ def _wl_drain():
     _wl_worker()
 
 
-def _resume_from_info(sid, info, rec, gateway_path=None):
+def _resume_from_info(sid, info, rec, gateway_path=None, preview=False):
     if gateway_path is not None:
         if not isinstance(gateway_path, str):
             raise ModelError("resume_gateway_path must be a string")
@@ -1689,10 +1761,10 @@ def _resume_from_info(sid, info, rec, gateway_path=None):
     entry = wrapper_entry(path)
     if entry is None:
         raise ModelError("%s is no longer a recognised Claude wrapper" % path)
-    return _resume_argv(sid, entry, rec)
+    return _resume_argv(sid, entry, rec, preview)
 
 
-def resume_plan(sid, model=None, choice=None, gateway_path=None):
+def resume_plan(sid, model=None, choice=None, gateway_path=None, preview=False):
     rec = mix_record(sid)
     if choice is not None:
         if not isinstance(choice, str):
@@ -1701,7 +1773,7 @@ def resume_plan(sid, model=None, choice=None, gateway_path=None):
         info = _wrapper_info(entry, "chosen", "exact", "Selected for this resume.")
     else:
         info = wrapper_for(sid, model)
-    return _resume_from_info(sid, info, rec, gateway_path=gateway_path), info
+    return _resume_from_info(sid, info, rec, gateway_path=gateway_path, preview=preview), info
 
 
 def repick_kind(info):
@@ -1725,10 +1797,13 @@ def repick_kind(info):
 
 
 def resume_defaults(info, sid):
-    """{"default_blocked": {role: label}, "defaults_pending": bool} for resuming `sid` on the resolved wrapper `info`:
-    the roles the resume would leave on the wrapper's own default (record roles count only when the record names this
-    wrapper) — exactly what _resume_argv refuses on. Mix wrappers only; anything else is empty. Never raises."""
-    out = {"default_blocked": {}, "defaults_pending": False}
+    """{"default_blocked": {role: label}, "defaults_pending": bool, "default_fallbacks": {role: {from, to, tier_unknown}}}
+    for resuming `sid` on the resolved wrapper `info`: the roles the resume would leave on the wrapper's own default
+    (record roles count only when the record names this wrapper) — the ones _resume_argv runs on a fallback, and that
+    fallback as the resume's own resolver picks it (`to` None: there is none). When there is one to ask about, the
+    record's own failing picks are listed too, each with its `why`. Mix wrappers only; anything else is empty. Never
+    raises."""
+    out = {"default_blocked": {}, "defaults_pending": False, "default_fallbacks": {}}
     if not info or info.get("error") or info.get("silent_gateway") or info.get("kind") != "mix":
         return out
     entry = wrapper_entry(info.get("path") or "")
@@ -1740,17 +1815,22 @@ def resume_defaults(info, sid):
         return out
     cmap = {c["id"]: c for c in catalog(_cached())}
     st = _default_states(entry, cmap)
-    out["default_blocked"] = {r: label for r, (state, label) in st.items() if state == "blocked" and not roles.get(r)}
+    off = {r: route for r, (state, route) in st.items() if state == "blocked" and not roles.get(r)}
     out["defaults_pending"] = any(state == "pending" and not roles.get(r) for r, (state, _l) in st.items())
+    if off:
+        rows = _resolve_run(entry, roles, cmap=cmap, live=proxy_check_result(entry, wait=0.0)).rows
+        out["default_fallbacks"] = {r["role"]: dict({"from": r["target"], "to": r["heal"], "tier_unknown": r["heal_tier_unknown"]},
+                                                    **({"why": r["why"]} if r["picked"] else {}))
+                                    for r in rows if r["role"] in off or (r["picked"] and (r["heal"] or r["reason"]))}
+        out["default_blocked"] = {r: _off_key_label(route, (out["default_fallbacks"].get(r) or {}).get("to"))
+                                  for r, route in off.items()}
     return out
 
 
 def _default_launch():
-    """(wrapper, roles, notices) from config.MIX_WRAPPER/MIX_ROLES for a launch that named neither, else
-    (None, None, []). PLAIN with no roles is today's launcher. A configured default the wrapper cannot serve is
-    dropped with a notice, never fatal; a blocked/removed default takes its same-source fallback with a notice, and
-    refuses when no fallback exists; a servable role whose id is unhealthy takes its same-source fallback with a
-    notice; a broken role with no fallback refuses, naming it."""
+    """(wrapper, picks, notices) from config.MIX_WRAPPER/MIX_ROLES for a launch that named neither, else
+    (None, None, []). PLAIN with no roles is today's launcher. The picks are returned unresolved (launch_argv resolves
+    them once); one the wrapper cannot serve at all is dropped with a notice, never fatal."""
     wrapper = default_wrapper(_cached())
     if not wrapper:
         return None, None, []
@@ -1764,29 +1844,23 @@ def _default_launch():
         return None, None, []                     # no key: today's launcher
     cmap = {c["id"]: c for c in catalog(_cached())}
     names = {a["name"] for a in entry.get("aliases") or ()}
-    kept = {}
-    extra_notices = []
+    kept, notices = {}, []
     for role, mid in picks.items():
-        if not mid:
+        if not mid or role not in (entry.get("pickable") or ()):
             continue
         c = cmap.get(mid)
         alias = next((a for a in entry.get("aliases") or () if a["name"] == mid), None)
         st = _alias_state(alias, cmap) if alias and entry["kind"] == "mix" else "ok"
         if (c and c.get("blocked")) or st == "blocked":
-            kept[role] = mid                     # removed/alias-blocked: resolve_roles heals it with a notice (or blocks)
+            kept[role] = mid                     # removed/alias-blocked: resolved to a fallback (or refused)
             continue
         if (c and c.get("pending")) or st == "pending":
             c = dict(c, pending=False) if c else c   # a pending pick still launches while the listing loads
         if not _serves(entry["kind"], names, mid, c):
-            extra_notices.append("%s: %s is not servable on this wrapper; using the wrapper default." % (role_label(role), mid))
+            notices.append(_notice(entry, role, mid, "", "not served by this wrapper; using its own model", "bob"))
             continue
         kept[role] = mid
-    live = proxy_check_result(entry, wait=2.0) if entry["kind"] == "mix" else None
-    res = resolve_roles(entry, kept, saved=False, live=live)
-    if res.blocking:
-        first = next((r for r in res.rows if r.get("reason")), None)
-        raise ModelError(first["reason"] if first else "no healthy model for the configured defaults")
-    return wrapper, res.roles, res.notices + extra_notices
+    return wrapper, kept, notices
 
 
 def launch_argv(body):
@@ -1805,15 +1879,16 @@ def launch_argv(body):
         raise ModelError("a wrapper is required to pick roles")
     lev = wrapper_entry(wrapper) if isinstance(wrapper, str) else None
     live = proxy_check_result(lev, wait=2.0) if (lev and lev["kind"] == "mix") else None
-    entry, clean = validate(wrapper, roles, live=live)
+    pick = resolve_pick(wrapper, roles, live=live)
+    entry = pick.entry
     sid = str(uuid.uuid4())
     own, settings = _settings_args(entry)
     argv = gateway.add_session_flags(
-        env_prefix(clean, entry["kind"], plain=entry["kind"] == "plain", auto_model=_auto_model(entry)) + [entry["path"], "--session-id", sid],
-        entry["kind"] != "plain", own, settings=settings)
-    mix = {"wrapper": entry["path"], "roles": clean, "sid": sid}
-    if notices:
-        mix["notices"] = notices
+        env_prefix(pick.effective, entry["kind"], plain=entry["kind"] == "plain", auto_model=_auto_model(entry))
+        + [entry["path"], "--session-id", sid], entry["kind"] != "plain", own, settings=settings)
+    mix = {"wrapper": entry["path"], "roles": pick.intended, "sid": sid}      # the record keeps the pick
+    if notices or pick.notices:
+        mix["notices"] = notices + pick.notices
     return argv, sid, mix
 
 
@@ -1837,11 +1912,18 @@ def _synced():
     return d if isinstance(d, dict) else {}
 
 
+def _drop_bak(records):
+    """Forget what an old scan recorded for a wrapper's `.ai-tracker.bak` copy, and nothing else."""
+    for key in [k for k in records if k.endswith(".ai-tracker.bak")]:
+        del records[key]
+
+
 def _record_auto(path, state, error=""):
     def mut(d):
         a = d.setdefault("auto_sync", {})
         if not isinstance(a, dict):
             a = d["auto_sync"] = {}
+        _drop_bak(a)
         a[path] = {"state": state, "at": int(time.time()), "error": error}
     store._update_json(config.MIX_FILE, mut)
 
@@ -1870,6 +1952,7 @@ def auto_sync_one(path, reason, cycle=False):
         sy = d.setdefault("synced", {})
         if not isinstance(sy, dict):
             sy = d["synced"] = {}
+        _drop_bak(sy)
         sy[path] = {"listing": lh, "aliases": ah}
     store._update_json(config.MIX_FILE, mut)
     _record_auto(path, "ok")
@@ -2176,11 +2259,11 @@ def respawn_cmd(entry, short, cwd):
     if (not isinstance(short, str) or not re.fullmatch(r"[0-9a-f]{4,64}", short)
             or not isinstance(cwd, str) or not os.path.isabs(cwd)):
         return ""
-    live = proxy_check_result(entry, wait=0.0)
-    res = resolve_roles(entry, {r: "" for r in entry.get("pickable", ())}, saved=False, live=live)
-    if res.blocking:
+    try:
+        pick = _pick_for(entry, {}, live=proxy_check_result(entry, wait=0.0))
+    except ModelError:
         return ""
-    return "cd " + shlex.quote(cwd) + " && " + shlex.join(env_prefix(res.roles, entry["kind"]) + [entry["path"], "respawn", short])
+    return "cd " + shlex.quote(cwd) + " && " + shlex.join(env_prefix(pick.effective, entry["kind"]) + [entry["path"], "respawn", short])
 
 
 def _proxy_call(port, method, path, master, body=None, timeout=TEST_ID_S):
@@ -2220,7 +2303,7 @@ def _test_rows(entry, served=None):
     cat = catalog(_cached())
     cmap = {c["id"]: c for c in cat}
     ids = list(_servable(entry, cmap)) + [c["id"] for c in cat if c.get("blocked") and entry["kind"] != "plain"]
-    listed, known = _listing()
+    listed, known, _complete = _listing()
     names = {a["name"] for a in entry.get("aliases") or ()}
     rows = []
     for i in dict.fromkeys(ids):
@@ -2456,6 +2539,7 @@ def start_wrapper_test(body):
 # ---------------------------------------------------------------- one proxy start at a time (H3b)
 GATE_CAP, GATE_POLL = 90.0, 0.5
 _GATES, _GATES_LOCK = {}, threading.Lock()
+_RESERVED = {}       # wrapper file (_gate_key) -> the token of the restart/start/cycle that owns it; guarded by _GATES_LOCK
 
 
 def _port_ready(port):
@@ -2468,7 +2552,7 @@ def _port_ready(port):
 
 
 # ---------------------------------------------------------------- proxy status and restart (key change, manual button)
-_RESTART, _RESTART_LOCK, _RESTART_THREAD = {}, threading.Lock(), None   # path -> {state, detail, at}; one job at a time
+_RESTART, _RESTART_LOCK, _RESTART_THREAD = {}, threading.Lock(), None   # path -> {state, start, detail, at}; one job at a time
 
 
 def stamp_key_change():
@@ -2523,17 +2607,20 @@ def _read_pid(p):
         return None
 
 
-def restart_proxy(path):
+def restart_proxy(path, *, reservation=None):
     """Restart a scanned mix wrapper's LiteLLM proxy with Bob's key. SIGTERM (then, after 10 s, SIGKILL) goes ONLY to
     the pid in <config_dir>/litellm.pid, and only after lsof (the sole listener on the wrapper's port) and ps (this
     user's, command has `litellm`) agree it is that proxy; otherwise ModelError naming `<wrapper> --stop`. The wrapper's
-    own code then starts the new proxy (`env -u OPENROUTER_API_KEY OR_KEY_CMD=... <wrapper> --version`). -> {state, detail}."""
-    from . import update
+    own code then starts the new proxy (`env -u OPENROUTER_API_KEY OR_KEY_CMD=... <wrapper> --version`). -> {state, detail}.
+    The wrapper is reserved for the whole restart (`reservation`: the caller already holds it)."""
     _mix_proxy_entry(path)                                     # an unscanned / non-mix path is refused outright
-    with _GATES_LOCK:                                          # one launch-or-restart of a wrapper at a time (the launch Gate)
-        lock = _GATES.setdefault(path, threading.Lock())
-    if not lock.acquire(timeout=GATE_CAP + 5):
-        raise ModelError("a launch or restart of %s is in progress; try again" % os.path.basename(path))
+    with _reserved(path, reservation) as token:
+        return _restart_reserved(path, token)
+
+
+def _restart_reserved(path, token):
+    from . import update
+    gate = spawn_gate(path, reservation=token)                 # after any launch already admitted
     try:
         e, pid = _restart_target(path)
         port, hint = e["port"], "stop it by hand with `%s --stop`" % path
@@ -2558,14 +2645,62 @@ def restart_proxy(path):
             break
         if _is_proxy_pid(pid) or _port_ready(port):
             return {"state": "error", "detail": "the old proxy did not stop or its port was taken; %s" % hint}
-        rc, _o, err = update._run([ENV_BIN] + gateway.or_key_env() + [path, "--version"], 150, env=_clean_env(), cwd=os.path.expanduser("~"))
-        if _port_ready(port):
-            return {"state": "ok", "detail": ""}
-        why = "timed out" if rc is None else "exit %s" % rc
-        return {"state": "error", "detail": "the proxy did not come back on port %d (%s); see %s" % (
-            port, why, os.path.join(e["config_dir"], "litellm.log"))}
+        return _run_launcher(e, "come back")
     finally:
-        lock.release()
+        if gate is not None:
+            gate.release()
+
+
+def _run_launcher(e, verb):
+    """`<wrapper> --version` with Bob's key: the wrapper's own code starts its proxy. -> {state, detail}."""
+    from . import update
+    path, port = e["path"], e["port"]
+    rc, _o, _err = update._run([ENV_BIN] + gateway.or_key_env() + [path, "--version"], 150, env=_clean_env(), cwd=os.path.expanduser("~"))
+    if _port_ready(port):
+        return {"state": "ok", "detail": ""}
+    why = "timed out" if rc is None else "exit %s" % rc
+    return {"state": "error", "detail": "the proxy did not %s on port %d (%s); see %s" % (
+        verb, port, why, os.path.join(e["config_dir"], "litellm.log"))}
+
+
+def _port_state(port):
+    """"free" only on proof (lsof exits 1 saying nothing, and a loopback connect fails), "occupied" when something
+    listens, else "unknown"."""
+    from . import update
+    rc, out, err = update._run(["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN", "-t"], 10)
+    ready = _port_ready(port)
+    if ready or (rc == 0 and (out or b"").strip()):
+        return "occupied"
+    if rc == 1 and not (out or b"").strip() and not (err or b"").strip():
+        return "free"
+    return "unknown"
+
+
+def _start_target(path):
+    """-> the entry a Start proxy needs, or ModelError. No side effect."""
+    e = _mix_proxy_entry(path)
+    if not gateway.or_key_env():
+        raise ModelError("save your OpenRouter key in Bob first (Config -> Server)")
+    return e
+
+
+def start_proxy(path, *, reservation=None):
+    """Start a STOPPED proxy by running the wrapper's own launcher, only when its port is proven free. Signals nothing.
+    -> {state, detail}."""
+    e = _start_target(path)
+    with _reserved(path, reservation) as token:
+        gate = spawn_gate(path, reservation=token)
+        try:
+            state = _port_state(e["port"])
+            if state != "free":
+                return {"state": "error", "detail": "port %d is %s; the proxy was not started" % (
+                    e["port"], "in use" if state == "occupied" else "in an unknown state")}
+            return _run_launcher(e, "start")
+        finally:
+            if gate is not None:
+                gate.release()
+
+
 
 
 def _is_proxy_pid(pid):
@@ -2595,33 +2730,52 @@ def _restart_target(path):
     return e, pid
 
 
-def _set_restart(path, state, detail=""):
+def _set_restart(path, state, detail="", start=False):
+    """`start`: the job starts a stopped proxy rather than restarting a running one."""
     with _RESTART_LOCK:
-        _RESTART[path] = {"state": state, "detail": detail, "at": int(time.time())}
+        _RESTART[path] = {"state": state, "start": bool(start), "detail": detail, "at": int(time.time())}
 
 
-def _restart_job(paths):
-    for p in paths:
+def _restart_job(paths, first=None, start=False):
+    """Each wrapper is reserved just before its turn (`first`: the token the request already claimed for paths[0])."""
+    for i, p in enumerate(paths):
+        token = first if i == 0 else None
         try:
-            out = restart_proxy(p)
-            _set_restart(p, out["state"], out["detail"])
+            if token is None:
+                token = reserve(p)
+            out = (start_proxy if start else restart_proxy)(p, reservation=token)
+            _set_restart(p, out["state"], out["detail"], start)
+        except ReservationBusy as e:
+            _set_restart(p, "busy", str(e), start)
         except ModelError as e:
-            _set_restart(p, "error", str(e))
+            _set_restart(p, "error", str(e), start)
         except Exception:
-            _set_restart(p, "error", "internal error")
+            _set_restart(p, "error", "internal error", start)
+        finally:
+            if token is not None:
+                unreserve(p, token)
 
 
-def start_proxy_restart(paths):
-    """Restart `paths` sequentially on ONE background thread (never in a request handler); -> their names."""
+def start_proxy_restart(paths, start=False):
+    """Restart (`start`: start a stopped) `paths` sequentially on ONE background thread (never in a request handler);
+    -> their names. The first wrapper is reserved here, so a busy one is refused before anything is queued."""
     global _RESTART_THREAD
-    entries = [_mix_proxy_entry(p) for p in paths]
+    entries = [(_start_target if start else _mix_proxy_entry)(p) for p in paths]
     with _RESTART_LOCK:
         if _RESTART_THREAD is not None and _RESTART_THREAD.is_alive():
             raise ModelError("a proxy restart is already running")
+        if not entries:
+            return []
+        first = reserve(entries[0]["path"])
         for e in entries:
-            _RESTART[e["path"]] = {"state": "restarting", "detail": "", "at": int(time.time())}
-        _RESTART_THREAD = threading.Thread(target=_restart_job, args=([e["path"] for e in entries],), daemon=True)
-        _RESTART_THREAD.start()
+            _RESTART[e["path"]] = {"state": "restarting", "start": bool(start), "detail": "", "at": int(time.time())}
+        try:
+            _RESTART_THREAD = threading.Thread(target=_restart_job, args=([e["path"] for e in entries], first, start),
+                                               daemon=True)
+            _RESTART_THREAD.start()
+        except RuntimeError:
+            unreserve(entries[0]["path"], first)
+            raise ModelError("could not start the proxy restart")
     return [e["name"] for e in entries]
 
 
@@ -2661,19 +2815,103 @@ class Gate:
             self.release()
 
 
-def spawn_gate(path):
-    """A Gate for a LiteLLM wrapper (blocks, bounded, behind an earlier launch of the same wrapper); None for plain
-    claude or a wrapper without a proxy. On timeout the launch proceeds ungated rather than hanging."""
+class ReservationBusy(ModelError):
+    """HTTP 409: this wrapper is reserved or another start of it holds its gate; nothing was started."""
+    status = 409
+
+
+BUSY_RESTARTING = "This wrapper's proxy is restarting; try again."
+BUSY_STARTING = "Another start of this wrapper is still running; try again."
+
+
+def _gate_key(path):
+    """One claim and one gate per real file, whichever scanned name (a symlink) a caller uses."""
+    return os.path.realpath(path)
+
+
+def reserve(path):
+    """Claim wrapper `path` for one restart, start or proxy cycle -> its token. ReservationBusy when claimed."""
+    key = _gate_key(path)
+    with _GATES_LOCK:
+        if key in _RESERVED:
+            raise ReservationBusy(BUSY_RESTARTING)
+        token = _RESERVED[key] = object()
+        return token
+
+
+def unreserve(path, token):
+    """Drop the claim, only if `token` still owns it (found by token: the file behind `path` may have moved since)."""
+    with _GATES_LOCK:
+        for key in [k for k, held in _RESERVED.items() if token is not None and held is token]:
+            del _RESERVED[key]
+
+
+@contextlib.contextmanager
+def _reserved(path, reservation):
+    """The caller's claim on `path`, or one made (and dropped) here."""
+    token = reservation if reservation is not None else reserve(path)
+    try:
+        yield token
+    finally:
+        if reservation is None:
+            unreserve(path, token)
+
+
+def _refuse_foreign(path, reservation):
+    with _GATES_LOCK:
+        held = _RESERVED.get(_gate_key(path))
+    if held is not None and held is not reservation:
+        raise ReservationBusy(BUSY_RESTARTING)
+
+
+def spawn_gate(path, *, reservation=None):
+    """The only way to get a Gate: one for a LiteLLM wrapper (blocks, bounded, behind an earlier launch of the same
+    wrapper), None for plain claude, or-lib or a wrapper without a proxy. ReservationBusy -- never a silent pass --
+    when another owner has reserved the wrapper (checked before and after the wait) or the wait times out."""
     if not isinstance(path, str) or path == PLAIN:
         return None
     entry = wrapper_entry(path)
-    if not entry or not entry["uses_litellm"]:
+    if not entry or not entry["uses_litellm"] or entry["kind"] == "or-lib":
         return None
+    _refuse_foreign(path, reservation)
     with _GATES_LOCK:
-        lock = _GATES.setdefault(path, threading.Lock())
+        lock = _GATES.setdefault(_gate_key(path), threading.Lock())
     if not lock.acquire(timeout=GATE_CAP + 5):
-        return None
+        raise ReservationBusy(BUSY_STARTING)
+    try:
+        _refuse_foreign(path, reservation)        # claimed while this launch waited
+    except ReservationBusy:
+        lock.release()
+        raise
     return Gate(lock, entry["port"])
+
+
+def _argv_program(argv):
+    """The program a final argv runs: past `/usr/bin/env` options and NAME=VALUE pairs."""
+    i = 0
+    if argv and os.path.basename(argv[0]) == "env":
+        i = 1
+        while i < len(argv):
+            if argv[i] in ("-u", "-C", "-P", "-S"):
+                i += 2
+            elif argv[i].startswith("-") or "=" in argv[i]:
+                i += 1
+            else:
+                break
+    return argv[i] if argv and i < len(argv) else ""
+
+
+def gate_argv(argv, *, reservation=None):
+    """The Gate for the FINAL argv about to be started or typed: its program's real path against the scanned LiteLLM
+    wrappers (then the file itself, for a cold scan). None for anything else."""
+    prog = _argv_program(argv)
+    if prog and not os.path.isabs(prog):
+        prog = shutil.which(prog) or ""
+    if not prog:
+        return None
+    real = os.path.realpath(prog)
+    path = next((w["path"] for w in _cached() if w.get("uses_litellm") and os.path.realpath(w["path"]) == real), prog)
+    return spawn_gate(path, reservation=reservation)
 
 
 def live_count(path):
@@ -3466,6 +3704,8 @@ def api_wrapper_action(body):
                 raise NeedsConfirm("Restarting %s's LiteLLM proxy interrupts %d live Bob pane(s) for a few seconds: %s." % (
                     e["name"], len(live), ", ".join(str(x.get("title") or x.get("id")) for x in live)), "confirm")
             return 202, {"ok": True, "restarting": start_proxy_restart([e["path"]])}
+        if act == "start_proxy":
+            return 202, {"ok": True, "restarting": start_proxy_restart([body.get("path")], start=True)}
         if act == "upgrade":
             return 200, upgrade_wrapper(body.get("path"))
         if act == "recreate":
@@ -3475,7 +3715,7 @@ def api_wrapper_action(body):
     except NeedsConfirm as e:
         return 409, e.payload
     except ModelError as e:
-        return 400, {"error": str(e)}
+        return getattr(e, "status", 400), {"error": str(e)}
     return 400, {"error": "unknown action"}
 
 
@@ -3545,12 +3785,10 @@ def _missing_wrappers(present):
 
 def _role_conflicts(wrappers, cmap):
     """{wrapper path: [{role, id, reason, choices, tier, tier_ok, state, fallback}]}: configured MIX_ROLES defaults the
-    wrapper can't serve, that rolled up as unroutable, or that sit outside the role's tier (decision 8: a wrong-tier or
-    unroutable mapping is auto-replaced, so it is reported now instead of the former "never a tier conflict"). The SPA
-    only renders this and asks; nothing is replaced silently."""
+    wrapper can't serve or that are failing (`role_verdict`). A cross-tier mapping is the user's choice (D1), not a
+    conflict. The SPA only renders this and asks; nothing is replaced silently."""
     health = model_health(cmap)
     out = {}
-    or_tiers = accounts.openrouter_tiers()
     for w in wrappers:
         rows = []
         sv = w.get("servable") or []
@@ -3563,29 +3801,18 @@ def _role_conflicts(wrappers, cmap):
                                                       for a in aliases)
             if pending:
                 continue                         # the key's listing isn't loaded yet: the saved default still launches
-            tier = tier_of(mid, or_tiers)
-            tier_ok = tier is None or ROLE_TIER.get(role) in (None, tier)
-            h = health.get((w["path"], mid)) or {}
-            state = h.get("state")
-            if mid in sv and tier_ok and state not in ("unroutable", "removed", "proxy_stale"):
+            v = role_verdict(w, role, mid, cmap, health)
+            if mid in sv and v["state"] not in _FAILING:
                 continue
             if mid not in sv:
                 reason = c["blocked_reason"] if c and c.get("blocked") else "not available on %s" % w.get("name", "")
-            elif state == "unroutable":
-                reason = "unroutable: %s" % mid
-            elif state == "removed":
-                reason = "removed from your key"
-            elif state == "proxy_stale":
-                reason = "the proxy is out of date or down"
-            elif not tier_ok and tier is not None:
-                reason = "not a %s model (it is %s)" % (TIER_LABEL[ROLE_TIER[role]], TIER_LABEL[tier])
             else:
-                reason = "not healthy on %s" % w.get("name", "")
+                reason = v["reason"]
             choices = [i for i in (w.get("servable_by_role") or {}).get(role, []) if not (cmap.get(i) or {}).get("blocked")]
             rows.append({"role": role, "label": role_label(role), "id": mid,
                          "id_label": display_label(mid, route_source(w, mid)),
-                         "reason": reason, "tier": tier, "tier_ok": tier_ok, "state": state,
-                         "fallback": fallback_for(w, role, mid, cmap, health),
+                         "reason": reason, "tier": v["tier"], "tier_ok": v["tier_ok"], "state": v["state"],
+                         "fallback": v["fallback"] or fallback_for(w, role, mid, cmap, health),
                          "choices": choices,
                          "choices_labels": [display_label(i, route_source(w, i)) for i in choices]})
         if rows:
@@ -3668,7 +3895,7 @@ def api_models(refresh=False):
             mid = saved.get(role) or (w.get("role_defaults") or {}).get(role)
             w["role_sources"][role] = route_source(w, mid or "")
             if mid:
-                t = tier_of(mid, or_tiers)
+                t = tier_on(w, mid, or_tiers)
                 h = health.get((w["path"], mid)) or {}
                 w["role_health"][role] = {"picked": mid, "label": display_label(mid, w["role_sources"][role]),
                                           "state": h.get("state") or "ok", "via": h.get("via"),
@@ -3685,12 +3912,16 @@ def api_models(refresh=False):
             w["managed_name"] = managed_name(w)             # A6: the one-click managed copy's name
         ws.append(w)
     allw = [dict(with_tiers(plain_entry()), blocked_by_role={r: [] for r in ROLE_IDS})] + ws
+    for x in allw:                           # each row carries its own verdicts; never folded across wrappers
+        x["health"] = {mid: {"state": h["state"], "via": h["via"], "cls": h["cls"]}
+                       for (path, mid), h in health.items() if path == x["path"]} if en else {}
     anchors = accounts.openrouter_anchors()
     if en:
         defaults = {"wrapper": default_wrapper(wr), "roles": role_defaults()}
     else:
         defaults = {"wrapper": PLAIN if default_wrapper([]) == PLAIN else "",
                     "roles": {r: m for r, m in role_defaults().items() if m in cmap}}   # Anthropic catalog only
+    defaults["roles_raw"] = config.MIX_ROLES     # the saved text, sent back as `expect` by every role save
     defaults["picker_wrapper"] = PLAIN           # the New-session picker starts on plain claude (user decision, R3 B1)
     return {"roles": [{"id": i, "label": role_label(i), "env": CLAUDE_ENV[i][0],
                        "tier": ROLE_TIER[i], "hint": role_hint(i, anchors, en)} for i in ROLE_DISPLAY],
@@ -3700,50 +3931,54 @@ def api_models(refresh=False):
             "openrouter": {"enabled": en, "known": st["known"], "label": _listing_label(en, st)},
             "blocked_by_role": blocked_by_role,
             "catalog": cat, "role_conflicts": _role_conflicts(allw, cmap) if en else {},
-            "health": _id_health_map(cmap) if en else {},
             "defaults": defaults,
             "wrappers": allw + (_missing_wrappers([w["path"] for w in ws]) if en else []),
             "scanning": scanning(), "uv": bool(shutil.which("uv")), "litellm": litellm_status(),
             "or_key_source": or_key_source(), "create_ready": bool(gateway._saved_or_key()),
             "key_set": bool(gateway._saved_or_key()), "listing_known": _listing()[1],
-            "model_auto_apply": config.model_auto_apply(), "upgrades": upgrade_state()}
+            "legacy_changes": legacy_changes()}
 
 
-# --------------------------------------------------------------------------------- auto-apply (P3): heal, then
-# upgrade, within each role's own source, on the model-sources thread. Never a request handler, never a test run,
-# never while MODEL_AUTO_APPLY is off; the only writes are MIX_ROLES (config.json, validated) and mix.json
-# auto_roles + upgrades. A reverted or failed (role, from) pair is never re-applied.
-_UP_CAP = 50
-_CC_CAT_IDS_RE = re.compile(r'^claude-[a-z]+-[0-9][0-9a-z-]*$')
-
-
-def upgrade_state():
-    """mix.json `upgrades` -> {seq, seen, items}; defaults when absent. Never writes, never a secret."""
-    d = (store._load_json(config.MIX_FILE, {}) or {})
-    up = d.get("upgrades") if isinstance(d, dict) else None
-    if not isinstance(up, dict):
-        return {"seq": 0, "seen": 0, "items": []}
-    items = up.get("items") if isinstance(up.get("items"), list) else []
-    out = []
-    for i in items:
-        if isinstance(i, dict):
-            i = dict(i)
-            i["from_label"] = display_label(i.get("from", ""), i.get("source"))
-            i["to_label"] = display_label(i.get("to", ""), i.get("source"))
-            out.append(i)
-    return {"seq": int(up.get("seq") or 0), "seen": int(up.get("seen") or 0), "items": out}
-
-
-def _auto_roles():
+# --------------------------------------------------------------------------------- past automatic changes (D0)
+# Nothing here writes a model: a saved pick changes only when the user saves it. Older versions healed and upgraded
+# picks on their own and recorded each change in mix.json `upgrades`; the page lists them until they're dismissed.
+def legacy_changes():
+    """[{text}] for every change an older version made by itself. Read-only, never a secret."""
     d = store._load_json(config.MIX_FILE, {}) or {}
-    ar = d.get("auto_roles")
-    return ar if isinstance(ar, dict) else {}
+    up = d.get("upgrades") if isinstance(d, dict) else None
+    items = up.get("items") if isinstance(up, dict) else None
+    out = []
+    for i in items if isinstance(items, list) else ():
+        if not isinstance(i, dict):
+            continue
+        at, when, src = i.get("at"), "", i.get("source")
+        if isinstance(at, (int, float)) and at > 0:
+            t = time.localtime(at)
+            when = ", %d %s" % (t.tm_mday, time.strftime("%b", t))
+        out.append({"text": "%s: %s \u2192 %s%s%s" % (
+            role_label(i.get("role") or ""), display_label(i.get("from") or "", src),
+            display_label(i.get("to") or "", src), when,
+            " (later undone)" if i.get("state") in ("reverted", "failed") else "")})
+    return out
 
 
-def _up_pinned_pairs():
-    """{(role, from_id)} pairs a revert or a failure already pinned -- never auto-re-applied."""
-    return {(i.get("role"), i.get("from")) for i in upgrade_state()["items"]
-            if i.get("state") in ("reverted", "failed")}
+def api_upgrade_action(body):
+    """POST /api/models/upgrades -> (status, body): `dismiss` forgets the past-changes list (the `upgrades` and
+    `auto_roles` keys of mix.json) and touches no model. Local, writable, same-site caller already enforced."""
+    if not isinstance(body, dict):
+        return 400, {"error": "bad body: expected a JSON object"}
+    if body.get("action") != "dismiss":
+        return 400, {"error": "unknown action"}
+
+    def mut(d):
+        had = [d.pop(k) for k in ("upgrades", "auto_roles") if k in d]
+        return bool(had)
+    store._update_json(config.MIX_FILE, mut)
+    _models_bump("dismiss")
+    return 200, {"ok": True}
+
+
+_CC_CAT_IDS_RE = re.compile(r'^claude-[a-z]+-[0-9][0-9a-z-]*$')
 
 
 def hooks_or_only(config_dir):
@@ -3793,296 +4028,6 @@ def _claude_alias_ids(entry, names_outside):
         if isinstance(r, dict):
             add(r.get("id"))
     return ids
-
-
-def _or_latest_target(fam):
-    """The concrete id the key listing's `~anthropic/<fam>-latest` alias points at, only when that target is itself
-    in the key's list. The `~` id is never returned. None when the alias is absent, unlisted or unknown."""
-    alias = "~anthropic/claude-%s-latest" % fam
-    try:
-        body = accounts.openrouter_models() or {}
-        listed, target = set(), None
-        for m in body.get("models") or ():
-            if not isinstance(m, dict):
-                continue
-            i = m.get("id")
-            if isinstance(i, str) and ID_RE.match(i):
-                listed.add(i)
-            if i == alias:
-                t = m.get("alias_of")
-                if isinstance(t, str) and ID_RE.match(t):
-                    target = t
-        return target if (target and target in listed) else None
-    except Exception:
-        return None
-
-
-def newest_for(entry, role, current):
-    """The strictly-newer, same-family id for `current` within its own source, or None. Claude -> the catalog's
-    `latest[tier]`; OpenRouter -> the target of the family's `~anthropic/claude-<fam>-latest` alias (never the `~`
-    id itself). A non-Anthropic vendor id, an unversioned id and a new family are never offered as an upgrade."""
-    src = route_source(entry, current)
-    if not src or not isinstance(current, str) or not ID_RE.match(current):
-        return None
-    cur = util.claude_version(current)
-    if cur is None:
-        return None
-    fam = cur[0]
-    if src == "claude":
-        want_tier = ROLE_TIER.get(role) if ROLE_TIER.get(role) is not None else tier_of(current)
-        cand = (cli_catalog() or {}).get("latest", {}).get(want_tier) if want_tier else None
-        v = util.claude_version(cand) if isinstance(cand, str) else None
-        return cand if (v and v[0] == fam and v > cur) else None
-    if src != "openrouter":
-        return None
-    target = _or_latest_target(fam)
-    v = util.claude_version(target) if target else None
-    return target if (v and v[0] == fam and v > cur) else None
-
-
-def heal_for(entry, role, current):
-    """A saved id that is unroutable or sits in another tier than its role gets `fallback_for` (same role tier, same
-    source). e.g. `amazon/ergo-*` under `implementer` -> the cheapest healthy sonnet-tier OpenRouter id. One-shot in
-    the sense that a revert pins the user's id (recorded by `apply_upgrades`)."""
-    cmap = {c["id"]: c for c in catalog(_cached())}
-    return fallback_for(entry, role, current, cmap)
-
-
-def _applyable(entry, role, cur, mid, cmap, health):
-    """The new id is within the role's own source and tier, servable and healthy, and (for a mix wrapper) an explicit
-    model_name while the proxy isn't mid re-alias."""
-    if not mid or not ID_RE.match(mid) or mid == cur:
-        return False
-    if route_source(entry, mid) != route_source(entry, cur):
-        return False
-    want_tier = ROLE_TIER.get(role) if ROLE_TIER.get(role) is not None else tier_of(cur)
-    got_tier = tier_of(mid)
-    if want_tier and got_tier is not None and got_tier != want_tier:
-        return False
-    if not _is_healthy(health.get((entry["path"], mid))):
-        return False
-    if entry.get("kind") == "mix":
-        if not _explicit_name(entry, mid):
-            return False
-        ps = proxy_status(entry) or {}
-        if ps.get("aliases_pending"):
-            return False
-    return True
-
-
-def _rewrite_mix_roles(text):
-    """Rewrite MIX_ROLES in config.json (validated) and keep the in-process attr the callers read consistent."""
-    ok, clean = config._v_mix_roles(text)
-    if not ok:
-        return False
-    config.MIX_ROLES = clean
-    def mut(d):
-        if d.get("MIX_ROLES") == clean:
-            return False
-        d["MIX_ROLES"] = clean
-        return True
-    try:
-        store._update_json(config.CONFIG_FILE, mut)
-    except Exception:
-        pass
-    return True
-
-
-def _up_record(entry, kind, role, src, cur, target, reason):
-    """Append one applied item (cap 50), bump seq, and set auto_roles[path][role]. Returns True when seq moved."""
-    path = entry["path"]
-    now = int(time.time())
-    changed = [False]
-
-    def mut(d):
-        up = d.setdefault("upgrades", {})
-        if not isinstance(up, dict):
-            up = d["upgrades"] = {}
-        items = [i for i in up.get("items", []) if isinstance(i, dict)]
-        items.append({"id": "%d-%d" % (now, len(items)), "kind": kind, "scope": path, "role": role,
-                      "source": src, "from": cur, "to": target, "reason": reason, "at": now, "state": "applied"})
-        up["items"] = items[-_UP_CAP:]
-        up["seq"] = int(up.get("seq") or 0) + 1
-        ar = d.setdefault("auto_roles", {})
-        if not isinstance(ar, dict):
-            ar = d["auto_roles"] = {}
-        ar.setdefault(path, {})[role] = target
-        changed[0] = True
-        return True
-    store._update_json(config.MIX_FILE, mut)
-    return changed[0]
-
-
-def apply_upgrades():
-    """One auto-apply pass, on the model-sources thread: heal then upgrade each saved MIX_ROLES role and each blank
-    role whose wrapper default is a versioned id, within the role's own source, only to an id the seam judges
-    servable + healthy (and, for a mix wrapper, present in its yaml while the proxy isn't re-aliasing). Heals first,
-    then upgrades; a reverted or failed pair is never re-applied. Writes MIX_ROLES + mix.json auto_roles/upgrades
-    and bumps `models` once when anything actually applied. Never a request handler or a test run."""
-    if not config.model_auto_apply():
-        return
-    try:
-        wrappers = _cached()
-        cmap = {c["id"]: c for c in catalog(wrappers)}
-        health = model_health(cmap)
-        saved = role_defaults()
-        pinned = _up_pinned_pairs()
-        dw = default_wrapper(wrappers)          # the configured MIX_WRAPPER entry (PLAIN, a scanned path, or "")
-        entries = [plain_entry()] + wrappers
-        changed = False
-        out_roles = dict(saved)
-        for w in entries:
-            entry = wrapper_entry(w["path"]) or w if w["path"] != PLAIN else w
-            if entry.get("kind") not in ("mix", "or-lib", "plain"):
-                continue
-            configured = entry["path"] == dw
-            own = entry.get("role_defaults") or {}
-            for role in entry.get("pickable", ()):
-                cur = (saved.get(role) if configured else "") or own.get(role) or ""
-                if not cur or (role, cur) in pinned:
-                    continue
-                if entry.get("kind") == "plain" and util.claude_version(cur) is None:
-                    continue
-                src = route_source(entry, cur)
-                if not src:
-                    continue
-                h = health.get((entry["path"], cur)) or {"state": "ok", "cls": None, "bad": 0}
-                tier = tier_of(cur)
-                tier_bad = tier is not None and ROLE_TIER.get(role) not in (None, tier)
-                kind, target, reason = None, None, ""
-                if h.get("state") in ("unroutable", "removed", "suspect", "proxy_stale") or tier_bad:
-                    kind, target, reason = "heal", fallback_for(entry, role, cur, cmap, health), (
-                        "healed: %s (was %s)" % (h.get("state") if not tier_bad else "a " + tier + "-tier model", cur))
-                else:
-                    up = newest_for(entry, role, cur)
-                    if up:
-                        kind, target, reason = "upgrade", up, "newer %s model in your subscription" % src
-                if not kind or not target:
-                    continue
-                if not _applyable(entry, role, cur, target, cmap, health):
-                    continue
-                if _up_record(entry, kind, role, src, cur, target, reason):
-                    changed = True
-                if configured and role in saved:
-                    out_roles[role] = target
-        if out_roles != saved:
-            _rewrite_mix_roles("".join("%s=%s\n" % (r, m) for r, m in out_roles.items()))
-        if changed:
-            _models_bump("apply")
-    except Exception:
-        pass
-
-
-def _first_bad(mid):
-    """The FIRST not_found/guardrail/permission signal for `mid` (from the 24 h api-error rollup or a wrapper-Test
-    probe), or None. One bad signal is enough: a revert fires on the first such error, not the unroutable threshold."""
-    rollup, _ = _apierr_rollup()
-    for r in rollup.get(mid) or ():
-        if isinstance(r, dict) and r.get("cls") in _HR_BAD:
-            return r.get("cls")
-    d = (store._load_json(config.MIX_FILE, {}) or {})
-    probes = d.get("probes") if isinstance(d.get("probes"), dict) else {}
-    for wp in probes.values():
-        if isinstance(wp, dict) and isinstance(wp.get(mid), dict) and wp[mid].get("cls") in _HR_BAD:
-            return wp[mid].get("cls")
-    return None
-
-
-def _revert_on_failure():
-    """Runs after `apply_upgrades` on the same apierr/probe wake: the first bad error recorded for an auto-applied id
-    restores its `from` (or the next fallback for a heal), marks the item failed, and the pair is pinned."""
-    if not config.model_auto_apply():
-        return
-    try:
-        st = upgrade_state()
-        for item in st["items"]:
-            if item.get("state") != "applied":
-                continue
-            to = item.get("to")
-            if not to or not _first_bad(to):
-                continue
-            restore = item.get("from")
-            if item.get("kind") == "heal":
-                entry = wrapper_entry(item.get("scope")) if isinstance(item.get("scope"), str) else None
-                if entry is not None:
-                    nxt = fallback_for(entry, item.get("role"), item.get("from"),
-                                       {c["id"]: c for c in catalog(_cached())})
-                    if nxt and nxt != to:
-                        restore = nxt
-            saved = role_defaults()
-            if item.get("role") in saved and saved[item.get("role")] == to and restore:
-                _rewrite_mix_roles("".join("%s=%s\n" % (r, m if m != to else restore) for r, m in saved.items()))
-            rid = item.get("id")
-
-            def mut(d):
-                up = d.setdefault("upgrades", {})
-                if not isinstance(up, dict):
-                    return False
-                hit = False
-                for i in up.get("items", []):
-                    if isinstance(i, dict) and i.get("id") == rid and i.get("state") == "applied":
-                        i["state"] = "failed"
-                        hit = True
-                if not hit:
-                    return False
-                ar = d.get("auto_roles")
-                if isinstance(ar, dict) and isinstance(ar.get(item.get("scope")), dict):
-                    ar[item["scope"]].pop(item.get("role"), None)
-                return True
-            store._update_json(config.MIX_FILE, mut)
-    except Exception:
-        pass
-
-
-def api_upgrade_action(body):
-    """POST /api/models/upgrades -> (status, body): revert one applied item (restore its `from` for that role and pin
-    the pair) or dismiss (seen = seq). Local, writable, same-site caller already enforced. Never a secret."""
-    if not isinstance(body, dict):
-        return 400, {"error": "bad body: expected a JSON object"}
-    act = body.get("action")
-    st = upgrade_state()
-    if act == "dismiss":
-        def seen_mut(d):
-            up = d.setdefault("upgrades", {})
-            if not isinstance(up, dict):
-                up = d["upgrades"] = {}
-            if up.get("seen") == st["seq"]:
-                return False
-            up["seen"] = st["seq"]
-            return True
-        store._update_json(config.MIX_FILE, seen_mut)
-        _models_bump("dismiss")
-        return 200, {"ok": True, "seen": st["seq"]}
-    if act == "revert":
-        rid = body.get("id")
-        item = next((i for i in st["items"] if i.get("id") == rid), None)
-        if item is None:
-            return 400, {"error": "unknown upgrade id"}
-        if item.get("state") != "applied":
-            return 400, {"error": "that change is not applied"}
-        role, frm = item.get("role"), item.get("from")
-        saved = role_defaults()
-        if role in saved and saved[role] == item.get("to"):
-            _rewrite_mix_roles("".join("%s=%s\n" % (r, m if m != item.get("to") else frm)
-                                       for r, m in saved.items()))
-        def revert_mut(d):
-            up = d.setdefault("upgrades", {})
-            items = [i for i in up.get("items", []) if isinstance(i, dict)]
-            hit = False
-            for i in items:
-                if i.get("id") == rid and i.get("state") == "applied":
-                    i["state"] = "reverted"
-                    hit = True
-            if not hit:
-                return False
-            ar = d.get("auto_roles")
-            if isinstance(ar, dict) and isinstance(ar.get(item.get("scope")), dict):
-                ar[item["scope"]].pop(role, None)
-            return True
-        if store._update_json(config.MIX_FILE, revert_mut):
-            _models_bump("revert")
-            return 200, {"ok": True, "reverted": rid}
-    return 400, {"error": "unknown action"}
 
 
 def sync_all_sources():
@@ -4276,18 +4221,15 @@ def sources_wake(reason):
 
 
 def _under_test():
-    """The model-sources thread must not auto-apply during a test run (E1: "never a test run"); the functions
-    themselves stay directly callable so the P3 tests exercise them without the background thread racing them."""
+    """The model-sources thread does nothing during a test run; the functions it calls stay directly callable."""
     return "unittest" in sys.modules
 
 
 def _sources_pass():
-    """One model-sources pass: P3's auto-apply (heal/upgrade, then revert-on-first-failure) and P4's proxy
-    auto-cycle. Driven purely by wakes, never a timer. The thread skips its pass under a test run."""
+    """One model-sources pass: P4's proxy auto-cycle. It saves no model (D0). Driven purely by wakes, never a timer.
+    The thread skips its pass under a test run."""
     if _under_test():
         return
-    apply_upgrades()
-    _revert_on_failure()
     _autocycle_pass()
 
 
@@ -4382,6 +4324,13 @@ def _start_sources_thread():
     return True
 
 
+def start_background():
+    """server.run()'s one call, after the bind: start the model-sources thread and wake it once so a queued change is
+    never missed. Importing this module starts nothing."""
+    _start_sources_thread()
+    sources_wake("start")
+
+
 class Source:
     def __init__(self, name, label, available, listing):
         self.name, self.label, self.available = name, label, available
@@ -4438,7 +4387,3 @@ def model_sources(fresh=False):
         out.append({"name": src.name, "label": src.label, "available": bool(src.available()),
                     "listing": listing})
     return {"sources": out}
-
-
-_start_sources_thread()     # the change-driven thread is live whenever the model picker is built (bundle: absent)
-sources_wake("start")       # server start: one wake, so a queued change is never missed

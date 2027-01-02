@@ -193,5 +193,68 @@ class TestPlace(_Base):
         self.assertEqual(pl["shell"], self.tmp)
 
 
+
+class TestDeferredStartGate(unittest.TestCase):
+    """CP2: a start typed later holds no gate while the shell settles; it takes one just before typing."""
+
+    def test_deferred_start_gates_only_at_type(self):
+        from bob import models, term_vt
+        from tests import gate_fixture, test_folder_terminal as tft
+        fx = gate_fixture.launch(self)
+        pt = term_vt.Pty(tid="fo1", pid=42424, fd=99, cwd=fx._tmpdir)
+        pt.folder, pt.session, pt.mode, pt.shell_cmd, pt.startup_done = True, "", "cwd", "sh", False
+        term_vt.PTYS["fo1"] = pt
+        started, seen = [], []
+        with mock.patch.object(term_gate, "session_cwd", return_value=fx._tmpdir), \
+             mock.patch.object(term_vt, "_folder_pty", return_value=pt), \
+             mock.patch.object(term_vt, "_deferred_folder_start", side_effect=lambda *a: started.append(a)) as worker:
+            real = worker
+            h = tft._FakeHandler()
+            term_vt.open_pty(h, None, {"session": "", "mode": "new", "cwd": fx._tmpdir, "wrapper": fx.mix_path,
+                                       "roles": {"implementer": "or-high"}, "cols": 80, "rows": 24})
+            self.assertEqual(h.calls[-1][1], 200, h.calls[-1][0])
+            pt.deferred.join(5)
+        self.assertEqual(len(started), 1)
+        lock = models._GATES[models._gate_key(fx.mix_path)]
+        self.assertTrue(lock.acquire(blocking=False), "open_pty kept the gate while the shell was still starting")
+        lock.release()
+
+        def inject(*a, **k):
+            seen.append(lock.locked())
+            return True, ""
+
+        def type_it():
+            with mock.patch.object(term_vt, "_folder_settled", return_value=True), \
+                 mock.patch.object(term_vt, "_inject_argv", side_effect=inject), \
+                 mock.patch.object(term_vt, "_record_launch"), \
+                 mock.patch.object(term_vt, "_feed_note") as note, \
+                 mock.patch.object(models, "_port_ready", return_value=True):
+                term_vt._deferred_folder_start(*started[0])
+            return note
+        type_it()
+        self.assertEqual(seen, [True])
+        self.assertTrue(lock.acquire(timeout=5), "the gate was never released after typing")
+        lock.release()
+        models.reserve(fx.mix_path)
+        note = type_it()
+        self.assertEqual(seen, [True], "typed into a wrapper that is restarting")
+        self.assertIn("restarting", note.call_args.args[1])
+
+    def test_deferred_failed_type_releases_gate(self):
+        from bob import models, term_vt
+        from tests import gate_fixture
+        fx = gate_fixture.launch(self)
+        pt = term_vt.Pty(tid="fo1", pid=42424, fd=99, cwd=fx._tmpdir)
+        pt.folder = True
+        with mock.patch.object(term_vt, "_folder_settled", return_value=True), \
+             mock.patch.object(term_vt, "_inject_argv", return_value=(False, "write failed")) as inject, \
+             mock.patch.object(term_vt, "_feed_note"), \
+             mock.patch.object(models, "_port_ready", return_value=False):
+            term_vt._deferred_folder_start(pt, [fx.mix_path], "", "new", False, 80, 24)
+            inject.assert_called_once()
+            lock = models._GATES[models._gate_key(fx.mix_path)]
+            self.assertTrue(lock.acquire(blocking=False), "a start that was never typed kept the gate")
+            lock.release()
+
 if __name__ == "__main__":
     unittest.main()

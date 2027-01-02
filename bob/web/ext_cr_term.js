@@ -123,6 +123,8 @@
   // ===== tiny non-blocking toast — replaces the old code's alert()s (rule 10 forbids alert) ===
   var toastTimer = null;
   function showToast(msg) {
+    // The toast node lives inside the terminal overlay: with that closed it has no box, so say it on the page instead.
+    if (!st.open && window.UI && typeof window.UI.toast === "function") { window.UI.toast(msg); return; }
     if (!el.toast) return;
     el.toast.textContent = msg;
     el.toast.hidden = false;
@@ -296,6 +298,8 @@
 
     overlay.addEventListener("click", function (ev) { if (ev.target === overlay) close(); });
     document.addEventListener("keydown", function (ev) {
+      // A UI.modals layer above this overlay (the resume confirmation) owns the Escape, whichever listener runs first.
+      if (ev.defaultPrevented || (window.UI && UI.modals && UI.modals.front())) return;
       if (ev.key === "Escape" && overlay.classList.contains("is-open")) close();
     });
 
@@ -663,6 +667,7 @@
       if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels &&   // resume whose picker wrapper is missing
           window.ExtModels.confirmRecreate(res.j, function () { _openExternal(mode, extra, true); },
             function () { return st.sessionId === sidAtClick; })) return;
+      if (res.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(res.j, sidAtClick);
       if (!res.ok || (res.j && res.j.error)) {
         if (res.status === 403) { termExtDeny(); _syncControlVisibility(); }
         showToast((res.j && res.j.error) || "Failed to open terminal.");
@@ -741,33 +746,35 @@
     // Reject rather than return undefined: an undefined return makes the picker fall back to its
     // close-immediately path, which would tear the dialog down the moment the user pressed Start
     // on an EMPTY field — exactly when they most need it to stay put.
-    if (!path) { showToast("Choose or type a directory first."); return Promise.reject(new Error("no directory chosen")); }
+    // Every rejection carries the message the picker shows inline.
+    if (!path) return Promise.reject(new Error("Choose or type a directory first."));
+    function again() { _pickDirectory(path, mode, mix).catch(function (e) { showToast(e.message); }); }   // the picker is gone by then
     var body = { cwd: path, cols: 100, rows: 30, mode: mode };
     var mx = mix ? mix() : null;      // the Models section, exactly as displayed (null while collapsed)
     if (mx) { body.wrapper = mx.wrapper; body.roles = mx.roles; }
     return post("/api/term/pty", body).then(j).then(function (res) {
       if (res.status === 400 && res.j && typeof res.j.recreate === "string" && window.ExtModels &&   // picker wrapper missing
-          window.ExtModels.confirmRecreate(res.j, function () { _pickDirectory(path, mode, mix).catch(function () {}); })) return;
+          window.ExtModels.confirmRecreate(res.j, again)) return;
       if (res.j && res.j.tty && window.ExtVT) window.ExtVT.bindTty(res.j.tty, "");   // session-less shell
+      if (res.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(res.j);
       if (!res.ok || !res.j || !res.j.tty) {
         // FIX 2: 429 is the server's real structured cap-reached signal — term_vt.py's open_pty
         // returns {error, terminals} at status 429 when config.MAX_TERMS is hit — not a guessed
         // string match (this call hits /api/term/pty directly, so the status code is right here).
         if (res.status === 429) {
-          // The retry ignores the returned promise, so swallow its rejection here rather than
-          // leaving an unhandled one behind — _pickDirectory now reports its own failures.
-          _openCapDialog(function () { _pickDirectory(path, mode, mix).catch(function () {}); });
+          _openCapDialog(again);
           return;
         }
         // Same wording as ext_launch.js's picker, deliberately: both halves of these messages are
         // load-bearing. "on this server" says the gap is per-deployment rather than permanent, and
         // the 403 names the two env vars that actually fix it — the Control Room used to drop both,
         // leaving an operator with a dead end instead of the remedy.
-        showToast((res.j && res.j.error) ||
+        var refused = new Error((res.j && res.j.error) ||
           (res.status === 404 ? "Opening a terminal at a chosen directory isn’t available on this server yet." :
            res.status === 403 ? "In-browser terminal is disabled — set BOB_TERMINAL=1 and BOB_AUTH."
                               : "Failed to open a terminal there."));
-        return;
+        refused.said = true;
+        throw refused;
       }
       showToast((mode === "new" ? "Starting a new Claude session" : "Terminal opened") + " — " + path);
       // F9: per-tab hostname via ext_vt.js's termTabOrigin -- see _openNewTab's comment above.
@@ -778,7 +785,7 @@
         (res.j.notice ? "&notice=" + encodeURIComponent(res.j.notice) : "");
       var w = window.open(url, "_blank");
       if (!w) showToast("Popup blocked — allow popups for this page to open a new tab.");
-    }).catch(function (e) { showToast("Failed to reach the server: " + e); });
+    }).catch(function (e) { throw e && e.said ? e : new Error("Failed to reach the server: " + e); });
   }
 
   // ===== FIX 2: cap-reached dialog — doc 05, "Cap reached": "killing one immediately opens the

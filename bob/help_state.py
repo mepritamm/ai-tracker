@@ -21,8 +21,11 @@ def _overrides():
 
 
 def _snapshot():
-    overrides = _overrides()
-    config.apply_overrides(overrides)
+    from . import tunnel
+    try:
+        overrides = tunnel.update_config(lambda _d: False, apply=True)   # read and apply under the writers' lock
+    except (OSError, ValueError):                                        # unreadable: tolerated, nothing applied
+        overrides = _overrides()
     snap = config.snapshot(overrides)
     for key in snap:
         snap[key]["default"] = config.default_of(key)

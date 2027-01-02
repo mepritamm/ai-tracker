@@ -931,10 +931,12 @@
       .catch(function () { cb(null); });
   }
 
-  function postConfigValue(key, value, cb) {
+  function postConfigValue(key, value, cb, expect) {
+    var body = { key: key, value: value };
+    if (expect !== undefined) body.expect = expect;     // compare-and-set (role saves)
     fetch('/api/config', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: key, value: value }),
+      body: JSON.stringify(body),
     }).then(function (r) {
       return r.json().then(function (d) {
         if (r.ok && window.CR && window.CR.help && typeof window.CR.help.signal === 'function') {
@@ -944,6 +946,15 @@
         cb(r.ok, d);
       });
     }).catch(function (e) { cb(false, { error: String((e && e.message) || e) }); });
+  }
+
+  // The Model catalog's "Set role": that one role, compare-and-set on the saved text.
+  function setCatalogRole(d, ctx, role, id, cb) {
+    var changes = {}; changes[role] = id;
+    window.ExtModels.roleSaves.save(d, changes, postConfigValue, function (ok, resp) {
+      ctx.roleDefaults = (d.defaults && d.defaults.roles) || {};
+      cb(ok, resp);
+    });
   }
 
   // Tunnel section (bob/config.py's "Tunnel management" -- see its module comment for
@@ -1621,6 +1632,9 @@
         (job.items || []).forEach(function (i) {
           kids.push(h('div', { class: 'cr-cfg-row-sub' }, [[i.title, i.detail].filter(Boolean).join(' — ')]));
         });
+        var said = [];      // one grouped notice for the job, not one per item
+        (job.items || []).forEach(function (i) { (i.notices || []).forEach(function (n) { said.push(Object.assign({ sid: i.target }, n)); }); });
+        if (said.length && window.ExtModels && window.ExtModels.fallbacks) kids.push(window.ExtModels.fallbacks.block(said));
         (job.outside || []).forEach(function (o) {
           kids.push(h('div', { class: 'cr-cfg-row-sub' }, [[o.title, o.version, o.out_of_date_text, o.how].filter(Boolean).join(' · ')]));
           cmdLines(o.command).forEach(function (l) { kids.push(l); });
@@ -2183,7 +2197,41 @@
     var active = (payload && payload.section) || 'Interface';
     var hiddenSection = null;   // requested section hidden by server policy (Models without a key)
     var wantModels = active === 'Models';   // Models is hidden until GET /api/config says a key is saved (fail closed)
-    var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false, mdlCatRefresh = false;   // Config -> Models: the last GET /api/models body
+    var mdlData = null, mdlBusy = false, mdlTimer = null, mdlRescan = false, mdlCatRefresh = false, mdlFocusHeld = false;   // Config -> Models: the last GET /api/models body
+    // Config -> Models is rebuilt on every reload (an action, a server push, a poll), so the control that had keyboard
+    // focus is remembered by its card or row plus its name, and focused again. mdlSeen is the last one focused: a
+    // button disabled by its own click has already lost focus when the reload comes.
+    var mdlSeen = null, mdlKeep = null;
+    function mdlControls() { return Array.prototype.slice.call(body.querySelectorAll('button, select, input, textarea, summary')); }
+    function mdlKey(n) {
+      if (active !== 'Models' || !n || n === body || !body.contains(n)) return null;
+      var card = n.closest('.mixwrapper'), row = n.closest('[data-help-anchor]'), lab = n.closest('label');
+      var role = lab && lab.querySelector('.mixrole');
+      return { scope: card ? 'card:' + card.querySelector('.mixpath').textContent : row ? row.getAttribute('data-help-anchor') : '',
+               name: n.tagName + ':' + (n.getAttribute('aria-label') || (role ? role.textContent : n.tagName === 'SELECT' ? '' : n.textContent)),
+               at: mdlControls().indexOf(n) };
+    }
+    body.addEventListener('focusin', function (e) { mdlSeen = mdlKey(e.target); });
+    body.addEventListener('focusout', function (e) { if (!e.target.disabled && e.target.isConnected) mdlSeen = null; });
+    function mdlReload() {
+      mdlKeep = mdlKey(document.activeElement) || mdlSeen || mdlKeep;
+      mdlData = null;
+      if (active === 'Models') renderSection();
+    }
+    function mdlRefocus() {        // the same control, else one in its card or row, else the next one down
+      var k = mdlKeep, now = document.activeElement;
+      mdlKeep = null;
+      if (!k || (now && now !== document.body && document.body.contains(now))) return;     // never taken from where the user is
+      var all = mdlControls(), keys = all.map(mdlKey);
+      var off = function (n) { return Math.abs(all.indexOf(n) - k.at); };
+      var near = all.filter(function (n, i) { return keys[i].scope === k.scope; }).sort(function (a, b) { return off(a) - off(b); });
+      near = near.filter(function (n) { return mdlKey(n).name === k.name; }).concat(k.scope ? near : [], all.slice(Math.max(0, k.at)));
+      for (var i = 0; i < near.length; i++) {
+        if (near[i].disabled) continue;
+        near[i].focus({ preventScroll: true });
+        if (document.activeElement === near[i]) return;
+      }
+    }
     var orNote = null;   // the OpenRouter 'launcher not configured' note, toggled in place
     // Tunnel section's own state -- local to THIS renderConfig() call, so it starts fresh
     // every time the dialog opens. `tunnel` is the masked snapshot (GET /api/tunnel, now
@@ -2369,8 +2417,8 @@
         srv.lastFail = null;
       }
       var restart = (meta && meta.restart) || false;
-      var ctl = ctlFn(value, function (newVal, done) {
-        postConfigValue(key, newVal, function (ok, resp) {
+      var ctl = ctlFn(value, function (newVal, done, write) {
+        (write || function (cb) { postConfigValue(key, newVal, cb); })(function (ok, resp) {
           if (ok) {
             if (srv.cfg && srv.cfg[key]) srv.cfg[key].value = resp.value;
             showStatus(status, true);
@@ -2438,7 +2486,7 @@
       }
       if (d.error) { mdlCatRefresh = false; say(d.error); return; }
       // server still scanning: re-poll (bounded) until it says otherwise, repainting from fresh data
-      EM.watchScan(d, function () { return active === 'Models' && chrome.panel.isConnected; }, function () { mdlData = null; renderSection(); });
+      EM.watchScan(d, function () { return active === 'Models' && chrome.panel.isConnected; }, mdlReload);
       var opts = function (sel, cur, blank, ids) {
         sel.appendChild(h('option', { value: '', text: blank }));
         ids.forEach(function (x) {
@@ -2453,11 +2501,11 @@
         body.appendChild(h('h3', { class: 'cr-serif-h3 mixhead', text: t }));
         if (sub) body.appendChild(h('p', { class: 'cr-help-note', text: sub }));
       }
-      var repaint = function () { mdlData = null; if (active === 'Models') renderSection(); };
+      var repaint = function (focusHeld) { if (focusHeld === true) mdlFocusHeld = true; mdlReload(); };
       // a models push (alias sync, a listing change, an auto-applied role, a revert) re-renders the section, so the
       // banner and the role defaults stay current without a client poll. The listener itself is bound once at module
       // scope; here we only (re)point it at this render's repaint, so re-rendering never re-registers it.
-      _modelsRepaint = function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } };
+      _modelsRepaint = function () { if (active === 'Models' && chrome.panel.isConnected) mdlReload(); };
       sec('Wrappers', 'Launchers the scan found. Sync models publishes the catalog into a wrapper’s alias block.');
       var wrapEl = EM.wrappers(d, repaint, function () { mdlRescan = true; repaint(); });
       if (wrapEl && wrapEl.setAttribute) {
@@ -2488,26 +2536,37 @@
         }));
       var fxn = EM.fixNotice(d, postConfigValue, function () { repaint(); });
       if (fxn) body.appendChild(fxn);
-      body.appendChild(serverRow('Role defaults', 'MIX_ROLES',
+      var rolesRow = serverRow('Role defaults', 'MIX_ROLES',
         'Preselected model per role; a role the chosen wrapper cannot serve is left on its own default.',
         function (value, onCommit) {
-          var cur = (d.defaults && d.defaults.roles) || {}, sels = {};
+          var cur = (d.defaults && d.defaults.roles) || {}, held = EM.roleSaves.held() || {};
           var wrap = h('div', { class: 'mixactions' });
+          // one change per save: never rebuilt from the selects, which don't show every saved role
+          function commit(changes) {
+            var all = Object.assign({}, EM.roleSaves.held() || {}, changes), wasHeld = !!EM.roleSaves.held();
+            onCommit(null, function (ok, resp) { if (resp && resp.conflict) repaint(true); else if (ok && wasHeld) repaint(); },
+              function (cb) { EM.roleSaves.save(d, all, postConfigValue, cb); });
+          }
           (d.roles || []).forEach(function (r) {
-            var sel = opts(h('select', { class: 'cr-textfield' }), cur[r.id], 'wrapper default', EM.roleDefaultOptions(d, r, (d.defaults && d.defaults.wrapper) || ''));
-            sel.addEventListener('change', function () {
-              onCommit(Object.keys(sels).filter(function (k) { return sels[k].value; }).map(function (k) { return k + '=' + sels[k].value; }).join('\n'));
-            });
-            sels[r.id] = sel;
+            var sel = opts(h('select', { class: 'cr-textfield' }), Object.prototype.hasOwnProperty.call(held, r.id) ? held[r.id] : cur[r.id],
+              'wrapper default', EM.roleDefaultOptions(d, r, (d.defaults && d.defaults.wrapper) || ''));
+            sel.addEventListener('change', function () { var c = {}; c[r.id] = sel.value; commit(c); });
             var lab = h('span', { class: 'mixrole', text: r.label || r.id });
             lab.appendChild(EM.hint(r.hint));
             wrap.appendChild(h('label', { class: 'mixrow' }, [lab, sel]));
           });
+          if (EM.roleSaves.held()) {
+            var again = h('button', { class: 'cr-btn cr-btn-quiet', type: 'button', text: 'Save' });
+            again.addEventListener('click', function () { commit({}); });
+            wrap.appendChild(h('div', { class: 'mixrow', role: 'alert' }, [
+              h('span', { class: 'mixnote', text: 'These roles changed in another tab. Check and save again.' }), again]));
+          }
           return wrap;
-        }));
-      body.appendChild(serverRow('Auto-apply model upgrades', 'MODEL_AUTO_APPLY',
-        'ON: within each role\u2019s own source Bob heals a wrong-tier or unroutable pick and upgrades a saved pick to a strictly newer same-family model, shows each change here with Revert, and reverts it automatically on the first error the new model returns. OFF: Bob only offers \u2014 it applies nothing.',
-        function (value, onCommit) { return toggleCtl(value !== false, onCommit); }));
+        });
+      body.appendChild(rolesRow);
+      var heldSave = mdlFocusHeld && rolesRow.querySelector('[role="alert"] button');
+      mdlFocusHeld = false;
+      if (heldSave) heldSave.focus();      // the repaint after a conflict destroyed the select that had focus
       sec('Models');
       body.appendChild(serverRow('Extra model ids', 'MIX_MODELS',
         'One id per line, added to the catalog. Adding an id never edits a wrapper: use Sync models above to publish it.',
@@ -2531,7 +2590,7 @@
           catalog: d.catalog || [], roles: d.roles || [], roleDefaults: (d.defaults && d.defaults.roles) || {},
           modelsText: function () { var m = srv.cfg && srv.cfg.MIX_MODELS; return m ? (m.value || '') : null; },
           setModels: function (t, cb) { saveMix('MIX_MODELS', t, cb); },
-          setRoles: function (t, cb) { saveMix('MIX_ROLES', t, cb); },
+          setRole: function (role, id, cb) { setCatalogRole(d, this, role, id, cb); },
           repaint: function () { mdlCatRefresh = true; repaint(); },
         };
       }
@@ -2552,8 +2611,9 @@
       if (mdlCatRefresh) { mdlCatRefresh = false; if (topEntry() && topEntry().name === 'model-catalog') open('model-catalog', { d: d, ctx: catalogCtx(), route: { name: 'config.catalog' }, parent: { name: 'config', section: 'Models' }, routePush: false }); }
       if (d.litellm && d.litellm.job && d.litellm.job.state === 'running') {
         clearTimeout(mdlTimer);
-        mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) { mdlData = null; renderSection(); } }, 3000);
+        mdlTimer = setTimeout(function () { if (active === 'Models' && chrome.panel.isConnected) mdlReload(); }, 3000);
       }
+      mdlRefocus();
     }
 
     // Config -> Agents: the Explain model (B4). Two serverRows, so each key keeps its own
@@ -3406,12 +3466,7 @@
             cb(ok, resp);
           });
         },
-        setRoles: function (t, cb) {
-          postConfigValue('MIX_ROLES', t, function (ok, resp) {
-            if (ok && srv.cfg && srv.cfg.MIX_ROLES) srv.cfg.MIX_ROLES.value = resp.value;
-            cb(ok, resp);
-          });
-        },
+        setRole: function (role, id, cb) { setCatalogRole(d, this, role, id, cb); },
         repaint: function () { mdlCatRefresh = true; if (active === 'Models') renderSection(); },
       };
       open('model-catalog', { d: d, ctx: ctx,
@@ -4118,6 +4173,8 @@
     // with no further repaint to reconcile it — a dead dialog until it is closed and reopened.
     var pickBtns = [];
     var goBtn = null;
+    var failed = '', failEl = null;      // why the last Start was refused; survives a repaint like `busy`
+    function showFailure(t) { failed = t; if (failEl) { failEl.textContent = t; failEl.hidden = !t; } }
     // The SAME ExtModels "Models" section the classic picker mounts (no fork). Mounted ONCE here, outside paint(), so the
     // user's choices survive the loading -> cwds repaint; paint() only re-attaches the host.
     var mixHost = null, mixGet = null;
@@ -4134,6 +4191,7 @@
         var p = payload.onPick(path, mixGet);
         if (!p || typeof p.then !== 'function') { close(); return; }
         busy = true;
+        showFailure('');
         if (btn) { btn.disabled = true; btn.textContent = 'Opening…'; }
         p.then(function () { close(); }, release);
       }
@@ -4166,11 +4224,14 @@
       var input = h('input', { class: 'cr-textfield', type: 'text', placeholder: '/path/to/project' });
       var go = h('button', {
         class: 'cr-btn cr-btn-solid', type: 'button', text: 'Start',
-        onclick: function () { var v = input.value.trim(); if (v) submit(v, go); },
+        onclick: function () { submit(input.value.trim(), go); },
       });
       pickBtns.push(go);
       goBtn = go;
       chrome.body.appendChild(h('div', { class: 'cr-textfield-row' }, [input, go]));
+      failEl = h('p', { class: 'mixresume-error', role: 'alert' });
+      chrome.body.appendChild(failEl);
+      showFailure(failed);
       // A spawn started before this repaint is STILL in flight — carry its disabled state onto the
       // freshly built controls, or the repaint itself becomes the double-submit.
       if (busy) {
@@ -4180,8 +4241,9 @@
     }
 
     // Always reconciles whichever controls are on screen NOW.
-    function release() {
+    function release(err) {
       busy = false;
+      showFailure((err && err.message) || 'Failed to open a terminal there.');
       pickBtns.forEach(function (b) { b.disabled = false; });
       if (goBtn) goBtn.textContent = 'Start';
     }

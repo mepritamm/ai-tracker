@@ -240,6 +240,163 @@ realST(function () { console.log(JSON.stringify({scanning: last.scanning, n: las
         self.assertNotIn("sessions already running are not restarted", src)
 
 
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestRoleSavesCompareFirst(unittest.TestCase):
+    """CP5: every MIX_ROLES poster edits only the role it changed and sends `expect`."""
+
+    PRELUDE = r"""
+eval(require("fs").readFileSync(process.argv[2], "utf8"));
+var EM = window.ExtModels;
+document.body = mk("body");
+var src = require("fs").readFileSync(process.argv[3], "utf8");
+function cut(a, b) { var i = src.indexOf(a); return src.slice(i, src.indexOf(b, i) + b.length); }
+var h = function (tag, attrs, kids) { var e = mk(tag); attrs = attrs || {}; if (attrs.value != null) e.value = attrs.value; if (attrs.text != null) e.textContent = attrs.text;
+  (kids || []).forEach(function (c) { e.appendChild(c); }); return e; };
+var RAW = "main=vendor/hidden\ncheap=\nimplementer=claude-sonnet-5-5\nreviewer=claude-fable-5-2";
+var posted = [], REPLY = null, repaints = 0;
+function post(k, v, cb, expect) { if (k === "MIX_ROLES") posted.push({value: v, expect: expect}); else posted.push({key: k}); var r = REPLY || [true, {value: v}]; cb(r[0], r[1]); }
+function fresh() { return {roles: [{id: "implementer", label: "I", tier: "sonnet"}, {id: "reviewer", label: "F", tier: "fable"}],
+  defaults: {wrapper: "/b/w", picker_wrapper: "claude", roles: {implementer: "claude-sonnet-5-5"}, roles_raw: RAW},
+  wrappers: [{path: "/b/w", name: "w", servable_by_role: {implementer: ["claude-sonnet-5-5", "claude-sonnet-5-6"], reviewer: ["claude-fable-5-2"]}}],
+  role_conflicts: {"/b/w": [{role: "implementer", id: "claude-sonnet-5-5", reason: "r", choices: ["claude-sonnet-5-6"]}]}}; }
+function roleRow(d) {
+  var opts = null; eval(cut("var opts = function", "};"));
+  var a = src.indexOf("function (value, onCommit) {", src.indexOf("serverRow('Role defaults'")), e = src.indexOf("return wrap;", a);
+  var ctl = new Function("h", "d", "EM", "opts", "postConfigValue", "repaint", "return (" + src.slice(a, e) + " return wrap; });")(h, d, EM, opts, post, function () { repaints++; });
+  return ctl(null, function (v, done, write) { write(done); });
+}
+function change(row, i, v) { var s = all(row, function (n) { return n.tag === "select"; })[i]; s.value = v; s.fire("change"); }
+"""
+
+    def run_js(self, body):
+        import json
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_DOM + self.PRELUDE + body)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js"), os.path.join(_WEB, "ext_cr_dialogs.js")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:800])
+        return json.loads(r.stdout)
+
+    def test_every_mix_roles_post_sends_expect_and_one_change(self):
+        out = self.run_js(r"""
+var res = {};
+function take(name) { res[name] = posted.filter(function (p) { return !p.key; }); posted.length = 0; }
+EM.saveWrapperAndRoles(fresh(), "/b/w", {implementer: "claude-sonnet-5-6"}, post, function () {}); take("wrapper");
+var d = fresh(); btn(EM.fixNotice(d, post, function () {}), "Fix")[0].fire("click");
+var dlg = document.body.children[document.body.children.length - 1];
+all(dlg, function (n) { return n.tag === "select"; })[0].value = "claude-sonnet-5-6"; btn(dlg, "Save")[0].fire("click"); take("fix");
+var srv = {cfg: {}}, postConfigValue = post; eval(cut("function setCatalogRole", "\n  }"));
+var ctx = {roleDefaults: {}}; setCatalogRole(fresh(), ctx, "implementer", "claude-sonnet-5-6", function () {}); take("catalog");
+var row = roleRow(fresh()); change(row, 0, "claude-sonnet-5-6"); take("row");
+console.log(JSON.stringify(res));
+""")
+        want = "main=vendor/hidden\ncheap=\nimplementer=claude-sonnet-5-6\nreviewer=claude-fable-5-2"
+        raw = want.replace("sonnet-5-6", "sonnet-5-5")
+        for name in ("wrapper", "fix", "catalog", "row"):
+            self.assertEqual(out[name], [{"value": want, "expect": raw}], name)
+        for name in os.listdir(_WEB):                       # no poster writes the key except through saveRoles
+            if name.endswith(".js"):
+                with open(os.path.join(_WEB, name), encoding="utf-8") as fh:
+                    src = fh.read()
+                self.assertNotRegex(src, r"(postConfigValue|saveMix)\('MIX_ROLES'", name)
+                self.assertEqual(src.count('post("MIX_ROLES"'), 1 if name == "ext_models.js" else 0, name)
+
+    def test_role_save_keeps_hidden_openrouter_and_blank_roles(self):
+        out = self.run_js(r"""
+var d = fresh(), res = {};
+change(roleRow(d), 1, "");                                       // reviewer back to the wrapper's own
+res.blanked = posted[0].value; posted.length = 0;
+d = fresh(); REPLY = [false, {error: "changed", current: RAW.replace("vendor/hidden", "vendor/other-tab")}];
+change(roleRow(d), 0, "claude-sonnet-5-6");                      // conflict
+res.repaints = repaints;
+var row = roleRow(d);                                            // the repaint: reloaded roles, the one change kept
+res.held = all(row, function (n) { return n.tag === "select"; })[0].value; res.note = text(row);
+posted.length = 0; REPLY = null; btn(row, "Save")[0].fire("click");
+res.again = posted[0]; res.after = EM.roleSaves.held();
+console.log(JSON.stringify(res));
+""")
+        self.assertEqual(out["blanked"], "main=vendor/hidden\ncheap=\nimplementer=claude-sonnet-5-5")
+        self.assertEqual((out["repaints"], out["held"]), (1, "claude-sonnet-5-6"))
+        self.assertIn("These roles changed in another tab. Check and save again.", out["note"])
+        self.assertEqual(out["again"]["expect"].split("\n")[0], "main=vendor/other-tab")
+        self.assertEqual(out["again"]["value"].split("\n")[:3], ["main=vendor/other-tab", "cheap=", "implementer=claude-sonnet-5-6"])
+        self.assertIsNone(out["after"])
+
+    def test_the_dialog_post_carries_expect(self):
+        out = self.run_js(r"""
+var sent = []; global.fetch = function (u, o) { sent.push(JSON.parse(o.body)); return Promise.resolve({ok: true, json: function () { return Promise.resolve({}); }}); };
+eval(cut("function postConfigValue", "\n  }"));
+postConfigValue("MIX_ROLES", "cheap=a", function () {}, ""); postConfigValue("LIVE_WINDOW", 5, function () {});
+console.log(JSON.stringify(sent));
+""")
+        self.assertEqual(out, [{"key": "MIX_ROLES", "value": "cheap=a", "expect": ""}, {"key": "LIVE_WINDOW", "value": 5}])
+
+
+@unittest.skipUnless(_HAS_NODE, "node not available")
+class TestFallbackNoticeUi(unittest.TestCase):
+    """CP6: one grouped notice per launch or job, and "Use this from now on" saves where the pick lives."""
+
+    PRELUDE = r"""
+document.body = mk("body"); document.getElementById = function () { return null; };
+var sent = [], RAW = "main=vendor/hidden\nopus=claude-opus-5-6\ncheap=";
+var REPLIES = {"/api/models": {defaults: {roles_raw: RAW, roles: {}}, roles: [], wrappers: []},
+  "/api/session/wrapper?id=s1": {record: {wrapper: "/b/w", roles: {opus: "claude-opus-5-6", cheap: "claude-haiku-5-5"}}}};
+global.fetch = function (u, o) { if (o && o.body) sent.push([u, JSON.parse(o.body)]);
+  var body = REPLIES[u.split("&")[0].replace("?refresh=1", "")] || {ok: true};
+  return Promise.resolve({ok: true, status: 200, json: function () { return Promise.resolve(body); }}); };
+eval(require("fs").readFileSync(process.argv[2], "utf8"));
+var EM = window.ExtModels;
+function note(over) { return Object.assign({wrapper: "/b/w", role: "opus", label: "Opus-tier", picked: "claude-opus-5-6",
+  used: "claude-opus-5-5", reason: "unroutable", saved_in: "bob"}, over || {}); }
+function wait() { return new Promise(function (r) { realST(r, 0); }); }
+"""
+
+    def run_js(self, body):
+        import json
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(_DOM + self.PRELUDE + body)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run(["node", fh.name, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[:800])
+        return json.loads(r.stdout)
+
+    def test_launch_notice_rendered_once(self):
+        out = self.run_js(r"""
+var res = {tty: "t1", session: "s1", notices: [note(), note({role: "cheap", label: "Haiku-tier", saved_in: "wrapper"})]};
+EM.fallbacks.show(res); EM.fallbacks.show(res); EM.fallbacks.show({tty: "t2"});
+var shown = document.body.children, t = text(shown[0]);
+var job = EM.fallbacks.block([note({sid: "s1"}), note({sid: "s2"})]);
+console.log(JSON.stringify({blocks: shown.length, text: t, buttons: btn(shown[0], "Use this from now on").length,
+  jobLines: btn(job, "Use this from now on").length, posts: sent.length}));
+""")
+        self.assertEqual((out["blocks"], out["buttons"], out["jobLines"], out["posts"]), (1, 1, 1, 0))
+        for part in ("Opus-tier: claude-opus-5-6", "Using claude-opus-5-5 for this run only.", "Haiku-tier",
+                     "Saved in the wrapper"):
+            self.assertIn(part, out["text"])
+
+    def test_use_from_now_on_saves_one_role_with_expect(self):
+        out = self.run_js(r"""
+(async function () {
+  var res = {};
+  btn(EM.fallbacks.block([note()]), "Use this from now on")[0].fire("click"); await wait(); await wait(); await wait();
+  res.bob = sent.slice(); sent.length = 0;
+  btn(EM.fallbacks.block([note({saved_in: "session"})], "s1"), "Use this from now on")[0].fire("click"); await wait(); await wait(); await wait();
+  res.session = sent.slice(); sent.length = 0;
+  var stale = EM.fallbacks.block([note({picked: "claude-opus-4-9"})]);
+  btn(stale, "Use this from now on")[0].fire("click"); await wait(); await wait(); await wait();
+  res.stale = sent.slice(); res.said = text(stale);
+  console.log(JSON.stringify(res));
+})();
+""")
+        self.assertEqual(out["bob"], [["/api/config", {"key": "MIX_ROLES", "expect": "main=vendor/hidden\nopus=claude-opus-5-6\ncheap=",
+                                                       "value": "main=vendor/hidden\nopus=claude-opus-5-5\ncheap="}]])
+        self.assertEqual(out["session"], [["/api/session/models", {"id": "s1", "wrapper": "/b/w",
+                                           "roles": {"opus": "claude-opus-5-5", "cheap": "claude-haiku-5-5"}}]])
+        self.assertEqual(out["stale"], [])
+        self.assertIn("has changed since", out["said"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -273,7 +430,8 @@ resp = {state: "ok", host: "h", total: 1, tiers: [{id: "t", label: "T", rule: "r
 eval(require("fs").readFileSync(process.argv[2], "utf8"));
 var EM = window.ExtModels;
 function mkctx(o) { var c = {catalog: [], roles: [{id: "implementer", label: "I"}], roleDefaults: {}, calls: [], isOpen: function () { return true; },
-  setModels: function (t, cb) { c.calls.push(["models", t]); c.cb = cb; }, setRoles: function (t, cb) { c.calls.push(["roles", t]); c.cb = cb; }};
+  setModels: function (t, cb) { c.calls.push(["models", t]); c.cb = cb; }, d: {defaults: {roles_raw: ""}},
+  setRole: function (role, id, cb) { var ch = {}; ch[role] = id; EM.roleSaves.save(c.d, ch, function (k, v, done) { c.calls.push(["roles", v]); c.cb = done; }, cb); }};
   for (var k in o) c[k] = o[k]; return c; }
 """
 
@@ -593,6 +751,23 @@ class TestWrapperHealthBehaviour(unittest.TestCase):
         self.assertEqual(out["confirms"], ["Sends 2 requests, about $0.0006."])
         self.assertEqual(out["calls"][2], {"action": "test", "path": "/b/w1", "real": True, "confirm": True})
 
+    def test_past_changes_are_listed_with_dismiss_all_and_no_write_button(self):
+        out = self.run_js(r"""
+(async function () {
+  var changed = 0;
+  var box = EM.catalog({legacy_changes: [{text: "Supervisor: X -> Y, 30 Dec"}], wrappers: []}, function () { changed++; });
+  var buttons = all(box, function (n) { return n.tag === "button"; }).map(function (n) { return n.textContent; });
+  btn(box, "Dismiss all")[0].fire("click"); await flush(); await flush();
+  var none = EM.catalog({legacy_changes: [], wrappers: []}, function () {});
+  console.log(JSON.stringify({text: text(box), buttons: buttons, calls: calls, changed: changed,
+    none: all(none, function (n) { return n.tag === "button"; }).length}));
+})();
+""")
+        self.assertIn("Supervisor: X -> Y, 30 Dec", out["text"])
+        self.assertEqual(out["buttons"], ["Dismiss all"])
+        self.assertEqual(out["calls"], [{"action": "dismiss"}])
+        self.assertEqual((out["changed"], out["none"]), (1, 0))
+
     def test_b_upgrade_only_when_upgradable(self):
         out = self.run_js(r"""
 (async function () {
@@ -623,6 +798,98 @@ class TestWrapperHealthBehaviour(unittest.TestCase):
         self.assertIn("repo-a", out["said"][0])                                     # names the live pane
         self.assertEqual(out["calls"], [{"action": "restart_proxy", "path": "/b/w1", "confirm": True}])
         self.assertEqual(out["notRunning"], 0)
+
+    def test_c2_start_proxy_only_when_the_proxy_is_down(self):
+        out = self.run_js(r"""
+(async function () {
+  var up = btn(render([W({proxy: {running: true, live: []}})]), "Start proxy").length;
+  var down = btn(render([W({proxy: {running: false, live: []}})]), "Start proxy");
+  down[0].fire("click"); await flush();
+  console.log(JSON.stringify({up: up, n: down.length, calls: calls}));
+})();
+""")
+        self.assertEqual((out["up"], out["n"]), (0, 1))
+        self.assertEqual(out["calls"], [{"action": "start_proxy", "path": "/b/w1"}])
+
+    def test_c3_a_starting_proxy_says_so_and_offers_no_enabled_start(self):                 # screens F3
+        out = self.run_js(r"""
+function card(restart) { var w = render([W({proxy: {running: false, live: [], restart: restart}})]);
+  return {text: text(w), start: btn(w, "Start proxy").map(function (b) { return b.disabled; })}; }
+console.log(JSON.stringify({start: card({state: "restarting", start: true}), again: card({state: "restarting", start: false}),
+  failed: card({state: "error", start: true, detail: "port busy"})}));
+""")
+        self.assertIn("starting proxy\u2026", out["start"]["text"])
+        self.assertNotIn("restart", out["start"]["text"])
+        self.assertIn("proxy restart: restarting", out["again"]["text"])
+        self.assertEqual((out["start"]["start"], out["again"]["start"]), ([True], [True]))      # shown, never enabled
+        self.assertIn("proxy start: error \u2014 port busy", out["failed"]["text"])
+        self.assertEqual(out["failed"]["start"], [False])                                       # a failed start can be retried
+
+    def test_f2_a_default_with_a_fallback_is_not_called_unable_to_run(self):                 # screens F2
+        out = self.run_js(r"""
+function d(over) { return {defaults: {wrapper: "/b/w"}, role_conflicts: {"/b/w": [Object.assign({role: "implementer", label: "Sonnet-tier",
+  id: "v/mid", reason: "not available on w", state: "removed", fallback: "v/mid2", choices: []}, over || {})]}}; }
+function said(x) { return text(EM.fixNotice(x, function () {}, function () {})); }
+function dlg(x) { return text(EM.askReplacements(x.role_conflicts["/b/w"], "w", function () {})); }
+console.log(JSON.stringify({fb: said(d()), why: said(d({state: "unroutable", reason: "failing (404)"})), none: said(d({fallback: null})),
+  dlg: dlg(d()), dlgNone: dlg(d({fallback: null}))}));
+""")
+        self.assertIn("v/mid is removed from your key; launches use v/mid2 for that run.", out["fb"])
+        self.assertIn("v/mid is failing (404); launches use v/mid2 for that run.", out["why"])
+        self.assertIn("v/mid is removed from your key; launches use v/mid2 for that run", out["dlg"])
+        for key in ("fb", "why", "dlg"):
+            self.assertNotIn("can't run", out[key])
+            self.assertNotRegex(out[key], "(?i)pick a ")
+        self.assertIn("can't run v/mid (not available on w)", out["none"])
+        self.assertIn("can't run these defaults", out["dlgNone"])
+
+    def test_e2_a_dropped_saved_pick_is_named_under_its_role(self):                           # screens F6
+        out = self.run_js(r"""
+DATA = {roles: [{id: "implementer", label: "Sonnet-tier", tier: "sonnet"}, {id: "cheap", label: "Haiku-tier", tier: "haiku"}],
+  defaults: {picker_wrapper: "/b/w1", roles: {implementer: "v/mid", cheap: "v/ok"}},
+  wrappers: [{path: "/b/w1", name: "w1", pickable: ["implementer", "cheap"], servable_by_role: {implementer: ["v/mid2"], cheap: ["v/ok"]},
+  blocked_by_role: {implementer: [{id: "v/mid", reason: "not in your key's model list"}]}}]};
+global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  await flush(); await flush();
+  var notes = all(host, function (n) { return n.textContent.indexOf("Saved pick") === 0; });
+  var sel = all(host, function (n) { return n.tag === "select"; })[1], before = notes.map(function (n) { return n.hidden; });
+  sel.value = "v/mid2"; sel.fire("change");
+  console.log(JSON.stringify({notes: notes.map(text), before: before, after: notes.map(function (n) { return n.hidden; })}));
+})();
+""")
+        self.assertEqual(out["notes"], ["Saved pick v/mid is not used here: not in your key's model list. "
+                                        "This launch uses the wrapper default."])
+        self.assertEqual((out["before"], out["after"]), ([False], [True]))
+
+    def test_e3_a_dropped_pick_says_what_runs_when_the_default_is_off_the_key_too(self):     # screens 2, N6
+        out = self.run_js(r"""
+DATA = {roles: [{id: "implementer", label: "Sonnet-tier", tier: "sonnet"}], defaults: {picker_wrapper: "/b/w1", roles: {implementer: "v/mid"}},
+  wrappers: [{path: "/b/w1", name: "w1", pickable: ["implementer"], servable_by_role: {implementer: []},
+  default_blocked: {implementer: "v/mid2 is used for this run \u2014 off key"}}]};
+global.fetch = function () { return Promise.resolve({ok: true, json: function () { return Promise.resolve(DATA); }}); };
+var host = mk("div"), m = EM.mount(host), det = host.children[0];
+det.open = true; det.fire("toggle");
+(async function () {
+  await flush(); await flush();
+  console.log(JSON.stringify(all(host, function (n) { return n.textContent.indexOf("Saved pick") === 0; }).map(text)));
+})();
+""")
+        self.assertEqual(out, ["Saved pick v/mid is not used here: not offered on this wrapper. "
+                               "Instead, v/mid2 is used for this run \u2014 off key."])
+
+    def test_e4_a_wrapper_notice_names_the_model_the_wrapper_holds(self):                    # screens 2, N7
+        out = self.run_js(r"""
+console.log(JSON.stringify(text(EM.fallbacks.block([{wrapper: "/b/w1", role: "implementer", label: "Sonnet-tier", picked: "or-mid",
+  used: "or-mid2", reason: "removed", saved_in: "wrapper"}]))));
+""")
+        self.assertIn("Saved in the wrapper\u2019s own file: or-mid.", out)
+
+    def test_long_notes_wrap_inside_their_card(self):                                       # screens 2, N9
+        with open(os.path.join(_WEB, "ext_models.css"), encoding="utf-8") as fh:
+            self.assertRegex(fh.read(), r"(?m)^\.mixnote \{[^}]*overflow-wrap: anywhere")
 
     def test_d_stale_key_and_aliases_pending_and_auto_sync_notices(self):
         out = self.run_js(r"""
@@ -660,7 +927,7 @@ det.open = true; det.fire("toggle");
 
     def test_f_replacement_dialog_save_posts_wrapper_then_roles_cancel_posts_nothing(self):
         out = self.run_js(r"""
-var d = {defaults: {wrapper: "/b/old", picker_wrapper: "/b/old", roles: {reviewer: "v/blocked", cheap: "v/keep"}}, role_conflicts: {
+var d = {defaults: {wrapper: "/b/old", picker_wrapper: "/b/old", roles: {reviewer: "v/blocked", cheap: "v/keep"}, roles_raw: "reviewer=v/blocked\ncheap=v/keep"}, role_conflicts: {
   "/b/new": [{role: "reviewer", id: "v/blocked", reason: "not in your key's model list", choices: ["v/ok", "v/two"]}],
   "/b/old": [{role: "reviewer", id: "v/blocked", reason: "blocked", choices: ["v/ok"]}]}};
 var posted = [];
@@ -685,7 +952,7 @@ console.log(JSON.stringify(res));
         self.assertIn("not in your key's model list", out["text"])
         self.assertEqual(out["opts"], ["", "v/ok", "v/two"])                         # server choices, plus 'leave on its own default'
         self.assertEqual(out["picks"], {"reviewer": "v/two"})
-        self.assertEqual(out["posted"], [["MIX_WRAPPER", "/b/new"], ["MIX_ROLES", "cheap=v/keep\nreviewer=v/two"]])
+        self.assertEqual(out["posted"], [["MIX_WRAPPER", "/b/new"], ["MIX_ROLES", "reviewer=v/two\ncheap=v/keep"]])
         self.assertIsNone(out["cancel"])
         self.assertEqual(out["afterCancel"], 0)                                      # Cancel: nothing posted, old wrapper stays
         self.assertIn("v/blocked", out["fix"])
@@ -897,7 +1164,7 @@ class TestConfigModelsSection(unittest.TestCase):
         self.assertNotRegex(self.mdl, r"per_m\s*[<>]=?\s*\d")         # no tier thresholds re-derived
         self.assertIn("/api/config", self.dlg)                        # saves ride postConfigValue
         self.assertIn("saveMix('MIX_MODELS'", tail)
-        self.assertIn("saveMix('MIX_ROLES'", tail)
+        self.assertIn("setCatalogRole(", tail)
 
     def test_listing_sits_behind_the_model_catalog_button(self):
         self.assertNotIn("OpenRouter model listing", self.sec)
@@ -1457,7 +1724,41 @@ class TestResumeDialogModels(unittest.TestCase):
         self.assertEqual(out["main"], "m-1")            # the new-session picker shares the same keep-picks path
         self.assertEqual(out["modelCalls"], 2)
 
-    def test_exact_resume_with_blocked_default_opens_models(self):
+    def _recorded(self, change):
+        return self.run_js(r"""
+(async function () {
+  WRAPPER.record = {wrapper: '/b/w1', name: 'w1', roles: {main: 'm-gone', implementer: 'm-2'}, labels: {}};
+  MODELS.wrappers[0].servable_by_role.implementer = ['m-2', 'm-3'];
+  MODELS.wrappers[0].blocked_by_role = {main: [{id: 'm-gone', reason: 'removed from your key'}]};
+  var st = stubFetch(200, {ok: true, live_pane: false}), resolved = 'pending';
+  EM.resumeChoice('session', true).then(function (v) { resolved = v; });
+  await flush(); await flush();
+  var sec = all(document.body, function (n) { return n.className === 'mixsec mixresume-models'; })[0];
+  sec.open = true; sec.fire('toggle');
+  await flush(); await flush();
+  var sels = all(sec, function (n) { return n.tag === 'select'; }), said = text(sec);
+  """ + change + r"""
+  btn(document.body, 'Resume')[0].onclick();
+  await flush(); await flush(); await flush();
+  console.log('OUT:' + JSON.stringify({posts: st.posts.map(function (p) { return p.body.roles; }), resolved: resolved, said: said}));
+})();
+""")
+
+    def test_untouched_resume_keeps_a_recorded_pick_it_cannot_offer(self):                   # review B M3
+        out = self._recorded("")
+        self.assertEqual((out["posts"], out["resolved"]), ([], "/b/w1"))
+        self.assertIn("Saved pick m-gone can't run now: removed from your key. It stays saved", out["said"])
+
+    def test_changing_one_role_carries_the_recorded_pick_it_cannot_offer(self):
+        out = self._recorded("sels[1].value = 'm-3';")
+        self.assertEqual(out["posts"], [{"main": "m-gone", "implementer": "m-3"}])
+
+    def test_an_offered_recorded_pick_can_still_be_cleared(self):
+        out = self._recorded("sels[1].value = '';")
+        self.assertEqual(out["posts"], [{"main": "m-gone"}])
+
+    def test_blocked_default_without_the_shared_ui_opens_the_full_dialog(self):
+        # The page always has UI.modals, where the small confirmation comes first (test_render_smoke).
         out = self.run_js(r"""
 (async function () {
   WRAPPER.default_blocked = {implementer: 'X'};

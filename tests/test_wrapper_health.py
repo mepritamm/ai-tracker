@@ -2,11 +2,13 @@
 restarts, aliases cover every listed model, blocked models are unselectable, proxies restart on a key change, and
 Config -> Models can Test a wrapper. Everything runs in temp dirs with fake wrappers/proxies; the real Keychain,
 ~/.local/bin, ~/.config and any running LiteLLM are never touched."""
-import hashlib, http.client, http.server, json, os, shlex, stat, subprocess, sys, threading, time, unittest
+import hashlib, http.client, http.server, json, os, shlex, shutil, sqlite3, stat, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
-from bob import accounts, agent_cli as ac, config, gateway, models
-from tests.test_models import OR_TEXT, MIX_TEXT, FIXED_TEXT
+from bob import accounts, agent_cli as ac, config, gateway, models, registry, store, usage_acc
+from bob.providers.claude import ClaudeProvider
+from tests.test_models import OR_TEXT, MIX_TEXT, FIXED_TEXT, _Wrappers, record_argv
+from tests.test_models_ui import _DOM, _HAS_NODE, _WEB
 from tests.test_agent_cli_jobs import FakeTV, JobBase, cand
 from tests.test_models_write import SENTINEL, _Create, _Sync, _body, _outside_fence
 
@@ -121,7 +123,7 @@ class TestKeyCmd(_Create):
             with open(os.path.join(config.PROJECTS, "proj", sid + ".jsonl"), "w") as f:
                 f.write(json.dumps({"type": "api-request-route", "provider": "customEndpoint", "credential": "token" if path == orw else "login"}) + "\n")
             models.record_session(sid, path, roles)
-            assert_env_options_first(self, models.resume_argv_for(sid), True)
+            assert_env_options_first(self, record_argv(sid), True)
             assert_env_options_first(self, term_gate.resume_argv(sid), True)
             assert_env_options_first(self, shlex.split(registry.resume_cmd(sid, None)), True)
         assert_env_options_first(self, models.env_prefix({"main": "claude-opus-5-5"}, "plain", plain=True), True)
@@ -158,7 +160,7 @@ class TestKeyCmd(_Create):
             self.assertNotIn(SENTINEL, " ".join(argv))
             self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--session-id", sid])
             models.record_session(sid, path, {})
-            r = models.resume_argv_for(sid)
+            r = record_argv(sid)
             self.assertIn("OR_KEY_CMD=" + cmd, r)
             self.assertNotIn(SENTINEL, " ".join(r))
             self.assertNotIn(SENTINEL, open(config.MIX_FILE).read())
@@ -253,7 +255,7 @@ class TestBlocked(_Listed):
         config.MIX_ROLES = "reviewer=moonshotai/kimi-k3\ncheap=other/model:free\nimplementer=vendor/new-model"
         with self.assertRaises(models.ModelError) as cm:
             models.validate(self.mix, {"reviewer": "moonshotai/kimi-k3"})
-        self.assertIn("model list", str(cm.exception))
+        self.assertIn("removed from your key; no healthy", str(cm.exception))
         models.sync_aliases(self.mix)                                          # the listed ids become proxy aliases
         models.discover(refresh=True, wait=True)
         api = models.api_models(refresh=True)
@@ -267,10 +269,15 @@ class TestBlocked(_Listed):
         self.assertNotIn("moonshotai/kimi-k3", rc["reviewer"]["choices"])
         self.assertNotIn("vendor/new-model", rc["reviewer"]["choices"])  # unclassified is Supervisor-only
         self.assertIn("claude-fable-5-2", rc["reviewer"]["choices"])
-        # nothing is replaced silently: a launch refuses the unservable role, naming it (decision 3)
+        # D10: none of these ids has a tier, so an unscored listed model stands in for this run, and the notice says so
         config.MIX_WRAPPER = self.mix
-        with self.assertRaises(models.ModelError):
-            models.launch_argv({})
+        mix = models.launch_argv({})[2]
+        self.assertEqual(mix["roles"]["reviewer"], "moonshotai/kimi-k3")
+        self.assertEqual({n["role"]: n["picked"] for n in mix["notices"]},
+                         {"reviewer": "moonshotai/kimi-k3", "cheap": "other/model:free"})
+        for n in mix["notices"]:
+            self.assertIn(n["used"], self.LISTED)
+            self.assertIn("tier of both models is unknown", n["reason"])
 
 
 class TestSyncEveryListed(_Listed):
@@ -478,11 +485,11 @@ class TestRestartProxyGuards(_Sync):
 
     def test_restart_waits_for_the_gate_and_never_kills_a_rebound_port(self):      # review B-M2
         import signal
-        lock = models._GATES.setdefault(self.mix, threading.Lock())
+        lock = models._GATES.setdefault(models._gate_key(self.mix), threading.Lock())
         with lock, mock.patch.object(models, "GATE_CAP", -4.9):
             with self.assertRaises(models.ModelError) as cm:
                 self.run_with()
-        self.assertIn("in progress", str(cm.exception))
+        self.assertIn("still running", str(cm.exception))
         self.kill.assert_not_called()
         out = self.run_with(ports=(True,) * 5)                  # pid gone after SIGTERM, but the port is bound again
         self.assertEqual(out["state"], "error")
@@ -514,7 +521,7 @@ class TestKeyChangeRoute(_Create):
         self.addCleanup(p.stop)
         self.restarted = []
         p = mock.patch.object(models, "restart_proxy",
-                              side_effect=lambda path: self.restarted.append(path) or {"state": "ok", "detail": ""})
+                              side_effect=lambda path, **k: self.restarted.append(path) or {"state": "ok", "detail": ""})
         p.start()
         self.addCleanup(p.stop)
         from tests.test_cr_routes import _ServerCase
@@ -559,13 +566,16 @@ class TestKeyChangeRoute(_Create):
         seed_listing(["vendor/new-model"])
         self.addCleanup(setattr, config, "MIX_ROLES", config.MIX_ROLES)
         config.MIX_ROLES = ""
-        st, j = self.post({"key": "MIX_ROLES", "value": "cheap=moonshotai/kimi-k3"})
+        st, j = self.post({"key": "MIX_ROLES", "value": "cheap=moonshotai/kimi-k3", "expect": ""})
         self.assertEqual(st, 400, j)
         self.assertIn("removed from your OpenRouter key", j["error"])
         self.assertIn("Haiku-tier", j["error"])
         self.assertEqual(config.MIX_ROLES, "")
         config.MIX_ROLES = "reviewer=moonshotai/kimi-k3"                      # saved earlier, blocked since
-        st, j = self.post({"key": "MIX_ROLES", "value": "reviewer=moonshotai/kimi-k3\ncheap=vendor/new-model"})
+        with open(config.CONFIG_FILE, "w") as f:
+            json.dump({"MIX_ROLES": config.MIX_ROLES}, f)
+        st, j = self.post({"key": "MIX_ROLES", "value": "reviewer=moonshotai/kimi-k3\ncheap=vendor/new-model",
+                           "expect": config.MIX_ROLES})
         self.assertEqual(st, 200, j)
 
     def test_api_models_says_whether_the_listing_is_known(self):                  # review C-M2
@@ -826,7 +836,7 @@ class TestProxyCycleJob(JobBase):
         for p in (mock.patch.object(ac, "AGENT_CYCLE_NOTICE_S", 0),
                   mock.patch.object(models, "_restart_target", lambda path: (None, 1)),
                   mock.patch.object(models, "restart_proxy",
-                                    lambda path: (self.tv.calls.append(("restart", path)), {"state": "ok", "detail": ""})[1])):
+                                    lambda path, **k: (self.tv.calls.append(("restart", path)), {"state": "ok", "detail": ""})[1])):
             p.start()
             self.addCleanup(p.stop)
 
@@ -882,13 +892,15 @@ class TestProxyCycleJob(JobBase):
             self.assertIn(t, step)
         self.assertNotIn("TS5", step)
 
-    def test_a_failed_stop_is_not_resumed_the_others_are(self):
+    def test_refused_stop_skips_restart_and_resumes_stopped(self):
         self.tv.stop_res = {"t2": {"confirmed": False}}
         job = self.cycle()
-        self.assertEqual(sorted(o["session"] for o in self.tv.opens()), ["S1", "S3"])
-        its = {i["session"]: i for i in job["items"]}
-        self.assertEqual(its["S2"]["outcome"], "unconfirmed")
-        self.assertEqual([c for c in self.tv.calls if c[0] == "restart"], [("restart", self.A)])
+        self.assertEqual([o["session"] for o in self.tv.opens()], ["S1"])          # the one already stopped
+        self.assertEqual(self.tv.stops(), ["t1", "t2"])                           # nothing after the failure
+        its = {i["tty"]: i for i in job["items"]}
+        self.assertEqual(its["t2"]["outcome"], "unconfirmed")
+        self.assertEqual((its["t3"]["outcome"], its["t3"]["detail"]), ("not_restarted", ac.AGENT_CYCLE_KEPT))
+        self.assertEqual([c for c in self.tv.calls if c[0] == "restart"], [])
 
 
 class TestAgentJobHeader(unittest.TestCase):
@@ -1157,6 +1169,230 @@ class TestWrapperActionsRefuseNonLocal(_TestBase):
         st, j = self.raw({"action": "test", "path": self.path})                # local: accepted, runs on a thread
         self.assertEqual(st, 202, j)
         models._TEST_THREAD.join(30)
+
+
+
+# ---- health belongs to one wrapper, and proxy errors are not model errors (CP4) ------------------------------------
+_NODE = shutil.which("node")                              # looked up before _Wrappers narrows PATH
+
+
+def _stale(node):
+    """Every dict anywhere in `node` whose state is proxy_stale."""
+    if isinstance(node, dict):
+        return ([node] if node.get("state") == "proxy_stale" else []) + [x for v in node.values() for x in _stale(v)]
+    return [x for v in node for x in _stale(v)] if isinstance(node, list) else []
+
+
+class _Health(_Wrappers):
+    """The page's own path: real transcript lines -> usage_acc.sweep -> index.db -> api_models() -> ext_models.js."""
+
+    def setUp(self):
+        super().setUp()
+        self.up, self.sids = set(), 0
+        cfgfile = os.path.join(self.tmp, "config.json")
+        with open(cfgfile, "w") as f:
+            json.dump({}, f)
+        for p in (mock.patch.object(config, "CONFIG_FILE", cfgfile),
+                  mock.patch.object(config, "INDEX_DB", os.path.join(self.tmp, "index.db")),
+                  mock.patch.object(registry, "PROVIDERS", [ClaudeProvider()]),
+                  mock.patch.object(models, "_port_ready", side_effect=lambda port: port in self.up),
+                  mock.patch.object(models, "_MODEL_HEALTH_MEMO", [None, None]),
+                  mock.patch.object(models, "_PROXY_CHECK", {})):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(clear_listing)
+        seed_listing(["moonshotai/kimi-k3"])
+        self.a, self.b = self._mix("claude-a", 4011), self._mix("claude-b", 4012)
+        self.orw = self.wrapper("claude-or", OR_TEXT)
+        models.discover(refresh=True, wait=True)
+
+    def _mix(self, name, port):
+        self.yaml(name)
+        pid = os.path.join(self.cfg, name, "litellm.pid")
+        with open(pid, "w") as f:
+            f.write("1")
+        t = time.time() + 5                                  # newer than the yaml: no aliases pending
+        os.utime(pid, (t, t))
+        return self.wrapper(name, MIX_TEXT.replace("claude-mix", name).replace("4010", str(port)))
+
+    @staticmethod
+    def ts(ago=5.0):
+        t = time.time() - ago
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int(t % 1 * 1000)
+
+    def errors(self, model, wrapper, *errs):
+        """A transcript of failed requests for `model` -- errs are (status, message, timestamp) -- in a session
+        launched on `wrapper` (None: no launch record)."""
+        self.sids += 1
+        sid = "00000000-0000-4000-8000-%012d" % self.sids
+        d = os.path.join(config.PROJECTS, "proj")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, sid + ".jsonl"), "w") as f:
+            for status, msg, ts in errs:
+                f.write(json.dumps({"type": "api-request", "timestamp": ts, "params": {"model": model}}) + "\n")
+                f.write(json.dumps({"type": "assistant", "isApiErrorMessage": True, "timestamp": ts,
+                                    "apiErrorStatus": status, "apiErrorParams": {"server_message": msg},
+                                    "message": {"role": "assistant", "model": "<synthetic>", "id": "m", "content": []}})
+                        + "\n")
+        for _ in range(6):
+            if usage_acc.sweep()["state"] == "ready":
+                break
+        if wrapper:
+            def mut(doc):
+                doc.setdefault("sessions", {})[sid] = {"wrapper": wrapper, "roles": {}, "at": self.sids}
+            store._update_json(config.MIX_FILE, mut)
+        return sid
+
+    def refused(self, ago=5.0):                              # no HTTP status at all: conn_refused
+        return (None, "Connection refused", self.ts(ago))
+
+    def no_healthy(self, ago=5.0):
+        return (400, "no healthy deployments", self.ts(ago))
+
+    def forbidden(self, ago=5.0):
+        return (403, "forbidden", self.ts(ago))
+
+    def state(self, wrapper, mid):
+        return (models.model_health().get((wrapper, mid)) or {}).get("state", "ok")
+
+    def rows(self):
+        return {w["path"]: w for w in models.api_models()["wrappers"]}
+
+    def picker(self, data, path):
+        """The role <select> options the page builds for `path` out of that very api_models() body."""
+        script = _DOM + ("\nvar d = %s;\nconsole.log(JSON.stringify(EM.roleDefaultOptions(d, {id: 'implementer'}, %s)));"
+                         % (json.dumps(data), json.dumps(path)))
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(script)
+        self.addCleanup(os.unlink, fh.name)
+        r = subprocess.run([_NODE, fh.name, os.path.join(_WEB, "ext_models.js")], capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        return {o[0]: o[1] for o in json.loads(r.stdout)}
+
+
+class TestWrapperErrorHealth(_Health):
+    def test_alias_with_unlisted_upstream_is_removed(self):
+        seed_listing(["vendor/other"])                       # or-high's upstream left the key
+        self.assertEqual(self.state(self.a, "or-high"), "removed")
+        self.assertEqual(self.state(self.a, "claude-opus-5-5"), "ok")
+
+    def test_same_error_in_two_transcripts_counts_once(self):
+        one = self.forbidden()
+        self.errors("or-high", self.a, one)
+        self.errors("or-high", self.a, one)                  # the same line, copied into another transcript
+        h = models.model_health()[(self.a, "or-high")]
+        self.assertEqual((h["bad"], h["state"]), (1, "ok"))
+
+    def test_independent_errors_in_one_second_both_count(self):
+        t = int(time.time()) - 5
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t))
+        self.errors("or-high", self.a, (403, "forbidden", stamp + ".100Z"))
+        self.errors("or-high", self.a, (403, "forbidden", stamp + ".900Z"))
+        self.assertEqual(self.state(self.a, "or-high"), "unroutable")
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_stale_label_gone_as_soon_as_proxy_works(self):
+        config.MIX_ROLES, config.MIX_WRAPPER = "main=claude-opus-5-5\\nimplementer=or-high", self.a
+        self.errors("claude-opus-5-5", self.a, self.refused(6), self.refused(3))
+        seen = []
+        for up in (set(), {4011, 4012}):                     # the proxy is down, then works again
+            self.up = up
+            data = models.api_models()
+            entry = models.wrapper_entry(self.a)
+            run = models.resolve_roles(entry, {"main": "claude-opus-5-5"})
+            seen.append((_stale(data), [r["state"] for r in run.rows], [r["heal"] for r in run.rows if r["heal"]],
+                         self.picker(data, self.a).get("claude-opus-5-5", "").count("stale")))
+        self.assertEqual(seen[1], ([], ["ok"], [], 0))       # works again: gone at the next read
+        self.assertEqual(seen[0], ([], ["ok"], [], 0))       # and a stopped proxy was never a model failure
+
+    @unittest.skipUnless(_HAS_NODE, "node not available")
+    def test_state_on_one_wrapper_not_shown_on_another_or_in_catalog(self):
+        config.MIX_ROLES = "implementer=or-high"
+        self.errors("or-high", self.a, self.forbidden(6), self.forbidden(3))
+        data = models.api_models()
+        rows = {w["path"]: w for w in data["wrappers"]}
+        self.assertEqual(rows[self.a]["health"]["or-high"]["state"], "unroutable")
+        self.assertEqual(rows[self.a]["role_health"]["implementer"]["state"], "unroutable")
+        for other in (self.b, models.PLAIN, self.orw):
+            self.assertNotEqual((rows[other]["health"].get("or-high") or {}).get("state"), "unroutable", other)
+            self.assertNotIn("unroutable", " ".join(self.picker(data, other).values()), other)
+        self.assertNotIn("health", data)                     # no fold across wrappers
+        self.assertNotIn("unroutable", json.dumps(data["catalog"]))
+        self.assertNotIn(self.b, data["role_conflicts"])
+        self.assertIn("unroutable", self.picker(data, self.a)["or-high"])
+        config.MIX_WRAPPER = self.b                          # a save is judged on the default wrapper only
+        self.assertEqual(models.role_save_refusals("implementer=or-high"), [])
+        config.MIX_WRAPPER = self.a
+        self.assertEqual([r[:2] for r in models.role_save_refusals("implementer=or-high")],
+                         [("implementer", "or-high")])
+
+    def test_error_counts_only_for_the_recorded_wrapper(self):
+        self.errors("or-high", None, self.forbidden(6), self.forbidden(3))
+        self.assertEqual([self.state(p, "or-high") for p in (self.a, self.b, models.PLAIN)], ["ok"] * 3)
+        self.errors("or-high", self.b, self.forbidden(9), self.forbidden(8))
+        self.assertEqual([self.state(p, "or-high") for p in (self.a, self.b, models.PLAIN)], ["ok", "unroutable", "ok"])
+
+    def test_neutral_conn_refused_with_proxy_down_is_not_model_stale(self):
+        self.errors("or-high", self.a, self.refused())
+        self.assertEqual(self.state(self.a, "or-high"), "ok")
+
+    def test_conn_refused_row_does_not_disqualify_fallback_candidate(self):
+        self.up = {4011}
+        self.errors("claude-opus-5-5", self.a, self.refused())
+        entry = models.wrapper_entry(self.a)
+        cmap = {c["id"]: c for c in models.catalog(models._cached())}
+        config.MIX_ROLES = "main=claude-opus-5-5"
+        self.assertEqual(models.fallback_for(entry, "main", "claude-opus-4-1", cmap), "claude-opus-5-5")
+
+    def test_suspect_still_detected(self):
+        self.up = {4011}
+        self.errors("or-high", self.a, self.no_healthy(6), self.no_healthy(3))
+        self.assertEqual(self.state(self.a, "or-high"), "suspect")
+
+    def test_proxy_state_change_invalidates_health_memo(self):
+        self.errors("or-high", self.a, self.no_healthy(6), self.no_healthy(3))
+        self.assertEqual(self.state(self.a, "or-high"), "ok")            # down: nothing to suspect
+        self.up = {4011}
+        self.assertEqual(self.state(self.a, "or-high"), "suspect")
+
+    def test_fresh_live_listing_clears_stale_proxy_verdict(self):
+        self.up = {4011}
+        started = models.proxy_status(models.wrapper_entry(self.a))["started_at"]
+
+        def check(ids):
+            models._PROXY_CHECK[self.a] = {"state": "ok", "at": time.time(), "ids": ids, "started_at": started}
+        check({"claude-opus-5-5"})
+        self.assertEqual(self.state(self.a, "or-high"), "proxy_stale")
+        check({"claude-opus-5-5", "or-high"})
+        self.assertEqual(self.state(self.a, "or-high"), "ok")
+
+    def test_listing_completeness_invalidates_health_memo(self):
+        listing = [set(), True, True]
+        gone = "vendor/gone"
+        entry = dict(models.wrapper_entry(self.orw), role_defaults={"implementer": gone})
+        cmap = {}
+        with mock.patch.object(models, "_cached", return_value=[entry]), \
+             mock.patch.object(models, "_listing", side_effect=lambda: tuple(listing)):
+            self.assertEqual(models.model_health(cmap)[(self.orw, gone)]["state"], "removed")
+            listing[2] = False                               # the same rows, now stale: nothing can be judged removed
+            self.assertEqual(models.model_health(cmap)[(self.orw, gone)]["state"], "ok")
+
+    def test_suspect_expires_without_new_rows(self):
+        self.up = {4011}
+        self.errors("or-high", self.a, self.no_healthy(6), self.no_healthy(3))
+        self.assertEqual(self.state(self.a, "or-high"), "suspect")
+        with mock.patch.object(models.time, "time", return_value=time.time() + 700):
+            self.assertEqual(self.state(self.a, "or-high"), "ok")
+
+    def test_health_memo_sees_deleted_row(self):
+        self.errors("or-high", self.a, self.forbidden(9), self.forbidden(6), self.refused(3))
+        self.assertEqual(self.state(self.a, "or-high"), "unroutable")
+        db = sqlite3.connect(config.INDEX_DB)
+        db.execute("DELETE FROM apierr WHERE t=(SELECT MIN(t) FROM apierr)")     # not the newest row
+        db.commit()
+        db.close()
+        self.assertEqual(self.state(self.a, "or-high"), "ok")
 
 
 if __name__ == "__main__":

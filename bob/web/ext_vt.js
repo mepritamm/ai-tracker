@@ -3340,6 +3340,7 @@
       }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
         .then(function (res) {
           if (res.j && res.j.tty) bindTty(res.j.tty, res.j.session || sid);   // the session the server says runs there (a parked original resolves to its job)
+          if (res.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(res.j, sid);
           if (gen !== openGen) {
             // Superseded by a later open() while this was in flight — generation, not `activeSid`,
             // because a same-session supersede (two opens for one sid, or two modes) leaves
@@ -4269,6 +4270,7 @@
             }).then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, j: j }; }); })
               .then(function (res) {
                 if (res.j && res.j.tty) bindTty(res.j.tty, res.j.session || sid);   // the session the server says runs there
+                if (res.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(res.j, sid);
                 if (!res.ok || !res.j || !res.j.tty) {
                   if (destroyed) return;
                   if (res.status === 409 && res.j && res.j.recreate) {

@@ -20,6 +20,7 @@ Stdlib only; every server/temp path is torn down via addCleanup.
 import http.client
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -27,6 +28,7 @@ from unittest import mock
 
 import bob.config as config
 from bob import server as _server
+from bob import store, tunnel
 from bob.providers import auggie as _auggie
 from bob.providers import claude as _claude
 
@@ -246,6 +248,114 @@ class TestBoardPagingConfig(_ConfigCase):
         self.assertEqual(headers.get("x-board-page"), "24")
         # No Claude transcripts in this env, so there is no older feed.
         self.assertIsNone(headers.get("x-list-more"))
+
+
+class WriterTests(unittest.TestCase):
+    """CP5: every read-modify-write of config.json shares one lock."""
+
+    def setUp(self):
+        s = _snap()
+        self.addCleanup(_restore, s)
+        _empty_env()
+        self.addCleanup(lambda p=config.CONFIG_FILE: [os.remove(x) for x in (p, p + ".lock") if os.path.exists(x)])
+
+    def _serve(self):
+        srv = _server.ThreadingHTTPServer(("127.0.0.1", 0), _server.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address[1]
+
+    def call(self, port, method, path, payload=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        c.request(method, path, body=None if payload is None else json.dumps(payload).encode(),
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        out = json.loads(r.read())
+        c.close()
+        return r.status, out
+
+    def write(self, data):
+        with open(config.CONFIG_FILE, "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+
+    def text(self):
+        with open(config.CONFIG_FILE) as f:
+            return f.read()
+
+    def test_every_config_writer_uses_update_json(self):
+        pkg = os.path.dirname(config.__file__)
+        bad = re.compile(r"""_save_json\(\s*(config\.)?CONFIG_FILE|_save_cfg|open\(\s*(config\.)?CONFIG_FILE\s*,\s*["'][wa]""")
+        hits = []
+        for root, _d, names in os.walk(pkg):
+            for n in names:
+                if n.endswith(".py"):
+                    with open(os.path.join(root, n), encoding="utf-8") as f:
+                        hits += ["%s: %s" % (n, m.group(0)) for m in bad.finditer(f.read())]
+        self.assertEqual(hits, [])
+
+    def _race(self, read):
+        """`read()` while another thread saves a newer LIVE_WINDOW between its read and its apply."""
+        self.write({"LIVE_WINDOW": 111})
+        real_load, tried, writers = store._load_json, threading.Event(), []
+
+        def save_newer():
+            put = lambda o: o.update(LIVE_WINDOW=222)
+            try:
+                tunnel.update_config(put, apply=True, blocking=False)
+                tried.set()
+            except BlockingIOError:                  # the reader holds the lock: save after it
+                tried.set()
+                tunnel.update_config(put, apply=True)
+
+        def load(path, default):
+            data = real_load(path, default)
+            if path == config.CONFIG_FILE and not writers:      # between the GET's read and its apply
+                writers.append(threading.Thread(target=save_newer, daemon=True))
+                writers[0].start()
+                tried.wait(5)
+            return data
+
+        with mock.patch.object(store, "_load_json", load), mock.patch.object(_server, "_load_json", load):
+            read()
+            writers[0].join(5)
+        self.assertEqual(config.LIVE_WINDOW, 222)
+
+    def test_get_config_cannot_republish_older_value(self):
+        port = self._serve()
+        self._race(lambda: self.assertEqual(self.call(port, "GET", "/api/config")[0], 200))
+
+    def test_help_state_cannot_republish_older_value(self):
+        from bob import help_state
+        self._race(help_state._snapshot)
+
+    def test_help_state_tolerates_an_unreadable_file(self):
+        from bob import help_state
+        self.write("{not json")
+        config.LIVE_WINDOW = 222
+        self.assertEqual(help_state._snapshot()[1], {})
+        self.assertEqual((config.LIVE_WINDOW, self.text()), (222, "{not json"))
+
+    def test_failed_save_restores_live_value(self):
+        self.write({"LIVE_WINDOW": 111})
+        config.LIVE_WINDOW = 111
+        with mock.patch.object(store, "_save_json", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                tunnel.update_config(lambda o: o.update(LIVE_WINDOW=222), apply=True)
+        self.assertEqual(config.LIVE_WINDOW, 111)
+
+    def test_unreadable_config_is_not_overwritten(self):
+        port = self._serve()
+        self.write('{"TUNNEL_PASS": "fake", broken')
+        before = self.text()
+        want = (500, {"error": "config.json can't be read; nothing was changed"})
+        self.assertEqual(self.call(port, "POST", "/api/config", {"key": "LIVE_WINDOW", "value": 222}), want)
+        self.assertEqual(self.call(port, "POST", "/api/config", {"key": "OPENROUTER_API_KEY", "value": "sk-or-fake-test-0000000000"}), want)
+        self.assertEqual(self.call(port, "POST", "/api/tunnel", {"key": "TUNNEL_USER", "value": "someone"}), want)
+        self.assertEqual(self.call(port, "GET", "/api/config"), want)
+        with self.assertRaises(ValueError):
+            tunnel.ensure_creds()
+        self.assertEqual(self.text(), before)
 
 
 if __name__ == "__main__":

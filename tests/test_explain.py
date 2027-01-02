@@ -456,7 +456,7 @@ class ExplainTests(_ServerCase):
     def test_same_source_fallback_is_reported(self):  # T23
         self.success()
         fp = self.get_target()[1]["fp"]
-        fallback = SimpleNamespace(blocking=False, roles={"main": SONNET})
+        fallback = SimpleNamespace(blocking=False, roles={"main": SONNET}, rows=[])
         with mock.patch.object(models, "resolve_roles", return_value=fallback):
             self.assertEqual(self.get_target()[1]["fp"], fp)
             self.assertEqual(self.post(fp)[0], 202)
@@ -516,3 +516,23 @@ class ExplainHelpersTests(unittest.TestCase):
             rows, _ = models._parse_aliases(path)
         self.assertEqual([r["route"] for r in rows], list(hosts.values()))
         self.assertEqual([r["provider"] for r in rows], [gateway.OPENROUTER] * 2 + [gateway.ANTHROPIC] * 2)
+
+
+class ExplainFallbackTests(ExplainTests):
+
+    def test_explain_target_names_gateway_fallback_on_same_recipient(self):
+        spare = "claude-haiku-5-4"
+        self.patch(models, "cli_catalog", lambda: {"latest": {"haiku": HAIKU}, "gateway": {"haiku": spare}, "rows": []})
+        self.patch(models, "catalog", lambda _: [{"id": HAIKU, "provider": gateway.ANTHROPIC},
+                                                 {"id": spare, "provider": gateway.ANTHROPIC}])
+        healthy = self.get_target()[1]
+        bad = {(models.PLAIN, HAIKU): {"state": "unroutable", "cls": "not_found", "bad": 2, "at": 0, "via": "apierr"}}
+        self.patch(models, "model_health", lambda *_a: bad)
+        target = self.get_target()[1]
+        self.assertEqual((target["recipient"], target["fp"]), (healthy["recipient"], healthy["fp"]), target)
+        self.assertEqual(target["label"], models.display_label(spare, "claude"))
+
+
+
+for _name in [n for n in dir(ExplainTests) if n.startswith("test_")]:
+    setattr(ExplainFallbackTests, _name, None)            # only its own test, on the inherited fixture

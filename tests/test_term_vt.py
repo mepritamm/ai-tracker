@@ -4876,6 +4876,20 @@ class TestResumeBackstopFiresOnRefusal(unittest.TestCase):
         attach.assert_called_once()
         self.assertEqual(fork_calls, ["refused-sid"])
 
+    def test_a_size_event_on_the_tee_does_not_end_the_watch(self):
+        """The tee also carries ("size", cols, rows) tuples: one before the refusal must not kill the watcher."""
+        pt = _bare_pty()
+        with mock.patch.object(term_vt, "_retry_with_attach", return_value=False), \
+             mock.patch.object(term_vt, "_retry_with_fork") as fork:
+            t = threading.Thread(target=term_vt._resume_backstop, args=(pt, "refused-sid", False, 80, 24))
+            t.start()
+            self._feed(pt, ("size", 120, 40))
+            self._feed(pt, b"Session refused-sid is currently running as a background agent (bg). Use `claude agents`...")
+            pt.done, pt.rc = True, 1
+            t.join(timeout=term_vt.BACKSTOP_WINDOW + 2)
+        self.assertFalse(t.is_alive())
+        fork.assert_called_once()
+
     def test_refusal_plus_nonzero_exit_triggers_exactly_one_attach_retry_when_attach_succeeds(self):
         """Companion to the fork-path test above, covering the other branch of the same "attach
         first, fork only as fallback" choice: when `_retry_with_attach` succeeds (a resolvable

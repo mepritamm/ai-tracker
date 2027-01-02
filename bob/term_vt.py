@@ -1546,6 +1546,7 @@ class Pty:
                                     # as a foreground job, and `fg` below says which one is running.
         self.mix = None            # model-picker launch ({wrapper, roles, sid}) of a DEDICATED pty; a folder shell keeps it
                                     # in its claim (`fg["mix"]`) so it dies with the job. See `_pane_mix`/`_propagate_mix`.
+        self.reservation = None    # the wrapper claim this pane was opened under (the proxy cycle's own resume)
         self.deferred = None       # the `_deferred_folder_start` thread, when one was spawned
         self.login = ""            # "claudeai"/"console" for a Config login terminal (`claude auth login`): never
                                     # listed in Manage terminals, never latched to a session, never a restart
@@ -2996,6 +2997,24 @@ def _retry_with_fork(pt, sid, cols, rows):
         return
     if "--fork-session" not in argv:
         argv.append("--fork-session")
+    try:
+        gate = models.gate_argv(argv, reservation=pt.reservation)
+    except gateway.GatewayError as e:     # the wrapper's proxy is restarting under another owner
+        _feed_note(pt, "[bob] note: %s The resume was not retried." % e)
+        with pt.lock:
+            pt.starting = False
+        print("[bob] terminal %s: resume retry for session %s abandoned: %s" % (pt.id, sid, e))
+        return
+    started = []
+    try:
+        _fork_retry(pt, sid, argv, cols, rows, started)
+    finally:
+        if gate is not None:
+            gate.handoff() if started else gate.release()
+
+
+def _fork_retry(pt, sid, argv, cols, rows, started):
+    """`_retry_with_fork` past its gate; appends to `started` once the fork retry is typed or spawned."""
     # The line every genuine background-agent resume now prints once, since Option A no longer
     # forks proactively (see term_gate.resume_argv's docstring) -- this backstop firing is the
     # EXPECTED path for those, not a failure detector any more.
@@ -3034,6 +3053,7 @@ def _retry_with_fork(pt, sid, cols, rows):
         # ponytail: the chip outlives the fork it describes on a folder row.
         if not _folder_retype(pt, sid, argv, forked=True):
             return
+        started.append(True)
         with _LOCK:
             pt.forked = True
         try:
@@ -3075,6 +3095,7 @@ def _retry_with_fork(pt, sid, cols, rows):
             pass
         print("[bob] terminal %s: retry abandoned -- closed or input lock timed out while forking" % pt.id)
         return
+    started.append(True)
     # This is the ONLY moment the parent/child fork link is knowable: Claude Code writes the
     # fork to a brand-new session id and never reports it back (see store.py's "fork lineage"
     # section), so `sid` (the parent) and `pt.cwd` (the terminal's cwd -- verbatim, matching what
@@ -3295,7 +3316,9 @@ def _resume_backstop(pt, sid, already_forked, cols, rows, no_recovery=False):
             if now >= deadline or (grace_until is not None and now >= grace_until):
                 return
             try:
-                buf += q.get(timeout=BACKSTOP_POLL)
+                item = q.get(timeout=BACKSTOP_POLL)
+                if not isinstance(item, tuple):  # the tee also carries ("size", cols, rows): see _tee_raw
+                    buf += item
                 del buf[:-BACKSTOP_SCAN_BYTES]   # keep a bounded tail; see BACKSTOP_SCAN_BYTES
             except queue.Empty:
                 pass
@@ -3487,12 +3510,13 @@ def _with_prompt(argv, p):
     return argv
 
 
-def open_pty(handler, parsed, body):
+def open_pty(handler, parsed, body, *, reservation=None):
     """POST /api/term/pty -- see `_open_pty`. This wrapper only releases the per-session resume
-    reservation `_open_pty` may take, on every exit (400/404/409/429/500 and exceptions included)."""
+    reservation `_open_pty` may take, on every exit (400/404/409/429/500 and exceptions included).
+    `reservation`: an in-process caller's own claim on a wrapper (the proxy cycle), never from a request."""
     own, gates = [], []
     try:
-        return _open_pty(handler, parsed, body, own, gates)
+        return _open_pty(handler, parsed, body, own, gates, reservation)
     finally:
         for g in gates:          # the wrapper's proxy-start gate: once its port answers if the wrapper was started
             g.handoff() if getattr(g, "launched", False) else g.release()      # (never blocks); a refused launch frees it now
@@ -3503,7 +3527,7 @@ def open_pty(handler, parsed, body):
             ev.set()
 
 
-def _open_pty(handler, parsed, body, own, gates):
+def _open_pty(handler, parsed, body, own, gates, reservation=None):
     """POST /api/term/pty {session, cols, rows, mode} -> {tty, renderer, forked, notice, starting}.
     Also accepts a SESSION-LESS form: {cwd, cols, rows, mode} -- see "Two ways in" below.
 
@@ -3672,6 +3696,7 @@ def _open_pty(handler, parsed, body, own, gates):
     login = ""          # set only for a Config login open (mode=new, Anthropic, prompt in LOGIN_ARGV)
     mix = None          # the model-picker launch this pane runs (resume of a recorded session; S4: a new launch)
     resume_base = None
+    said = {}           # {"notices": [...]} when this launch runs a role on a one-run fallback
     if mode == "resume":
         try:   # [launcher, "--resume", sid] -- no proactive fork
             if "resume_wrapper" in body and not isinstance(body["resume_wrapper"], str):
@@ -3681,6 +3706,8 @@ def _open_pty(handler, parsed, body, own, gates):
             opts = term_gate.resume_options(rt, req_sid, body)
             argv = (term_gate.attach_argv(rt["short"]) if rt["action"] == "attach" else
                     term_gate.resume_argv(sid, **opts) if opts else term_gate.resume_argv(sid))
+            if getattr(argv, "notices", None):
+                said = {"notices": list(argv.notices)}
         except gateway.GatewayError as e:     # nothing is spawned or claimed
             err = {"error": str(e), "openrouter_configured": False}
             if getattr(e, "recreate", ""):
@@ -3691,16 +3718,12 @@ def _open_pty(handler, parsed, body, own, gates):
             # The resolved executable is directly before --resume, including env-prefixed launches.
             resume_at = next((i for i, arg in enumerate(argv) if arg == "--resume"), 0)
             path = argv[resume_at - 1] if resume_at else ""
-            entry = models.wrapper_entry(path) if path else None
             resume_base = list(argv)
             argv = _with_prompt(argv, body.get("prompt"))
             forked = "--fork-session" in argv
             mix = models.pane_mix(sid)
             if mix and mix["wrapper"] != path:
                 mix = None
-            g = models.spawn_gate(path) if entry and entry.get("kind") == "mix" else None
-            if g:
-                gates.append(g)
     elif mode == "new":
         gw = body.get("gateway")   # optional per-open override of config.GATEWAY; other values ignored
         gw_eff = gateway.new_session_gateway(gw if gw in (gateway.ANTHROPIC, gateway.OPENROUTER) else config.GATEWAY)
@@ -3727,9 +3750,8 @@ def _open_pty(handler, parsed, body, own, gates):
                 return handler._json({"error": str(e), "openrouter_configured": False}, 400)
             if ml:
                 mix = ml[2]
-                g = models.spawn_gate(mix["wrapper"])
-                if g:
-                    gates.append(g)
+                if mix.get("notices"):
+                    said = {"notices": mix["notices"]}
             row = (None if ml else
                    LOGIN_ARGV.get(lp.strip()) if gw_eff == gateway.ANTHROPIC and isinstance(lp, str) else None)
         if login:
@@ -3743,6 +3765,16 @@ def _open_pty(handler, parsed, body, own, gates):
             argv = _with_prompt(argv, lp)
     else:
         argv = None                          # "cwd" IS the folder shell; nothing to type into it
+    busy = None         # a resume on a reserved wrapper may only VIEW a pane already running the session
+    if argv:
+        try:   # the FINAL argv decides: the picker, the configured launcher and a resume are gated alike
+            g = models.gate_argv(argv, reservation=reservation)
+        except gateway.GatewayError as e:     # the wrapper's proxy is being restarted: nothing is spawned or claimed
+            if mode != "resume" or not isinstance(e, models.ReservationBusy):
+                return handler._json({"error": str(e)}, getattr(e, "status", 400))
+            g, busy = None, e
+        if g:
+            gates.append(g)
     shell_argv = [os.environ.get("SHELL", "/bin/bash"), "-l"]
     orl = gateway.or_launcher()[0]       # fs I/O: resolved here, never under _LOCK, for the 429 lists
     # ---- the folder shell: find it, or spawn it (see the docstring's "Folder terminal" section)
@@ -3785,6 +3817,8 @@ def _open_pty(handler, parsed, body, own, gates):
                                           "forked": hit.forked, "notice": None,
                                           "starting": False, "reused": True,
                                           "attached": True, "folder": hit.folder})
+                if busy is not None:     # same lock as the lookup: a pane that ended can't turn into a start
+                    return handler._json({"error": str(busy)}, busy.status)
             fp = _folder_pty(cwd)
             reused = fp is not None
             if login:
@@ -3896,6 +3930,7 @@ def _open_pty(handler, parsed, body, own, gates):
                 fp.run_dirs[sid if mode == "resume" else exact] = run_dir
             fp.fg_seen_child = False
             fp.fg_pending = True
+            fp.reservation = reservation
         elif mode == "resume" and _pane_sid(fp)[0] == sid:
             busy_what = ""       # peek: it is already running this very session
         elif fg is not None:
@@ -3920,9 +3955,8 @@ def _open_pty(handler, parsed, body, own, gates):
         try:
             fp.deferred = threading.Thread(
                 target=_deferred_folder_start, name="folder-start-%s" % fp.id, daemon=True,
-                args=(fp, argv, sid, mode, forked, cols, rows, mix, run_dir or cwd) + ((True,) if no_recovery else ()))
-            fp.deferred.start()
-            _mark_launched(gates)
+                args=(fp, argv, sid, mode, forked, cols, rows, mix, run_dir or cwd, no_recovery, reservation))
+            fp.deferred.start()            # this request's gate is released: the worker takes its own when it types
         except RuntimeError:     # thread exhaustion: undo the claim and the placeholder
             with _LOCK:
                 fp.fg, fp.fg_seen_child, fp.fg_pending = None, False, False
@@ -3937,7 +3971,7 @@ def _open_pty(handler, parsed, body, own, gates):
             _log_resume(req_sid, rt, fp.id, "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
         return handler._json({"tty": fp.id, "session": sid, "renderer": config.TERM_RENDERER, "forked": forked,
                               "notice": None, "starting": starting, "reused": reused,
-                              "folder": True})
+                              "folder": True, **said})
     if busy_what is None:
         starting = mode == "resume" and rt["action"] != "attach"
         if starting:
@@ -3959,7 +3993,7 @@ def _open_pty(handler, parsed, body, own, gates):
                 _log_resume(req_sid, rt, fp.id, "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
             return handler._json({"tty": fp.id, "session": sid, "renderer": config.TERM_RENDERER, "forked": forked,
                                   "notice": None, "starting": starting, "reused": reused,
-                                  "folder": True})
+                                  "folder": True, **said})
         # The shell would not take the line (never went quiet, or the write failed because it
         # is dying). Release the claim and give the user a dedicated pane instead of a shell
         # with nothing running in it -- the same fallback as "busy", with a truthful reason.
@@ -3987,6 +4021,8 @@ def _open_pty(handler, parsed, body, own, gates):
                                   "terminals": _live_list(orl)}, 429)
         _slots_add(1)     # held across the fork so a burst of overflows cannot overshoot the cap
     extra = {"no_recovery": True} if no_recovery else {}
+    if reservation is not None:
+        extra["reservation"] = reservation
     if resume_base is not None:
         extra["resume_base"] = resume_base
     result, status = _spawn_dedicated(run_dir or cwd, argv, mode, sid, forked, cols, rows, held=True,
@@ -3994,7 +4030,7 @@ def _open_pty(handler, parsed, body, own, gates):
                                       attach_short=rt["short"] if mode == "resume" and rt["action"] == "attach" else "", **extra)
     if mode == "resume" and status == 200:
         _log_resume(req_sid, rt, result.get("tty", "new"), "spawn", bool(body.get("prompt") and rt["action"] == "attach"))
-    handler._json(result, status)
+    handler._json(dict(result, **said) if status == 200 else result, status)
 
 
 def _mark_launched(gates):
@@ -4003,7 +4039,7 @@ def _mark_launched(gates):
         g.launched = True
 
 
-def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False, resume_base=None, exact_sid="", attach_short=""):
+def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False, login="", mix=None, gates=None, no_recovery=False, resume_base=None, exact_sid="", attach_short="", reservation=None):
     """Spawn a dedicated overflow pty running `argv` in `spawn_cwd` and register it. Returns the
     `(body, status)` for `_json`. `held`: the caller reserved one slot in `_SLOTS_RESERVED`; it is
     given back once the pty is in PTYS or the spawn failed (never under `_LOCK` while forking)."""
@@ -4023,6 +4059,7 @@ def _spawn_dedicated(spawn_cwd, argv, mode, sid, forked, cols, rows, held=False,
         pt.forked = forked
         pt.mix = mix
         pt.resume_base = resume_base
+        pt.reservation = reservation
         _mark_launched(gates)
         _record_launch(mix, mode, spawn_cwd)
         pt.overflow = True
@@ -4275,11 +4312,78 @@ def _agent_sweep(kids, shell_pid):
     return len(sent)
 
 
-def stop_for_upgrade(tty, sid, pid, thin=False):
-    """Stop the Claude in Bob pane `tty` (identified by its foreground pgid `pid`) for an agent
-    upgrade: SIGTERM first, wait PARKED_DETACH_WAIT, SIGKILL fallback, then sweep its tool children.
-    A folder pane keeps its shell and tty. -> {stopped, graceful, confirmed, work_children,
-    orphans_killed, error, closed}. Never raises. `sid` is informational (the identity check is the pid)."""
+def _identity_read(pt):
+    """The validated pid-file entries on pane `pt`'s own tty, read now: never the shared identity cache, which a
+    list poll may rewrite at any moment. [] on any failure. Forks `ps`: never call under _LOCK."""
+    try:
+        c = _provider()
+        entries, ttys = c.live_identities([pt.pid]) if c is not None else ([], {})
+    except Exception:
+        return []
+    tty = ttys.get(pt.pid)
+    return [e for e in entries if tty and e.get("tty") == tty]
+
+
+def _identity_matches(here, sid, pgid, claude_pid, proc_start):
+    """Is the one Claude in foreground group `pgid` of that tty exactly the process the user confirmed?"""
+    group = [e for e in here if e.get("pgid") == pgid]
+    return bool(len(group) == 1 and proc_start and group[0].get("sid") == sid
+                and group[0].get("pid") == claude_pid and group[0].get("proc_start") == proc_start)
+
+
+def _fg_is(pt, pgid):
+    try:
+        return os.tcgetpgrp(pt.fd) == pgid
+    except OSError:
+        return False
+
+
+def _proc_gone(pid):
+    """True only on proof that `pid` no longer exists."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+_NOT_THAT_PROGRAM = "a different program is now running in that terminal"
+_NOT_CONFIRMED_SESSION = "Bob could not confirm this terminal still runs that session, so nothing was signalled"
+
+
+def upgrade_check(tty, sid, pgid, claude_pid, proc_start, thin=False, job_short="", showing=False):
+    """`stop_for_upgrade`'s identity check with no signal -> "" or the refusal. A closed terminal and a folder
+    shell already at its prompt pass (the stop itself sends those nothing) unless `showing`: the caller is about to
+    stop a process elsewhere (`claude stop`) and needs the terminal to still show that session."""
+    with _LOCK:
+        _reap()
+        pt = PTYS.get(tty)
+        if pt is None or pt.done or pt.closing:
+            return "its terminal closed" if showing else ""
+        if pt.folder and _fg_pgid(pt) == pt.pid:
+            return _NOT_THAT_PROGRAM if showing else ""
+        if not _fg_is(pt, pgid):
+            return _NOT_THAT_PROGRAM
+    if thin:
+        ok = bool(job_short) and _thin_client_short(pgid) == job_short
+    else:
+        ok = _identity_matches(_identity_read(pt), sid, pgid, claude_pid, proc_start)
+    return "" if ok else _NOT_CONFIRMED_SESSION
+
+
+def stop_for_upgrade(tty, sid, pgid, claude_pid, proc_start, thin=False, job_short=""):
+    """Stop the Claude in Bob pane `tty` for an agent upgrade or a proxy cycle: SIGTERM its foreground group
+    `pgid`, wait PARKED_DETACH_WAIT, SIGKILL fallback, then sweep its tool children. A folder pane keeps its
+    shell and tty. Before each signal the target is re-read and must still be the one the user confirmed:
+    session `sid`, process `claude_pid` started at `proc_start`, in group `pgid`; for a `thin` viewer of a
+    background job (no pid file), `claude attach <job_short>` in that group. SIGKILL also goes ahead when
+    that tty has no entry any more and the Claude process is proven gone. Anything else sends nothing. A pane that
+    closed, or fell back to its own shell, since the first look needs no signal and is not an error.
+    -> {stopped, graceful, confirmed, work_children, orphans_killed, error, closed}. Never raises."""
     out = {"stopped": False, "graceful": False, "confirmed": False, "work_children": 0,
            "orphans_killed": 0, "error": "", "closed": False}
     try:
@@ -4290,22 +4394,47 @@ def stop_for_upgrade(tty, sid, pid, thin=False):
                 out["error"], out["closed"] = "its terminal closed", True
                 return out
             _refresh_fg(pt)
-            pg = _fg_pgid(pt) if pt.folder else pt.pid
-            already = bool(pt.folder and pg == pt.pid)
-            if not already and pg != pid:
-                out["error"] = "a different program is now running in that terminal"
+            pane, fd = pt.pid, pt.fd
+            already = bool(pt.folder and _fg_pgid(pt) == pane)
+            if not already and (pgid <= 0 or pgid == os.getpgrp() or not _fg_is(pt, pgid)):
+                out["error"] = _NOT_THAT_PROGRAM
                 return out
-            if pg <= 0 or pg == os.getpgrp():
-                out["error"] = "a different program is now running in that terminal"
-                return out
-        cp = 0 if already else (_claude_in_pgid(pg) or pg)
-        kids = [] if already else _agent_kids(cp)
-        out["work_children"] = len(kids)
+
+        def same_pane():     # under _LOCK
+            return PTYS.get(tty) is pt and pt.pid == pane and pt.fd == fd and _fg_is(pt, pgid)
+
+        def left():          # under _LOCK: the program left by itself -> "closed", "prompt" or ""
+            _reap()
+            if PTYS.get(tty) is not pt or pt.done or pt.closing:
+                return "closed"
+            return "prompt" if pt.folder and _fg_pgid(pt) == pane else ""
+
+        def closed():
+            out["error"], out["closed"] = "its terminal closed", True
+            return out
+
+        kids = []
         if not already:
-            try:
-                os.killpg(pg, signal.SIGTERM)
-            except OSError:
-                pass
+            cp = (_claude_in_pgid(pgid) or pgid) if thin else claude_pid
+            kids = _agent_kids(cp)
+            refusal = upgrade_check(tty, sid, pgid, claude_pid, proc_start, thin, job_short)
+            with _LOCK:
+                state = left()
+                if state == "closed":
+                    return closed()
+                if state:
+                    already = True                  # back at its shell: nothing to signal
+                else:
+                    if not refusal and not same_pane():
+                        refusal = _NOT_THAT_PROGRAM
+                    if refusal:
+                        out["error"] = refusal
+                        return out
+                    try:
+                        os.killpg(pgid, signal.SIGTERM)
+                    except OSError:
+                        pass
+        out["work_children"] = len(kids)
         if pt.folder:
             graceful = _folder_wait_prompt(pt, PARKED_DETACH_WAIT)
         else:
@@ -4315,11 +4444,26 @@ def stop_for_upgrade(tty, sid, pid, thin=False):
             graceful = pt.done
         out["graceful"] = graceful
         if not graceful:
-            if pg > 0 and not (pt.folder and pg == pt.pid) and pg != os.getpgrp():
-                try:
-                    os.killpg(pg, signal.SIGKILL)
-                except OSError:
-                    pass
+            if already:
+                return out
+            if thin:
+                ok = _thin_client_short(pgid) == job_short
+            else:
+                here = _identity_read(pt)
+                ok = _identity_matches(here, sid, pgid, claude_pid, proc_start) or (
+                    not here and _proc_gone(claude_pid))
+            with _LOCK:
+                if ok and same_pane():
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                else:
+                    state = left()
+                    if state == "closed":
+                        return closed()
+                    if not state:
+                        return out                  # unconfirmed: no kill, no sweep
             end = time.time() + CLOSE_CONFIRM_WAIT
             while time.time() < end:
                 if pt.folder:
@@ -4328,13 +4472,7 @@ def stop_for_upgrade(tty, sid, pid, thin=False):
                 elif pt.done:
                     break
                 time.sleep(BACKSTOP_POLL)
-        try:
-            os.kill(pid, 0)
-            gone = False
-        except ProcessLookupError:
-            gone = True
-        except OSError:
-            gone = False
+        gone = _proc_gone(pgid)
         if pt.folder:
             with _LOCK:
                 _refresh_fg(pt)
@@ -4342,7 +4480,7 @@ def stop_for_upgrade(tty, sid, pid, thin=False):
             out["confirmed"] = gone and claim_cleared
         else:
             out["confirmed"] = gone and pt.done
-        if thin and out["confirmed"] and pt.screen is not None:
+        if (thin or job_short) and out["confirmed"] and pt.screen is not None:
             with pt.lock:
                 pt.screen.feed(_TERM_MODE_RESET)
                 _tee_raw(pt, _TERM_MODE_RESET)
@@ -4363,10 +4501,11 @@ class _Internal:
         self.reply = (code, obj)
 
 
-def call_route(fn, body):
-    """Call an `open_pty`/`close_pty`-shaped route in-process -> (code, obj)."""
+def call_route(fn, body, **internal):
+    """Call an `open_pty`/`close_pty`-shaped route in-process -> (code, obj). `internal`: keyword arguments no
+    request can supply (`open_pty`'s `reservation`)."""
     h = _Internal()
-    fn(h, None, body)
+    fn(h, None, body, **internal)
     return h.reply
 
 
@@ -4721,7 +4860,8 @@ def _folder_settled(fp, deadline, on_slow=None):
             fp.startup_done = True
 
 
-def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, where="", no_recovery=False):
+def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, where="", no_recovery=False,
+                           reservation=None):
     """Type `argv` into a just-spawned folder shell once its startup has finished. Runs on a
     daemon thread (`fp.deferred`); never spawns a pty. The claim on `fp.fg` (pending) was made
     by open_pty; on failure it is released and a note is fed to the terminal.
@@ -4732,6 +4872,7 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
     the claim still pending, and this settles again -- all inside FOLDER_STARTUP_WAIT. A slow
     start says what it waits on (FOLDER_STARTUP_NOTE)."""
     ok = False
+    busy = ""
     deadline = time.time() + FOLDER_STARTUP_WAIT
 
     def slow():
@@ -4743,7 +4884,16 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
     try:
         while _folder_settled(fp, deadline, slow):
             slow = None                       # one progress note per start, not one per settle
-            ok, why = _inject_argv(fp, argv, deferred=True, sid=sid if mode == "resume" else "")
+            try:
+                gate = models.gate_argv(argv, reservation=reservation)
+            except gateway.GatewayError as e:      # the wrapper's proxy is restarting: type nothing
+                busy = str(e)
+                break
+            try:
+                ok, why = _inject_argv(fp, argv, deferred=True, sid=sid if mode == "resume" else "")
+            finally:
+                if gate is not None:
+                    gate.handoff() if ok else gate.release()
             if ok or why == "write failed":   # never retype after a (partial) write
                 break
             # not ready after all: claim still pending (deferred=True), settle again -- never a second pty.
@@ -4763,7 +4913,8 @@ def _deferred_folder_start(fp, argv, sid, mode, forked, cols, rows, mix=None, wh
                 fp.starting = False
             if not (fp.done or fp.closing):
                 try:
-                    _feed_note(fp, "bob: shell never reached its prompt%s \u2014 %s was not "
+                    _feed_note(fp, "bob: %s %s was not started." % (busy, _argv_name(argv)) if busy else
+                                   "bob: shell never reached its prompt%s \u2014 %s was not "
                                    "started" % (_startup_diag(fp), _argv_name(argv)))
                 except Exception:
                     pass
@@ -5230,7 +5381,9 @@ def upgrade_candidates(light=False):
                 continue
             pg = _fg_pgid(p) if p.folder else p.pid
             label = (_pty_session_ids(p) or ("",))[0]
-            e = run.get(_fg_claude_pid(p.fd) or pg)
+            claude_pid = _fg_claude_pid(p.fd) or pg
+            e = run.get(claude_pid)
+            proc_start = e.get("procStart", "") if e else ""
             sid = e["id"] if e and e.get("host") == "tui" else label
             relabelled = label if (label and sid != label) else ""
             bg = _background_target(sid) if sid else ""
@@ -5256,7 +5409,7 @@ def upgrade_candidates(light=False):
                                             "bind without BOB_AUTH)")
             else:
                 try:
-                    argv, info = term_gate.resume_plan(target)
+                    argv, info = term_gate.resume_plan(target, preview=True)
                 except gateway.GatewayError as err:
                     stoppable, reason = False, str(err)
                 if stoppable and not cwd_to:
@@ -5272,6 +5425,7 @@ def upgrade_candidates(light=False):
             else:
                 command = [shlex.join(argv)] if argv else []
             rows.append({"tty": p.id, "session": sid, "relabelled": relabelled, "target": target, "pid": pg,
+                         "pgid": pg, "claude_pid": claude_pid, "proc_start": proc_start,   # what a stop re-checks
                          "version": version, "status": (entry or {}).get("status_raw"), "cwd": p.cwd,
                          "title": _term_title(p, orl), "mix": _pane_mix(p),
                          "cols": p.screen.cols if p.screen else DEFAULT_COLS,
@@ -5474,7 +5628,7 @@ def resume_all_plan():
                 else:
                     argv = None
                     try:
-                        argv = term_gate.resume_argv(sid)
+                        argv = term_gate.resume_argv(sid, preview=True)
                     except gateway.GatewayError as err:
                         reason = str(err)
                     if not reason:

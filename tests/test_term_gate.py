@@ -250,8 +250,7 @@ class TestIsLoopback(unittest.TestCase):
 
 class TestResumeArgvSessionFlags(unittest.TestCase):
     def test_resume_argv_plain_appends_allow(self):
-        with mock.patch.object(models, "resume_argv_for", return_value=None), \
-             mock.patch.object(term_gate, "_launcher_for", return_value="claude"):
+        with mock.patch.object(term_gate, "_launcher_for", return_value="claude"):
             self.assertEqual(term_gate.resume_argv("sid"), ["claude", "--resume", "sid", gateway.ALLOW_BYPASS])
 
     def test_resume_argv_openrouter_launcher_trust_unless_own_settings(self):

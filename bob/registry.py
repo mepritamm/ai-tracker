@@ -456,9 +456,9 @@ def resume_cmd(sid, model, info=None):
         return _plain_resume(sid)
     try:
         if info is None:
-            argv, _ = m.resume_plan(sid, model=model)
+            argv, _ = m.resume_plan(sid, model=model, preview=True)
         else:
-            argv = m._resume_from_info(sid, info, m.mix_record(sid))
+            argv = m._resume_from_info(sid, info, m.mix_record(sid), preview=True)
         return shlex.join(argv)
     except Exception:
         return None

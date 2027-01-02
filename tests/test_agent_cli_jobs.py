@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -12,7 +13,7 @@ import unittest
 from unittest import mock
 
 from bob import agent_cli as ac
-from bob import config, pending, update
+from bob import config, pending, term_vt as real_tv, update
 from bob.providers import claude as _claude
 
 STUB = r"""#!/bin/sh
@@ -34,6 +35,9 @@ def cand(tty, session, version="2.1.323", **kw):
          "folder": True, "thin": False, "daemon": False, "job_short": "", "needs_slot": False, "stoppable": True,
          "reason": "", "command": ["claude --resume " + session], "dup_group": [], "primary": True}
     d.update(kw)
+    d.setdefault("pgid", d["pid"])
+    d.setdefault("claude_pid", d["pid"])
+    d.setdefault("proc_start", "start")
     return d
 
 
@@ -41,11 +45,15 @@ class FakeTV:
     def __init__(self, cands):
         self.cands, self.calls, self.stop_res, self.open_code, self.live = cands, [], {}, 200, 0
         self.reused = False
+        self.check_res = {}
 
     def upgrade_candidates(self):
         return [dict(c) for c in self.cands]
 
-    def stop_for_upgrade(self, tty, sid, pid, thin=False):
+    def upgrade_check(self, tty, *a, **kw):
+        return self.check_res.get(tty, "")
+
+    def stop_for_upgrade(self, tty, *a):
         self.calls.append(("stop", tty))
         self.log_at_stop = open(self.logpath).read() if getattr(self, "logpath", None) and os.path.exists(self.logpath) else ""
         return dict({"stopped": True, "graceful": True, "confirmed": True, "work_children": 0, "orphans_killed": 0,
@@ -54,9 +62,10 @@ class FakeTV:
     def open_pty(self, *a):
         pass
 
-    def call_route(self, fn, body):
+    def call_route(self, fn, body, **internal):
         assert fn == self.open_pty
         self.calls.append(("open", body))
+        self.open_kw = internal
         if self.open_code != 200:
             return self.open_code, {"error": "bad resume"}
         tty = next(c["tty"] for c in self.cands if c["target"] == body["session"])
@@ -209,7 +218,8 @@ class DaemonPaneTests(JobBase):
                       command=["claude stop ab12", "claude --resume DMN"])
         self.tv.cands = [cand("t1", "DMN", primary=True, pid=4242, **common),
                          cand("t2", "DMN", primary=False, pid=4343, **common)]
-        roster = lambda: {"ab12": {"pid": sleeper.pid, "replPid": sleeper.pid}} if sleeper.poll() is None else {}
+        roster = lambda: ({"ab12": {"pid": sleeper.pid, "replPid": sleeper.pid, "sessionId": "DMN"}}
+                          if sleeper.poll() is None else {})
         with mock.patch.object(ac, "_live_workers", roster), mock.patch.object(ac, "_run", run), \
              mock.patch.object(ac, "AGENT_DAEMON_STOP_WAIT", 1):
             job = self.go()
@@ -247,12 +257,236 @@ class DaemonPaneTests(JobBase):
 
         def roster():            # recorded before the stop, then an unreadable/empty roster
             calls.append(1)
-            return {"ab12": {"pid": sleeper.pid, "replPid": sleeper.pid}} if len(calls) == 1 else {}
+            return {"ab12": {"pid": sleeper.pid, "replPid": sleeper.pid, "sessionId": "DMN"}} if len(calls) == 1 else {}
         with mock.patch.object(ac, "_live_workers", roster):
             job = self.go()
         self.assertTrue([l for l in self.logged() if l.endswith("|stop ab12")])
         self.assertEqual(self.tv.calls, [])                            # no pane stop, no open
         self.assertEqual(job["items"][0]["outcome"], "unconfirmed")
+
+
+class RealStopTests(JobBase):
+    """CP1 through agent_cli into the REAL term_vt.stop_for_upgrade: fake folder panes (shell pid, foreground
+    group 500+i), `killpg` recorded, the pid-file reader and `ps` args patched."""
+
+    def setUp(self):
+        super().setUp()
+        self.signals, self.panes, self.fg, self.entries, self.shorts = [], {}, {}, {}, {}
+
+        def check(tty, *a, **kw):
+            return real_tv.upgrade_check(tty, *a, **kw)
+
+        def stop(tty, *a):
+            self.tv.calls.append(("stop", tty))
+            return real_tv.stop_for_upgrade(tty, *a)
+        self.tv.upgrade_check, self.tv.stop_for_upgrade = check, stop
+
+        def killpg(pg, sig):
+            self.signals.append((pg, sig))
+            for fd, g in list(self.fg.items()):
+                if g == pg:
+                    self.fg[fd] = self.panes[fd].pid
+                    self.on_stopped(fd)
+
+        def kill(pid, sig):
+            raise ProcessLookupError
+        self.on_stopped = lambda fd: None
+        provider = mock.Mock()
+        provider.live_identities.side_effect = lambda pids: (
+            list(self.entries.get(pids[0], [])), {pids[0]: "tty%d" % pids[0]})
+        for p in (mock.patch.dict(real_tv.PTYS, {}, clear=True),
+                  mock.patch.object(real_tv, "_provider", return_value=provider),
+                  mock.patch.object(real_tv, "_reap"), mock.patch.object(real_tv, "_refresh_fg"),
+                  mock.patch.object(real_tv.os, "tcgetpgrp", side_effect=lambda fd: self.fg[fd]),
+                  mock.patch.object(real_tv.os, "killpg", side_effect=killpg),
+                  mock.patch.object(real_tv, "_thin_client_short", side_effect=lambda pg: self.shorts.get(pg, "")),
+                  mock.patch.object(real_tv, "_claude_in_pgid", side_effect=lambda pg: pg),
+                  mock.patch.object(real_tv, "_agent_kids", return_value=[]),
+                  mock.patch.object(real_tv, "_agent_sweep", return_value=0),
+                  mock.patch.object(real_tv, "PARKED_DETACH_WAIT", 0.05)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.kill = kill
+
+    def pane(self, i, sid, thin=False):
+        """Pane `t<i>` running `sid` -> its candidate row."""
+        tty, shell, pg, fd = "t%d" % i, 100 + i, 500 + i, 90 + i
+        pt = real_tv.Pty(tid=tty, pid=shell, fd=fd)
+        pt.folder = True
+        pt.kill = lambda: None
+        real_tv.PTYS[tty] = pt
+        self.panes[fd], self.fg[fd] = pt, pg
+        if thin:
+            self.shorts[pg] = "ab12"
+        else:
+            self.entries[shell] = [{"pid": pg, "pgid": pg, "tty": "tty%d" % shell, "sid": sid, "proc_start": "start"}]
+        return cand(tty, sid, pid=pg, thin=thin, job_short="ab12" if thin else "", daemon=thin)
+
+    def run_job(self):
+        with mock.patch.object(real_tv.os, "kill", side_effect=self.kill):
+            return self.go()
+
+    def test_singleton_upgrade_refuses_changed_session(self):
+        self.tv.cands = [self.pane(1, "S1")]
+        self.entries[101][0]["sid"] = "OTHER"
+        job = self.run_job()
+        self.assertEqual(self.signals, [])
+        self.assertEqual(self.tv.opens(), [])
+        self.assertEqual(self.items(job)["S1"]["outcome"], "failed")
+
+    def _daemon(self, owner):
+        import subprocess
+        p = subprocess.Popen(["true"])
+        p.wait()
+        self.tv.cands = [self.pane(1, "DMN", thin=True)]
+        self.tv.cands[0]["command"] = ["claude stop ab12", "claude --resume DMN"]
+        self.extra_running = [{"id": "DMN", "pid": 777, "version": "2.1.323", "kind": "bg", "job": "ab12",
+                               "state": "idle", "status_raw": "idle"}]
+        workers = {"ab12": {"pid": p.pid, "replPid": p.pid, "sessionId": owner}}
+        patch = mock.patch.object(ac, "_live_workers", lambda: workers)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def running(self):
+        return list(self.extra_running) if self.extra_running else super().running()
+
+    def test_daemon_stop_refused_when_roster_names_other_session(self):
+        self._daemon("OTHER")
+        job = self.run_job()
+        self.assertFalse([l for l in self.logged() if "|stop" in l])
+        self.assertEqual(self.signals, [])
+        self.assertEqual(self.items(job)["DMN"]["detail"], ac.AGENT_JOB_OTHER)
+
+    def test_thin_client_changed_short_refused(self):
+        self._daemon("DMN")
+        self.shorts[501] = "ffff"
+        job = self.run_job()
+        self.assertFalse([l for l in self.logged() if "|stop" in l])    # checked BEFORE `claude stop`
+        self.assertEqual(self.signals, [])
+        self.assertEqual(self.tv.opens(), [])
+        self.assertEqual(self.items(job)["DMN"]["outcome"], "failed")
+
+    def test_daemon_pane_already_left_stops_nothing(self):
+        for gone in ("prompt", "closed"):
+            with self.subTest(gone):
+                self._daemon("DMN")
+                if gone == "prompt":
+                    self.fg[91] = 101
+                else:
+                    real_tv.PTYS.clear()
+                job = self.run_job()
+                self.assertFalse([l for l in self.logged() if "|stop" in l])
+                self.assertEqual((self.signals, self.tv.opens()), ([], []))
+                self.assertEqual(self.items(job)["DMN"]["outcome"], "failed")
+
+    def _after_job_stop(self, then):
+        real = ac._agent_stop_daemon_job
+
+        def stop_job(*a):
+            result = real(*a)
+            then()
+            return result
+        p = mock.patch.object(ac, "_agent_stop_daemon_job", stop_job)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_daemon_stopped_then_pane_refused_reports_resume_command(self):
+        self._daemon("DMN")
+        self._after_job_stop(lambda: self.shorts.__setitem__(501, "ffff"))
+        job = self.run_job()
+        self.assertTrue([l for l in self.logged() if "|stop" in l])
+        self.assertEqual((self.signals, self.tv.opens()), ([], []))
+        item = self.items(job)["DMN"]
+        self.assertEqual(item["outcome"], "failed")
+        self.assertEqual(item["detail"], ac.AGENT_JOB_STOPPED_PANE + ac.AGENT_RESUME_BY_HAND % "claude --resume DMN")
+        self.assertNotIn("nothing was signalled", item["detail"])
+
+    def test_viewer_exiting_by_itself_after_daemon_stop_is_resumed(self):
+        def exits():                                   # just after `ps` read the viewer's args
+            def ps(pg):
+                self.fg[91] = 101
+                return "ab12"
+            real_tv._thin_client_short.side_effect = ps
+
+        def gone():                                    # already gone when `ps` looks
+            def ps(pg):
+                self.fg[91] = 101
+                return ""
+            real_tv._thin_client_short.side_effect = ps
+        for name, then in (("just after ps", exits), ("gone at ps", gone)):
+            with self.subTest(name):
+                self._daemon("DMN")
+                self.tv.calls.clear()
+                real_tv._thin_client_short.side_effect = lambda pg: self.shorts.get(pg, "")
+                p = mock.patch.object(ac, "_agent_stop_daemon_job", side_effect=lambda *a, _t=then: _t() or "ok")
+                with p:
+                    job = self.run_job()
+                self.assertEqual(self.signals, [])
+                self.assertEqual(len(self.tv.opens()), 1)
+                self.assertIn(self.items(job)["DMN"]["outcome"], ("prompted", "unprompted"))
+
+    def _foreign_reservation(self, replies):
+        """`open_pty` answers each of `replies` (a 409 error text) in turn, then 200."""
+        real, left = self.tv.call_route, list(replies)
+
+        def call_route(fn, body, **kw):
+            if left:
+                self.tv.calls.append(("open", body))
+                return 409, {"error": left.pop(0)}
+            return real(fn, body, **kw)
+        self.tv.call_route = call_route
+        p = mock.patch.object(ac.time, "sleep")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_upgrade_resume_waits_out_a_foreign_reservation(self):
+        from bob import models
+        self.tv.cands = [self.pane(1, "S1")]
+        self._foreign_reservation([models.BUSY_RESTARTING, models.BUSY_STARTING])
+        job = self.run_job()
+        self.assertEqual(len(self.tv.opens()), 3)               # two refused, the third resumes
+        self.assertIn(self.items(job)["S1"]["outcome"], ("prompted", "unprompted"))
+
+    def test_upgrade_resume_gives_up_after_the_bound_and_ignores_other_409s(self):
+        from bob import models
+        for text, wait in ((models.BUSY_RESTARTING, 0), ("MCP reload is in progress for this session", 300)):
+            with self.subTest(text):
+                self.tv = FakeTV([cand("t1", "S1")])
+                sys.modules["bob.term_vt"] = self.tv
+                self._foreign_reservation([text])
+                with mock.patch.object(ac, "AGENT_RESUME_BUSY_WAIT", wait):
+                    job = self.go()
+                self.assertEqual(len(self.tv.opens()), 1)
+                self.assertEqual(self.items(job)["S1"]["outcome"], "failed")
+
+    def test_daemon_thin_client_cleared_without_live_worker(self):
+        self._daemon("DMN")                   # the worker pids are already gone: no roster entry or pid file
+        job = self.run_job()
+        self.assertEqual(self.signals, [(501, signal.SIGTERM)])
+        self.assertIn(self.items(job)["DMN"]["outcome"], ("prompted", "unprompted"))
+
+    def test_group_secondary_changing_after_preflight(self):
+        a, b = self.pane(1, "S1"), self.pane(2, "S1")
+        a.update(dup_group=["t1", "t2"], primary=True)
+        b.update(dup_group=["t1", "t2"], primary=False)
+        self.tv.cands = [a, b]
+        self.on_stopped = lambda fd: self.entries[102][0].update(sid="OTHER")
+        job = self.run_job()
+        self.assertEqual(self.signals, [(501, signal.SIGTERM)])
+        self.assertEqual(self.tv.opens(), [])
+        its = {i["tty"]: i for i in job["items"]}
+        self.assertEqual(its["t1"]["detail"], ac.AGENT_DUP_NOT_RESUMED % "t2"
+                         + ac.AGENT_RESUME_BY_HAND % "claude --resume S1")
+        self.assertEqual(its["t2"]["outcome"], "failed")
+
+    def test_group_changed_before_preflight_stops_none(self):
+        a, b = self.pane(1, "S1"), self.pane(2, "S1")
+        a.update(dup_group=["t1", "t2"], primary=True)
+        b.update(dup_group=["t1", "t2"], primary=False)
+        self.tv.cands = [a, b]
+        self.entries[102][0]["sid"] = "OTHER"
+        self.run_job()
+        self.assertEqual((self.signals, self.tv.stops()), ([], []))
 
 
 class UpgradeFlowTests(JobBase):
@@ -499,7 +733,7 @@ class DuplicateGroupTests(JobBase):
         self.assertEqual(its["t2"]["detail"], ac.AGENT_NOT_SHOWN)
 
     def test_exception_in_a_group_reports_every_copy(self):
-        def boom(fn, body):
+        def boom(fn, body, **internal):
             raise RuntimeError("kaboom")
         self.tv.call_route = boom
         job = self.go()
@@ -512,7 +746,8 @@ class DuplicateGroupTests(JobBase):
         self.assertEqual(self.tv.opens(), [])
         self.assertEqual(self.tv.stops(), ["t1", "t2"])
         its = {i["tty"]: i for i in job["items"]}
-        self.assertEqual(its["t1"]["detail"], ac.AGENT_DUP_NOT_RESUMED % "t2")     # t1 WAS confirmed stopped
+        self.assertEqual(its["t1"]["detail"], ac.AGENT_DUP_NOT_RESUMED % "t2"     # t1 WAS confirmed stopped
+                         + ac.AGENT_RESUME_BY_HAND % "claude --resume S1")
         self.assertEqual(its["t2"]["detail"], ac.AGENT_UNCONFIRMED)
 
     def test_failed_primary_stop_leaves_the_other_copies_running(self):
@@ -739,6 +974,345 @@ class TestNonSessionInvocationsHaveNoBypassFlag(unittest.TestCase):
                 argv = spec.get(key) or []
                 self.assertNotIn(gateway.ALLOW_BYPASS, argv)
         self.assertNotIn(gateway.ALLOW_BYPASS, accounts._ACCT_CLAUDE_ARGV or [])
+
+
+
+class LaunchGateScanTests(unittest.TestCase):
+    """CP2: every place that starts a process goes through the wrapper gate, or is listed as not a launch."""
+
+    STARTS = ("_fork_child", "_spawn_dedicated", "_inject_argv", "_folder_retype", "spawn", "open_pty", "_open_pty",
+              "_swap_in")
+    GATED = {("term_vt.py", "_open_pty"), ("term_vt.py", "_fork_retry"), ("term_vt.py", "_deferred_folder_start"),
+             ("term_launch.py", "open_terminal")}
+    VIA_OPEN_PTY = {("agent_cli.py", "_agent_resume"), ("agent_cli.py", "_agent_mcp_run")}
+    NOT_A_LAUNCH = {("term_vt.py", "spawn"),             # the primitive `spawn` itself
+                    ("term_vt.py", "_spawn_dedicated"),  # only `_open_pty` calls it, with its gate
+                    ("term_vt.py", "_folder_retype"),    # types for the two retries below
+                    ("term_vt.py", "_retry_with_attach"), ("term_vt.py", "_swap_in"),       # `claude attach`
+                    ("term_vt.py", "open_pty")}          # the route wrapper around `_open_pty`
+
+    def _sites(self):
+        import ast
+        sites, sources, callers = set(), {}, {}
+        root = os.path.dirname(os.path.abspath(ac.__file__))
+        for name in ("term_vt.py", "term_launch.py", "agent_cli.py"):
+            with open(os.path.join(root, name)) as fh:
+                text = fh.read()
+            for fn in ast.walk(ast.parse(text)):
+                if not isinstance(fn, ast.FunctionDef):
+                    continue
+                sources[fn.name] = ast.get_source_segment(text, fn)
+                for node in ast.walk(fn):
+                    ref = (node.id if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) else
+                           node.attr if isinstance(node, ast.Attribute) else None)
+                    if ref in self.STARTS and not (ref == "spawn" and isinstance(node, ast.Attribute)):
+                        sites.add((name, fn.name))
+                        callers.setdefault(ref, set()).add(fn.name)
+                    if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) \
+                            and node.elts[0].value == "osascript":
+                        sites.add((name, fn.name))
+        return sites, sources, callers
+
+    def test_every_wrapper_launch_path_reaches_spawn_gate(self):
+        sites, sources, callers = self._sites()
+        listed = self.GATED | self.VIA_OPEN_PTY | self.NOT_A_LAUNCH
+        self.assertEqual(sites - listed, set(), "an unlisted start site: gate it or list it as not a launch")
+        self.assertTrue(self.GATED <= sites, self.GATED - sites)
+        for name in ("_open_pty", "_retry_with_fork", "_deferred_folder_start", "open_terminal"):
+            self.assertIn("gate_argv(", sources[name], name)
+        self.assertEqual(callers.get("_spawn_dedicated"), {"_open_pty"})
+        self.assertEqual(callers.get("_swap_in"), {"_open_pty"})
+        self.assertEqual({n for n, src in sources.items() if "_fork_retry(" in src and n != "_fork_retry"},
+                         {"_retry_with_fork"})
+        self._run_each_path()
+
+    def _run_each_path(self):
+        """New, resume typed, overflow pane, external terminal and an agent job's own resume each ask for the gate."""
+        from bob import models, term_gate, term_launch
+        from tests import gate_fixture
+        from tests.test_folder_terminal import _FakeHandler
+        fx = gate_fixture.launch(self)
+        sid = "aaaaaaaa-1111-2222-3333-444444444444"
+        gate_fixture.resumable(fx, sid)
+        resume = {"session": sid, "mode": "resume", "resume_wrapper": fx.mix_path}
+        patches = (mock.patch.object(term_gate, "place", return_value={"shell": fx._tmpdir}),
+                   mock.patch.object(real_tv, "_background_target", return_value=""),
+                   mock.patch.object(real_tv, "_refresh_identity"),
+                   mock.patch.object(models, "spawn_gate", wraps=models.spawn_gate))
+        gate = [p.start() for p in patches][-1]
+        for p in patches:
+            self.addCleanup(p.stop)
+
+        def asked(what):
+            self.assertIn(mock.call(fx.mix_path, reservation=None), gate.call_args_list, what)
+            gate.reset_mock()
+            models._GATES.pop(models._gate_key(fx.mix_path), None)
+            real_tv.PTYS.clear()
+        fx.new(fx.mix_path, {"implementer": "or-high"})
+        asked("new session")
+        fx._open(resume)
+        asked("resume typed into the folder shell")
+        with mock.patch.object(real_tv, "_folder_pty", return_value=mock.Mock(
+                fg={"mode": "cwd"}, done=False, startup_done=True, folder=True, pid=1, fd=-1, forked=False)), \
+             mock.patch.object(real_tv, "_refresh_fg"), mock.patch.object(real_tv, "_pane_sid", return_value=("", "")):
+            fx._open(resume)
+        asked("overflow pane")
+        with mock.patch.object(term_gate, "guard", return_value=True), \
+             mock.patch.object(term_gate, "session_cwd", return_value=fx._tmpdir), \
+             mock.patch.object(term_launch, "_local_caller", return_value=(True, "")), \
+             mock.patch.object(term_launch, "_is_claude", return_value=True), \
+             mock.patch.object(config, "EXTERNAL_TERMINAL", True), \
+             mock.patch.object(term_launch.subprocess, "run"):
+            term_launch.open_terminal(_FakeHandler(), None, resume)
+        asked("external terminal")
+        job = {"items": []}
+        with mock.patch.object(ac, "transcript_size", lambda s: 0), \
+             mock.patch.object(term_gate, "session_cwd", return_value=fx._tmpdir), \
+             mock.patch.object(real_tv, "_inject_argv", return_value=(True, "")), \
+             mock.patch.object(real_tv, "_start_backstop", return_value=False), \
+             mock.patch.object(real_tv, "spawn", side_effect=fx._fake_spawn), \
+             mock.patch.object(real_tv, "_folder_pty", return_value=None), \
+             mock.patch.object(config, "MAX_TERMS", 0):
+            ac._agent_resume(job, real_tv, dict(cand("t0", sid), tty="", resume_wrapper=fx.mix_path), False)
+        asked("an agent job's resume")
+
+    def test_gate_argv_ignores_programs_that_are_not_wrappers(self):
+        from bob import models
+        from tests import gate_fixture
+        fx = gate_fixture.launch(self)
+        models.reserve(fx.mix_path)
+        for argv in (["opencode", "--session", "x"], ["/usr/bin/env", "-u", "A", "B=1", "opencode"],
+                     ["claude", "--resume", "x"], [], None):
+            with self.subTest(argv=argv):
+                self.assertIsNone(models.gate_argv(argv))
+        link = os.path.join(fx.tmp, "linked-mix")
+        os.symlink(fx.mix_path, link)
+        with self.assertRaises(models.ReservationBusy):          # the real path decides, past env's own words
+            models.gate_argv(["/usr/bin/env", "-u", "A", "B=1", link, "--resume", "x"])
+
+    def test_claim_under_a_symlink_name_refuses_a_launch_under_the_real_one(self):
+        from bob import models
+        from tests import gate_fixture
+        fx = gate_fixture.launch(self)
+        link = os.path.join(fx.tmp, "linked-mix")
+        os.symlink(fx.mix_path, link)
+        token = models.reserve(link)
+        for path in (fx.mix_path, link):
+            with self.subTest(path=path), self.assertRaises(models.ReservationBusy):
+                models.gate_argv([path, "--resume", "x"])
+        os.unlink(link)                                          # the name moved: its owner can still drop the claim
+        models.unreserve(link, token)
+        self.assertEqual(models._RESERVED, {})
+
+
+class ReservationTests(unittest.TestCase):
+    def setUp(self):
+        from bob import models
+        from tests import gate_fixture
+        self.models = models
+        self.fx = gate_fixture.launch(self)
+        self.path = self.fx.mix_path
+
+    def test_parked_launch_refused_after_claim(self):
+        models, waiting, got = self.models, threading.Event(), []
+
+        class Signalling:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.lock.acquire()                  # an earlier launch holds the gate
+
+            def acquire(self, *a, **k):
+                waiting.set()
+                return self.lock.acquire(*a, **k)
+
+            def release(self):
+                self.lock.release()
+        lock = models._GATES[models._gate_key(self.path)] = Signalling()
+
+        def launch():
+            try:
+                got.append(models.spawn_gate(self.path))
+            except models.ReservationBusy as e:
+                got.append(str(e))
+        t = threading.Thread(target=launch)
+        t.start()
+        self.assertTrue(waiting.wait(5))
+        models.reserve(self.path)
+        lock.release()
+        t.join(5)
+        self.assertEqual(got, [models.BUSY_RESTARTING])
+        self.assertFalse(lock.lock.locked(), "the refused launch kept the gate")
+
+    def test_second_cycle_cannot_overwrite_owner(self):
+        models = self.models
+        token = models.reserve(self.path)
+        with self.assertRaises(models.ReservationBusy):
+            models.reserve(self.path)
+        models.unreserve(self.path, object())
+        self.assertIs(models._RESERVED.get(models._gate_key(self.path)), token)
+        tv = mock.Mock()
+        with mock.patch.object(ac, "_agent_tv", return_value=tv):
+            job = {"items": []}
+            ac._agent_job_proxy_cycle(job, self.path, "aliases")
+        self.assertEqual(job["state"], "failed")
+        self.assertIs(models._RESERVED.get(models._gate_key(self.path)), token)
+        tv.stop_for_upgrade.assert_not_called()
+
+    def test_owner_cleanup_after_injected_exception(self):
+        models = self.models
+        with mock.patch.object(models, "_port_state", side_effect=RuntimeError("boom")), \
+             mock.patch.object(ac, "_agent_tv", return_value=mock.Mock()):
+            ac._agent_job_proxy_cycle({"items": []}, self.path, "aliases")
+        self.assertEqual(models._RESERVED, {})
+        with mock.patch.object(models, "_restart_reserved", side_effect=RuntimeError("boom")), \
+             self.assertRaises(RuntimeError):
+            models.restart_proxy(self.path)
+        self.assertEqual(models._RESERVED, {})
+        tv = mock.Mock()
+        tv._wrapper_live.side_effect = RuntimeError("boom")
+        with mock.patch.object(models, "_port_state", return_value="occupied"), \
+             mock.patch.object(models, "_restart_target"), mock.patch.object(ac, "_agent_tv", return_value=tv), \
+             self.assertRaises(RuntimeError):
+            ac._agent_job_proxy_cycle({"items": []}, self.path, "aliases")
+        self.assertEqual(models._RESERVED, {})
+
+
+class CycleGateTests(JobBase):
+    """CP2: the proxy cycle owns its wrapper from claim to the last resume, and aborts on any surprise."""
+    A = "/bin/claude-a"
+
+    def setUp(self):
+        super().setUp()
+        from bob import models
+        self.models = models
+        self.tv.cands = [cand("t1", "S1"), cand("t2", "S2")]
+        self.panes, self.restarts, self.started, self.ports = [["t1", "t2"]], [], [], ["occupied"]
+        self.tv._wrapper_live = lambda path: [{"id": t, "title": t} for t in
+                                              (self.panes.pop(0) if len(self.panes) > 1 else self.panes[0])]
+
+        def restart(path, *, reservation=None):
+            self.restarts.append(reservation is not None and models._RESERVED.get(models._gate_key(path)) is reservation)
+            self.tv.calls.append(("restart", path))
+            return {"state": "ok", "detail": ""}
+
+        def start(path, *, reservation=None):
+            self.started.append(models._RESERVED.get(models._gate_key(path)) is reservation)
+            return {"state": "ok", "detail": ""}
+        for p in (mock.patch.object(ac, "AGENT_CYCLE_NOTICE_S", 0),
+                  mock.patch.object(models, "_restart_target", lambda path: (None, 1)),
+                  mock.patch.object(models, "restart_proxy", restart),
+                  mock.patch.object(models, "start_proxy", start),
+                  mock.patch.object(models, "wrapper_entry",
+                                    lambda path: {"port": 4010, "uses_litellm": True, "kind": "mix"}),
+                  mock.patch.object(models, "_port_state",
+                                    lambda port: self.ports.pop(0) if len(self.ports) > 1 else self.ports[0])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(models._RESERVED.clear)
+        self.addCleanup(models._RESTART.pop, self.A, None)
+        self.addCleanup(models._GATES.pop, models._gate_key(self.A), None)
+
+    def cycle(self):
+        code, body = ac._agent_launch("litellm", "proxy_cycle", ac._agent_job_proxy_cycle, (self.A, "aliases"))
+        self.assertEqual(code, 202, body)
+        self.wait()
+        self.assertEqual(self.models._RESERVED, {})
+        return ac._agent_snapshot()
+
+    def untouched(self, job):
+        self.assertEqual((job["state"], self.tv.stops(), self.restarts, self.tv.opens()), ("failed", [], [], []))
+
+    def test_cycle_restart_and_resume_with_own_token(self):
+        kws = []
+        orig = self.tv.call_route
+
+        def route(fn, body, **internal):
+            kws.append(internal.get("reservation") is not None
+                       and self.models._RESERVED.get(self.models._gate_key(self.A)) is internal["reservation"])
+            return orig(fn, body, **internal)
+        self.tv.call_route = route
+        self.cycle()
+        self.assertEqual((self.restarts, kws), ([True], [True, True]))
+
+    def test_cycle_aborts_on_pane_without_verified_claude(self):
+        self.panes = [["t1", "t2", "t9"]]
+        job = self.cycle()
+        self.untouched(job)
+        self.assertIn("t9", job["summary"])
+
+    def test_new_pane_after_notice_aborts_before_first_stop(self):
+        self.tv.cands.append(cand("t3", "S3"))
+        self.panes = [["t1", "t2"], ["t1", "t2", "t3"]]
+        self.untouched(self.cycle())
+
+    def test_refused_stop_skips_restart_and_resumes_stopped(self):
+        self.tv.stop_res = {"t2": {"confirmed": False}}
+        job = self.cycle()
+        self.assertEqual(self.restarts, [])
+        self.assertEqual([o["session"] for o in self.tv.opens()], ["S1"])
+        self.assertIn("restart FAILED", job["summary"])
+
+    def test_occupied_then_unknown_aborts_before_stop(self):
+        self.ports = ["occupied", "unknown"]
+        self.untouched(self.cycle())
+
+    def test_cycle_on_down_proxy_starts_without_stopping_panes(self):
+        self.ports = ["free"]
+        job = self.cycle()
+        self.assertEqual((self.started, self.tv.stops(), self.restarts, job["state"]), ([True], [], [], "done"))
+        self.assertTrue(self.models._RESTART[self.A]["start"])       # shown as a start, not a restart
+
+    def test_notice_warns_about_terminals_outside_bob(self):
+        for text in (ac.AGENT_STEP_CYCLE, ac.AGENT_STEP_CYCLE_NONE):
+            self.assertIn("outside Bob", text)
+
+    def test_manual_restart_claims_before_202(self):
+        models, release = self.models, threading.Event()
+        entry = {"path": self.A, "name": "claude-a"}
+        with mock.patch.object(models, "_mix_proxy_entry", return_value=entry), \
+             mock.patch.object(models, "live_panes", return_value=[]), \
+             mock.patch.object(models, "_restart_job", side_effect=lambda *a: release.wait(5)) as job:
+            code, out = models.api_wrapper_action({"action": "restart_proxy", "path": self.A})
+            self.assertEqual(code, 202, out)
+            self.assertIn(models._gate_key(self.A), models._RESERVED)
+            release.set()
+            models._RESTART_THREAD.join(5)
+            job.reset_mock()
+            code, out = models.api_wrapper_action({"action": "restart_proxy", "path": self.A})
+            self.assertEqual((code, out), (409, {"error": models.BUSY_RESTARTING}))
+            job.assert_not_called()
+        self.addCleanup(models._RESTART.clear)
+
+
+class CycleFallbackTests(CycleGateTests):
+    def test_cycle_resume_falls_back_instead_of_stranding_pane(self):
+        from tests import gate_fixture
+        models = self.models
+        for name, value in (("MIX_ROLES", ""), ("OPENROUTER_SLOTS_FILE", "")):
+            p = mock.patch.object(ac.config, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        gate_fixture.dead_opus(self, models.PLAIN)
+        p = mock.patch.object(models, "_cached", return_value=[])
+        p.start()
+        self.addCleanup(p.stop)
+        orig = self.tv.call_route
+
+        def route(fn, body, **internal):            # the resume as open_pty makes it: the real resolver, or its refusal
+            code, obj = orig(fn, body, **internal)
+            rec = {"wrapper": models.PLAIN, "roles": {"opus": gate_fixture.OPUS_NEW}}
+            try:
+                argv = models._resume_argv(body["session"], models.plain_entry(), rec)
+            except models.ModelError as e:
+                return 400, {"error": str(e)}
+            return code, dict(obj, notices=argv.notices)
+        self.tv.call_route = route
+        job = self.cycle()
+        self.assertEqual([(i["outcome"] in ("prompted", "unprompted"), [n["used"] for n in i["notices"]])
+                          for i in job["items"]], [(True, [gate_fixture.OPUS_OLD])] * 2, job["items"])
+
+for _name in [n for n in dir(CycleGateTests) if n.startswith("test_")]:
+    setattr(CycleFallbackTests, _name, None)            # only its own test, on the inherited fixture
 
 
 if __name__ == "__main__":

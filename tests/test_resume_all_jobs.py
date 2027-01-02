@@ -215,5 +215,14 @@ class StatusTests(Base):
             self.assertIs({r["id"]: r for r in ac.agent_status()["agents"]}["claude"]["can_resume_all"], False)
 
 
+class NoticeTests(Base):
+    def test_job_item_carries_notices(self):
+        note = {"role": "opus", "label": "Opus-tier", "picked": "a", "used": "b", "reason": "r", "saved_in": "session"}
+        self.tv.plan = self.tv.mkplan([row("s1")])
+        self.tv.replies["s1"] = (200, {"tty": "t1", "notices": [note]})
+        job = self.start(["s1"])
+        self.assertEqual([i["notices"] for i in job["items"]], [[note]])
+
+
 if __name__ == "__main__":
     unittest.main()

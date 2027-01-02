@@ -68,7 +68,7 @@ class ParseTests(unittest.TestCase):
         it = ac._agent_item({"tty": "t", "session": "s"}, "failed", "why")
         self.assertEqual(set(it), set(ac._AGENT_ITEM_KEYS))
         self.assertEqual((it["outcome"], it["detail"], it["prompt_seen"], it["size_before"]), ("failed", "why", None, 0))
-        self.assertEqual(len(it), 13)
+        self.assertEqual(len(it), 14)
 
     def test_dup_wording_has_no_stale_prompt_or_command_text(self):
         self.assertNotIn("shell prompt", ac.AGENT_DUP_WARN)

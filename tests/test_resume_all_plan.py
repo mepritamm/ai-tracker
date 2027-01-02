@@ -5,7 +5,9 @@ import types
 import unittest
 from unittest import mock
 
-from bob import config, gateway, term_gate, term_vt
+from bob import config, gateway, models, term_gate, term_vt
+from bob.providers import claude
+from tests.test_models import SID, _Resume
 from tests.test_resume_all_jobs import FakeTV, row
 
 
@@ -35,7 +37,7 @@ class _Prov:
         return ""
 
 
-def _argv(sid):
+def _argv(sid, preview=False):
     if sid == BADARGV:
         raise gateway.GatewayError("x")
     return ["claude", "--resume", sid]
@@ -98,7 +100,7 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(self.fasts and all(self.fasts), self.fasts)
 
     def test_n3_one_bad_entry_is_a_cannot_row_not_an_empty_plan(self):
-        def argv(sid):
+        def argv(sid, preview=False):
             if sid == O2:
                 raise ValueError("boom")
             return _argv(sid)
@@ -144,6 +146,51 @@ class FastCwd(unittest.TestCase):
             claude._META_CACHE.clear()
             self.assertEqual(term_gate.session_cwd(_sid(1), resume=True, fast=True), d)
         boom.assert_not_called()
+
+
+class PreviewStartsNoCheckTests(_Resume):
+    """CP6 F3: planning and showing a resume read only the cached proxy check."""
+
+    def setUp(self):
+        super().setUp()
+        self.route(SID)
+        models.record_session(SID, self.mix_path, {"implementer": "or-high"})
+        p = mock.patch.object(models, "_check_start_locked", return_value=None)
+        self.started = p.start()
+        self.addCleanup(p.stop)
+
+    def test_open_plan_starts_no_proxy_check(self):
+        ents = [{"session": SID, "cwd": self.tmp, "title": "t", "seen": 1, "cols": 80, "rows": 24}]
+        with mock.patch.object(term_vt, "remembered_terminals", return_value=ents), \
+             mock.patch.object(term_vt, "_provider", return_value=_Prov), \
+             mock.patch.object(term_vt, "PTYS", {}), mock.patch.object(term_vt, "_reap"), \
+             mock.patch.object(term_vt, "_session_pty", return_value=None), \
+             mock.patch.object(term_vt, "_background_target", return_value=""), \
+             mock.patch.object(term_gate, "session_cwd", return_value=self.tmp):
+            plan = term_vt.resume_all_plan()
+        self.assertEqual([r["session"] for r in plan["open"]], [SID], plan)
+        self.started.assert_not_called()
+
+    def test_agents_preview_starts_no_proxy_check(self):
+        pt = term_vt.Pty(tid="fake", pid=1234, fd=9, cwd=self.tmp)
+        pt.session = SID
+        running = [{"id": SID, "pid": 1234, "host": "tui", "procStart": "start"}]
+        provider = mock.Mock()
+        provider.running_sessions.return_value = running
+        with mock.patch.dict(term_vt.PTYS, {"fake": pt}, clear=True), \
+             mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_provider", return_value=provider), \
+             mock.patch.object(term_vt, "_foreground_is_claude", return_value=True), \
+             mock.patch.object(term_vt, "_pty_session_ids", return_value=(SID,)), \
+             mock.patch.object(term_vt, "_background_target", return_value=""), \
+             mock.patch.object(term_vt, "_thin_client_short", return_value=""), \
+             mock.patch.object(term_gate, "allowed", return_value=True), \
+             mock.patch.object(term_gate, "session_cwd", return_value=self.tmp), \
+             mock.patch.object(claude, "running_sessions", return_value=running), \
+             mock.patch.object(claude, "_ps_lstart", return_value="start"):
+            rows = term_vt.upgrade_candidates()
+        self.assertEqual([r["session"] for r in rows], [SID])
+        self.assertTrue(rows[0]["command"], rows[0])
+        self.started.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from bob import config, gateway, term_gate, term_vt
+from bob.providers import claude
 from tests import test_folder_terminal as tft
 
 _SID = "11111111-2222-3333-4444-555555555555"
@@ -125,7 +126,7 @@ class UpgradeCandidates(_Base):
     def cands_keep(self, thin=None):
         cwd_of = lambda sid, resume=False: self.cwd.get(sid, self._tmpdir)
 
-        def resume_plan(sid):
+        def resume_plan(sid, preview=False):
             if self.argv_err:
                 raise gateway.GatewayError(self.argv_err)
             return ["claude", "--resume", sid], None
@@ -243,7 +244,7 @@ class UpgradeCandidates(_Base):
         self.assertEqual(set(r), {
             "tty", "session", "relabelled", "target", "pid", "version", "status", "cwd", "title", "cols", "rows",
             "folder", "thin", "daemon", "job_short", "needs_slot", "stoppable", "reason", "command",
-            "dup_group", "primary", "mix"})      # `mix`: the model-picker launch the recorder copies across /clear
+            "dup_group", "primary", "mix", "pgid", "claude_pid", "proc_start"})      # `mix`: the model-picker launch the recorder copies across /clear
 
     def test_thin_client_without_its_daemon_is_not_stoppable(self):
         self.pane("a", 100, label="X")
@@ -346,8 +347,204 @@ def _alive(pid):
         return True
 
 
+def _entry(sid=_SID, pid=501, pgid=500, start="Wed Dec 16 12:34:56 2026", tty="ttys009"):
+    return {"pid": pid, "pgid": pgid, "tty": tty, "sid": sid, "kind": "interactive", "parked": False,
+            "proc_start": start}
+
+
+class StopIdentity(_Base):
+    """CP1: nothing is signalled unless a fresh private read still names the confirmed process. A fake folder
+    pane (shell 100, foreground group 500, Claude 501); `killpg`, the reader and the probes are mocked."""
+
+    START = "Wed Dec 16 12:34:56 2026"
+
+    def setUp(self):
+        super().setUp()
+        tft._stub_kill(self)
+        self.pt = term_vt.Pty(tid="pane", pid=100, fd=99, cwd=self._tmpdir, screen=term_vt.Screen())
+        self.pt.folder = True
+        term_vt.PTYS["pane"] = self.pt
+        self.fg, self.signals, self.reads, self.alive = [500], [], [[_entry()]], {501}
+        self.on_term = lambda: None
+
+        def killpg(pg, sig):
+            self.signals.append((pg, sig))
+            if sig == signal.SIGTERM:
+                self.on_term()
+            else:
+                self.fg[0], self.alive = 100, set()
+
+        def kill(pid, sig):
+            if pid not in self.alive:
+                raise ProcessLookupError
+
+        def read(pids):
+            rows = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+            if callable(rows):
+                rows = rows()
+            return rows, ({100: "ttys009"} if rows is not None else {})
+
+        provider = mock.Mock()
+        provider.live_identities.side_effect = read
+        for p in (mock.patch.object(term_vt, "_provider", return_value=provider),
+                  mock.patch.object(term_vt, "_reap"), mock.patch.object(term_vt, "_refresh_fg"),
+                  mock.patch.object(term_vt.os, "tcgetpgrp", side_effect=lambda fd: self.fg[0]),
+                  mock.patch.object(term_vt.os, "killpg", side_effect=killpg),
+                  mock.patch.object(term_vt.os, "kill", side_effect=kill),
+                  mock.patch.object(term_vt, "_agent_kids", return_value=[]),
+                  mock.patch.object(term_vt, "_agent_sweep", return_value=0),
+                  mock.patch.object(term_vt, "PARKED_DETACH_WAIT", 0.05),
+                  mock.patch.object(term_vt, "CLOSE_CONFIRM_WAIT", 0.0)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stop(self, **kw):
+        a = dict(sid=_SID, pgid=500, claude_pid=501, proc_start=self.START)
+        a.update(kw)
+        return term_vt.stop_for_upgrade("pane", a["sid"], a["pgid"], a["claude_pid"], a["proc_start"])
+
+    def assertRefused(self, r):
+        self.assertEqual(self.signals, [])
+        self.assertFalse(r["stopped"], r)
+        self.assertTrue(r["error"], r)
+
+    def test_private_read_not_overtaken_by_newer_poll(self):
+        # the cache a newer list poll published still names the confirmed session; the pid file no longer does
+        self.pt.ident = {"pgid": 500, "state": "live", "sid": _SID, "at": time.time()}
+        self.reads = [[_entry(sid="99999999-0000")]]
+        self.assertRefused(self.stop())
+
+    def test_empty_read_with_matching_exact_refused(self):
+        self.pt.fg = {"session": _SID, "exact": _SID, "started": time.time(), "pgid": 500}
+        self.reads = [[]]
+        self.assertRefused(self.stop())
+
+    def test_same_pid_new_start_time_refused(self):
+        self.reads = [[_entry(start="Thu Dec 17 00:00:00 2026")]]
+        self.assertRefused(self.stop())
+
+    def test_distinct_claude_pid_and_pgid_stop_the_group(self):
+        self.on_term = lambda: (self.fg.__setitem__(0, 100), self.alive.clear())
+        self.alive = set()
+        r = self.stop()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM)], r)
+        self.assertTrue(r["stopped"] and r["graceful"] and r["confirmed"], r)
+
+    def test_fg_group_change_between_read_and_signal_refused(self):
+        def moved():
+            self.fg[0] = 900
+            return [_entry()]
+        self.reads = [moved]
+        self.assertRefused(self.stop())
+
+    def test_no_process_probe_under_lock(self):
+        held = []
+
+        def probe(value):
+            def run(*a, **k):
+                held.append(term_vt._LOCK.locked())
+                return value
+            return run
+
+        def read():
+            held.append(term_vt._LOCK.locked())
+            return [_entry()]
+        self.reads = [read]
+        with mock.patch.object(term_vt, "_agent_kids", side_effect=probe([])), \
+             mock.patch.object(term_vt, "_claude_in_pgid", side_effect=probe(501)), \
+             mock.patch.object(term_vt, "_thin_client_short", side_effect=probe("ab12")):
+            self.stop()
+            term_vt.stop_for_upgrade("pane", _SID, 500, 500, "", True, "ab12")
+        self.assertTrue(held)
+        self.assertEqual(set(held), {False})
+
+    def test_kill_skipped_when_foreground_changed_after_term(self):
+        self.on_term = lambda: self.fg.__setitem__(0, 900)
+        r = self.stop()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM)])
+        self.assertFalse(r["confirmed"] or r["stopped"], r)
+        self.assertEqual(r["error"], "")
+        term_vt._agent_sweep.assert_not_called()
+
+    def test_kill_proceeds_when_claude_exited_and_group_lingers(self):
+        self.on_term = lambda: (self.alive.clear(), self.reads.__setitem__(0, []))
+        r = self.stop()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM), (500, signal.SIGKILL)], r)
+
+    def test_empty_read_with_live_pid_skips_kill(self):
+        self.on_term = lambda: self.reads.__setitem__(0, [])
+        r = self.stop()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM)])
+        self.assertFalse(r["confirmed"], r)
+
+
+    def thin(self, short="ab12"):
+        return term_vt.stop_for_upgrade("pane", _SID, 500, 500, "", True, short)
+
+    def test_pane_back_at_prompt_between_check_and_signal_is_not_an_error(self):
+        def exited():
+            self.fg[0] = 100
+            return [_entry()]
+        self.reads = [exited]
+        r = self.stop()
+        self.assertEqual(self.signals, [])
+        self.assertTrue(r["stopped"] and r["confirmed"] and not r["error"], r)
+
+    def test_pane_closed_between_check_and_signal_is_closed(self):
+        def gone():
+            self.pt.done = True
+            return [_entry()]
+        self.reads = [gone]
+        r = self.stop()
+        self.assertEqual(self.signals, [])
+        self.assertTrue(r["closed"], r)
+
+    def test_viewer_exiting_after_term_is_confirmed_without_kill(self):
+        def ps(pg):
+            if self.signals:
+                self.fg[0] = 100
+                return ""
+            return "ab12"
+        with mock.patch.object(term_vt, "_thin_client_short", side_effect=ps), \
+             mock.patch.object(term_vt, "_claude_in_pgid", return_value=500), \
+             mock.patch.object(term_vt, "_folder_wait_prompt", return_value=False):
+            r = self.thin()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM)])
+        self.assertTrue(r["stopped"] and r["confirmed"] and not r["error"], r)
+
+    def test_thin_kill_skipped_when_viewer_changed_after_term(self):
+        with mock.patch.object(term_vt, "_thin_client_short", side_effect=lambda pg: "ffff" if self.signals else "ab12"), \
+             mock.patch.object(term_vt, "_claude_in_pgid", return_value=500):
+            r = self.thin()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM)])
+        self.assertFalse(r["stopped"], r)
+
+    def test_thin_with_empty_short_refused(self):
+        with mock.patch.object(term_vt, "_thin_client_short", return_value=""), \
+             mock.patch.object(term_vt, "_claude_in_pgid", return_value=500):
+            self.assertRefused(self.thin(short=""))
+
+    def test_kill_skipped_when_another_session_now_on_that_tty(self):
+        self.on_term = lambda: (self.alive.clear(),
+                                self.reads.__setitem__(0, [_entry(sid="99999999-0000", pid=900, pgid=900)]))
+        r = self.stop()
+        self.assertEqual(self.signals, [(500, signal.SIGTERM)])
+        self.assertFalse(r["confirmed"], r)
+
+    def test_two_entries_in_one_group_refused(self):
+        self.reads = [[_entry(), _entry(sid="99999999-0000", pid=502)]]
+        self.assertRefused(self.stop())
+
+
 @unittest.skipUnless(tft._HAS_PTY_FORK, "pty/fork not available on this platform")
 class StopForUpgradeReal(_Base):
+    def _stop(self, pt, child, pgid=None):
+        """`stop_for_upgrade` on the real pane; the pid-file reader is faked to name `child` on its tty."""
+        entry = _entry(pid=child, pgid=child)
+        with mock.patch.object(claude, "live_identities",
+                               lambda pids: ([entry], {pids[0]: entry["tty"]})):
+            return term_vt.stop_for_upgrade(pt.id, _SID, pgid or child, child, entry["proc_start"])
+
     def _start(self, mode):
         td = tempfile.mkdtemp()
         script, pidfile, sleepfile = (os.path.join(td, n) for n in ("sh.py", "child.pid", "sleep.pid"))
@@ -368,7 +565,7 @@ class StopForUpgradeReal(_Base):
     def test_graceful_stop_confirms_and_sweeps_orphans(self):
         pt, child, sleeper = self._start("term")
         with mock.patch.object(term_vt.time, "sleep", wraps=time.sleep):
-            r = term_vt.stop_for_upgrade(pt.id, _SID, child)
+            r = self._stop(pt, child)
         self.assertEqual(r["error"], "")
         self.assertTrue(r["stopped"] and r["graceful"] and r["confirmed"], r)
         self.assertEqual(r["work_children"], 1)
@@ -381,7 +578,7 @@ class StopForUpgradeReal(_Base):
     def test_term_ignoring_foreground_is_killed_but_the_shell_survives(self):
         pt, child, sleeper = self._start("ignore")
         with mock.patch.object(term_vt, "PARKED_DETACH_WAIT", 0.5):
-            r = term_vt.stop_for_upgrade(pt.id, _SID, child)
+            r = self._stop(pt, child)
         self.assertFalse(r["graceful"], r)
         self.assertTrue(r["confirmed"], r)
         self.assertTrue(_alive(pt.pid))
@@ -390,19 +587,19 @@ class StopForUpgradeReal(_Base):
     def test_wrong_pid_signals_nothing(self):
         pt, child, sleeper = self._start("term")
         with mock.patch.object(term_vt.os, "killpg") as kp:
-            r = term_vt.stop_for_upgrade(pt.id, _SID, child + 1)
+            r = self._stop(pt, child, pgid=child + 1)
         self.assertIn("different program", r["error"])
         self.assertFalse(r["stopped"])
         self.assertEqual(kp.call_count, 0)
         self.assertTrue(_alive(child))
 
     def test_closed_terminal_sets_closed(self):
-        r = term_vt.stop_for_upgrade("nope", _SID, 12345)
+        r = term_vt.stop_for_upgrade("nope", _SID, 12345, 12345, "x")
         self.assertTrue(r["closed"])
         self.assertEqual(r["error"], "its terminal closed")
 
     def test_unknown_tty_errors(self):
-        r = term_vt.stop_for_upgrade("nope", _SID, 1)
+        r = term_vt.stop_for_upgrade("nope", _SID, 1, 1, "x")
         self.assertEqual(r["error"], "its terminal closed")
 
 

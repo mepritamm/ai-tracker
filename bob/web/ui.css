@@ -257,6 +257,16 @@
   border-color: var(--accent);
   color: var(--accent);
 }
+/* After the kind, hover and pressed rules, and as specific as the strongest of them: a disabled button never lights up. */
+.ui-btn:disabled,
+.ui-button:disabled,
+.ui-btn[data-kind]:disabled,
+.ui-button[data-kind]:disabled {
+  background: var(--surface-sunken);
+  border: 1px dashed var(--line-strong);
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
 .ui-btn svg,
 .ui-button svg { width: 14px; height: 14px; }
 .ui-btn__label { display: inline-flex; align-items: center; }

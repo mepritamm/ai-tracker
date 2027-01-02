@@ -774,7 +774,7 @@ def _acct_orm_producer():
         if pages >= _ACCT_ORM_PAGES:
             break
     _ACCT_STATE["orm_n"] = 0
-    truncated = raw_n < total and len(data) >= _ACCT_ORM_PAGE
+    truncated = raw_n < total        # also a short page that says more rows exist
     # keyless public scores; a failure never fails the key listing. Re-check the key: never while no key is saved.
     pub, meta = _acct_pub_scores(_acct_now()) if _acct_or_key() else (None, {})
     if pub:
@@ -823,13 +823,15 @@ def openrouter_models(fresh=False):
 
 
 def openrouter_listed():
-    """(ids, known) from the CACHED key listing -- never calls get(), never opens a socket. known is False until
-    one listing succeeded (and again after a key change drops the cache)."""
+    """(ids, known, complete) from the CACHED key listing -- never calls get(), never opens a socket. known is False until
+    one listing succeeded (and again after a key change drops the cache). Only a complete listing (not stale, not
+    truncated) can say that an id is NOT on the key."""
     with _ORM._lock:
         b = _ORM.body if _ORM.good else None
     if not isinstance(b, dict) or b.get("state") != "ok":
-        return [], False
-    return [r["id"] for r in b.get("models") or () if isinstance(r, dict) and r.get("id")], True
+        return [], False, False
+    return ([r["id"] for r in b.get("models") or () if isinstance(r, dict) and r.get("id")], True,
+            not b.get("stale") and not b.get("truncated"))
 
 
 def openrouter_tiers():

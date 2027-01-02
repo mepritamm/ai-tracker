@@ -2,9 +2,17 @@
 .mixsec > summary { cursor: pointer; font-size: 13px; }
 .mixbody { margin-top: 6px; font-size: 13px; }
 .mixrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0; }
-.mixrole { min-width: 110px; color: var(--text-muted); }
+.mixrole { min-width: 110px; color: var(--text-secondary); }
 .mixrow select, .mixrow input { max-width: 100%; min-width: 0; }
-.mixnote { color: var(--text-muted); font-size: 12px; }
+.mixnote { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mixconfirm { margin: 0 0 var(--space-2); overflow-wrap: anywhere; }
+/* One-run fallback notices: the text takes its own line, the actions wrap below it, and a note in them keeps the
+   banner's own ink (the page's text tokens are not checked on the banner's ground). */
+.mixnotices { display: flex; flex-direction: column; gap: var(--space-2); }
+.mixnotices .mixnotice { flex-wrap: wrap; }
+.mixnotice > :last-child { flex-wrap: wrap; align-items: center; margin-left: 0; }
+.mixnotice > :first-child { flex: 1 1 100%; overflow-wrap: anywhere; }
+.mixnotices .mixnote { color: inherit; }
 .mixhint { display: inline-block; margin-left: 4px; }
 .mixhint > summary { list-style: none; cursor: pointer; color: var(--text-muted); font-size: 12px; }
 .mixhint > summary::-webkit-details-marker { display: none; }

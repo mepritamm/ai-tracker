@@ -27,7 +27,7 @@ import re
 import shlex
 import subprocess
 
-from . import config, gateway, server, term_gate
+from . import config, gateway, models, server, term_gate
 
 TERM_APPS = ("Terminal", "iTerm")   # BOB_TERM_APP; anything else falls back to Terminal
 
@@ -236,20 +236,28 @@ def open_terminal(handler, parsed, body) -> None:
         opts = term_gate.resume_options(rt, req_sid, body) if mode == "resume" else {}
         resume_argv = (term_gate.attach_argv(rt["short"]) if rt["action"] == "attach" else
                        term_gate.resume_argv(sid, **opts)) if mode == "resume" else None
+        gate = models.gate_argv(resume_argv)     # 409 while the wrapper's proxy is restarting
     except gateway.GatewayError as e:     # nothing is launched
         handler._json({"error": str(e), "openrouter_configured": False}, getattr(e, "status", 400))
         return
-    script = build_script(cwd, sid, mode, app, resume_argv, run_dir=run_dir)
+    launched = False
     try:
-        subprocess.run(["osascript", "-e", script], check=True, timeout=10,
-                        capture_output=True)
-    except Exception as e:
-        handler._json({"error": "failed to launch terminal: %s" % e}, 500)
-        return
+        script = build_script(cwd, sid, mode, app, resume_argv, run_dir=run_dir)
+        try:
+            subprocess.run(["osascript", "-e", script], check=True, timeout=10,
+                            capture_output=True)
+        except Exception as e:
+            handler._json({"error": "failed to launch terminal: %s" % e}, 500)
+            return
+        launched = True
+    finally:
+        if gate is not None:
+            gate.handoff() if launched else gate.release()
     if mode == "resume":
         from .term_vt import _log_resume
         _log_resume(req_sid, rt, "new", "external")
-    handler._json({"ok": True})
+    notices = getattr(resume_argv, "notices", None)
+    handler._json(dict({"ok": True}, **({"notices": list(notices)} if notices else {})))
 
 
 def _background_target(sid):

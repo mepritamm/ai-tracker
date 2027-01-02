@@ -102,7 +102,7 @@ class TestBackgroundJobRows(_Resume):
 function el(tag, cls, text) {
   var e = {tag:tag, cls:cls, text:text, children:[], open:false,
     appendChild:function(x){this.children.push(x);return x;},
-    addEventListener:function(n,f){ if (n === 'click') this.onclick=f; }};
+    setAttribute:function(){}, addEventListener:function(n,f){ if (n === 'click') this.onclick=f; }};
   e.classList = {add:function(c){e.cls = (e.cls ? e.cls + ' ' : '') + c;},
                  remove:function(){}};
   e.querySelector = function(sel){ var c = sel.charAt(0) === '.' ? sel.slice(1) : sel;
@@ -110,6 +110,7 @@ function el(tag, cls, text) {
   return e;
 }
 function runner(){return {line:function(){},run:function(){}};}
+function button(label){return el('button', null, label);}
 function testBlock(){} function pollBusy(){} function copyText(text){copied=text;}
 var copied=null;
 global.window = {UI:{button:function(label, opts){ return el('button', opts.class, label); }}};

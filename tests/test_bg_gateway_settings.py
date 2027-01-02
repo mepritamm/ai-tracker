@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from bob import config, gateway, models, term_gate, registry, term_launch
-from tests.test_models import _Base, MIX_TEXT
+from tests.test_models import _Base, MIX_TEXT, record_argv
 
 
 class BackgroundGateway(_Base):
@@ -38,7 +38,7 @@ class BackgroundGateway(_Base):
         os.chmod(self.path, 0o755)
 
     def launch(self):
-        with mock.patch.object(models, "validate", return_value=(self.entry, {})):
+        with mock.patch.object(models, "resolve_pick", return_value=models.Pick(self.entry, {}, {}, [])):
             return models.launch_argv({"wrapper": self.path, "roles": {}})[0]
 
     def settings(self, argv):
@@ -76,7 +76,7 @@ class BackgroundGateway(_Base):
     def test_resume_argv_and_resume_argv_for_use_path(self):
         models.record_session("abc", self.path, {}, self.tmp)
         self.settings(models._resume_argv("abc", self.entry, models.mix_record("abc")))
-        self.settings(models.resume_argv_for("abc"))
+        self.settings(record_argv("abc"))
         with open(config.MIX_FILE) as f:
             self.assertNotIn("sk-FIXTURE-MASTER", f.read())
 
@@ -99,7 +99,7 @@ class BackgroundGateway(_Base):
         self.assertNotIn("--settings", self.launch())
         self.assertNotIn("--settings", models._resume_argv("abc", self.entry, None))
         models.record_session("abc", self.path, {}, self.tmp)
-        self.assertNotIn("--settings", models.resume_argv_for("abc"))
+        self.assertNotIn("--settings", record_argv("abc"))
 
     def test_missing_master_key_creates_no_dir(self):
         os.unlink(self.master)

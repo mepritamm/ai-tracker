@@ -126,12 +126,14 @@ class HelpContentTests(unittest.TestCase):
         self.assertIn("proxy", body)
         self.assertIn("unroutable", body)
 
-    def test_models_topic_mentions_auto_apply_and_revert(self):
-        """P3: the Models topic names the auto-apply switch, the Revert and the one-Sync publish."""
+    def test_models_topic_says_bob_never_rewrites_a_pick(self):
+        """D0: no auto-apply switch is left to name; the past-changes list and the one-Sync publish are."""
         topic = next(t for t in help_content.TOPICS if t["id"] == "config:models")
         body = (topic.get("summary") or "") + " " + (topic.get("body") or "")
-        self.assertIn("BOB_MODEL_AUTO_APPLY", body)
-        self.assertIn("Revert", body)
+        self.assertNotIn("MODEL_AUTO_APPLY", body + " ".join(topic.get("settings") or ()))
+        self.assertNotIn("Auto-apply", body)
+        self.assertIn("never changes a saved model", body)
+        self.assertIn("Dismiss all", body)
         self.assertIn("publishes them into every wrapper", body)
 
     def test_models_topic_mentions_the_auto_restart(self):

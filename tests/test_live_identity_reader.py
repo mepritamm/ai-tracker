@@ -38,13 +38,19 @@ class LiveIdentityReaderTests(unittest.TestCase):
         out = ' 101 100 ttys001 Wed Dec 16 12:34:56 2026\n 200 100 ttys001 Wed Dec 16 12:34:50 2026\n'
         with patch.object(claude.subprocess, 'run', return_value=self.ps(out)) as run:
             entries, ttys = claude.live_identities([200])
-        self.assertEqual(entries, [{'pid': 101, 'pgid': 100, 'tty': 'ttys001', 'sid': 'session-one', 'kind': 'interactive', 'parked': True}])
+        self.assertEqual(entries, [{'pid': 101, 'pgid': 100, 'tty': 'ttys001', 'sid': 'session-one', 'kind': 'interactive', 'parked': True, 'proc_start': 'Wed Dec 16 12:34:56 2026'}])
         self.assertEqual(ttys, {200: 'ttys001'})
         self.assertEqual(run.call_count, 1)
         args, kw = run.call_args
         self.assertEqual(args[0][:4], ['ps', '-o', 'pid=,pgid=,tty=,lstart=', '-p'])
         self.assertEqual(set(args[0][4].split(',')), {'101', '200'})
         self.assertEqual((kw['env']['LC_ALL'], kw['env']['TZ'], kw['timeout']), ('C', 'UTC', 2))
+
+    def test_entries_carry_proc_start(self):
+        self.pidfile(101, procStart='Wed Dec  6 12:34:56 2026')
+        with patch.object(claude.subprocess, 'run', return_value=self.ps('101 100 ttys001 Wed Dec  6 12:34:56 2026\n')):
+            entries, _ = claude.live_identities()
+        self.assertEqual(entries[0].get('proc_start'), 'Wed Dec 6 12:34:56 2026')
 
     def test_bad_procstart_dropped(self):
         self.pidfile(101, procStart='different')

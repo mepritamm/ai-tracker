@@ -1064,6 +1064,34 @@ class ContrastTests(unittest.TestCase):
                             "%s %s %s on %s got worse: %.3f < waived %.3f" %
                             (palette, mode, fg, bg, ratio, waiver))
 
+    def test_models_notes_and_buttons_are_readable_on_their_surfaces(self):
+        # Screens F4: 12px notes and the buttons beside them, on the grounds the Models panels and dialogs use.
+        with open(os.path.join(WEB, "ext_models.css"), encoding="utf-8") as fh:
+            note = re.search(r"^\.mixnote \{ color: var\((--[\w-]+)\)", fh.read(), re.M).group(1)
+        for palette in PALETTES:
+            tokens = _tokens(palette)
+            for mode in ("light", "dark"):
+                for fg, bg in [(note, "page")] + [(ink, s) for ink in (note, "--text-primary")
+                                                  for s in ("--surface-raised", "--surface-sunken", "--surface-overlay")]:
+                    self.assertGreaterEqual(_ratio_for(tokens, mode, fg, bg), 4.5, "%s %s %s on %s" % (palette, mode, fg, bg))
+        with open(os.path.join(WEB, "ext_models.js"), encoding="utf-8") as fh:
+            src = fh.read()
+        for label in ("Dismiss all", "Use this from now on", "Dismiss"):
+            self.assertIn('button("%s"' % label, src)
+        self.assertIn("b = button(btnText)", src)                 # the card actions, Start proxy among them
+
+    def test_models_labels_and_disabled_buttons_are_readable(self):                         # screens 2, N1 and N4
+        def ink(name, pattern):
+            with open(os.path.join(WEB, name), encoding="utf-8") as fh:
+                return re.search(pattern, fh.read()).groups()
+        role, = ink("ext_models.css", r"(?m)^\.mixrole \{[^}]*color: var\((--[\w-]+)\)")
+        ground, off = ink("ui.css", r"\.ui-button\[data-kind\]:disabled \{\s*background: var\((--[\w-]+)\);[^}]*[^-]color: var\((--[\w-]+)\)")
+        for palette in PALETTES:
+            tokens = _tokens(palette)
+            for mode in ("light", "dark"):
+                for fg, bg in ((role, "--surface-raised"), (role, "page"), (off, ground)):
+                    self.assertGreaterEqual(_ratio_for(tokens, mode, fg, bg), 4.5, "%s %s %s on %s" % (palette, mode, fg, bg))
+
 
 class WebSrcTests(unittest.TestCase):
     def test_find_def_locates_a_moved_symbol(self):

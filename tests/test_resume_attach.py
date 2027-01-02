@@ -13,8 +13,10 @@ legacy wording. These tests exist so that specific failure mode -- a CLI wording
 with no test using the live wording -- cannot happen silently again.
 """
 import unittest
+from unittest import mock
 
-from bob import term_gate
+from bob import models, term_gate, term_vt
+from tests import gate_fixture
 
 
 CURRENT_MESSAGE = (
@@ -24,6 +26,8 @@ CURRENT_MESSAGE = (
 )
 """Verbatim CLI output, captured from a real screenshot on 2026-08-30 -- see
 term_gate.py's BG_REFUSAL_MARKERS docstring, which quotes this same capture."""
+
+SID = "aaaaaaaa-1111-2222-3333-444444444444"
 
 LEGACY_MESSAGE = (
     "Session <id> is currently running as a background agent (bg). Use `claude agents` "
@@ -299,6 +303,99 @@ class TestNegativeCases(unittest.TestCase):
 
     def test_whitespace_only_output_does_not_match(self):
         self.assertFalse(term_gate.looks_like_bg_refusal("   \n\t  "))
+
+
+
+class TestLaunchGate(unittest.TestCase):
+    """CP2: the gate reads the FINAL argv, and a claimed wrapper answers 409."""
+
+    def setUp(self):
+        self.fx = gate_fixture.launch(self)
+
+    def test_configured_gateway_new_on_mix_launcher_is_gated(self):
+        models.reserve(self.fx.mix_path)
+        (obj, code), inj = self.fx._open({"session": "", "mode": "new", "cwd": self.fx._tmpdir,
+                                          "gateway": "openrouter"}, or_launcher=self.fx.mix_path)
+        self.assertEqual(code, 409, obj)
+        inj.assert_not_called()
+        self.assertEqual(self.fx.spawned, [])
+
+    def test_plain_and_or_lib_launchers_take_no_gate(self):
+        models.reserve(self.fx.mix_path)
+        (obj, code), _ = self.fx.new()
+        self.assertEqual(code, 200, obj)
+        (obj, code), _ = self.fx._open({"session": "", "mode": "new", "cwd": self.fx._tmpdir,
+                                        "gateway": "openrouter"}, or_launcher=self.fx.or_path)
+        self.assertEqual(code, 200, obj)
+        self.assertIsNone(models.gate_argv([self.fx.or_path, "--resume", "x"]))
+
+    def test_pty_new_and_resume_reply_409_json(self):
+        gate_fixture.resumable(self.fx, SID)
+        models.reserve(self.fx.mix_path)
+        (obj, code), inj = self.fx.new(self.fx.mix_path, {"implementer": "or-high"})
+        self.assertEqual((code, obj), (409, {"error": models.BUSY_RESTARTING}))
+        inj.assert_not_called()
+        with mock.patch.object(term_gate, "place", return_value={"shell": self.fx._tmpdir}), \
+             mock.patch.object(term_vt, "_background_target", return_value=""):
+            (obj, code), inj = self.fx._open({"session": SID, "mode": "resume", "resume_wrapper": self.fx.mix_path})
+        self.assertEqual((code, obj), (409, {"error": models.BUSY_RESTARTING}))
+        inj.assert_not_called()
+
+
+    def _pane_open(self):
+        gate_fixture.resumable(self.fx, SID)
+        pt = term_vt.Pty(tid="p1", pid=42425, fd=98, cwd=self.fx._tmpdir)
+        pt.session, pt.mode, pt.exact_sid = SID, "resume", SID
+        term_vt.PTYS["p1"] = pt
+        self.addCleanup(term_vt.PTYS.pop, "p1", None)
+        models.reserve(self.fx.mix_path)
+
+        def resume():
+            with mock.patch.object(term_gate, "place", return_value={"shell": self.fx._tmpdir}), \
+                 mock.patch.object(term_vt, "_background_target", return_value=""), \
+                 mock.patch.object(term_vt, "_refresh_identity"):
+                return self.fx._open({"session": SID, "mode": "resume", "resume_wrapper": self.fx.mix_path})
+        return pt, resume
+
+    def test_open_of_session_already_in_a_pane_attaches_during_reservation(self):
+        _pt, resume = self._pane_open()
+        (obj, code), inj = resume()
+        self.assertEqual((code, obj.get("tty"), obj.get("attached")), (200, "p1", True), obj)
+        inj.assert_not_called()
+        self.assertEqual(self.fx.spawned, [])
+
+    def test_pane_that_ended_does_not_become_a_start_during_reservation(self):
+        pt, resume = self._pane_open()
+        pt.done = True
+        (obj, code), inj = resume()
+        self.assertEqual((code, obj), (409, {"error": models.BUSY_RESTARTING}))
+        inj.assert_not_called()
+        self.assertEqual(self.fx.spawned, [])
+
+
+class TestResumeNotices(unittest.TestCase):
+    """CP6: the reply to a resume says which role runs on a fallback."""
+
+    def test_pty_resume_reply_carries_notices(self):
+        fx = gate_fixture.launch(self)
+        gate_fixture.resumable(fx, SID)
+        models.record_session(SID, fx.mix_path, {"opus": gate_fixture.OPUS_NEW}, "")
+        gate_fixture.dead_opus(self, fx.mix_path)
+        with mock.patch.object(term_gate, "place", return_value={"shell": fx._tmpdir}), \
+             mock.patch.object(term_vt, "_background_target", return_value=""):
+            (obj, code), _inj = fx._open({"session": SID, "mode": "resume", "resume_wrapper": fx.mix_path})
+        self.assertEqual(code, 200, obj)
+        self.assertEqual([(n["picked"], n["used"], n["saved_in"]) for n in obj.get("notices", [])],
+                         [(gate_fixture.OPUS_NEW, gate_fixture.OPUS_OLD, "session")])
+        self.assertEqual(models.mix_record(SID)["roles"], {"opus": gate_fixture.OPUS_NEW})
+        busy = term_vt.Pty(tid="busy", pid=1, fd=97, cwd=fx._tmpdir)       # the folder shell is taken: its own pty
+        busy.folder, busy.startup_done, busy.fg = True, True, {"mode": "resume", "session": "another"}
+        term_vt.PTYS.clear()
+        with mock.patch.object(term_gate, "place", return_value={"shell": fx._tmpdir}), \
+             mock.patch.object(term_vt, "_background_target", return_value=""), \
+             mock.patch.object(term_vt, "_folder_pty", return_value=busy), mock.patch.object(term_vt, "_refresh_fg"):
+            (obj, code), _inj = fx._open({"session": SID, "mode": "resume", "resume_wrapper": fx.mix_path})
+        self.assertEqual((code, obj["folder"], len(obj.get("notices", []))), (200, False, 1), obj)
 
 
 if __name__ == "__main__":

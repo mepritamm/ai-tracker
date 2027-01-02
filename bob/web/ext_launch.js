@@ -41,6 +41,7 @@
       }
       const r = await post(Object.assign({ session: sidAtClick, mode: mode }, extra || {}));
       const j = await r.json().catch(() => ({}));
+      if (r.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(j, sidAtClick);
       if (r.status === 409 && j.recreate) {   // E1: removed worktree -- one-click recreate (resolved lazily: ext_vt.js loads last)
         const ev = window.ExtVT;
         if (ev && ev.confirmRecreate) {
@@ -385,6 +386,7 @@
           return { ok: false, error: res.j.error, recreate: true };
         }
         if (res.j && res.j.tty && window.ExtVT && window.ExtVT.bindTty) window.ExtVT.bindTty(res.j.tty, res.j.session || (opts && opts.session) || "");   // "" = session-less shell
+        if (res.ok && window.ExtModels && window.ExtModels.fallbacks) window.ExtModels.fallbacks.show(res.j, opts && opts.session);
         if (!res.ok || !res.j || !res.j.tty) {
           var emsg = (res.j && res.j.error) ||
             (res.status === 404 ? "opening a terminal at a chosen directory isn't available on this server yet" :

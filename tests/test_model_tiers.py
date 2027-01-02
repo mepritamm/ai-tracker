@@ -2,7 +2,9 @@
 from unittest import mock
 
 from bob import accounts, config, gateway, models
-from tests.test_models import _Wrappers, MIX_TEXT, YAML_TEXT
+from tests import gate_fixture
+from tests.gate_fixture import OPUS_NEW as NEW, OPUS_OLD as OLD
+from tests.test_models import _Wrappers, MIX_TEXT, YAML_TEXT, record_argv
 
 PRO = "deepseek/deepseek-v4-pro-0813"          # capability-tiered haiku by OpenRouter's listing
 FLASH = "deepseek/deepseek-v4.1-flash-1017"
@@ -40,6 +42,23 @@ class _Tiers(_Wrappers):
 
 
 class TestModelTiers(_Tiers):
+    def test_fallback_never_picks_dead_or_wrong_tier_alias(self):
+        entry_of = lambda name, model: ("  - model_name: %s\n    litellm_params:\n      model: anthropic/%s\n"
+                                        "      api_base: https://us.openrouter.ai/api\n"
+                                        "      api_key: os.environ/OPENROUTER_API_KEY\n" % (name, model))
+        self.yaml("claude-mix", "model_list:\n" + entry_of("or-bad", "v/broken")
+                  + entry_of("claude-sonnet-9-1", "vendor/gone")                 # its target left the key
+                  + entry_of("claude-sonnet-9-2", "anthropic/claude-haiku-5.5")  # its target is another tier
+                  + entry_of("or-good", "anthropic/claude-sonnet-5.5"))
+        entry = models.wrapper_entry(self.wrapper("claude-mix", MIX_TEXT))
+        models._SCAN["list"] = [entry]
+        listed = {"v/broken", "anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-5.5"}
+        with mock.patch.object(models, "_listing", return_value=(listed, True, True)):
+            cmap = {c["id"]: c for c in models.catalog([entry])}
+            for offered in ("claude-sonnet-9-1", "claude-sonnet-9-2"):
+                config.MIX_ROLES = "implementer=%s" % offered                   # the first candidate asked about
+                self.assertEqual(models.fallback_for(entry, "implementer", "or-bad", cmap, {}), "or-good", offered)
+
     def test_tier_of(self):
         for family in ("opus", "sonnet", "haiku", "fable"):
             self.assertEqual(models.tier_of("claude-%s-5-5" % family), family)
@@ -85,9 +104,9 @@ class TestModelTiers(_Tiers):
         self.assertNotIn("or-high", by["opus"])
 
     def test_existing_mapping_with_mismatched_tier_stands(self):
-        """A saved default and the wrapper's own default are the user's mapping: offered under that role, but a
-        wrong-tier saved mapping is healed to that role's tier (decision 8), while an unmapped cross-tier pick is
-        still refused. A past launch is history: it pins nothing, but Resume still re-applies it."""
+        """A saved default and the wrapper's own default are the user's mapping: offered under that role and launched
+        unchanged whatever their tier (D1), while an unmapped cross-tier pick is still refused. A past launch is history:
+        it pins nothing, but Resume still re-applies it."""
         path, entry = self.mix()
         config.MIX_WRAPPER = path
         config.MIX_ROLES = "reviewer=" + PRO                                         # a deepseek model as Fable-tier
@@ -100,12 +119,12 @@ class TestModelTiers(_Tiers):
             self.assertEqual(w["pinned"]["reviewer"][:2], [PRO, "or-mid"])            # saved default, then the wrapper's
             self.assertIn("or-mid", w["servable_by_role"]["cheap"])
             self.assertNotIn("or-mid", w["servable_by_role"]["opus"])
-            self.assertEqual(models.validate(path, {"reviewer": PRO})[1], {"reviewer": "or-mid"})   # wrong-tier: healed
-            self.assertEqual(models.validate(path, {"reviewer": "or-mid"})[1], {"reviewer": "or-mid"})
-            self.assertTrue([r for r in data["role_conflicts"].get(path, []) if r["role"] == "reviewer"])
-            wrapper, roles, notices = models._default_launch()
-            self.assertEqual((wrapper, roles), (path, {"reviewer": "or-mid"}))
-            self.assertTrue(any("or-mid" in n for n in notices))
+            for pick in (PRO, "or-mid"):
+                self.assertEqual(models.validate(path, {"reviewer": pick})[1], {"reviewer": pick})
+            self.assertFalse(data["role_conflicts"].get(path))
+            argv, _sid, mix = models.launch_argv({})
+            self.assertIn("ANTHROPIC_DEFAULT_FABLE_MODEL=" + PRO, argv)
+            self.assertNotIn("notices", mix)
             self.assertEqual(models.blocked_new_roles("opus=" + PRO), [])                # a save is a mapping: not refused
             with self.assertRaisesRegex(models.ModelError, "is not an Opus-tier model"):  # mapped as Fable-tier, not Opus-tier
                 models.validate(path, {"opus": PRO})
@@ -116,7 +135,7 @@ class TestModelTiers(_Tiers):
             self.assertNotIn(PRO, w["servable_by_role"]["opus"])
             with self.assertRaisesRegex(models.ModelError, "Opus-tier"):
                 models.validate(path, {"opus": PRO})
-            argv = models.resume_argv_for("old")                                      # ... which Resume still re-applies
+            argv = record_argv("old")                                      # ... which Resume still re-applies
             self.assertEqual(argv[argv.index(path):argv.index(path) + 3], [path, "--resume", "old"])
             self.assertTrue(any(PRO in a for a in argv))
 
@@ -125,9 +144,9 @@ class TestModelTiers(_Tiers):
         path, entry = self.mix()
         config.MIX_ROLES = "reviewer=" + PRO
         with mock.patch.object(accounts, "openrouter_tiers", return_value={PRO: "haiku"}), \
-                mock.patch.object(models, "_listing", return_value=(set(), True)):   # known listing without PRO: blocked
+                mock.patch.object(models, "_listing", return_value=(set(), True, True)):   # known listing without PRO: blocked
             data = self.api([entry])
-            with self.assertRaisesRegex(models.ModelError, "blocked"):             # validate's refusal unchanged
+            with self.assertRaisesRegex(models.ModelError, "removed from your key; no healthy"):   # no fallback: refused
                 models.validate(path, {"reviewer": PRO})
         w = [x for x in data["wrappers"] if x["path"] == path][0]
         ids = lambda rows: [b["id"] for b in rows]
@@ -321,12 +340,14 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertIn("removed from your OpenRouter key", rows[TERRA])
         rows = {b["id"]: b["reason"] for b in w["blocked_by_role"]["main"]}           # Supervisor: every blocked row
         self.assertIn("routes to %s — removed from your OpenRouter key" % TERRA, rows["or-terra"])
-        with self.assertRaisesRegex(models.ModelError, "is blocked: removed from your OpenRouter key"):
-            models.validate(path, {"implementer": TERRA})                          # pinned, but removed: refused
-        with self.assertRaisesRegex(models.ModelError, "routes to %s" % TERRA):
-            models.validate(path, {"opus": "or-terra"})
-        with self.assertRaisesRegex(models.ModelError, "removed from your key.*or-high"):
-            models.resume_argv_for("old")                                      # resume refuses a removed pick, naming the fallback
+        none = "Sonnet-tier = %s is removed from your key; no healthy openrouter fallback"
+        with self.assertRaisesRegex(models.ModelError, none % TERRA):
+            models.validate(path, {"implementer": TERRA})            # removed, and nothing else of the tier: refused
+        with self.assertRaisesRegex(models.ModelError, none % "or-terra"):
+            models.validate(path, {"implementer": "or-terra"})
+        # or-high's own target (kimi) is not on this key, so it is no fallback (H2): resume refuses
+        with self.assertRaisesRegex(models.ModelError, none % TERRA):
+            record_argv("old")
 
     def test_never_loaded_offers_no_openrouter_ids(self):
         path, entry = self.mix()
@@ -370,7 +391,8 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertIs(data["openrouter"]["enabled"], False)
         self.assertEqual([w["path"] for w in data["wrappers"]], ["claude"])
         self.assertEqual({c["provider"] for c in data["catalog"]}, {"anthropic"})
-        self.assertEqual(data["defaults"], {"wrapper": "", "picker_wrapper": "claude", "roles": {"opus": "claude-opus-5-5"}})
+        self.assertEqual(data["defaults"], {"wrapper": "", "picker_wrapper": "claude", "roles": {"opus": "claude-opus-5-5"},
+                                            "roles_raw": config.MIX_ROLES})
         self.assertEqual((data["role_conflicts"], data["blocked_by_role"]["main"]), ({}, []))
         self.assertFalse([r for r in data["roles"] if "OR_MODEL" in r["hint"] or "OpenRouter" in r["hint"]])
         with self.assertRaisesRegex(models.ModelError, "save your OpenRouter key"):
@@ -393,14 +415,19 @@ class TestKeyOnlyCatalog(_KeyOnly):
         with self.assertRaisesRegex(models.ModelError, "save your OpenRouter key"):
             models.launch_argv({"wrapper": path, "roles": {}})
 
-    def test_blank_role_with_off_key_wrapper_default_is_refused(self):           # R3 review B1 (user decision)
+    def test_blank_role_with_dead_wrapper_value_falls_back(self):
         path, entry = self.mix()                       # MIX_TEXT: Sonnet-tier defaults to or-high -> kimi-k3
         config.MIX_WRAPPER = path
         self.listing(KEY12)                            # kimi-k3 is not on the key
-        with self.assertRaisesRegex(models.ModelError, r"Sonnet-tier: wrapper default is not on your OpenRouter key "
-                                                       r"— pick a model \(or-high → moonshotai/kimi-k3\)"):
-            models.validate(path, {})
-        self.assertEqual(models.validate(path, {"implementer": "or-terra"})[1], {"implementer": "or-terra"})
+        _entry, got = models.validate(path, {})
+        self.assertEqual(set(got), {"implementer"})                              # only the failing role is overridden
+        self.assertEqual(models.tier_on(entry, got["implementer"]), "sonnet")
+        argv, _sid, mix = models.launch_argv({"wrapper": path, "roles": {}})
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=" + got["implementer"], argv)
+        self.assertEqual(mix["roles"], {})                                       # nothing is recorded as a pick
+        (n,) = mix["notices"]
+        self.assertEqual((n["role"], n["picked"], n["used"], n["saved_in"]),
+                         ("implementer", "or-high", got["implementer"], "wrapper"))
         data = self.api(entry)
         w = self.wr(data, path)
         self.assertEqual(set(w["default_blocked"]), {"implementer"})
@@ -408,22 +435,18 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertEqual(self.wr(data, "claude")["default_blocked"], {})
         self.assertEqual(data["defaults"]["picker_wrapper"], "claude")           # the picker starts on plain claude
         self.assertEqual(data["defaults"]["wrapper"], path)                      # the saved default is unchanged
-        self.assertEqual(models._default_launch(), (path, {}, []))                 # unusable default: the mix wrapper, no roles
+        self.assertEqual(models._default_launch(), (path, {}, []))                 # picks are returned unresolved
         config.MIX_ROLES = "implementer=" + TERRA
         self.assertEqual(models._default_launch(), (path, {"implementer": TERRA}, []))
-        models.record_session("old", path, {}, "")
-        with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"):
-            models.resume_argv_for("old")                                      # the same blank role is now refused
 
-    def test_resume_refuses_blank_role_on_blocked_wrapper_default(self):
-        path, entry = self.mix()                       # MIX_TEXT: Sonnet-tier defaults to or-high -> kimi-k3
-        self.listing(KEY12)                            # kimi-k3 is not on the key
+    def test_resume_falls_back_for_blank_role_on_blocked_wrapper_default(self):
+        path, entry = self.mix()
+        self.listing(KEY12)
         models.record_session("old", path, {}, "")
-        for call in (lambda: models.resume_plan("old", choice=path),
-                     lambda: models.resume_argv_for("old")):
-            with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"
-                                                           ".*Resume on… → Models"):
-                call()
+        for argv in (models.resume_plan("old", choice=path)[0], record_argv("old")):
+            self.assertEqual([n["picked"] for n in argv.notices], ["or-high"])
+            self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=" + argv.notices[0]["used"], argv)
+        self.assertEqual(models.mix_record("old")["roles"], {})
 
     def test_resume_with_picked_role_keeps_argv_shape(self):
         path, entry = self.mix()
@@ -437,20 +460,18 @@ class TestKeyOnlyCatalog(_KeyOnly):
                                 "ANTHROPIC_DEFAULT_SONNET_MODEL=" + TERRA, path, "--resume", "old",
                                 gateway.ALLOW_BYPASS, "--settings", gateway.auto_mode_settings()])
 
-    def test_repick_save_refuses_blank_blocked_default(self):
+    def test_repick_save_keeps_only_the_picks(self):
         path, entry = self.mix()
         self.listing(KEY12)
-        with self.assertRaisesRegex(models.ModelError, "Sonnet-tier: wrapper default is not on your OpenRouter key"):
-            models.save_session_roles("s", path, {"main": TERRA})
-        self.assertEqual(models.save_session_roles("s", path, {"main": TERRA, "implementer": TERRA})["roles"],
-                         {"main": TERRA, "implementer": TERRA})
+        self.assertEqual(models.save_session_roles("s", path, {"main": TERRA})["roles"], {"main": TERRA})
+        self.assertEqual(models.mix_record("s")["roles"], {"main": TERRA})         # the blank role's fallback is not saved
 
     def test_resume_defaults_cold_pending_then_warm_blocked(self):
         path, entry = self.mix()
         models.record_session("old", path, {}, "")
         info = {"path": path, "kind": "mix", "error": "", "silent_gateway": False}
         self.assertEqual(models.resume_defaults(info, "old"),
-                         {"default_blocked": {}, "defaults_pending": True})
+                         {"default_blocked": {}, "defaults_pending": True, "default_fallbacks": {}})
         argv = models._resume_argv("old", entry, models.mix_record("old"))
         self.assertEqual(argv[argv.index("--resume"):argv.index("--resume") + 2], ["--resume", "old"])
         self.assertIn(gateway.ALLOW_BYPASS, argv)
@@ -461,7 +482,7 @@ class TestKeyOnlyCatalog(_KeyOnly):
         self.assertIs(got["defaults_pending"], False)
         for other in ({"path": path, "kind": "or-lib"}, {"path": "claude", "kind": "plain"}):
             self.assertEqual(models.resume_defaults(other, "old"),
-                             {"default_blocked": {}, "defaults_pending": False})
+                             {"default_blocked": {}, "defaults_pending": False, "default_fallbacks": {}})
 
     def test_pending_wrapper_default_still_launches(self):                       # R3 review B1: not loaded = allowed
         path, entry = self.mix()
@@ -494,8 +515,9 @@ class TestKeyOnlyCatalog(_KeyOnly):
         w = self.wr(self.api(entry), path)
         self.assertNotIn("claude-opus-5-5", w["servable_by_role"]["opus"])
         self.assertIn("claude-opus-5-5", [b["id"] for b in w["blocked_by_role"]["main"]])
-        with self.assertRaisesRegex(models.ModelError, "routes to anthropic/claude-opus-5.9"):
-            models.validate(path, {"opus": "claude-opus-5-5"})
+        used = models.validate(path, {"opus": "claude-opus-5-5"})[1]["opus"]      # its target left the key: fallback
+        self.assertNotEqual(used, "claude-opus-5-5")
+        self.assertEqual((models.route_source(entry, used), models.tier_on(entry, used)), ("openrouter", "opus"))
 
     def test_sync_refused_while_listing_unknown(self):
         path, entry = self.mix()
@@ -506,3 +528,267 @@ class TestKeyOnlyCatalog(_KeyOnly):
             models.sync_aliases(path)
         with open(yp, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class TestFallbackTierRules(_Tiers):
+    """D0/D10: a stand-in has the same known source and tier; only an unscored OpenRouter model may take an unscored one."""
+    BIG, PEER, TINY, NEWB = "vendor/big", "vendor/peer", "vendor/tiny", "vendor/newbie"
+
+    def build(self, aliases, listed, tiers=(), main="", implementer="claude-sonnet-5-5", catch_all=True):
+        """A mix wrapper of `aliases` (name, model, api_base) on a complete key listing of `listed`."""
+        rows = [("anthropic/*", "*", "")] if catch_all else []
+        rows += [(n, m, b) for n, m, b in aliases]
+        text = "model_list:\n"
+        for name, model, base in rows:
+            text += '  - model_name: "%s"\n    litellm_params:\n      model: "anthropic/%s"\n' % (name, model)
+            if base:
+                text += "      api_base: %s\n      api_key: os.environ/SOME_KEY\n" % base
+        self.yaml("claude-mix", text)
+        script = MIX_TEXT.replace("or-high", implementer)
+        if main:
+            script = script.replace("ANTHROPIC_MODEL:-claude-opus-5-5", "ANTHROPIC_MODEL:-" + main)
+        self.path = self.wrapper("claude-mix", script)
+        models.discover(refresh=True, wait=True)
+        self.entry = models.wrapper_entry(self.path)
+        for p in (mock.patch.object(models, "_listing", return_value=(set(listed), True, True)),
+                  mock.patch.object(accounts, "openrouter_tiers", return_value=dict(tiers)),
+                  mock.patch.object(models, "_MODEL_HEALTH_MEMO", [None, None])):
+            p.start()
+            self.addCleanup(p.stop)
+
+    OR = "https://us.openrouter.ai/api"
+
+    def info(self):
+        return {"path": self.path, "kind": "mix", "error": "", "silent_gateway": False}
+
+    def dead(self, *ids):
+        """Two 404s in 24 h for `ids` on this wrapper."""
+        bad = {(self.path, i): {"state": "unroutable", "cls": "not_found", "bad": 2, "at": 0, "via": "apierr"} for i in ids}
+        p = mock.patch.object(models, "model_health", return_value=bad)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def refused(self, roles=None):
+        for call in (lambda: models.resolve_pick(self.path, roles or {}),
+                     lambda: models._resume_argv("s", self.entry, {"wrapper": self.path, "roles": roles or {}}, True)):
+            with self.assertRaisesRegex(models.ModelError, "no healthy"):
+                call()
+
+    def trio(self, listed, tiers):
+        self.build([("or-big", self.BIG, self.OR), ("or-peer", self.PEER, self.OR), ("or-tiny", self.TINY, self.OR)],
+                   listed, tiers, main="or-big")
+
+    def test_supervisor_fallback_never_crosses_tier(self):
+        self.trio({self.PEER, self.TINY}, {self.PEER: "opus", self.TINY: "haiku"})       # or-big left the key: tier unknown
+        self.refused()
+        self.refused({"main": "or-big"})
+
+    def test_supervisor_fallback_of_known_tier_takes_its_peer(self):
+        self.trio({self.BIG, self.PEER, self.TINY}, {self.BIG: "opus", self.PEER: "opus", self.TINY: "haiku"})
+        self.dead("or-big")
+        pick = models.resolve_pick(self.path, {})
+        self.assertEqual(pick.effective, {"main": "or-peer"})
+        self.assertNotIn("unknown", pick.notices[0]["reason"])
+
+    def test_unknown_route_pick_has_no_fallback(self):
+        corp = "https://corp.example.invalid"
+        self.build([("corp-sonnet", "claude-sonnet-5-5", corp), ("corp-two", "claude-sonnet-5-5", corp + "/two")], set(),
+                   implementer="corp-sonnet", catch_all=False)
+        self.assertIsNone(models.route_source(self.entry, "corp-sonnet"))
+        self.dead("corp-sonnet")
+        self.refused()
+        self.refused({"implementer": "corp-sonnet"})
+        cmap = {c["id"]: c for c in models.catalog([self.entry])}
+        self.assertIsNone(models.role_verdict(self.entry, "implementer", "corp-sonnet", cmap, models.model_health())["fallback"])
+
+    def test_unscored_key_falls_back_to_unscored_peer(self):
+        self.build([("or-bad", self.BIG, self.OR), ("or-other", self.PEER, self.OR)], {self.BIG, self.PEER},
+                   implementer="or-bad")
+        self.dead("or-bad")
+        pick = models.resolve_pick(self.path, {})
+        self.assertEqual((pick.effective, pick.intended), ({"implementer": "or-other"}, {}))       # this run only
+        self.assertIn("404", pick.notices[0]["reason"])
+        self.assertIn("tier of both models is unknown", pick.notices[0]["reason"])
+        argv = models._resume_argv("s", self.entry, None, True)
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=or-other", argv)
+
+    def test_unscored_supervisor_takes_only_an_unscored_peer(self):
+        self.trio({self.PEER, self.TINY}, {self.PEER: "opus"})                # the scored one is never the stand-in
+        self.assertEqual(models.resolve_pick(self.path, {}).effective, {"main": "or-tiny"})
+
+    def test_unscored_pick_prefers_a_model_of_the_roles_tier(self):
+        self.build([("or-bad", self.BIG, self.OR), ("or-a", self.PEER, self.OR), ("or-z", self.TINY, self.OR)],
+                   {self.BIG, self.PEER, self.TINY}, {self.TINY: "sonnet"}, implementer="or-bad")
+        self.dead("or-bad")
+        pick = models.resolve_pick(self.path, {})
+        self.assertEqual(pick.effective, {"implementer": "or-z"})
+        self.assertNotIn("unknown", pick.notices[0]["reason"])
+
+    def test_scored_model_never_replaced_by_unscored(self):
+        self.build([("or-bad", self.BIG, self.OR), ("or-other", self.PEER, self.OR)], {self.BIG, self.PEER},
+                   {self.BIG: "sonnet"}, implementer="or-bad")
+        self.dead("or-bad")
+        self.refused()
+
+    def test_resume_defaults_name_the_stand_in_the_resume_uses(self):
+        self.build([("or-bad", self.BIG, self.OR), ("or-other", self.PEER, self.OR)], {self.PEER}, implementer="or-bad")
+        got = models.resume_defaults(self.info(), "s")
+        self.assertEqual(set(got["default_blocked"]), {"implementer"})
+        self.assertNotIn("pick a model", got["default_blocked"]["implementer"])
+        self.assertEqual(got["default_fallbacks"], {"implementer": {"from": "or-bad", "to": "or-other", "tier_unknown": True}})
+        (n,) = models._resume_argv("s", self.entry, None, True).notices
+        self.assertEqual((n["picked"], n["used"]), ("or-bad", "or-other"))
+
+    def test_resume_defaults_say_when_the_tier_is_known_or_nothing_stands_in(self):
+        self.build([("or-bad", self.BIG, self.OR), ("or-other", self.PEER, self.OR)], {self.PEER}, {self.PEER: "sonnet"},
+                   implementer="or-bad")
+        self.assertEqual(models.resume_defaults(self.info(), "s")["default_fallbacks"],
+                         {"implementer": {"from": "or-bad", "to": "or-other", "tier_unknown": False}})
+        with mock.patch.object(accounts, "openrouter_tiers", return_value={self.PEER: "haiku"}):
+            got = models.resume_defaults(self.info(), "s")
+            self.assertEqual(got["default_fallbacks"], {"implementer": {"from": "or-bad", "to": None, "tier_unknown": False}})
+            self.refused()
+        models.record_session("s", self.path, {"implementer": "claude-sonnet-5-5"}, "")      # a picked role asks nothing
+        got = models.resume_defaults(self.info(), "s")
+        self.assertEqual((got["default_blocked"], got["default_fallbacks"]), ({}, {}))
+
+
+    def test_off_key_label_names_the_stand_in_or_asks_for_a_pick(self):                    # screens 2, N2
+        self.build([("or-bad", self.BIG, self.OR), ("or-other", self.PEER, self.OR)], {self.PEER}, {self.PEER: "sonnet"},
+                   implementer="or-bad")
+
+        def labels():
+            cmap = {c["id"]: c for c in models.catalog([self.entry])}
+            return [models.blocked_defaults(self.entry, cmap)["implementer"],
+                    models.resume_defaults(self.info(), "s")["default_blocked"]["implementer"]]
+        for label in labels():
+            self.assertTrue(label.startswith("or-other is used for this run"), label)          # never the part a select cuts
+            self.assertNotIn("pick a model", label)
+        with mock.patch.object(accounts, "openrouter_tiers", return_value={self.PEER: "haiku"}):
+            for label in labels():
+                self.assertNotIn("used for this run", label)
+                self.assertTrue(label.startswith("pick a model"), label)
+                self.assertIn("or-bad", label)
+
+    def test_resume_defaults_list_the_records_failing_pick_too(self):                       # screens 2, N6
+        self.build([("or-bad", self.BIG, self.OR), ("or-other", self.PEER, self.OR)], {self.PEER}, {self.PEER: "sonnet"},
+                   main="or-bad")
+        models.record_session("s", self.path, {"implementer": "or-bad"}, "")
+        with mock.patch.object(accounts, "openrouter_tiers", return_value={}):
+            got = models.resume_defaults(self.info(), "s")
+        self.assertEqual(set(got["default_blocked"]), {"main"})                             # the saved pick is no default
+        self.assertEqual(got["default_fallbacks"]["main"], {"from": "or-bad", "to": "or-other", "tier_unknown": True})
+        pick = got["default_fallbacks"]["implementer"]
+        self.assertEqual((pick["from"], pick["to"]), ("or-bad", "or-other"))
+        self.assertTrue(pick["why"])
+
+
+class TestOneRunFallback(_Tiers):
+    """CP6: a failing pick runs on a healthy same-tier, same-source model; the saved pick is never rewritten."""
+
+    def setUp(self):
+        super().setUp()
+        self.path, self.entry = self.mix()
+        models.discover(refresh=True, wait=True)
+
+    def saved(self):
+        with open(config.MIX_FILE, "rb") as f:
+            return f.read()
+
+    def test_claude_mix_resume_uses_gateway_tier_fallback(self):
+        gate_fixture.dead_opus(self, self.path)                  # latest is the dead 5-6; only the gateway names 5-5
+        config.MIX_ROLES = "opus=" + NEW
+        text = MIX_TEXT.replace('  claude "$@"', '  ANTHROPIC_DEFAULT_OPUS_MODEL="${ANTHROPIC_DEFAULT_OPUS_MODEL:-%s}" \\\n  claude "$@"' % NEW)
+        self.wrapper("claude-mix", text)
+        models.discover(refresh=True, wait=True)
+        models.record_session("s", self.path, {"opus": NEW}, "")
+        argv = record_argv("s")
+        self.assertIn("ANTHROPIC_DEFAULT_OPUS_MODEL=" + OLD, argv)
+        (n,) = argv.notices
+        self.assertEqual((n["role"], n["picked"], n["used"], n["saved_in"], n["wrapper"]),
+                         ("opus", NEW, OLD, "session", self.path))
+        self.assertIn("unroutable \u2014 2\u00d7 404 in the last 24 h on claude-mix", n["reason"])
+
+    def test_resume_uses_fallback_once_then_saved_pick_after_recovery(self):
+        models.record_session("s", self.path, {"opus": NEW}, "")
+        before = self.saved()
+        bad = {(self.path, NEW): {"state": "unroutable", "cls": "not_found", "bad": 2, "at": 0, "via": "apierr"}}
+        gate_fixture.dead_opus(self, self.path)
+        self.assertIn("ANTHROPIC_DEFAULT_OPUS_MODEL=" + OLD, record_argv("s"))
+        with mock.patch.object(models, "model_health", return_value={}):
+            argv = record_argv("s")
+        self.assertIn("ANTHROPIC_DEFAULT_OPUS_MODEL=" + NEW, argv)
+        self.assertEqual((argv.notices, self.saved()), ([], before))
+        self.assertTrue(bad)
+
+    def test_fallback_launch_records_the_pick(self):
+        gate_fixture.dead_opus(self, self.path)
+        config.MIX_WRAPPER, config.MIX_ROLES = self.path, "opus=" + NEW
+        argv, sid, mix = models.launch_argv({})
+        self.assertIn("ANTHROPIC_DEFAULT_OPUS_MODEL=" + OLD, argv)
+        self.assertEqual((mix["roles"], config.MIX_ROLES), ({"opus": NEW}, "opus=" + NEW))
+        self.assertEqual([(n["used"], n["saved_in"]) for n in mix["notices"]], [(OLD, "bob")])
+        models.record_session(sid, self.path, mix["roles"])
+        self.assertEqual(models.mix_record(sid)["roles"], {"opus": NEW})
+        self.assertEqual(models.save_session_roles("s2", self.path, {"opus": NEW})["roles"], {"opus": NEW})
+
+    def test_no_fallback_refuses_without_spawn(self):
+        cat = {"rows": [{"id": NEW}], "latest": {"opus": NEW}, "gateway": {"opus": NEW}}
+        bad = {(self.path, NEW): {"state": "unroutable", "cls": "not_found", "bad": 2, "at": 0, "via": "apierr"}}
+        models.record_session("s", self.path, {"opus": NEW}, "")
+        before = self.saved()
+        with mock.patch.object(models, "cli_catalog", return_value=cat), \
+             mock.patch.object(models, "model_health", return_value=bad):
+            for call in (lambda: record_argv("s"),
+                         lambda: models.launch_argv({"wrapper": self.path, "roles": {"opus": NEW}})):
+                with self.assertRaisesRegex(models.ModelError, "unroutable.*no healthy claude fallback"):
+                    call()
+        self.assertEqual(self.saved(), before)
+
+    def test_fallback_skips_candidate_missing_from_live_proxy(self):
+        gate_fixture.dead_opus(self, self.path)
+        cat = {"rows": [{"id": OLD}, {"id": "claude-opus-5-4"}], "latest": {"opus": NEW}, "gateway": {"opus": OLD}}
+        p = mock.patch.object(models, "cli_catalog", return_value=cat)
+        p.start()
+        self.addCleanup(p.stop)
+        entry = dict(self.entry, aliases=self.entry["aliases"] + [
+            {"name": m, "upstream": m, "provider": "anthropic", "has_key": False, "route": "claude"}
+            for m in (OLD, "claude-opus-5-4")])
+        cmap = {c["id"]: c for c in models.catalog([entry])}
+        cmap["claude-opus-5-4"] = dict(cmap[OLD], id="claude-opus-5-4")
+        live = {"state": "ok", "at": 1.0, "ids": {"claude-opus-5-4"}, "started_at": 1.0}
+        health = models.model_health()
+        with mock.patch.object(models, "proxy_status", return_value={"running": True, "aliases_pending": False}), \
+             mock.patch.object(models, "current_mapping", return_value={r: [] for r in models.ROLE_IDS}):
+            self.assertEqual(models.fallback_for(entry, "opus", NEW, cmap, health, live=None), OLD)
+            self.assertEqual(models.fallback_for(entry, "opus", NEW, cmap, health, live=live), "claude-opus-5-4")
+
+    def test_saved_cross_tier_mapping_launches_unchanged(self):
+        config.MIX_WRAPPER, config.MIX_ROLES = self.path, "reviewer=or-mid"          # a Haiku model as Fable-tier
+        with mock.patch.object(accounts, "openrouter_tiers", return_value={FLASH: "haiku", PRO: "fable"}):
+            argv, _sid, mix = models.launch_argv({})
+            picked = models.launch_argv({"wrapper": self.path, "roles": {"reviewer": "or-mid"}})[0]
+            models.record_session("s", self.path, {"reviewer": "or-mid"}, "")
+            resumed = record_argv("s")
+        for a in (argv, picked, resumed):
+            self.assertIn("ANTHROPIC_DEFAULT_FABLE_MODEL=or-mid", a)
+        self.assertEqual((mix.get("notices"), resumed.notices), (None, []))
+
+    def test_one_verdict_drives_cards_options_and_notices(self):
+        gate_fixture.dead_opus(self, self.path)
+        config.MIX_ROLES = "opus=" + NEW
+        cmap = {c["id"]: c for c in models.catalog([self.entry])}
+        v = models.role_verdict(self.entry, "opus", NEW, cmap, models.model_health())
+        self.assertEqual((v["state"], v["fallback"], v["offer"], v["pinned"]), ("unroutable", OLD, OLD, True))
+        card = models._role_conflicts([dict(self.entry, servable=models._servable(self.entry, cmap))], cmap)[self.path]
+        self.assertEqual([(r["reason"], r["fallback"]) for r in card if r["role"] == "opus"], [(v["reason"], OLD)])
+        notices = models.resolve_pick(self.path, {"opus": NEW}).notices
+        self.assertEqual([(n["reason"], n["used"]) for n in notices], [(v["reason"], v["offer"])])
+
+    def test_plain_picker_resume_unsets_like_launch(self):
+        launched = models.launch_argv({"wrapper": models.PLAIN, "roles": {}})[0]
+        models.record_session("p", models.PLAIN, {}, "")
+        resumed = record_argv("p")
+        prefix = launched[:launched.index(models.PLAIN)]
+        self.assertIn("ANTHROPIC_BASE_URL", prefix)
+        self.assertEqual(resumed[:resumed.index(models.PLAIN)], prefix)

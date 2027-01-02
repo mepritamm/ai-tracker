@@ -1942,6 +1942,275 @@ out.crIntact=crHost.textContent.indexOf('CLASSIC-AGAIN')<0;
 
 
 @unittest.skipUnless(_HAS_NODE, "node not on PATH")
+class TestModelsWrapperFixes(unittest.TestCase):
+    """The resume confirmation (D11) and the 2027-01 visual-check fixes, in the assembled page."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.web_dir = os.environ.get("BOB_RENDER_SMOKE_WEB_DIR") or page._WEB
+
+    def _probe(self, body):
+        return _run_probe(self.web_dir, body)
+
+    _CONFIRM = r"""
+var DATA={wrapper:{path:'/b/w1',name:'w1',kind:'mix',confidence:'exact',note:'',error:''},
+  choices:[{path:'/b/w1',name:'w1',kind:'mix',label:'w1'}],models_kind:'mix',models_note:'',record:null,recreate:'',silent_gateway:false,
+  default_blocked:{implementer:'server label'},default_fallbacks:{implementer:{from:'v/mid',to:'v/mid2',tier_unknown:false}}};
+var MODELS={roles:[{id:'implementer',label:'Sonnet-tier',tier:'sonnet',hint:''}],tier_labels:{},labels:{},defaults:{roles:{}},openrouter:{},
+  wrappers:[{path:'/b/w1',name:'w1',kind:'mix',pickable:['implementer'],servable_by_role:{implementer:['v/mid2']},roles:{}}]};
+var posts=[];
+fetch=function(u,o){ if(o&&o.method==='POST') posts.push(u);
+  var b=u.indexOf('/api/session/wrapper')===0?DATA:u.indexOf('/api/models')===0?MODELS:{};
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve(b);}}); };
+async function tick(){ for(var i=0;i<20;i++) await null; }
+async function ask(force){
+  var s={v:'pending'};
+  ExtModels.resumeChoice('sid1',!!force).then(function(v){ s.v=v; });
+  await tick(); await tick();
+  s.modal=document.querySelector('.ui-modal'); s.big=document.querySelector('.mixresume');
+  s.text=s.modal?s.modal.textContent:'';
+  s.labels=s.modal?s.modal.querySelectorAll('button').map(function(b){return b.textContent;}):[];
+  s.press=async function(t){ s.modal.querySelectorAll('button').filter(function(b){return b.textContent===t;})[0].click(); await tick(); await tick(); };
+  return s;
+}
+function pub(s){ return {v:s.v,modal:!!s.modal,big:!!s.big,text:s.text,labels:s.labels}; }
+"""
+
+    def test_resume_confirmation_just_resume(self):
+        out = self._probe(self._CONFIRM + r"""
+var s=await ask(); out.asked=pub(s); out.focus=document.activeElement.textContent;
+out.kind=s.modal.querySelectorAll('button').filter(function(b){return b.textContent==='Just resume';})[0].getAttribute('data-kind');
+await s.press('Just resume'); out.v=s.v; out.posts=posts.length; out.left=!!document.querySelector('.ui-modal');
+DATA.default_blocked={}; DATA.default_fallbacks={}; out.direct=(await ask()).v;
+""")
+        self.assertEqual(out["asked"]["v"], "pending")
+        self.assertTrue(out["asked"]["modal"])
+        self.assertFalse(out["asked"]["big"], "the full resume dialog opened instead of the confirmation")
+        self.assertIn("v/mid is not on your OpenRouter key. v/mid2 will be used for this run.", out["asked"]["text"])
+        self.assertNotIn("tier is unknown", out["asked"]["text"])
+        self.assertEqual(out["asked"]["labels"], ["Cancel", "Select models", "Just resume"])
+        self.assertEqual((out["focus"], out["kind"]), ("Just resume", "solid"))
+        self.assertEqual((out["v"], out["direct"]), ("/b/w1", "/b/w1"))       # the same value a direct resume returns
+        self.assertEqual((out["posts"], out["left"]), (0, False))
+
+    def test_resume_confirmation_select_models_opens_the_dialog_on_models(self):
+        out = self._probe(self._CONFIRM + r"""
+var s=await ask(); await s.press('Select models');
+var big=document.querySelector('.mixresume'), sec=big&&big.querySelector('.mixresume-models');
+out.v=s.v; out.big=!!big; out.open=!!(sec&&sec.open); out.selects=sec?sec.querySelectorAll('select').length:0;
+out.small=!!document.querySelector('.ui-modal');
+big.querySelectorAll('button').filter(function(b){return b.textContent==='Cancel';})[0].onclick(); await tick(); out.cancelled=s.v;
+""")
+        self.assertEqual((out["v"], out["big"], out["open"], out["small"]), ("pending", True, True, False))
+        self.assertEqual(out["selects"], 1)
+        self.assertIsNone(out["cancelled"])
+
+    def test_resume_confirmation_escape_starts_nothing(self):
+        out = self._probe(self._CONFIRM + r"""
+var s=await ask();
+document.dispatchEvent({type:'keydown',key:'Escape',preventDefault:function(){}}); await tick();
+out.v=s.v; out.posts=posts.length; out.left=!!document.querySelector('.ui-modal')||!!document.querySelector('.mixresume');
+s=await ask(); await s.press('Cancel'); out.cancel=s.v;
+""")
+        self.assertEqual(out, {"v": None, "posts": 0, "left": False, "cancel": None})
+
+    def test_resume_confirmation_without_a_stand_in(self):
+        out = self._probe(self._CONFIRM + r"""
+DATA.default_fallbacks.implementer.to=null; var s=await ask(); out.one=pub(s);
+await s.press('Cancel');
+DATA.default_blocked.cheap='x'; DATA.default_fallbacks.cheap={from:'v/low',to:'v/low2',tier_unknown:false};
+out.mixed=pub(await ask());
+""")
+        for key in ("one", "mixed"):
+            self.assertIn("v/mid is not on your OpenRouter key, and Bob has no stand-in for it.", out[key]["text"])
+            self.assertEqual(out[key]["labels"], ["Cancel", "Select models"])
+        self.assertIn("v/low2 will be used", out["mixed"]["text"])
+
+    def test_resume_confirmation_unknown_tier_and_missing_field(self):
+        out = self._probe(self._CONFIRM + r"""
+DATA.default_fallbacks.implementer.tier_unknown=true; var s=await ask(); out.unknown=pub(s); await s.press('Cancel');
+delete DATA.default_fallbacks; s=await ask(); out.missing=pub(s); await s.press('Just resume'); out.v=s.v;
+""")
+        self.assertIn("v/mid2 will be used for this run (its tier is unknown).", out["unknown"]["text"])
+        self.assertIn("is not on your OpenRouter key", out["missing"]["text"])
+        self.assertNotIn("undefined", out["missing"]["text"])
+        self.assertEqual(out["missing"]["labels"], ["Cancel", "Select models", "Just resume"])
+        self.assertEqual(out["v"], "/b/w1")
+
+    def test_forced_guessed_and_errored_resumes_still_open_the_full_dialog(self):
+        out = self._probe(self._CONFIRM + r"""
+async function big(force){ var s=await ask(force), r=[!!s.big,!!s.modal]; document.querySelector('.mixresume-backdrop').remove(); return r; }
+out.forced=await big(true);
+DATA.wrapper.confidence='guess'; out.guess=await big(false);
+DATA.wrapper.confidence='exact'; DATA.wrapper.error='missing'; out.error=await big(false);
+""")
+        self.assertEqual(out, {"forced": [True, False], "guess": [True, False], "error": [True, False]})
+
+    def test_escape_on_the_confirmation_leaves_the_terminal_overlay_open(self):
+        out = self._probe(self._CONFIRM + r"""
+CR.term.mount(document.body,{dialog:function(){},emit:function(){},on:function(){return function(){};}});
+CR.term.open('sid1',{mode:'peek'});
+function up(){ return document.querySelector('.cr-term-overlay').classList.contains('is-open'); }
+var s=await ask(); out.before=up();
+var ev={type:'keydown',key:'Escape',preventDefault:function(){this.defaultPrevented=true;}};
+document.dispatchEvent(ev); await tick(); out.v=s.v; out.after=up();
+document.dispatchEvent({type:'keydown',key:'Escape',preventDefault:function(){}}); out.second=up();
+""")
+        self.assertEqual(out, {"before": True, "v": None, "after": True, "second": False})
+
+    def test_f1_a_refused_start_keeps_the_picker_open_with_the_reason(self):
+        out = self._probe(r"""
+async function tick(){ for(var i=0;i<20;i++) await null; }
+var reply=[400,{error:'no healthy fallback for v/low'}], sent=[];
+fetch=function(u,o){ if(u==='/api/term/pty'){ sent.push(JSON.parse(o.body).cwd); if(!reply) return Promise.reject(new Error('offline'));
+    var r=reply; return Promise.resolve({ok:r[0]<400,status:r[0],json:function(){return Promise.resolve(r[1]);}}); }
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve({cwds:[]});}}); };
+window.open=function(){ return {}; };
+CR.dialogs.mount(document.body,{emit:function(){},on:function(){return function(){};}});
+CR.term.mount(document.body,{dialog:function(n,p){CR.dialogs.open(n,p);},emit:function(){},on:function(){return function(){};}});
+CR.term.openPicker('new'); await tick(); await tick();
+function dlg(){ return document.querySelector('.cr-textfield-row'); }
+async function start(){ var b=dlg().querySelector('button'); dlg().querySelector('input').value='/repo/x'; b.click(); await tick(); await tick(); await tick(); }
+function see(){ var e=document.querySelectorAll('[role="alert"]').filter(function(n){return !n.hidden&&n.textContent;})[0];
+  return {open:!!dlg(),err:e?e.textContent:'',inOverlay:!!(e&&e.closest('.cr-term-overlay')),path:dlg()?dlg().querySelector('input').value:'',
+          off:dlg()?!!dlg().querySelector('button').disabled:null}; }
+await start(); out.refused=see();
+reply=null; await start(); out.offline=see();
+reply=[200,{tty:'t1'}]; await start(); out.ok=see(); out.sent=sent;
+out.toast=document.getElementById('toasts').textContent;
+""")
+        self.assertEqual(out["refused"], {"open": True, "err": "no healthy fallback for v/low", "inOverlay": False,
+                                          "path": "/repo/x", "off": False})
+        self.assertIn("Failed to reach the server", out["offline"]["err"])
+        self.assertTrue(out["offline"]["open"])
+        self.assertFalse(out["ok"]["open"], "a started session left the picker open")
+        self.assertIn("Starting a new Claude session", out["toast"])            # visible with the terminal overlay closed
+
+    def test_f5_dismiss_sits_in_its_own_banner(self):
+        out = self._probe(r"""
+function n(role){ return {wrapper:'/b/w',role:role,label:role,picked:'v/mid',used:'v/mid2',reason:'removed',saved_in:'bob'}; }
+var box=ExtModels.fallbacks.show({tty:'t1',session:'s1',notices:[n('a'),n('b')]});
+function ds(){ return box.querySelectorAll('button').filter(function(b){return b.textContent==='Dismiss';}); }
+out.inside=ds().map(function(b){ return !!b.closest('.ui-banner'); });
+out.cls=box.querySelectorAll('.ui-banner.mixnotice').length; out.ui=box.querySelectorAll('button').every(function(b){ return b.classList.contains('ui-btn'); });
+ds()[0].click(); out.one=box.querySelectorAll('.ui-banner').length; out.still=!!box.parentNode;
+ds()[0].click(); out.gone=!box.parentNode;
+out.job=ExtModels.fallbacks.block([n('a')]).querySelectorAll('button').map(function(b){return b.textContent;});
+""")
+        self.assertEqual(out["inside"], [True, True])
+        self.assertTrue(out["ui"])
+        self.assertEqual(out["cls"], 2)                                         # the wrapping rules hang on this class
+        self.assertEqual((out["one"], out["still"], out["gone"]), (1, True, True))
+        self.assertEqual(out["job"], ["Use this from now on"])
+
+    def test_f7_a_save_conflict_keeps_keyboard_focus_on_save(self):
+        out = self._probe(r"""
+async function tick(){ for(var i=0;i<20;i++) await null; }
+var M={roles:[{id:'implementer',label:'Sonnet-tier',tier:'sonnet'}],tier_labels:{},labels:{},openrouter:{},litellm:{},catalog:[],
+  defaults:{wrapper:'/b/w1',picker_wrapper:'',roles:{implementer:'v/a'},roles_raw:'implementer=v/a'},
+  wrappers:[{path:'/b/w1',name:'w1',kind:'mix',pickable:['implementer'],servable:['v/a','v/b'],servable_by_role:{implementer:['v/a','v/b']}}]};
+fetch=function(u,o){
+  if(o&&o.method==='POST') return Promise.resolve({ok:false,status:409,json:function(){return Promise.resolve({error:'changed',current:'implementer=v/c'});}});
+  var b=u.indexOf('/api/models')===0&&u.indexOf('openrouter')<0?JSON.parse(JSON.stringify(M)):u==='/api/config'?{OPENROUTER_ENABLED:true,MIX_ROLES:{value:'implementer=v/a'}}:{};
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve(b);}}); };
+CR.dialogs.mount(document.body,{emit:function(){},on:function(){return function(){};}});
+CR.dialogs.open('config',{section:'Models'}); await tick(); await tick(); await tick();
+function row(){ return document.querySelector('[data-help-anchor="cfg:MIX_ROLES"]'); }
+var s=row().querySelector('select'); s.focus(); s.value='v/b'; s.dispatchEvent({type:'change'});
+for(var i=0;i<6;i++) await tick();
+var a=document.activeElement; out.text=a&&a.textContent; out.inAlert=!!(a&&a.closest('[role="alert"]')); out.live=!!(a&&row().contains(a));
+""")
+        self.assertEqual(out, {"text": "Save", "inAlert": True, "live": True})
+
+    def test_resume_confirmation_names_a_failing_saved_pick_too(self):                      # screens 2, N6
+        out = self._probe(self._CONFIRM + r"""
+DATA.default_fallbacks.cheap={from:'v/low',to:'v/low2',tier_unknown:false,why:'removed from your OpenRouter key'};
+var s=await ask(); out.two=pub(s); await s.press('Cancel');
+DATA.default_fallbacks.cheap.to=null; out.none=pub(await ask());
+""")
+        self.assertIn("v/mid2 will be used for this run.", out["two"]["text"])
+        self.assertIn("Your saved model v/low can't run now (removed from your OpenRouter key). v/low2 will be used for this run.",
+                      out["two"]["text"])
+        self.assertIn("Just resume", out["two"]["labels"])
+        self.assertIn("v/low can't run now (removed from your OpenRouter key), and Bob has no stand-in for it.", out["none"]["text"])
+        self.assertNotIn("Just resume", out["none"]["labels"])
+
+    def test_full_resume_dialog_controls_are_themed_and_named(self):                        # screens 2, N1
+        out = self._probe(self._CONFIRM + r"""
+var s=await ask(); await s.press('Select models'); await tick();
+var big=document.querySelector('.mixresume');
+function name(n){ var l=n.closest('label'); return n.getAttribute('aria-label')||(l?l.textContent:'')||(n.tagName==='BUTTON'?n.textContent:''); }
+out.controls=big.querySelectorAll('button').concat(big.querySelectorAll('select')).map(function(n){
+  return [n.tagName,!!name(n).trim(),n.classList.contains(n.tagName==='SELECT'?'ui-input':'ui-btn')]; });
+out.wrapper=big.querySelector('#mixresumewrap').getAttribute('aria-label');
+var w=ExtModels.wrappers({wrappers:[],create_ready:true},function(){},function(){}), inp=w.querySelector('input');
+out.create=[inp.getAttribute('aria-label'),inp.classList.contains('ui-input'),w.querySelectorAll('button').every(function(b){return b.classList.contains('ui-btn');})];
+""")
+        self.assertEqual(sorted(out["controls"]), [["BUTTON", True, True]] * 2 + [["SELECT", True, True]] * 2)
+        self.assertEqual(out["wrapper"], "Wrapper")
+        self.assertEqual(out["create"], ["New wrapper name", True, True])
+
+    def test_start_on_an_empty_path_says_what_to_do(self):                                  # screens 2, N8
+        out = self._probe(r"""
+async function tick(){ for(var i=0;i<20;i++) await null; }
+var posts=0;
+fetch=function(u,o){ if(o&&o.method==='POST') posts++; return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve({cwds:[]});}}); };
+CR.dialogs.mount(document.body,{emit:function(){},on:function(){return function(){};}});
+CR.term.mount(document.body,{dialog:function(n,p){CR.dialogs.open(n,p);},emit:function(){},on:function(){return function(){};}});
+CR.term.openPicker('new'); await tick(); await tick();
+document.querySelector('.cr-textfield-row').querySelector('button').click(); await tick(); await tick();
+var e=document.querySelectorAll('[role="alert"]').filter(function(n){return !n.hidden&&n.textContent;})[0];
+out.err=e?e.textContent:''; out.open=!!document.querySelector('.cr-textfield-row'); out.posts=posts;
+""")
+        self.assertEqual(out, {"err": "Choose or type a directory first.", "open": True, "posts": 0})
+
+    _CONFIG = r"""
+async function tick(){ for(var i=0;i<60;i++) await null; }
+function mix(n){ return {path:'/b/'+n,name:n,kind:'mix',pickable:[],servable:[],proxy:{running:false,live:[]}}; }
+var M={roles:[{id:'implementer',label:'Sonnet-tier',tier:'sonnet'}],tier_labels:{},labels:{},openrouter:{},litellm:{installed:true},catalog:[],create_ready:true,
+  defaults:{wrapper:'/b/w1',picker_wrapper:'',roles:{implementer:'v/a'},roles_raw:'implementer=v/a'},
+  role_conflicts:{'/b/w1':[{role:'implementer',label:'Sonnet-tier',id:'v/a',reason:'gone',choices:['v/b']}]},
+  wrappers:[mix('w1'),mix('w2')]}, posts=[];
+fetch=function(u,o){ if(o&&o.method==='POST') posts.push(u);
+  var b=u.indexOf('/api/models')===0&&u.indexOf('openrouter')<0&&u.indexOf('wrapper')<0?JSON.parse(JSON.stringify(M)):u==='/api/config'?{OPENROUTER_ENABLED:true}:{};
+  return Promise.resolve({ok:true,status:200,json:function(){return Promise.resolve(b);}}); };
+CR.dialogs.mount(document.body,{emit:function(){},on:function(){return function(){};}});
+CR.dialogs.open('config',{section:'Models'}); await tick(); await tick();
+function cfg(){ return document.querySelector('.cr-dialog-config'); }
+function hit(t,i){ return cfg().querySelectorAll('button').filter(function(b){return b.textContent===t;})[i||0]; }
+"""
+
+    def test_escape_in_the_fix_dialog_closes_only_it(self):                                 # screens 2, N3
+        out = self._probe(self._CONFIG + r"""
+function fix(){ return document.querySelectorAll('.ui-modal').filter(function(n){return n.textContent.indexOf('wrapper\'s own default')>=0;})[0]; }
+hit('Fix').focus(); hit('Fix').click(); await tick();
+out.open=!!fix(); out.role=fix()&&fix().getAttribute('role'); out.inside=!!(fix()&&fix().contains(document.activeElement));
+document.dispatchEvent({type:'keydown',key:'Escape',preventDefault:function(){}}); await tick();
+out.gone=!fix()&&!document.querySelector('.mixdlg'); out.config=!!cfg(); out.posts=posts.length; out.back=document.activeElement.textContent;
+hit('Fix').click(); await tick(); fix().querySelectorAll('button').filter(function(b){return b.textContent==='Save';})[0].click(); await tick();
+out.saved=posts.length;
+""")
+        self.assertEqual(out, {"open": True, "role": "dialog", "inside": True, "gone": True, "config": True, "posts": 0,
+                               "back": "Fix", "saved": 1})
+
+    def test_models_repaints_keep_keyboard_focus(self):                                     # screens 2, N5
+        out = self._probe(self._CONFIG + r"""
+function at(){ var a=document.activeElement, c=a&&a.closest&&a.closest('.mixwrapper');
+  return [a&&a.textContent,c?c.querySelector('.mixpath').textContent:'',!!(a&&cfg().contains(a))]; }
+async function push(){ document.dispatchEvent({type:'bob:models:changed'}); await tick(); await tick(); }
+hit('Start proxy',1).focus(); await push(); out.push=at();
+M.wrappers[1].proxy.restart={state:'restarting',start:true}; await push(); out.moving=at();
+M.wrappers[1].proxy={running:true,live:[]}; hit('Rescan').focus(); await push(); out.rescan=at();
+hit('Model catalog').focus(); var other=document.createElement('button'); document.body.appendChild(other);
+document.dispatchEvent({type:'bob:models:changed'}); other.focus(); await tick(); await tick(); out.kept=document.activeElement===other;
+""")
+        self.assertEqual(out["push"], ["Start proxy", "/b/w2", True])
+        self.assertEqual(out["moving"], ["Test", "/b/w2", True])               # its button is disabled: stay in the card
+        self.assertEqual(out["rescan"][0], "Rescan")
+        self.assertTrue(out["kept"], "a repaint took focus from where the user had moved")
+
+
+@unittest.skipUnless(_HAS_NODE, "node not on PATH")
 class TestReviewFixesW1(unittest.TestCase):
     """Reconciliation section C/B4 review fixes: C1, C2, B4, C4's shared.js part,
     C6 (T9b, above) and the two Go-to-message additions for W2."""

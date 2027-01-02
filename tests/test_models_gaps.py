@@ -160,22 +160,29 @@ litellm_settings:
         with open(os.path.join(d, "litellm.yaml"), "w") as f:
             f.write(self.MIX_YAML)
         models.discover(refresh=True, wait=True)
+        tiers = mock.patch("bob.accounts.openrouter_tiers",            # a fallback must be of the role's tier
+                           return_value={"vendor/%d" % n: "sonnet" for n in range(1, 10)})
+        tiers.start()
+        self.addCleanup(tiers.stop)
 
     def _entry(self):
         return models.wrapper_entry(self._w)
 
-    def _rollup(self, rows_by_model):
+    def _rollup(self, rows_by_model, wrapper=None):
         now = models.time.time()
 
         def row(mid, cls):
-            return {"t": now, "model": mid, "status": 404 if cls == "not_found" else 400, "cls": cls}
+            return {"t": now, "model": mid, "status": 404 if cls == "not_found" else 400, "cls": cls, "sids": ["errs"]}
+        # an error counts only for the wrapper its session was launched on
+        models.store._update_json(config.MIX_FILE, lambda d: d.setdefault("sessions", {}).update(
+            errs={"wrapper": wrapper or self._w, "roles": {}}))
         body = {mid: [row(mid, cls) for cls in clss] for mid, clss in rows_by_model.items()}
         return body, now
 
-    def _health_stubs(self, rows_by_model, prices=None):
+    def _health_stubs(self, rows_by_model, prices=None, wrapper=None):
         import contextlib
         patchers = [
-            mock.patch.object(models, "_apierr_rollup", return_value=self._rollup(rows_by_model)),
+            mock.patch.object(models, "_apierr_rollup", return_value=self._rollup(rows_by_model, wrapper)),
             mock.patch.object(models, "proxy_check_result", return_value=None),
         ]
         if prices is not None:
@@ -191,22 +198,22 @@ litellm_settings:
         entry = self._entry()
         with self._health_stubs({"vendor/1": ["not_found", "not_found"], "vendor/2": ["not_found"]},
                                  prices={"vendor/3": (30, 10), "vendor/4": (10, 10)}):
-            res = models.resolve_roles(entry, {"implementer": "vendor/1"}, saved=True)
+            res = models.resolve_roles(entry, {"implementer": "vendor/1"})
         row = res.rows[0]
         self.assertEqual(row["state"], "unroutable")
-        self.assertTrue(res.blocking)
+        self.assertEqual(res.roles, {"implementer": "vendor/4"})
         self.assertEqual(row["fallback"], "vendor/4")            # the cheaper of the two remaining healthy ids
 
-    def test_resume_refuses_an_unroutable_pick_naming_a_same_source_fallback(self):
+    def test_resume_runs_an_unroutable_pick_on_a_same_source_fallback(self):
         entry = self._entry()
         rec = {"wrapper": entry["path"], "roles": {"implementer": "vendor/1"}}
         with self._health_stubs({"vendor/1": ["not_found", "not_found"], "vendor/2": ["not_found"]},
                                 prices={"vendor/3": (30, 10), "vendor/4": (10, 10)}):
-            with self.assertRaises(models.ModelError) as cx:
-                models._resume_argv("s1", entry, rec)
-        msg = str(cx.exception)
-        self.assertIn("unroutable", msg)
-        self.assertIn("use vendor/4 instead", msg)               # same-source (openrouter) fallback
+            argv = models._resume_argv("s1", entry, rec)
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=vendor/4", argv)        # same-source (openrouter) fallback
+        (n,) = argv.notices
+        self.assertEqual((n["picked"], n["used"], n["saved_in"]), ("vendor/1", "vendor/4", "session"))
+        self.assertIn("unroutable", n["reason"])
 
     def test_default_launch_returns_three_values_and_never_drops_to_plain(self):
         entry = self._entry()
@@ -228,10 +235,10 @@ litellm_settings:
         with mock.patch.object(models, "catalog", return_value=cat), \
              mock.patch.object(models, "fallback_for", return_value="vendor/4"), \
              self._health_stubs({}):
-            wrapper, roles, notices = models._default_launch()
-        self.assertEqual(wrapper, entry["path"])
-        self.assertEqual(roles, {"implementer": "vendor/4"})          # healed to a same-source fallback
-        self.assertTrue(notices)                                       # and a notice says why
+            argv, _sid, mix = models.launch_argv({})
+        self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=vendor/4", argv)    # healed to a same-source fallback
+        self.assertEqual(mix["roles"], {"implementer": "vendor/1"})        # the record keeps the pick
+        self.assertTrue(mix["notices"])                                    # and a notice says why
 
     def test_default_launch_notices_an_unservable_default(self):
         entry = self._entry()
@@ -268,13 +275,13 @@ litellm_settings:
                          {"name": "vendor/4", "upstream": "vendor/4", "provider": "openrouter", "has_key": True, "route": "openrouter"}],
              "catch_all": {"name": "anthropic/*", "provider": "anthropic", "has_key": False, "route": "claude"}}
         with mock.patch.object(models, "_cached", return_value=[e]):
-            with self._health_stubs({"vendor/1": ["not_found", "not_found"]}):
+            with self._health_stubs({"vendor/1": ["not_found", "not_found"]}, wrapper=e["path"]):
                 cmd = models.respawn_cmd(e, "deadbeef", "/cwd")
         self.assertIn("ANTHROPIC_DEFAULT_SONNET_MODEL=vendor/4", cmd)
         # no healthy fallback -> no command
         e2 = dict(e, aliases=[a for a in e["aliases"] if a["name"] == "vendor/1"])
         with mock.patch.object(models, "_cached", return_value=[e2]):
-            with self._health_stubs({"vendor/1": ["not_found", "not_found"]}):
+            with self._health_stubs({"vendor/1": ["not_found", "not_found"]}, wrapper=e["path"]):
                 self.assertEqual(models.respawn_cmd(e2, "deadbeef", "/cwd"), "")
 
 
@@ -308,6 +315,9 @@ litellm_settings:
             f.write(self.YAML)
         models.discover(refresh=True, wait=True)
         self._w = w
+        tiers = mock.patch("bob.accounts.openrouter_tiers", return_value={"vendor/1": "opus"})
+        tiers.start()
+        self.addCleanup(tiers.stop)
 
     def _entry(self):
         return models.wrapper_entry(self._w)
@@ -353,32 +363,32 @@ litellm_settings:
     def test_missing_fenced_name_is_proxy_stale_and_falls_back(self):
         entry = self._entry()
         with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
-            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False, live=self._live({"vendor/1"}))
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, live=self._live({"vendor/1"}))
         row = res.rows[0]
         self.assertEqual(row["state"], "proxy_stale")
         self.assertEqual(row["effective"], "vendor/1")           # same-tier, same-source fallback
-        self.assertTrue(res.notices)
+        self.assertEqual(row["heal"], "vendor/1")
 
     def test_fenced_name_present_is_not_proxy_stale(self):
         entry = self._entry()
         with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
-            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False,
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"},
                                        live=self._live({"anthropic/claude-opus-5.5"}))
         self.assertEqual(res.rows[0]["state"], "ok")
 
     def test_catch_all_only_id_gets_no_live_verdict(self):
         entry = self._entry()
         with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
-            res = models.resolve_roles(entry, {"main": "claude-opus-5-6"}, saved=False, live=self._live({"vendor/1"}))
+            res = models.resolve_roles(entry, {"main": "claude-opus-5-6"}, live=self._live({"vendor/1"}))
         self.assertEqual(res.rows[0]["state"], "ok")             # routed by the catch-all, so never judged against live ids
 
     def test_aliases_pending_or_failed_change_nothing(self):
         entry = self._entry()
         with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": True}):
-            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False, live=self._live({"vendor/1"}))
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, live=self._live({"vendor/1"}))
         self.assertEqual(res.rows[0]["state"], "ok")
         with mock.patch.object(models, "proxy_status", return_value={"running": True, "started_at": 1.0, "aliases_pending": False}):
-            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"}, saved=False,
+            res = models.resolve_roles(entry, {"opus": "anthropic/claude-opus-5.5"},
                                        live={"state": "down", "at": 1.0, "ids": None, "started_at": 1.0})
         self.assertEqual(res.rows[0]["state"], "ok")             # a down/failed check changes nothing
 

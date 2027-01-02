@@ -717,19 +717,21 @@ def artifact_count():
 
 def api_errors(since):
     """The error rollup the model-health seam (P2) reads: every counted `apierr` row at or
-    after `since` as `{t, model, status, cls}`, plus the largest `t` (a memo key for the
+    after `since` as `{t, model, status, cls, sid}` (the session whose transcript holds it), plus the largest `t` (a memo key for the
     consumer). Read-only and contentless — never a message. `([], 0.0)` when the cache is
     missing or stale."""
-    rows = _read_snapshot('SELECT t, model, status, cls FROM apierr WHERE t>=? ORDER BY t', (since,))
+    rows = _read_snapshot('SELECT a.t, a.model, a.status, a.cls, u.sid FROM apierr a '
+                          'LEFT JOIN ucur u ON u.doc=a.doc WHERE a.t>=? ORDER BY a.t', (since,))
     if not rows:
         return [], 0.0
     out = []
     max_t = 0.0
-    for t, model, status, cls in rows:
+    for t, model, status, cls, sid in rows:
         t = _time(t)
         max_t = max(max_t, t)
         out.append({'t': t, 'model': model if isinstance(model, str) else '',
-                    'status': status, 'cls': cls if isinstance(cls, str) else ''})
+                    'status': status, 'cls': cls if isinstance(cls, str) else '',
+                    'sid': sid if isinstance(sid, str) else ''})
     return out, max_t
 
 
